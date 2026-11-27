@@ -5,6 +5,7 @@
 ### 성능 개선
 
 - Show the first preview sooner on large pages and prepare nearby pages while processing paths on the visible page.
+- Reduce image and mask pixel copies when preparing GPU scenes.
 
 ## 1.39.3 - 2026-11-20
 
