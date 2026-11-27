@@ -503,7 +503,12 @@ impl RustCompiledScene {
     }
 }
 fn packed_bounds(data:&[u8],m:Matrix)->CompileResult<Option<Rect>>{
-    validate_path(data)?;let mut at=0;let mut bounds:Option<Rect>=None;
+    validate_path(data)?;
+    validated_path_bounds(data,m)
+}
+
+fn validated_path_bounds(data:&[u8],m:Matrix)->CompileResult<Option<Rect>>{
+    let mut at=0;let mut bounds:Option<Rect>=None;
     while at<data.len(){let n=match data[at]{1|2=>2,3=>6,_=>0};at+=1;
         for _ in (0..n).step_by(2){
             let x=f64::from_le_bytes(data[at..at+8].try_into().unwrap());

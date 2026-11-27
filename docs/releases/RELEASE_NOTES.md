@@ -1,5 +1,11 @@
 # Leaflet Release Notes
 
+## Unreleased
+
+### 성능 개선
+
+- Show the first preview sooner on large pages and prepare nearby pages while processing paths on the visible page.
+
 ## 1.39.3 - 2026-11-20
 
 - Zoom and pan more smoothly in complex PDFs. Supported pages switch directly from the preview to a sharp GPU view and can reuse already prepared areas when you move back.

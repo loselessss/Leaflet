@@ -22,6 +22,7 @@ def main(argv=None):
     parser.add_argument("--base-scene")  # Older callers may send a reference-extractor recipe; Rust rebuilds from PDF.
     parser.add_argument("--disk-cache-key")
     parser.add_argument("--transfer-workers", type=int, choices=(0, 1, 2, 4), default=2)
+    parser.add_argument("--prepare-workers", type=int, choices=(1, 2, 3, 4), default=4)
     args = parser.parse_args(argv)
 
     document = pymupdf.open(args.snapshot, filetype="pdf")
@@ -37,7 +38,8 @@ def main(argv=None):
             scene = compile_vector_page(
                 page, args.scale,
                 timeout_seconds=max(0.0, args.timeout - (time.monotonic() - started)),
-                aggressive_band_merge=args.aggressive_band_merge, viewport=args.viewport)
+                aggressive_band_merge=args.aggressive_band_merge, viewport=args.viewport,
+                prepare_workers=args.prepare_workers)
         if args.disk_cache_key and not args.viewport and scene.supported and not cache_hit:
             from .scene_disk_cache import save
             save(args.disk_cache_key, scene)

@@ -162,7 +162,7 @@ class ReaderPrefetchMixin:
 
     def _pause_page_prefetch(self):
         # Scrolling alone does not invalidate preparation of the next page.
-        # A foreground request or memory pressure still preempts this worker.
+        # Navigation and memory pressure can still cancel outdated work.
         self._schedule_page_prefetch()
 
     def _prefetch_next_page(self):
@@ -177,7 +177,7 @@ class ReaderPrefetchMixin:
         document.reserve_gpu_scene_memory(32 * MIB, self._page_sizes)
         document.trim_gpu_scene_memory(self._page_sizes)
         self._trim_nearby_native_pages()
-        if (self._vector_refine_process is not None or self._vector_refine_pages or
+        if ((self._vector_refine_pages and self._vector_refine_process is None) or
                 getattr(self, "_gpu_initial_frame_pending", False)):
             self._schedule_page_prefetch()
             return
@@ -207,7 +207,7 @@ class ReaderPrefetchMixin:
                 from .core import _gpu_scene_upload_cost
                 resident = sum(_gpu_scene_upload_cost(cached[0]) for p, cached in self._d2d_vector_paths.items()
                                if p not in self._page_sizes)
-                if (self._d2d_surface is not None and prepared.compiled_packet and
+                if (self._vector_refine_process is None and self._d2d_surface is not None and prepared.compiled_packet and
                         resident + _gpu_scene_upload_cost(prepared) <= self._native_retention_budget and
                         page not in self._d2d_vector_paths):
                     try:
@@ -224,6 +224,5 @@ class ReaderPrefetchMixin:
             if not self._prefetch_worker_room():
                 return
             self._prefetch_attempted.add(key)
-            self._vector_refine_scale = scale
-            self._start_vector_refine_worker(page, speculative=True)
+            self._start_vector_refine_worker(page, speculative=True, scale=scale)
             return

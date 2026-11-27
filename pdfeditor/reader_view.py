@@ -32,6 +32,7 @@ from .widgets import (EDIT_BOX_COLOR, SEARCH_COLOR, SEARCH_CUR_COLOR, SEL_COLOR,
 TILE_PIXELS = 512
 TILE_CACHE_BYTES = 64 * 1024 * 1024
 PREVIEW_PIXELS = 1_000_000
+INITIAL_GPU_PREVIEW_PIXELS = 400_000
 VIEWPORT_PIXELS = 6_000_000
 MAX_VISIBLE_TILES = 48
 GPU_SCENE_TIMEOUT_SECONDS = 1.0
@@ -565,16 +566,17 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         if self._vector_refine_pages:
             self._vector_refine_timer.start(0)
 
-    def _start_vector_refine_worker(self, page, *, speculative=False):
-        if self._document is None or self._vector_refine_process is not None:
+    def _start_vector_refine_worker(self, page, *, speculative=False, scale=None):
+        if self._document is None or (not speculative and self._vector_refine_process is not None):
             return
         if speculative:
             if page in self._prefetch_jobs or not self._prefetch_worker_room():
                 return
         else:
-            self._stop_prefetch_workers()
+            self._cancel_prefetch_worker(page)
         started = time.perf_counter()
-        scale = self._vector_refine_scale
+        if scale is None:
+            scale = self._vector_refine_scale
         generation = getattr(self._document, "render_generation", 0)
         region = (self._gpu_visible_region(page, padded=True)
                   if scale >= 4 and not speculative else None)
@@ -595,7 +597,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                          "--page", str(worker_page),
                          "--timeout", str(DEFERRED_GPU_SCENE_TIMEOUT_SECONDS)]
             if speculative:
-                arguments.extend(("--transfer-workers", "1"))
+                arguments.extend(("--transfer-workers", "1", "--prepare-workers", "1"))
             if region is not None:
                 arguments.extend(["--viewport", *(str(v) for v in region)])
             cache_key = (None if region is not None else
@@ -1605,7 +1607,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         for page in pages:
             if page not in self._previews:
                 w, h = self._page_sizes[page]
-                scale = min(0.75, math.sqrt(PREVIEW_PIXELS / max(1, w * h)))
+                pixels = INITIAL_GPU_PREVIEW_PIXELS if self._d2d_requested else PREVIEW_PIXELS
+                scale = min(0.75, math.sqrt(pixels / max(1, w * h)))
                 image = qimage_from_render(*document.render(page, scale, copy_pixels=False))
                 self._previews[page] = QPixmap.fromImage(image)
         # Document invalidation owns the scene cache. Ask it on every refresh

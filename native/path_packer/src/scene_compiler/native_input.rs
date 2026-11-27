@@ -198,9 +198,49 @@ fn gradient_input(p:&mut Reader<'_>,scene:&mut Scene,index:&mut HashMap<u64,Vec<
         else{Operation::Linear{resource,start,end,stops,even_odd:false}};
     push(scene,op,Some(b),None);push(scene,Operation::ClipEnd,None,None);Ok(())
 }
-fn import_native(data:&[u8])->CompileResult<Scene>{
+// The input adapter validates each path before it interns the bytes. Only
+// independent fill/clip bounds are deferred. Scope analysis runs after joining.
+struct PendingBounds { command:usize, resource:u32, matrix:Matrix, bounds:Option<Rect> }
+
+fn finish_bounds(scene:&mut Scene, pending:&mut [PendingBounds], workers:usize)->CompileResult<()> {
+    if pending.is_empty() { return Ok(()); }
+    let resources=&scene.resources;
+    let calculate=|batch:&mut [PendingBounds]| -> CompileResult<()> {
+        for item in batch {
+            if let Resource::Path(bytes)=&resources[item.resource as usize] {
+                item.bounds=validated_path_bounds(bytes,item.matrix)?;
+            }
+        }
+        Ok(())
+    };
+    let count=workers.clamp(1,4).min(pending.len().div_ceil(256))
+        .min(std::thread::available_parallelism().map_or(1,|n|n.get()));
+    if count==1 {
+        calculate(pending)?;
+    } else {
+        let size=pending.len().div_ceil(count);
+        std::thread::scope(|scope| -> CompileResult<()> {
+            let mut batches=pending.chunks_mut(size);
+            let first=batches.next().unwrap();
+            let mut handles=Vec::new();
+            for batch in batches {
+                let handle=std::thread::Builder::new().spawn_scoped(scope,move || calculate(batch))
+                    .map_err(|_|invalid("cannot start path preparation thread"))?;
+                handles.push(handle);
+            }
+            calculate(first)?;
+            for handle in handles { handle.join().map_err(|_|invalid("path preparation failed"))??; }
+            Ok(())
+        })?;
+    }
+    for item in pending { scene.commands[item.command].bounds=item.bounds; }
+    Ok(())
+}
+
+fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
     if data.len()>512*1024*1024{return Err(invalid("native input byte budget exceeded"));}
     let mut reader=Reader{data,at:0};let mut scene=Scene::new();let mut index=HashMap::new();
+    let mut pending=Vec::new();
     while reader.at<data.len(){
         if scene.commands.len()>=COMMAND_LIMIT{return Err(invalid("native output count exceeded"));}
         let kind=reader.u32()?;let len=reader.u64()?;let mut p=Reader{data:reader.take(len)?,at:0};
@@ -237,7 +277,7 @@ fn import_native(data:&[u8])->CompileResult<Scene>{
                 if area(region)<=0.||area(view)<=0.||step[0]<view[2]-view[0]||step[1]<view[3]-view[1]||n>32*1024*1024{
                     return Err(invalid("invalid native pattern"));
                 }
-                let template=import_native(p.take(n)?)?;
+                let template=import_native(p.take(n)?,1)?;
                 if template.resources.iter().any(|r|!matches!(r,Resource::Path(_)|Resource::Mesh(_)))||
                     template.commands.iter().any(|c|!matches!(c.op,Operation::Path{..}|Operation::Clip{..}|Operation::StrokeClip{..}|
                         Operation::Linear{..}|Operation::Radial{..}|Operation::ClipEnd|Operation::Mesh{..})){
@@ -274,10 +314,17 @@ fn import_native(data:&[u8])->CompileResult<Scene>{
                 }
                 let n=p.u64()?;let bytes=p.take(n)?;validate_path(bytes)?;
                 if bytes.is_empty()&&kind<2{p.done()?;continue;}
-                if kind==0||kind==2{bounds=packed_bounds(bytes,matrix)?;}
+
                 if kind==2{axis_clip=axis_rectangle(bytes,&matrix);}
                 let owned=if bytes.is_empty(){let mut v=vec![1];v.extend_from_slice(&[0;16]);v.push(4);v}else{bytes.to_vec()};
                 let resource=scene.intern(Resource::Path(owned),&mut index)?;
+                if (kind==0 || kind==2) && !bytes.is_empty() {
+                    if workers<=1 {
+                        bounds=validated_path_bounds(bytes,matrix)?;
+                    } else {
+                        pending.push(PendingBounds{command:scene.commands.len(),resource,matrix,bounds:None});
+                    }
+                }
                 match kind{
                     0|1=>Operation::Path{resource,fill:if kind==0{Some(color)}else{None},stroke:if kind==1{Some(color)}else{None},width,style,even_odd,groupable,shading:false,instanced:groupable},
                     2=>Operation::Clip{resource,even_odd},_=>Operation::StrokeClip{resource,width,style}
@@ -315,10 +362,14 @@ fn import_native(data:&[u8])->CompileResult<Scene>{
         };
         p.done()?;scene.commands.push(Command{op,matrix,bounds,axis_clip,scope_end:None,capture_end:None,complex_depth:0,native_opcode:0});
     }
+    finish_bounds(&mut scene,&mut pending,workers)?;
     Ok(scene)
 }
 pub fn compile(data:&[u8])->CompileResult<RustCompiledScene>{
-    let owned=import_native(data)?;let source_count=owned.commands.len();
+    compile_with_workers(data,1)
+}
+pub fn compile_with_workers(data:&[u8], workers:usize)->CompileResult<RustCompiledScene>{
+    let owned=import_native(data,workers)?;let source_count=owned.commands.len();
     let scene=owned.analyse()?;Ok(RustCompiledScene{scene,source_count})
 }
 #[cfg(feature="python")]
@@ -329,6 +380,7 @@ pub fn plan_native_scene<'py>(py:Python<'py>,metadata:&[u8],page:Rect,scale:f64,
 }
 #[cfg(feature="python")]
 #[pyfunction]
-pub fn compile_native_scene(py:Python<'_>,data:&[u8])->CompileResult<RustCompiledScene>{
-    py.detach(||compile(data))
+#[pyo3(signature=(data,workers=1))]
+pub fn compile_native_scene(py:Python<'_>,data:&[u8],workers:usize)->CompileResult<RustCompiledScene>{
+    py.detach(||compile_with_workers(data,workers))
 }

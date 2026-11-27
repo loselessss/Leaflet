@@ -8,7 +8,7 @@ import time
 
 
 def compile_vector_page(page, raster_scale=1., timeout_seconds=None, *, viewport=None,
-                        aggressive_band_merge=False):
+                        aggressive_band_merge=False, prepare_workers=1):
     """Application compiler. Python owns only job control and the opaque packet."""
     from .gpu_raster import VectorPage
     from .mupdf_path import compile_page
@@ -20,7 +20,7 @@ def compile_vector_page(page, raster_scale=1., timeout_seconds=None, *, viewport
     try:
         if timeout_seconds is not None and timeout_seconds<=0:
             raise TimeoutError
-        compiled=compile_page(page,scale,viewport,timeout_seconds)
+        compiled=compile_page(page,scale,viewport,timeout_seconds,prepare_workers)
         packet=compiled.to_bytes()
         if timeout_seconds is not None and time.monotonic()-started>timeout_seconds:
             raise TimeoutError
