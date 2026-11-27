@@ -37,7 +37,16 @@ struct Job {std::vector<std::unique_ptr<Record>> records;Result metadata;bool fa
     size_t record_limit=1048576;
     fz_cookie cookie={};bool count_only=false,mask_coverage=false;uint64_t score=0,operations=0;
     std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::time_point::max();
-    ~Job(){records.clear();mupdf::ll_fz_drop_page(owned_page);mupdf::ll_fz_drop_document(owned_document);}};
+    ~Job(){
+        records.clear();
+        if(owned_document){
+            mupdf::ll_fz_drop_page(owned_page);
+            mupdf::ll_fz_drop_document(owned_document);
+            // This worker owns one page. Release cached decodes before Rust
+            // allocates the compiled scene and result buffers.
+            mupdf::ll_fz_empty_store();
+        }
+    }};
 struct Device {fz_device super;Job* job;};
 std::unique_ptr<Record> placed_record(const Record& source,fz_matrix transform);
 template<class T> void put(Result& out,const T& value) {

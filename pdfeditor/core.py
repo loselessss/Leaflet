@@ -52,7 +52,7 @@ def _gpu_scene_upload_cost(scene):
     """Charge decoded images separately from the smaller encoded RAM packet."""
     total = _gpu_scene_cost(scene)
     packet = scene.compiled_packet
-    if (any(feature in scene.features for feature in ('jpeg-ycbcr', 'gpu-color-management', 'gpu-image-mask'))
+    if (any(feature in scene.features for feature in ('jpeg-ycbcr', 'gpu-color-management', 'gpu-image-mask', 'lz4-image-resources'))
             and len(packet) >= 24
             and packet.startswith(b'LFSC\x04\0\0\0')):
         # The native importer validates this Rust serializer footer against

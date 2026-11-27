@@ -65,6 +65,44 @@ class RustSceneGpuTests(unittest.TestCase):
                 self.assertEqual(first,second)
         finally:new.close()
 
+    def test_worker_uploads_packed_images_without_changing_pixels(self):
+        import subprocess
+        import tempfile
+        import pymupdf
+        from pdfeditor.scene_worker_result import load
+        from tests.benchmark_gpu_pipeline import render_sample
+        from tests.test_native_scene_worker import WORKER, native_command
+
+        if not WORKER.is_file() or not self.surface.supports_packed_images:
+            self.skipTest('Packed worker or renderer unavailable')
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'page.pdf'
+            with pymupdf.open() as document:
+                page = document.new_page(width=256, height=256)
+                samples = bytes((25, 153, 205)) * (256 * 256)
+                pixmap = pymupdf.Pixmap(pymupdf.csRGB, 256, 256, samples, False)
+                page.insert_image(page.rect, pixmap=pixmap)
+                document.save(source)
+            frames = []
+            for pack in (False, True):
+                output = Path(folder) / f'scene-{pack}'
+                command = native_command() + [str(source), str(output)]
+                if pack:
+                    command.append('--pack-images')
+                subprocess.run(command, check=True, capture_output=True, timeout=30)
+                with output.open('rb') as stream:
+                    scene = load(stream)
+                self.assertTrue(scene.supported, scene.reason)
+                self.assertEqual(scene.packed_images, pack)
+                native = self.surface.create_rust_scene(scene, 256, 256)
+                try:
+                    frames.append(render_sample(
+                        self.surface, native, (1., 0., 0., 1., 0., 0.),
+                        256, 256, 'completed', .001)[3])
+                finally:
+                    native.close()
+            self.assertEqual(frames[0], frames[1])
+
     def test_invalid_packets_fail_without_losing_surface(self):
         from pdfeditor import gpu_raster as g
         from pdfeditor._path_packer import compile_scene

@@ -238,9 +238,41 @@ fn finish_bounds(scene:&mut Scene, pending:&mut [PendingBounds], workers:usize)-
 }
 
 fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
-    if data.len()>512*1024*1024{return Err(invalid("native input byte budget exceeded"));}
-    let mut reader=Reader{data,at:0};let mut scene=Scene::new();let mut index=HashMap::new();
-    let mut pending=Vec::new();
+    let mut importer=NativeSceneBuilder::new(workers,false);
+    importer.append(data)?;
+    importer.finish_scene()
+}
+
+pub struct NativeSceneBuilder {
+    scene: Scene,
+    index: HashMap<u64,Vec<u32>>,
+    pending: Vec<PendingBounds>,
+    workers: usize,
+    pack_images: bool,
+    input_bytes: usize,
+}
+
+fn store_pixels(raw:Vec<u8>, enabled:bool)->Vec<u8> {
+    if enabled && raw.len()>=32*1024 {
+        let packed=lz4_flex::block::compress(&raw);
+        if packed.len()<raw.len()*9/10 { return packed; }
+    }
+    raw
+}
+
+impl NativeSceneBuilder {
+pub fn new(workers:usize, pack_images:bool)->Self {
+    Self{scene:Scene::new(), index:HashMap::new(), pending:Vec::new(),
+         workers, pack_images, input_bytes:0}
+}
+pub fn append(&mut self,data:&[u8])->CompileResult<()>{
+    self.input_bytes=self.input_bytes.checked_add(data.len())
+        .filter(|bytes|*bytes<=512*1024*1024)
+        .ok_or_else(||invalid("native input byte budget exceeded"))?;
+    let mut reader=Reader{data,at:0};
+    let Self{scene,index,pending,workers,pack_images,..}=self;
+    let workers=*workers;
+    let pack_images=*pack_images;
     while reader.at<data.len(){
         if scene.commands.len()>=COMMAND_LIMIT{return Err(invalid("native output count exceeded"));}
         let kind=reader.u32()?;let len=reader.u64()?;let mut p=Reader{data:reader.take(len)?,at:0};
@@ -249,8 +281,8 @@ fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
             27=>{
                 matrix=p.matrix()?;let width=p.u32()?;let height=p.u32()?;let interpolate=p.u32()?!=0;
                 if width==0||height==0||width>8192||height>8192||width as u64*height as u64>8*1024*1024{return Err(invalid("invalid alpha image"));}
-                let bytes=p.take(width as usize*height as usize)?.to_vec();
-                let resource=scene.intern(Resource::Mask{bytes,width,height},&mut index)?;
+                let bytes=store_pixels(p.take(width as usize*height as usize)?.to_vec(),pack_images);
+                let resource=scene.intern(Resource::Mask{bytes,width,height},index)?;
                 Operation::Image{resource,opacity:1.,interpolate}
             },
             26=>{
@@ -262,14 +294,14 @@ fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
                     (n!=0&&n<128)||(channels==4&&n==0)||((mw==0)!=(mh==0))||mw>8192||mh>8192||mw as u64*mh as u64>8*1024*1024{
                     return Err(invalid("invalid native color image"));
                 }
-                let profile=if n!=0{Some(scene.intern(Resource::Profile(p.take(n)?.to_vec()),&mut index)?)}else{None};
+                let profile=if n!=0{Some(scene.intern(Resource::Profile(p.take(n)?.to_vec()),index)?)}else{None};
                 let raw=p.take(width as usize*height as usize*channels as usize)?;
                 let pixels=if channels==4{raw.to_vec()}else{
                     let mut rgba=Vec::with_capacity(width as usize*height as usize*4);
                     for rgb in raw.chunks_exact(3){rgba.extend_from_slice(rgb);rgba.push(255);}rgba
                 };
-                let mask=if mw!=0{Some(scene.intern(Resource::Mask{bytes:p.take(mw as usize*mh as usize)?.to_vec(),width:mw,height:mh},&mut index)?)}else{None};
-                let resource=scene.intern(Resource::ColorImage{pixels,width,height,channels,profile,mask,intent},&mut index)?;
+                let mask=if mw!=0{Some(scene.intern(Resource::Mask{bytes:store_pixels(p.take(mw as usize*mh as usize)?.to_vec(),pack_images),width:mw,height:mh},index)?)}else{None};
+                let resource=scene.intern(Resource::ColorImage{pixels:store_pixels(pixels,pack_images),width,height,channels,profile,mask,intent},index)?;
                 Operation::Image{resource,opacity,interpolate}
             },
             25=>{
@@ -284,7 +316,7 @@ fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
                     return Err(invalid("unsafe native pattern program"));
                 }
                 let count=template.commands.len();let compiled=RustCompiledScene{scene:template.analyse()?,source_count:count};
-                let resource=scene.intern(Resource::Pattern{packet:compiled.packet()?,view,step},&mut index)?;
+                let resource=scene.intern(Resource::Pattern{packet:compiled.packet()?,view,step},index)?;
                 Operation::Pattern{resource,area:region}
             },
             24=>{
@@ -295,10 +327,10 @@ fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
                 }
                 let bytes=p.take(n)?;
                 if !bytes.starts_with(&[255,216]){return Err(invalid("invalid JPEG header"));}
-                let resource=scene.intern(Resource::Jpeg{bytes:bytes.to_vec(),width,height,target_width,target_height},&mut index)?;
+                let resource=scene.intern(Resource::Jpeg{bytes:bytes.to_vec(),width,height,target_width,target_height},index)?;
                 Operation::Image{resource,opacity:1.,interpolate:true}
             },
-            8=>{gradient_input(&mut p,&mut scene,&mut index)?;continue;},
+            8=>{gradient_input(&mut p,scene,index)?;continue;},
             0..=3=>{
                 matrix=p.matrix()?;let even_odd=p.u32()?!=0;let groupable=p.u32()?!=0;
                 let color=argb(p.rect()?);let mut width=0.;let mut style=None;
@@ -317,7 +349,7 @@ fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
 
                 if kind==2{axis_clip=axis_rectangle(bytes,&matrix);}
                 let owned=if bytes.is_empty(){let mut v=vec![1];v.extend_from_slice(&[0;16]);v.push(4);v}else{bytes.to_vec()};
-                let resource=scene.intern(Resource::Path(owned),&mut index)?;
+                let resource=scene.intern(Resource::Path(owned),index)?;
                 if (kind==0 || kind==2) && !bytes.is_empty() {
                     if workers<=1 {
                         bounds=validated_path_bounds(bytes,matrix)?;
@@ -340,7 +372,7 @@ fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
                 if width==0||height==0||stride as u64!=width as u64*4||size>IMAGE_LIMIT{return Err(invalid("invalid native image"));}
                 let rgba=p.take(size)?;let mut pixels=rgba.to_vec();
                 for px in pixels.chunks_exact_mut(4){px.swap(0,2);}
-                let resource=scene.intern(Resource::Image{pixels,width,height,stride},&mut index)?;
+                let resource=scene.intern(Resource::Image{pixels:store_pixels(pixels,pack_images),width,height,stride},index)?;
                 if kind==23{Operation::BackdropImage{resource,interpolate}}
                 else{Operation::Image{resource,opacity:1.,interpolate}}
             },
@@ -350,7 +382,7 @@ fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
                 let transfer=(0..n).map(|_|p.number()).collect::<CompileResult<Vec<_>>>()?;Operation::MaskEnd{transfer}},
             21=>{let n=p.u64()?;if n>32*1024*1024||n%72!=0{return Err(invalid("invalid triangle mesh"));}
                 let bytes=p.take(n)?;for value in bytes.chunks_exact(4){if !f32::from_le_bytes(value.try_into().unwrap()).is_finite(){return Err(invalid("nonfinite mesh"));}}
-                let resource=scene.intern(Resource::Mesh(bytes.to_vec()),&mut index)?;Operation::Mesh{resource}},
+                let resource=scene.intern(Resource::Mesh(bytes.to_vec()),index)?;Operation::Mesh{resource}},
             15=>{let opacity=p.number()?;let flags=p.u32()?;let blend=flags&255;let mut isolated=p.u32()?!=0;let knockout=p.u32()?!=0;
                 if flags&256!=0{scene.preparation|=0x8000;}
                 if !(0.0..=1.0).contains(&opacity)||blend>15{return Err(invalid("invalid native group"));}
@@ -362,8 +394,18 @@ fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
         };
         p.done()?;scene.commands.push(Command{op,matrix,bounds,axis_clip,scope_end:None,capture_end:None,complex_depth:0,native_opcode:0});
     }
-    finish_bounds(&mut scene,&mut pending,workers)?;
-    Ok(scene)
+    Ok(())
+}
+fn finish_scene(mut self)->CompileResult<Scene>{
+    finish_bounds(&mut self.scene,&mut self.pending,self.workers)?;
+    Ok(self.scene)
+}
+pub fn finish(self)->CompileResult<RustCompiledScene>{
+    let owned=self.finish_scene()?;
+    let source_count=owned.commands.len();
+    let scene=owned.analyse()?;
+    Ok(RustCompiledScene{scene,source_count})
+}
 }
 pub fn compile(data:&[u8])->CompileResult<RustCompiledScene>{
     compile_with_workers(data,1)

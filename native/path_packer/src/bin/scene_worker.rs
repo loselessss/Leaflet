@@ -9,18 +9,19 @@ use std::{path::PathBuf,time::Instant,io::Write};
 
 #[cfg(windows)]
 struct Args{input:PathBuf,output:PathBuf,bridge:PathBuf,sdk:PathBuf,version:String,page:i32,scale:f64,timeout:f64,
-    viewport:Option<[f64;4]>,cache:Option<PathBuf>,key:Option<String>,budget:usize,workers:usize,prepare_workers:usize}
+    viewport:Option<[f64;4]>,cache:Option<PathBuf>,key:Option<String>,budget:usize,workers:usize,prepare_workers:usize,pack_images:bool}
 #[cfg(windows)]
 impl Args{
     fn parse()->Result<Self,String>{
         let words:Vec<String>=std::env::args().skip(1).collect();
         if words.iter().any(|s|s=="--help"){return Err("Leaflet GPU scene worker: INPUT RESULT --bridge DLL --mupdf DLL --expected-mupdf VERSION [--page N --scale S --timeout T --viewport x0 y0 x1 y1 --cache-db DB --cache-limit BYTES --disk-cache-key KEY]".into());}
         let mut a=Self{input:PathBuf::new(),output:PathBuf::new(),bridge:PathBuf::new(),sdk:PathBuf::new(),version:String::new(),
-            page:0,scale:1.,timeout:10.,viewport:None,cache:None,key:None,budget:0,workers:2,prepare_workers:4};
+            page:0,scale:1.,timeout:10.,viewport:None,cache:None,key:None,budget:0,workers:2,prepare_workers:4,pack_images:false};
         let mut i=0;let mut positional=0;
         while i<words.len(){let name=&words[i];i+=1;
             if !name.starts_with("--"){match positional{0=>a.input=PathBuf::from(name),1=>a.output=PathBuf::from(name),_=>return Err("too many worker paths".into())}positional+=1;continue;}
             if name=="--aggressive-band-merge"{continue;}
+            if name=="--pack-images"{a.pack_images=true;continue;}
             let value=words.get(i).ok_or("missing worker option")?;i+=1;
             match name.as_str(){
                 "--bridge"=>a.bridge=PathBuf::from(value),"--mupdf"=>a.sdk=PathBuf::from(value),"--expected-mupdf"=>a.version=value.clone(),
@@ -50,13 +51,38 @@ fn compile(a:&Args,start:Instant)->Result<(Vec<u8>,Option<[f64;4]>),String>{
     if start.elapsed().as_secs_f64()>=a.timeout{return Err("GPU scene time budget exceeded".into());}
     let native=windows::Native::load(&a.bridge,&a.sdk,&a.version)?;
     let mut viewport=a.viewport;
+    use _path_packer::scene_compiler::native_input::{self,NativeSceneBuilder};
     let compiled={
         let mut job=native.open(&a.input,a.page,(a.timeout-start.elapsed().as_secs_f64()).max(0.))?;
         viewport=viewport.map(|r|[r[0].max(job.area[0]),r[1].max(job.area[1]),r[2].min(job.area[2]),r[3].min(job.area[3])]);
         if viewport.is_some_and(|r|r[2]<=r[0]||r[3]<=r[1]){return Err("invalid worker viewport".into());}
-        let plan=_path_packer::scene_compiler::native_input::plan(job.metadata()?,job.area,a.scale,viewport)?;
-        let data=job.materialize(&plan)?;
-        _path_packer::scene_compiler::native_input::compile_with_workers(data.bytes()?, a.prepare_workers)?
+        let plan=native_input::plan(job.metadata()?,job.area,a.scale,viewport)?;
+        if a.pack_images {
+            let mut builder=NativeSceneBuilder::new(a.prepare_workers,true);
+            // A raster request alone may contain a large image. Process it
+            // separately so its raw output never accumulates with other images.
+            const REQUEST_BYTES:usize=56;
+            let mut first=0;
+            for (index,request) in plan.chunks_exact(REQUEST_BYTES).enumerate() {
+                let offset=index*REQUEST_BYTES;
+                let mode=u32::from_le_bytes(request[..4].try_into().unwrap());
+                let record=u32::from_le_bytes(request[4..8].try_into().unwrap()) as usize;
+                let metadata=job.metadata()?;
+                let kind=u32::from_le_bytes(metadata[record*48..record*48+4].try_into().unwrap());
+                if mode!=0 || kind==11 {
+                    if first<offset { builder.append(job.materialize(&plan[first..offset])?.bytes()?)?; }
+                    first=offset+REQUEST_BYTES;
+                    builder.append(job.materialize(&plan[offset..first])?.bytes()?)?;
+                }
+            }
+            if first<plan.len() { builder.append(job.materialize(&plan[first..])?.bytes()?)?; }
+            drop(job);
+            builder.finish()?
+        } else {
+            let data=job.materialize(&plan)?;
+            drop(job);
+            native_input::compile_with_workers(data.bytes()?,a.prepare_workers)?
+        }
     };
     let mut features=compiled.feature_names();
     if a.viewport.is_some(){features.push("viewport-images".into());}

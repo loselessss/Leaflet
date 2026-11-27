@@ -5,6 +5,7 @@ must never be required for the existing CPU/OpenGL display path.
 """
 
 import ctypes
+from functools import lru_cache
 from ctypes import (CDLL, POINTER, Structure, byref, c_float, c_int32,
                     c_size_t, c_uint32, c_uint64, c_ubyte, c_void_p, c_wchar)
 from dataclasses import dataclass
@@ -263,6 +264,12 @@ def _check_hresult(result, operation):
     if result < 0:
         raise OSError("%s failed: HRESULT 0x%08X" %
                       (operation, result & 0xffffffff))
+
+
+@lru_cache(maxsize=1)
+def _image_unpacker():
+    from . import _path_packer
+    return ctypes.CDLL(_path_packer.__file__).leaflet_unpack_image
 
 
 class D2DSurface:
@@ -538,21 +545,38 @@ class D2DSurface:
         self._scenes.add(scene)
         return scene
 
+    @property
+    def supports_packed_images(self):
+        if not hasattr(self._library, 'spdf_d2d_import_packed_rust_scene'):
+            return False
+        try:
+            _image_unpacker()
+        except (AttributeError, ImportError, OSError):
+            return False
+        return True
+
     def create_rust_scene(self, compiled, width, height):
         """Upload the owned Rust compiler packet through one native adapter call."""
         if self.closed:
             raise RuntimeError("Direct2D surface is closed")
-        function = getattr(self._library, 'spdf_d2d_import_rust_scene', None)
+        packed = getattr(compiled, 'packed_images', False)
+        symbol = 'spdf_d2d_import_packed_rust_scene' if packed else 'spdf_d2d_import_rust_scene'
+        function = getattr(self._library, symbol, None)
         if function is None:
             raise RuntimeError("native renderer has no Rust scene import adapter")
         if compiled.requires_luminosity:
             self._ensure_luminosity_table()
         payload = compiled.to_bytes()
-        function.argtypes = [c_void_p, c_void_p, c_size_t, c_float, c_float, POINTER(c_void_p)]
+        argtypes = [c_void_p, c_void_p, c_size_t, c_float, c_float, POINTER(c_void_p)]
+        decoder = ()
+        if packed:
+            argtypes.append(c_void_p)
+            decoder = (ctypes.cast(_image_unpacker(), c_void_p),)
+        function.argtypes = argtypes
         function.restype = c_int32
         handle = c_void_p()
         _check_hresult(function(self._handle, ctypes.c_char_p(payload), len(payload),
-                               float(width), float(height), byref(handle)),
+                               float(width), float(height), byref(handle), *decoder),
                        "Rust compiled scene upload")
         result = D2DScene(self, handle)
         self._scenes.add(result)

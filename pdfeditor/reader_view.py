@@ -596,6 +596,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             arguments = [snapshot_path, result_path, "--scale", str(scale),
                          "--page", str(worker_page),
                          "--timeout", str(DEFERRED_GPU_SCENE_TIMEOUT_SECONDS)]
+            if ("--bridge" in command and self._d2d_surface is not None and
+                    self._d2d_surface.supports_packed_images):
+                arguments.append("--pack-images")
             if speculative:
                 arguments.extend(("--transfer-workers", "1", "--prepare-workers", "1"))
             if region is not None:
