@@ -154,6 +154,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._vector_viewport_pages = {}
         self._d2d_vector_paths = {}
         self._standby_gpu_scene = None
+        self._gpu_overview_page = None
         self._native_retention_budget = 0
         self._reported_render_device = None
         self._rasterized_pages = {}
@@ -691,13 +692,15 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 cached = None
             else:
                 self._document.stash_gpu_viewport_scene(page, previous)
-        elif (previous is None and self._standby_gpu_scene is None and cached is not None
-              and cached[0].viewport is None and cached[3] is not None
-              and _gpu_scene_upload_cost(cached[0]) <= self._native_retention_budget):
-            # Keep the already drawn whole-page preview until the first crop is sharp.
-            self._standby_gpu_scene = (page, cached)
-            self._trim_nearby_native_pages()
-            cached = None
+        if cached is not None and cached[0].viewport is None and cached[3] is not None:
+            if ("rgb-transparency-approximation" in cached[0].features
+                    and self._d2d_surface.retain_scene_overview(cached[3])):
+                self._gpu_overview_page = page
+            elif (previous is None and self._standby_gpu_scene is None
+                  and _gpu_scene_upload_cost(cached[0]) <= self._native_retention_budget):
+                self._standby_gpu_scene = (page, cached)
+                self._trim_nearby_native_pages()
+                cached = None
         if cached is not None:
             self._close_native_vector_scene(cached)
         self._vector_viewport_pages[page] = scene
@@ -967,8 +970,15 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 self._document.stash_gpu_viewport_scene(page, cached[0])
             self._close_native_vector_scene(cached)
 
+    def _release_gpu_overview(self):
+        if self._gpu_overview_page is not None:
+            self._gpu_overview_page = None
+            if self._d2d_surface is not None:
+                self._d2d_surface.retain_scene_overview()
+
     def _clear_native_vector_scenes(self, *, archive_standby=False):
         self._release_standby_gpu_scene(archive=archive_standby)
+        self._release_gpu_overview()
         for cached in self._d2d_vector_paths.values():
             self._close_native_vector_scene(cached)
         self._d2d_vector_paths.clear()
@@ -1284,6 +1294,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         retained = self._d2d_vector_paths[page][3]
         if retained is not None:
             transform = self._retained_page_transform(page)
+            # ColorDodge highlights can look different in a scaled preview.
+            # Keep one complete frame until its replacement covers the view.
+            show_partial = not animating and "rgb-transparency-approximation" not in scene.features
             if not animating and self._d2d_surface.draw_sharp_scene(retained, transform):
                 # Refresh the off-screen margin before scrolling exposes a
                 # gap. Native code declines work while the guard still fits.
@@ -1309,12 +1322,13 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                             self._draw_d2d_page_preview(page)
                             preview = True
                     if preview:
-                        self._d2d_surface.draw_sharp_partial(retained, transform)
+                        if show_partial:
+                            self._d2d_surface.draw_sharp_partial(retained, transform)
                         if fresh and not image_refining and not self._sharp_poll_timer.isActive():
                             self._sharp_refine_timer.start(0)
                         return
             self._d2d_surface.draw_scene(retained, transform, reuse_groups=True)
-            if not animating:
+            if show_partial:
                 self._d2d_surface.draw_sharp_partial(retained, transform)
             if not animating and not self._sharp_poll_timer.isActive():
                 if not self._sharp_refine_timer.isActive():
@@ -1439,7 +1453,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 continue
             if self._d2d_surface.draw_scene_preview(cached[3], transform):
                 return True
-        return False
+        return (self._gpu_overview_page == page and
+                self._d2d_surface.draw_scene_preview(None, transform))
 
     def _draw_d2d_page_preview(self, page):
         self._set_page_transform(self._page_transforms[page])

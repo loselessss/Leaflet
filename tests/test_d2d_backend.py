@@ -210,6 +210,23 @@ class D2DBackendTests(unittest.TestCase):
                         surface.draw_scene(cached, (scale, 0, 0, scale, dx, dy))
                         self.assertEqual(surface.read_pixels_bgra(32, 32), results[1])
                         surface.end_frame()
+
+                surface.resize(32, 32, 96)
+                scale = (1, 0, 0, 1, 0, 0)
+                zoom = (2, 0, 0, 2, -8, -8)
+                surface.begin_frame()
+                surface.draw_scene(cached, scale)
+                self.assertTrue(surface.draw_scene_preview(cached, zoom))
+                before = surface.read_pixels_bgra(32, 32)
+                surface.end_frame()
+                self.assertTrue(surface.retain_scene_overview(cached))
+                cached.close()
+                surface.begin_frame()
+                self.assertTrue(surface.draw_scene_preview(None, zoom))
+                self.assertEqual(surface.read_pixels_bgra(32, 32), before)
+                surface.retain_scene_overview()
+                self.assertFalse(surface.draw_scene_preview(None, zoom))
+                surface.end_frame()
         finally:
             user32.DestroyWindow(hwnd)
 

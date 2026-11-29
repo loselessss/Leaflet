@@ -1,5 +1,9 @@
 # Leaflet Release Notes
 
+## Unreleased (1.39.4)
+
+- Reduce white and purple flashes when zooming into PDFs with complex transparency.
+
 ## 1.39.3 - 2026-11-20
 
 - Zoom and pan more smoothly in complex PDFs. Supported pages switch directly from the preview to a sharp GPU view and can reuse already prepared areas when you move back.

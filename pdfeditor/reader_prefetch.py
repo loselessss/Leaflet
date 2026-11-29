@@ -104,6 +104,8 @@ class ReaderPrefetchMixin:
         budget = vector_gpu_budget(self._document.gpu_scene_memory_budget(), video)
         self._native_retention_budget = budget
         used = 0
+        if self._gpu_overview_page is not None and self._gpu_overview_page not in self._page_sizes:
+            self._release_gpu_overview()
         if self._standby_gpu_scene is not None:
             page, cached = self._standby_gpu_scene
             cost = _gpu_scene_upload_cost(cached[0])

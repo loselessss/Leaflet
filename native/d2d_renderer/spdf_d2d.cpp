@@ -2226,6 +2226,7 @@ public:
     HRESULT draw_cached_scene(Scene* scene, const SpdfD2DTransform& transform,
         bool reuse_groups = false) noexcept;
     HRESULT draw_scene_preview(Scene* scene, const SpdfD2DTransform& transform) noexcept;
+    HRESULT retain_scene_overview(Scene* scene) noexcept;
     HRESULT draw_group_raster(Scene* scene, std::size_t index,
         const SpdfD2DTransform& transform) noexcept;
     HRESULT draw_group_coarse(Scene* scene, std::size_t index,
@@ -2404,6 +2405,8 @@ private:
     bool sharp_offset(Scene* scene, const SpdfD2DTransform& t, const SceneRaster& raster,
         float& dx, float& dy) const noexcept;
     std::vector<SceneRaster> scene_rasters_;
+    std::shared_ptr<char> overview_identity_;
+    D2D1_RECT_F overview_bounds_{};
     void trim_scene_rasters() noexcept {
         const auto budget = scene_cache_budget();
         scene_rasters_.erase(std::remove_if(scene_rasters_.begin(), scene_rasters_.end(),
@@ -3752,19 +3755,55 @@ HRESULT Surface::draw_group_coarse(Scene* scene, std::size_t index,
 
 constexpr UINT32 SHARP_ATLAS_MARGIN = 256;
 
+HRESULT Surface::retain_scene_overview(Scene* scene) noexcept {
+    if (!scene) {
+        overview_identity_.reset();
+        return S_OK;
+    }
+    if (scene->recordable || scene->data->commands.empty()) return S_FALSE;
+    const auto& background = scene->data->commands.front().command;
+    if (background.type != SPDF_D2D_SCENE_FILL_RECT || background.flags != 0 ||
+            background.uint_values[0] != 0xffffffff) return S_FALSE;
+    const auto bounds = D2D1::RectF(background.values[0], background.values[1],
+        background.values[2], background.values[3]);
+    SceneRaster* best = nullptr;
+    for (auto& cached : scene_rasters_) {
+        if (cached.command_index != SIZE_MAX || cached.identity.lock() != scene->identity ||
+                cached.dpi != dpi_ || (best && cached.used <= best->used)) continue;
+        const auto& coverage = cached.coverage;
+        if (coverage.left <= bounds.left && coverage.top <= bounds.top &&
+                coverage.right >= bounds.right && coverage.bottom >= bounds.bottom) best = &cached;
+    }
+    if (!best) return S_FALSE;
+    try {
+        // Keep just the bitmap under a new identity so the scene's group
+        // rasters and drawing resources can expire when the scene closes.
+        overview_identity_ = std::make_shared<char>();
+    } catch (const std::bad_alloc&) { return S_FALSE; }
+    best->identity = overview_identity_;
+    overview_bounds_ = bounds;
+    return S_OK;
+}
+
 HRESULT Surface::draw_scene_preview(Scene* scene, const SpdfD2DTransform& t) noexcept {
-    if (scene->recordable || t.m12 != 0 || t.m21 != 0 ||
+    if (!drawing_ || (scene && (scene->recordable || scene->data->commands.empty())) ||
+            t.m12 != 0 || t.m21 != 0 ||
             t.m11 <= 0 || t.m22 <= 0 || !std::isfinite(t.m11) ||
             !std::isfinite(t.m22) || !std::isfinite(t.dx) || !std::isfinite(t.dy) ||
             layer_depth_ || axis_clip_depth_ || !composite_captures_.empty() ||
             !mask_captures_.empty()) return S_FALSE;
+    const auto& identity = scene ? scene->identity : overview_identity_;
+    if (!identity) return S_FALSE;
+    auto bounds = overview_bounds_;
+    if (scene) {
+        const auto& background = scene->data->commands.front().command;
+        if (background.type != SPDF_D2D_SCENE_FILL_RECT) return S_FALSE;
+        bounds = D2D1::RectF(background.values[0], background.values[1],
+            background.values[2], background.values[3]);
+    }
     SceneRaster* best = nullptr;
-    const auto& background = scene->data->commands.front().command;
-    if (background.type != SPDF_D2D_SCENE_FILL_RECT) return S_FALSE;
-    const auto bounds = D2D1::RectF(background.values[0], background.values[1],
-        background.values[2], background.values[3]);
     for (auto& cached : scene_rasters_) {
-        if (cached.command_index != SIZE_MAX || cached.identity.lock() != scene->identity || cached.dpi != dpi_ ||
+        if (cached.command_index != SIZE_MAX || cached.identity.lock() != identity || cached.dpi != dpi_ ||
                 cached.transform.m12 != 0 || cached.transform.m21 != 0 || cached.transform.m11 <= 0 ||
                 cached.transform.m22 <= 0 || (best && cached.used <= best->used)) continue;
         if (covers_visible(cached.coverage, bounds, t)) best = &cached;
@@ -5188,11 +5227,19 @@ std::int32_t spdf_d2d_draw_scene_preview(
     void* surface,
     void* scene,
     const SpdfD2DTransform* transform) noexcept {
-    if (!surface || !scene || !transform) return static_cast<std::int32_t>(E_INVALIDARG);
+    if (!surface || !transform) return static_cast<std::int32_t>(E_INVALIDARG);
     auto* context = static_cast<Surface*>(surface);
     auto* retained = static_cast<Scene*>(scene);
-    if (retained->owner != context) return static_cast<std::int32_t>(E_INVALIDARG);
+    if (retained && retained->owner != context) return static_cast<std::int32_t>(E_INVALIDARG);
     return static_cast<std::int32_t>(context->draw_scene_preview(retained, *transform));
+}
+
+std::int32_t spdf_d2d_retain_scene_overview(void* surface, void* scene) noexcept {
+    if (!surface) return static_cast<std::int32_t>(E_INVALIDARG);
+    auto* context = static_cast<Surface*>(surface);
+    auto* retained = static_cast<Scene*>(scene);
+    if (retained && retained->owner != context) return static_cast<std::int32_t>(E_INVALIDARG);
+    return static_cast<std::int32_t>(context->retain_scene_overview(retained));
 }
 
 std::int32_t spdf_d2d_draw_scene(

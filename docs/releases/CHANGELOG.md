@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (1.39.4)
+
+### 버그 수정
+
+- Keep the GPU preview during wide zoom changes and switch to a complete sharp frame to prevent flashes of white or purple in some PDFs with transparency.
+
 ## 1.39.3 - 2026-11-20
 
 ### 개선

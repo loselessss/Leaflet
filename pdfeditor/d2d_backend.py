@@ -560,14 +560,27 @@ class D2DSurface:
 
     def draw_scene_preview(self, scene, transform):
         """Reuse a GPU raster during zoom, without allocating another scale."""
-        if self.closed or scene.closed or scene._surface is not self:
+        if self.closed or (scene is not None and (scene.closed or scene._surface is not self)):
             raise ValueError("scene does not belong to this Direct2D surface")
         if len(transform) != 6:
             raise ValueError("invalid Direct2D scene transform")
         native = _Transform(*map(float, transform))
         result = self._library.spdf_d2d_draw_scene_preview(
-            self._handle, scene._handle, byref(native))
+            self._handle, scene._handle if scene is not None else None, byref(native))
         _check_hresult(result, "Direct2D zoom preview")
+        return result == 0
+
+    def retain_scene_overview(self, scene=None):
+        """Transfer a full-page GPU bitmap before closing its scene."""
+        function = getattr(self._library, 'spdf_d2d_retain_scene_overview', None)
+        if function is None:
+            return False
+        if self.closed or (scene is not None and (scene.closed or scene._surface is not self)):
+            raise ValueError("scene does not belong to this Direct2D surface")
+        function.argtypes = [c_void_p, c_void_p]
+        function.restype = c_int32
+        result = function(self._handle, scene._handle if scene is not None else None)
+        _check_hresult(result, "Direct2D zoom overview retention")
         return result == 0
 
     def draw_scene(self, scene, transform, *, reuse_groups=False):

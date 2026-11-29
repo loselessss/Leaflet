@@ -294,10 +294,13 @@ SPDF_D2D_API std::int32_t spdf_d2d_draw_scene(
     const SpdfD2DTransform* transform) noexcept;
 
 // S_OK when an existing complex-scene raster was drawn; S_FALSE otherwise.
+// Pass a null scene to draw the retained whole-page overview.
 SPDF_D2D_API std::int32_t spdf_d2d_draw_scene_preview(
     void* surface,
     void* scene,
     const SpdfD2DTransform* transform) noexcept;
+// Transfer an existing whole-page raster before closing its scene. Null clears it.
+SPDF_D2D_API std::int32_t spdf_d2d_retain_scene_overview(void* surface, void* scene) noexcept;
 // Display mode: reuse bounded transparency-group snapshots across zoom scales.
 SPDF_D2D_API std::int32_t spdf_d2d_draw_scene_cached(
     void* surface,

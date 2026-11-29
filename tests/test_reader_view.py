@@ -1525,7 +1525,13 @@ class ReaderViewTests(unittest.TestCase):
         thumbnail.assert_not_called()
         cpu_tiles.assert_not_called()
         surface.draw_scene_preview.assert_called_with(previous, self.view._retained_page_transform(0))
-        surface.draw_sharp_partial.assert_called_once()
+        surface.draw_sharp_partial.assert_not_called()
+        self.assertTrue(self.view._sharp_refine_timer.isActive())
+        surface.draw_sharp_scene.return_value = True
+        surface.draw_scene_preview.reset_mock()
+        self.view._draw_vector_page(0, scene)
+        surface.draw_scene_preview.assert_not_called()
+        surface.draw_sharp_partial.assert_not_called()
 
     def test_pending_gpu_scene_skips_cpu_tiles_until_preparation_fails(self):
         from pdfeditor.gpu_raster import VectorPage
