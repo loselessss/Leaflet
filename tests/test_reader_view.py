@@ -296,7 +296,7 @@ class ReaderViewTests(unittest.TestCase):
                 patch.object(self.view, "_start_vector_refine_worker") as worker:
             self.assertEqual(self.view._nearby_prefetch_pages(), [1, 2, 3, 4])
             self.view._prefetch_next_page()
-            worker.assert_called_once_with(1, speculative=True)
+            worker.assert_called_once_with(1, speculative=True, scale=1.0)
             worker.reset_mock()
             self.view._vector_refine_pages = [0]
             self.view._prefetch_next_page()
@@ -363,14 +363,14 @@ class ReaderViewTests(unittest.TestCase):
         for job in others:
             job['process'].terminate.assert_called_once()
 
-    def test_foreground_preparation_preempts_parallel_workers(self):
+    def test_foreground_preparation_keeps_nearby_workers(self):
         self._start_fake_prefetch_pool()
         jobs = list(self.view._prefetch_jobs.values())
         self.view._start_vector_refine_worker(0)
-        self.assertFalse(self.view._prefetch_jobs)
+        self.assertEqual(len(self.view._prefetch_jobs), 4)
         self.assertIsNotNone(self.view._vector_refine_process)
         for job in jobs:
-            job['process'].terminate.assert_called_once()
+            job['process'].terminate.assert_not_called()
 
     def test_document_revision_cancels_every_parallel_worker(self):
         self._start_fake_prefetch_pool()
@@ -920,7 +920,7 @@ class ReaderViewTests(unittest.TestCase):
         with patch('pdfeditor.reader_prefetch.render_memory', return_value=RenderMemory(512*MIB, 2)), \
                 patch.object(self.view, '_start_vector_refine_worker') as launch:
             self.view._prefetch_next_page()
-        launch.assert_called_once_with(1, speculative=True)
+        launch.assert_called_once_with(1, speculative=True, scale=1.0)
         self.assertEqual(self.view._vector_refine_scale, 1)
 
     def test_tile_lru_is_bounded_across_zoom_and_page_changes(self):

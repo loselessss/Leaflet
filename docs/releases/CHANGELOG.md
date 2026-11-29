@@ -6,6 +6,13 @@
 
 - Keep the GPU preview during wide zoom changes and switch to a complete sharp frame to prevent flashes of white or purple in some PDFs with transparency.
 
+### 성능 개선
+
+- Show the first preview sooner on large pages and prepare nearby pages while processing paths on the visible page.
+- Reduce image and mask pixel copies when preparing GPU scenes.
+- Release image buffers earlier to reduce memory use while preparing GPU scenes.
+- Compress prepared images and masks, then unpack them as needed for GPU upload to reduce memory use.
+
 ## 1.39.3 - 2026-11-20
 
 ### 개선

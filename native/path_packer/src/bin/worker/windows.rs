@@ -57,9 +57,10 @@ impl Native {
     }
 }
 pub struct Job<'a>{native:&'a Native,handle:Handle,data:*const u8,length:usize,pub area:[f64;4]}
-impl Job<'_>{
+impl<'a> Job<'a>{
     pub fn metadata(&self)->Result<&[u8],String>{checked_bytes(self.data,self.length)}
-    pub fn materialize(&mut self,requests:&[u8])->Result<Buffer<'_>,String>{
+    pub fn materialize(&mut self,requests:&[u8])->Result<Buffer<'a>,String>{
+        // The bridge allocates a detached Result, released by Buffer::drop.
         let mut data=ptr::null();let mut length=0;
         let handle=unsafe{(self.native.materialize)(self.handle,requests.as_ptr(),requests.len(),&mut data,&mut length)};
         if handle.is_null(){return Err(self.native.message());}

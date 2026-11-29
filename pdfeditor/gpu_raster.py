@@ -175,6 +175,10 @@ class VectorPage:
     def requires_luminosity(self):
         return "gpu-luminosity" in self.features
 
+    @property
+    def packed_images(self):
+        return 'lz4-image-resources' in self.features
+
     def to_bytes(self):
         return self.compiled_packet
 

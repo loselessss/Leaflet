@@ -141,12 +141,12 @@ impl Scene {
     fn intern(&mut self,resource:Resource,index:&mut HashMap<u64,Vec<u32>>)->CompileResult<u32> {
         let (kind,bytes,cost)=match &resource {
             Resource::Path(data)=>(1u8,data.as_slice(),0),
-            Resource::Image{pixels,..}=>(2,pixels.as_slice(),pixels.len()),
+            Resource::Image{pixels,height,stride,..}=>(2,pixels.as_slice(),*height as usize* *stride as usize),
             Resource::Mesh(data)=>(3,data.as_slice(),0),
             Resource::Jpeg{bytes,target_width,target_height,..}=>(4,bytes.as_slice(),*target_width as usize* *target_height as usize*4),
             Resource::Profile(data)=>(5,data.as_slice(),0),
-            Resource::Mask{bytes,..}=>(6,bytes.as_slice(),bytes.len()*4),
-            Resource::ColorImage{pixels,..}=>(7,pixels.as_slice(),pixels.len()),
+            Resource::Mask{bytes,width,height}=>(6,bytes.as_slice(),*width as usize* *height as usize*4),
+            Resource::ColorImage{pixels,width,height,..}=>(7,pixels.as_slice(),*width as usize* *height as usize*4),
             Resource::Pattern{packet,..}=>(8,packet.as_slice(),0),
         };
         let mut hash=std::collections::hash_map::DefaultHasher::new();kind.hash(&mut hash);bytes.hash(&mut hash);
@@ -465,6 +465,12 @@ impl RustCompiledScene {
     pub fn feature_names(&self)->Vec<String>{
         let mut features=vec!["rust-compiler".to_string()];
         if self.scene.image_bytes>0{features.push("image".into());}
+        if self.scene.resources.iter().any(|r| match r {
+            Resource::Image{pixels,height,stride,..}=>pixels.len()<*height as usize* *stride as usize,
+            Resource::Mask{bytes,width,height}=>bytes.len()<*width as usize* *height as usize,
+            Resource::ColorImage{pixels,width,height,..}=>pixels.len()<*width as usize* *height as usize*4,
+            _=>false,
+        }){features.push("lz4-image-resources".into());}
         // Full-size JPEG sources need no new preparation at higher zoom.
         // Raw raster regions have no such guarantee and retain refinement.
         if self.scene.resources.iter().any(|r|match r {
@@ -503,7 +509,12 @@ impl RustCompiledScene {
     }
 }
 fn packed_bounds(data:&[u8],m:Matrix)->CompileResult<Option<Rect>>{
-    validate_path(data)?;let mut at=0;let mut bounds:Option<Rect>=None;
+    validate_path(data)?;
+    validated_path_bounds(data,m)
+}
+
+fn validated_path_bounds(data:&[u8],m:Matrix)->CompileResult<Option<Rect>>{
+    let mut at=0;let mut bounds:Option<Rect>=None;
     while at<data.len(){let n=match data[at]{1|2=>2,3=>6,_=>0};at+=1;
         for _ in (0..n).step_by(2){
             let x=f64::from_le_bytes(data[at..at+8].try_into().unwrap());

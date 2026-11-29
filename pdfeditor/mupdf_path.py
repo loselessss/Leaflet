@@ -100,7 +100,7 @@ def walk_glyph(font, gid):
         library.leaflet_path_drop(handle)
 
 
-def compile_page(page, scale=1., viewport=None, timeout_seconds=None):
+def compile_page(page, scale=1., viewport=None, timeout_seconds=None, prepare_workers=1):
     """Three batch calls; PDF objects never cross into the Rust worker threads."""
     from ._path_packer import plan_native_scene, compile_native_scene
     library = _library()
@@ -118,7 +118,7 @@ def compile_page(page, scale=1., viewport=None, timeout_seconds=None):
         if not handle:
             raise ValueError('native PDF materialization failed: '+library.leaflet_scene_error().decode('utf-8','replace'))
         try:
-            return compile_native_scene(ctypes.string_at(data, size.value))
+            return compile_native_scene(ctypes.string_at(data, size.value), prepare_workers)
         finally:
             library.leaflet_path_drop(handle)
     finally:

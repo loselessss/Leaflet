@@ -37,7 +37,16 @@ struct Job {std::vector<std::unique_ptr<Record>> records;Result metadata;bool fa
     size_t record_limit=1048576;
     fz_cookie cookie={};bool count_only=false,mask_coverage=false;uint64_t score=0,operations=0;
     std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::time_point::max();
-    ~Job(){records.clear();mupdf::ll_fz_drop_page(owned_page);mupdf::ll_fz_drop_document(owned_document);}};
+    ~Job(){
+        records.clear();
+        if(owned_document){
+            mupdf::ll_fz_drop_page(owned_page);
+            mupdf::ll_fz_drop_document(owned_document);
+            // This worker owns one page. Release cached decodes before Rust
+            // allocates the compiled scene and result buffers.
+            mupdf::ll_fz_empty_store();
+        }
+    }};
 struct Device {fz_device super;Job* job;};
 std::unique_ptr<Record> placed_record(const Record& source,fz_matrix transform);
 template<class T> void put(Result& out,const T& value) {
@@ -138,6 +147,31 @@ void dispatch(const Record& r,fz_device* d) {
 void event(Result& out,uint32_t kind,const Result& payload) {
     put(out,kind);put(out,uint64_t(payload.bytes.size()));blob(out,payload.bytes.data(),payload.bytes.size());++out.count;
 }
+size_t pixmap_payload_size(const fz_pixmap& pixmap) {
+    if(pixmap.w<=0||pixmap.h<=0||pixmap.n==0)throw std::runtime_error("invalid native pixmap");
+    const size_t row=size_t(pixmap.w)*pixmap.n;
+    if(row>size_t(PTRDIFF_MAX)||pixmap.stride<ptrdiff_t(row)||row>budget/size_t(pixmap.h))
+        throw std::runtime_error("invalid native pixmap layout");
+    return row*size_t(pixmap.h);
+}
+void append_pixmap(Result& out,const fz_pixmap& pixmap,size_t size) {
+    const size_t row=size/size_t(pixmap.h);
+    if(pixmap.stride==ptrdiff_t(row)){
+        blob(out,pixmap.samples,size);
+        return;
+    }
+    for(int y=0;y<pixmap.h;++y)blob(out,pixmap.samples+y*pixmap.stride,row);
+}
+void pixmap_event(Result& out,uint32_t kind,const Result& header,const fz_pixmap& pixels,
+                  const fz_pixmap* mask=nullptr) {
+    const auto pixel_bytes=pixmap_payload_size(pixels);
+    const auto mask_bytes=mask?pixmap_payload_size(*mask):0;
+    put(out,kind);put(out,uint64_t(header.bytes.size()+pixel_bytes+mask_bytes));
+    blob(out,header.bytes.data(),header.bytes.size());
+    append_pixmap(out,pixels,pixel_bytes);
+    if(mask)append_pixmap(out,*mask,mask_bytes);
+    ++out.count;
+}
 void mask_begin_event(Result& out,fz_rect area,bool luminosity=false,uint32_t background=0) {
     Result p;rect(p,area);put(p,uint32_t(luminosity));put(p,background);event(out,13,p);
 }
@@ -212,8 +246,7 @@ void raster(Job& job,Result& out,uint32_t start,uint32_t end,uint32_t mode,fz_re
     if(mode==2||mode==3||source_kind==13)preparation|=0x400; // Mask coverage.
     if(source_kind==13&&mode==1)preparation|=0x800; // Single image alpha.
     put(p,uint32_t(w));put(p,uint32_t(h));put(p,uint32_t(w*4));put(p,uint32_t(1)|preparation);
-    for(int y=0;y<h;++y)blob(p,pix->samples+y*pix->stride,size_t(w)*4);
-    event(out,mode==7?23u:9u,p);
+    pixmap_event(out,mode==7?23u:9u,p,*pix);
     if(mode==2||mode==3)mask_end_event(out);
 }
 bool jpeg_rgb(fz_colorspace* cs) {
@@ -334,9 +367,7 @@ bool color_image(Job& job,Result& out,const Record& r,uint32_t start,fz_rect loc
     Result p;matrix(p,mupdf::ll_fz_concat(crop,r.matrix));put(p,double(r.alpha));put(p,uint32_t(im->interpolate)|2u);
     put(p,w);put(p,h);put(p,uint32_t(im->n));put(p,uint32_t(r.params.ri&3));put(p,uint32_t(mask?w:0));put(p,uint32_t(mask?h:0));
     put(p,uint64_t(profile_size));if(profile_size)blob(p,profile,profile_size);
-    for(uint32_t y=0;y<h;++y)blob(p,pix->samples+y*pix->stride,size_t(w)*im->n);
-    if(mask)for(uint32_t y=0;y<h;++y)blob(p,coverage->samples+y*coverage->stride,w);
-    event(out,26,p);return true;
+    pixmap_event(out,26,p,*pix,coverage.get());return true;
 }
 // Images stay in their own sampling grid. Rasterizing a 2x2 source in page
 // coordinates would add transparent borders and blur pixels when magnified.
@@ -373,7 +404,7 @@ void raster_image(Job& job,Result& out,uint32_t start,uint32_t end,fz_rect area,
         if(pixels&&pixels->n==1&&pixels->w==w&&pixels->h==h){
             const fz_matrix crop={float(w/tw),0,0,float(h/th),float(x0/tw),float(y0/th)};
             Result p;matrix(p,mupdf::ll_fz_concat(crop,m));put(p,uint32_t(w));put(p,uint32_t(h));put(p,uint32_t(source->interpolate));
-            for(int y=0;y<h;++y)blob(p,pixels->samples+y*pixels->stride,size_t(w));event(out,27,p);return;
+            pixmap_event(out,27,p,*pixels);return;
         }
     }
     if(start==end){
@@ -398,7 +429,7 @@ void raster_image(Job& job,Result& out,uint32_t start,uint32_t end,fz_rect area,
     uint32_t preparation=image->kind==10?0x2000u:0u;
     if(end>start)preparation|=0xc00; // Image alpha fusion and mask coverage.
     put(p,uint32_t(image->image->interpolate)|(image->kind==9&&image->image->bpc>1?2u:0u)|preparation);
-    for(int y=0;y<h;++y)blob(p,pix->samples+y*pix->stride,size_t(w)*4);event(out,9,p);
+    pixmap_event(out,9,p,*pix);
 }
 GlyphOutline type3_outline(Job& job,fz_font* font,int gid);
 struct ShadeMesh {const Record* record;Job* job;Result vertices;bool failed=false;};

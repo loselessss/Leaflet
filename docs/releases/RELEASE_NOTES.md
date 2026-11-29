@@ -4,6 +4,13 @@
 
 - Reduce white and purple flashes when zooming into PDFs with complex transparency.
 
+### 성능 개선
+
+- Show the first preview sooner on large pages and prepare nearby pages while processing paths on the visible page.
+- Reduce image and mask pixel copies when preparing GPU scenes.
+- Release image buffers earlier to reduce memory use while preparing GPU scenes.
+- Compress prepared images and masks, then unpack them as needed for GPU upload to reduce memory use.
+
 ## 1.39.3 - 2026-11-20
 
 - Zoom and pan more smoothly in complex PDFs. Supported pages switch directly from the preview to a sharp GPU view and can reuse already prepared areas when you move back.

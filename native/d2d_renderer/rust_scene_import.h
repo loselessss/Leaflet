@@ -12,13 +12,14 @@ struct Reader {
     size_t count(size_t limit){auto v=value<uint64_t>();if(v>limit)throw std::runtime_error("scene count limit");return static_cast<size_t>(v);}
     float number(){const auto result=static_cast<float>(value<double>());if(!std::isfinite(result))throw std::runtime_error("non-finite GPU value");return result;}
 };
+using UnpackImage=uint32_t (*)(const uint8_t*,size_t,uint8_t*,size_t);
 struct Resource {
     uint32_t kind=0,w=0,h=0,stride=0,target_w=0,target_h=0,channels=0,intent=0;
     std::optional<uint32_t> profile,mask;std::array<float,4> view{};std::array<float,2> step{};
-    const uint8_t* bytes=nullptr;size_t size=0;
+    const uint8_t* bytes=nullptr;size_t size=0, pixel_bytes=0;
 };
 struct Program {
-    void* surface;std::vector<Resource> resources;
+    void* surface;UnpackImage unpack;std::vector<Resource> resources;
     std::vector<void*> paths,bitmaps,styles;
     std::map<uint32_t,ComPtr<ID2D1ColorContext>> profiles;
     std::map<uint32_t,std::unique_ptr<Surface::Pattern>> patterns;
@@ -27,7 +28,7 @@ struct Program {
     std::vector<SpdfD2DSceneCommand> commands;
     std::vector<std::vector<SpdfD2DGradientStop>> stops;
     std::vector<std::vector<float>> tables;
-    explicit Program(void* s):surface(s){}
+    explicit Program(void* s,UnpackImage decode=nullptr):surface(s),unpack(decode){}
     ~Program(){for(auto p:paths)spdf_d2d_destroy_path(p);for(auto p:bitmaps)spdf_d2d_destroy_bitmap(p);for(auto p:styles)spdf_d2d_destroy_stroke_style(p);}
     static void check(int32_t hr){if(hr<0)throw std::runtime_error("native resource creation failed");}
     const Resource& get(uint32_t index,uint32_t kind){if(index>=resources.size()||resources[index].kind!=kind)throw std::runtime_error("invalid resource");return resources[index];}
@@ -41,19 +42,36 @@ struct Program {
         void* result=nullptr;check(spdf_d2d_create_path(surface,list.data(),static_cast<uint32_t>(list.size()),even?1u:0u,&result));
         paths.push_back(result);path_index[key]=result;return result;
     }
+    void set_pixel_size(Resource& resource,uint64_t size) const {
+        if(size==0||size>128*1024*1024||resource.size==0||
+            resource.size>size||(resource.size!=size&&!unpack))
+            throw std::runtime_error("invalid pixel payload");
+        resource.pixel_bytes=static_cast<size_t>(size);
+    }
+    const uint8_t* pixels(const Resource& resource,std::vector<uint8_t>& scratch) const {
+        if(resource.size==resource.pixel_bytes)return resource.bytes;
+        scratch.resize(resource.pixel_bytes);
+        if(!unpack(resource.bytes,resource.size,scratch.data(),scratch.size()))
+            throw std::runtime_error("invalid compressed pixels");
+        return scratch.data();
+    }
     void* bitmap(uint32_t index){auto found=image_index.find(index);if(found!=image_index.end())return found->second;
         if(index>=resources.size())throw std::runtime_error("invalid image index");
         const auto& resource=resources[index];void* result=nullptr;
-        if(resource.kind==1)check(spdf_d2d_create_bitmap(surface,resource.bytes,resource.w,resource.h,resource.stride,&result));
+        std::vector<uint8_t> scratch;
+        if(resource.kind==1)check(spdf_d2d_create_bitmap(surface,pixels(resource,scratch),resource.w,resource.h,resource.stride,&result));
         else if(resource.kind==3)check(static_cast<Surface*>(surface)->create_jpeg(resource.bytes,resource.size,resource.w,resource.h,resource.target_w,resource.target_h,reinterpret_cast<Surface::Bitmap**>(&result)));
-        else if(resource.kind==5)check(static_cast<Surface*>(surface)->create_mask_image(resource.bytes,resource.w,resource.h,reinterpret_cast<Surface::Bitmap**>(&result)));
+        else if(resource.kind==5)check(static_cast<Surface*>(surface)->create_mask_image(pixels(resource,scratch),resource.w,resource.h,reinterpret_cast<Surface::Bitmap**>(&result)));
         else if(resource.kind==6){
             ID2D1ColorContext* profile=nullptr;
             if(resource.profile){const auto id=*resource.profile;const auto& p=get(id,4);
                 auto& context=profiles[id];if(!context)check(static_cast<Surface*>(surface)->create_profile(p.bytes,static_cast<UINT>(p.size),&context));profile=context.Get();}
             const Resource* mask=resource.mask?&get(*resource.mask,5):nullptr;
-            check(static_cast<Surface*>(surface)->create_color_image(resource.bytes,resource.w,resource.h,resource.channels,profile,
-                mask?mask->bytes:nullptr,mask?mask->w:0,mask?mask->h:0,resource.intent,reinterpret_cast<Surface::Bitmap**>(&result)));
+            std::vector<uint8_t> mask_scratch;
+            const auto* color_pixels=pixels(resource,scratch);
+            const auto* mask_pixels=mask?pixels(*mask,mask_scratch):nullptr;
+            check(static_cast<Surface*>(surface)->create_color_image(color_pixels,resource.w,resource.h,resource.channels,profile,
+                mask_pixels,mask?mask->w:0,mask?mask->h:0,resource.intent,reinterpret_cast<Surface::Bitmap**>(&result)));
         }
         else throw std::runtime_error("invalid image resource");
         bitmaps.push_back(result);image_index[index]=result;return result;
@@ -89,8 +107,9 @@ struct Program {
             resource.size=reader.count(256*1024*1024);resource.bytes=reader.take(resource.size);
             total+=resource.size;if(total>256*1024*1024)throw std::runtime_error("resource budget");
             if(resource.kind==1){resource.w=reader.value<uint32_t>();resource.h=reader.value<uint32_t>();resource.stride=reader.value<uint32_t>();
-                if(resource.w==0||resource.h==0||uint64_t(resource.w)*4>resource.stride||uint64_t(resource.h)*resource.stride!=resource.size)throw std::runtime_error("invalid image");
-                images+=resource.size;if(images>128*1024*1024)throw std::runtime_error("image budget");}
+                if(resource.w==0||resource.h==0||uint64_t(resource.w)*4>resource.stride)throw std::runtime_error("invalid image");
+                set_pixel_size(resource,uint64_t(resource.h)*resource.stride);
+                images+=resource.pixel_bytes;if(images>128*1024*1024)throw std::runtime_error("image budget");}
             if(resource.kind==3){resource.w=reader.value<uint32_t>();resource.h=reader.value<uint32_t>();
                 resource.target_w=reader.value<uint32_t>();resource.target_h=reader.value<uint32_t>();
                 if(!resource.w||!resource.h||resource.w>8192||resource.h>8192||uint64_t(resource.w)*resource.h>16*1024*1024||
@@ -99,13 +118,16 @@ struct Program {
                 images+=size_t(resource.target_w)*resource.target_h*4;if(images>128*1024*1024)throw std::runtime_error("image budget");}
             if(resource.kind==4&&(resource.size<128||resource.size>4*1024*1024))throw std::runtime_error("invalid profile size");
             if(resource.kind==5){resource.w=reader.value<uint32_t>();resource.h=reader.value<uint32_t>();
-                if(!resource.w||!resource.h||resource.w>8192||resource.h>8192||uint64_t(resource.w)*resource.h!=resource.size||resource.size>8*1024*1024)throw std::runtime_error("invalid image mask");
-                images+=resource.size*4;}
+                if(!resource.w||!resource.h||resource.w>8192||resource.h>8192||uint64_t(resource.w)*resource.h>8*1024*1024)throw std::runtime_error("invalid image mask");
+                set_pixel_size(resource,uint64_t(resource.w)*resource.h);
+                images+=resource.pixel_bytes*4;}
             if(resource.kind==6){resource.w=reader.value<uint32_t>();resource.h=reader.value<uint32_t>();resource.channels=reader.value<uint32_t>();
                 if(reader.boolean())resource.profile=reader.value<uint32_t>();if(reader.boolean())resource.mask=reader.value<uint32_t>();resource.intent=reader.value<uint32_t>();
                 if(!resource.w||!resource.h||resource.w>8192||resource.h>8192||uint64_t(resource.w)*resource.h>8*1024*1024||
-                    uint64_t(resource.w)*resource.h*4!=resource.size||(resource.channels!=3&&resource.channels!=4)||
-                    (resource.channels==4&&!resource.profile)||resource.intent>3)throw std::runtime_error("invalid color image");images+=resource.size;}
+                    (resource.channels!=3&&resource.channels!=4)||
+                    (resource.channels==4&&!resource.profile)||resource.intent>3)throw std::runtime_error("invalid color image");
+                set_pixel_size(resource,uint64_t(resource.w)*resource.h*4);
+                images+=resource.pixel_bytes;}
             if(resource.kind==7){for(auto& v:resource.view)v=reader.number();for(auto& v:resource.step)v=reader.number();
                 if(resource.size<8||resource.size>32*1024*1024||resource.view[2]<=resource.view[0]||resource.view[3]<=resource.view[1]||
                     resource.step[0]<resource.view[2]-resource.view[0]||resource.step[1]<resource.view[3]-resource.view[1])throw std::runtime_error("invalid pattern");}
@@ -171,13 +193,20 @@ struct Program {
 };
 }
 
-extern "C" __declspec(dllexport) int32_t spdf_d2d_import_rust_scene(void* surface,const void* bytes,size_t size,float width,float height,void** output) noexcept {
+extern "C" __declspec(dllexport) int32_t spdf_d2d_import_packed_rust_scene(
+    void* surface,const void* bytes,size_t size,float width,float height,void** output,
+    leaflet_rust_upload::UnpackImage unpack) noexcept {
     if(!surface||!bytes||!output||size<8||size>512*1024*1024||!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return static_cast<int32_t>(E_INVALIDARG);
     *output=nullptr;
     try {
         leaflet_rust_upload::Reader reader{static_cast<const uint8_t*>(bytes),size};
         if(std::memcmp(reader.take(8),"LFSC\x04\0\0\0",8)!=0)return static_cast<int32_t>(E_INVALIDARG);
-        leaflet_rust_upload::Program program(surface);program.load(reader,width,height);
+        leaflet_rust_upload::Program program(surface,unpack);program.load(reader,width,height);
         return spdf_d2d_create_scene(surface,program.commands.data(),static_cast<uint32_t>(program.commands.size()),output);
     } catch(...){return static_cast<int32_t>(E_INVALIDARG);}
+}
+
+extern "C" __declspec(dllexport) int32_t spdf_d2d_import_rust_scene(
+    void* surface,const void* bytes,size_t size,float width,float height,void** output) noexcept {
+    return spdf_d2d_import_packed_rust_scene(surface,bytes,size,width,height,output,nullptr);
 }
