@@ -52,6 +52,16 @@ enum Operation {
 #[derive(Serialize,Clone)]
 struct Command {op:Operation,matrix:Matrix,bounds:Option<Rect>,scope_end:Option<u32>,capture_end:Option<u32>,complex_depth:u32,native_opcode:u32,axis_clip:Option<Rect>}
 
+impl Command {
+    fn instanced_fill(&self) -> Option<(u32, u32, bool)> {
+        match self.op {
+            Operation::Path {resource, fill: Some(fill), stroke: None, even_odd, instanced: true, ..} =>
+                Some((resource, fill, even_odd)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Scene {resources:Vec<Resource>,commands:Vec<Command>,resource_bytes:usize,image_bytes:usize,
     #[serde(skip)] preparation:u32}
@@ -210,7 +220,7 @@ impl Scene {
         // a single transformed glyph. Compilation policy stays in Rust.
         let mut compacted:Vec<Command>=Vec::new();
         for mut command in self.commands {
-            if let Operation::Path{resource,fill:Some(fill),stroke:None,even_odd,instanced:true,..}=command.op {
+            if let Some((resource,fill,even_odd))=command.instanced_fill() {
                 let mut joined=false;
                 if let Some(previous)=compacted.last_mut() {
                     if let Operation::GeometryGroup{sources,fill:old,even_odd:old_even}=&mut previous.op {

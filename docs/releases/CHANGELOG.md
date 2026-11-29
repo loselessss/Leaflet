@@ -1,14 +1,16 @@
 # Changelog
 
-## Unreleased (1.39.4)
+## 1.39.5 - 2026-11-30
 
 ### 버그 수정
+
+- Keep dense transparency groups on the GPU instead of rasterizing them on the CPU.
 
 - Keep the GPU preview during wide zoom changes and switch to a complete sharp frame to prevent flashes of white or purple in some PDFs with transparency.
 
 ### 성능 개선
 
-- Add opt-in early GPU uploads for complex pages, overlapping resource creation with scene preparation.
+- Add opt-in early GPU uploads and geometry group preparation, overlapping resource creation with scene preparation.
 
 - Prepare the default CMYK color conversion while collecting the first page, and warm document-specific transforms before eligible parallel composition.
 

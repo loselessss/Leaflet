@@ -183,7 +183,7 @@ class NativeSceneCompilerTests(unittest.TestCase):
             self.assertNotIn('cpu-island', scene.features)
             self.assertNotIn('raster-shading', scene.features)
 
-    def test_dense_knockout_group_retains_bounded_cpu_preparation(self):
+    def test_dense_knockout_group_stays_on_gpu(self):
         with pymupdf.open(stream=fixtures.nonisolated_single_path_pdf_bytes(alpha=1., knockout=True),
                           filetype='pdf') as doc:
             page = doc[0]
@@ -192,7 +192,7 @@ class NativeSceneCompilerTests(unittest.TestCase):
             doc.update_stream(form, doc.xref_stream(form) * 600)
             scene = compile_vector_page(page)
             self.assertTrue(scene.supported, scene.reason)
-            self.assertIn('cpu-island', scene.features)
+            self.assertNotIn('cpu-island', scene.features)
 
     def test_function_shading_executes_as_gpu_mesh(self):
         with pymupdf.open() as doc:

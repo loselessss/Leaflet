@@ -1,5 +1,8 @@
 use super::{windows, Args, Instant};
-use _path_packer::scene_compiler::{native_input::NativeSceneBuilder, RustCompiledScene};
+use _path_packer::scene_compiler::{
+    native_input::{NativeSceneBuilder, StagedGeometryGroups},
+    RustCompiledScene,
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{mpsc, Arc, Condvar, Mutex, OnceLock},
@@ -266,7 +269,7 @@ pub fn compile(
         job.metadata()?,
         if count > 1 { 64 } else { usize::MAX },
     );
-    let stream_enabled = args.stream_resources && job.metadata()?.len() / 48 >= 8192;
+    let stream_enabled = args.stream_resources && (parallel || job.metadata()?.len() / 48 >= 8192);
     let mut lanes: Vec<_> = (0..count).map(|_| Mutex::new(None)).collect();
     let source = if count > 1 {
         Some(job.captured())
@@ -317,6 +320,7 @@ pub fn compile(
         .then(|| std::fs::File::create(args.output.with_extension("resources")))
         .and_then(Result::ok)
         .map(std::io::BufWriter::new);
+    let mut groups = StagedGeometryGroups::default();
     let mut resource_cursor = 0;
     let mut command_cursor = 0;
     let mut seen_paths = std::collections::HashSet::new();
@@ -406,6 +410,14 @@ pub fn compile(
                                     &mut resource_budget,
                                     writer,
                                 )
+                                .and_then(|()| {
+                                    builder.stage_groups(
+                                        &mut groups,
+                                        false,
+                                        &mut resource_budget,
+                                        writer,
+                                    )
+                                })
                                 .is_err()
                             {
                                 stream = None;
@@ -417,6 +429,9 @@ pub fn compile(
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => return Err("GPU renderer pool stopped".into()),
             }
+        }
+        if let Some(writer) = stream.as_mut() {
+            let _ = builder.stage_groups(&mut groups, true, &mut resource_budget, writer);
         }
         drop(page);
         builder

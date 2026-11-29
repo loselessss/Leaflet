@@ -69,17 +69,7 @@ pub fn plan(metadata:&[u8],page:Rect,scale:f64,viewport:Option<Rect>)->CompileRe
             let dependent=r.flags>>8!=0&&r.flags&1==0&&r.flags&2==0;
             if dependent&&(r.backdrop_depth>=3||r.end-i>50000){local_captures.insert(r.root,raw[r.root].end);}
         }
-        // A few small knockout groups stay vector. Many tiny, deeply layered
-        // groups remain cheaper as bounded islands (notably ACB 2015).
-        let mut knockout_candidates=std::collections::BTreeSet::new();let mut knockout_commands=0usize;
-        for (i,r) in raw.iter().enumerate(){
-            if r.kind==15&&r.flags&2!=0&&r.flags>>8==0&&r.alpha==1.&&r.end-i>=128&&r.end-i<=65536&&area(r.area)<=area(page)*0.005
-                &&!raw[i+1..r.end].iter().any(|x|matches!(x.kind,4..=7|17)){
-                knockout_candidates.insert(i);knockout_commands+=r.end-i+1;
-            }
-        }
-        if knockout_commands<=512{knockout_candidates.clear();}
-        let mut jobs=Vec::new();let mut i=0;let mut regions=0;
+        let mut jobs=Vec::new();let mut i=0;
         while i<raw.len(){
             let r=&raw[i];let mut mode=0;let mut end=i;let mut rect=intersect(intersect(r.area,page),view);
             // An offscreen mask clips away its complete content scope. Do not
@@ -96,7 +86,7 @@ pub fn plan(metadata:&[u8],page:Rect,scale:f64,viewport:Option<Rect>)->CompileRe
                 // still decode into their original bounded sampling grid.
                 8=>{if r.flags==0{mode=1;density=scale;}},9|10=>{mode=5;},
                 17=>{mode=1;end=r.end;},
-                15=>{if regions<64&&knockout_candidates.contains(&i){mode=1;end=r.end;regions+=1;}},
+
                 _=>{}
             }}
             if mode!=0||r.kind==11{
@@ -257,6 +247,47 @@ fn import_native(data:&[u8], workers:usize)->CompileResult<Scene>{
     let mut importer=NativeSceneBuilder::new(workers,false);
     importer.append(data)?;
     importer.finish_scene()
+}
+
+// Keep a run open across native result batches so its key matches the
+// eventual scene analysis, without scanning any command more than once.
+#[cfg(feature = "worker")]
+#[derive(Default)]
+pub struct StagedGeometryGroups {
+    scanned: usize,
+    pending: Option<(usize, (u32, bool))>,
+    written: usize,
+}
+
+#[cfg(feature = "worker")]
+impl StagedGeometryGroups {
+    fn write_group(
+        &mut self,
+        commands: &[Command],
+        even_odd: bool,
+        remaining: &mut usize,
+        output: &mut impl std::io::Write,
+    ) -> std::io::Result<()> {
+        let count = commands.len();
+        if self.written >= 128 || !(8..=8192).contains(&count) || count * 256 > *remaining {
+            return Ok(());
+        }
+        const ENTRY_BYTES: usize = 4 + 6 * 8;
+        // The path stream uses width zero. Stride 1 identifies a geometry group.
+        for value in [0u32, 0, u32::from(even_odd), 1, (count * ENTRY_BYTES) as u32] {
+            output.write_all(&value.to_le_bytes())?;
+        }
+        for command in commands {
+            let (resource, _, _) = command.instanced_fill().expect("instanced path run");
+            output.write_all(&resource.to_le_bytes())?;
+            for number in command.matrix {
+                output.write_all(&number.to_le_bytes())?;
+            }
+        }
+        self.written += 1;
+        *remaining -= count * 256;
+        Ok(())
+    }
 }
 
 pub struct NativeSceneBuilder {
@@ -444,6 +475,34 @@ pub fn stage_resources(&self, resource_cursor:&mut usize, command_cursor:&mut us
         output.write_all(data)?;
     }
     *command_cursor=self.scene.commands.len();
+    output.flush()
+}
+#[cfg(feature = "worker")]
+pub fn stage_groups(
+    &self,
+    stage: &mut StagedGeometryGroups,
+    completed: bool,
+    remaining: &mut usize,
+    output: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let commands = &self.scene.commands;
+    while stage.scanned < commands.len() {
+        let index = stage.scanned;
+        stage.scanned += 1;
+        let style = commands[index].instanced_fill().map(|(_, fill, even)| (fill, even));
+        if stage.pending.is_some_and(|(_, previous)| Some(previous) == style) {
+            continue;
+        }
+        if let Some((first, (_, even))) = stage.pending.take() {
+            stage.write_group(&commands[first..index], even, remaining, output)?;
+        }
+        stage.pending = style.map(|style| (index, style));
+    }
+    if completed {
+        if let Some((first, (_, even))) = stage.pending.take() {
+            stage.write_group(&commands[first..], even, remaining, output)?;
+        }
+    }
     output.flush()
 }
 fn finish_scene(mut self)->CompileResult<Scene>{

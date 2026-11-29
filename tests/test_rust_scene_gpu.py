@@ -65,7 +65,7 @@ class RustSceneGpuTests(unittest.TestCase):
                 self.assertEqual(first,second)
         finally:new.close()
 
-    def test_early_gpu_upload_reuses_paths_without_changing_pixels(self):
+    def test_early_gpu_upload_reuses_geometry_groups_without_changing_pixels(self):
         import subprocess
         import tempfile
         import time
@@ -87,6 +87,7 @@ class RustSceneGpuTests(unittest.TestCase):
                 document.update_object(content, "<<>>")
                 document.update_stream(content, b"0 .5 1 rg 10 10 m 70 15 l 30 70 l h f\n" * 8192)
                 page.set_contents(content)
+                page.insert_text((4, 80), "Leaflet staged text", fontsize=6)
                 document.save(source)
             stage = StagedUpload.start(self.surface, output)
             if stage is None:
@@ -96,9 +97,9 @@ class RustSceneGpuTests(unittest.TestCase):
                                "--pack-images", "--stream-resources"],
                                check=True, capture_output=True, timeout=20)
                 deadline = time.monotonic() + 5
-                while not stage.uploaded and not stage.done() and time.monotonic() < deadline:
+                while not stage.uploaded_groups and not stage.done() and time.monotonic() < deadline:
                     time.sleep(.002)
-                self.assertGreater(stage.uploaded, 0)
+                self.assertGreater(stage.uploaded_groups, 0)
                 stage.seal()
                 while not stage.done() and time.monotonic() < deadline:
                     time.sleep(.002)
@@ -106,16 +107,18 @@ class RustSceneGpuTests(unittest.TestCase):
                 with output.open("rb") as stream:
                     scene = load(stream)
                 first = self.surface.create_rust_scene(scene, 100, 100)
-                second = stage.create_scene(scene, 100, 100)
-                self.assertIsNotNone(second)
+                second = None
                 try:
+                    second = stage.create_scene(scene, 100, 100)
+                    self.assertIsNotNone(second)
                     transform = (2., 0., 0., 2., 4., 4.)
                     self.assertEqual(
                         render_sample(self.surface, first, transform, 256, 256, "completed", .001)[3],
                         render_sample(self.surface, second, transform, 256, 256, "completed", .001)[3])
                 finally:
                     first.close()
-                    second.close()
+                    if second is not None:
+                        second.close()
             finally:
                 stage.close()
 

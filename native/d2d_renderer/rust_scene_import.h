@@ -33,6 +33,22 @@ struct StagedResources {
     }
     size_t remaining=32*1024*1024;
     explicit StagedResources(Surface* surface):target(surface){}
+    using GroupKey=std::vector<uint8_t>;
+    std::map<GroupKey,std::unique_ptr<Surface::Path>> groups;
+    static GroupKey group_key(const std::vector<uint32_t>& ids,
+        const std::vector<SpdfD2DTransform>& matrices, bool even){
+        static_assert(sizeof(SpdfD2DTransform)==6*sizeof(float),"geometry transform layout");
+        GroupKey result(sizeof(uint32_t)*ids.size()+sizeof(SpdfD2DTransform)*matrices.size()+1);
+        result[0]=static_cast<uint8_t>(even);
+        std::memcpy(result.data()+1,ids.data(),sizeof(uint32_t)*ids.size());
+        std::memcpy(result.data()+1+sizeof(uint32_t)*ids.size(),matrices.data(),sizeof(SpdfD2DTransform)*matrices.size());
+        return result;
+    }
+    Surface::Path* take_group(const GroupKey& key){
+        const auto found=groups.find(key);
+        if(found==groups.end())return nullptr;
+        auto* path=found->second.release();groups.erase(found);path->owner=target;return path;
+    }
     Surface::Bitmap* take(uint32_t index,const Resource& resource){
         auto found=bitmaps.find(index);
         if(found==bitmaps.end())return nullptr;
@@ -185,8 +201,17 @@ struct Program {
             case 10:command.type=9;break;
             case 11:{const auto n=reader.count(1048576);std::vector<void*> sources(n);std::vector<SpdfD2DTransform> matrices(n);
                 std::vector<uint32_t> indices(n);for(size_t j=0;j<n;++j){indices[j]=reader.value<uint32_t>();std::array<float,6> values{};for(auto& v:values)v=reader.number();std::memcpy(&matrices[j],values.data(),sizeof(matrices[j]));}
-                command.uint_values[0]=reader.value<uint32_t>();const bool even=reader.boolean();for(size_t j=0;j<n;++j)sources[j]=path(indices[j],even);
-                void* group=nullptr;check(spdf_d2d_create_geometry_group(surface,sources.data(),matrices.data(),static_cast<uint32_t>(n),even?1u:0u,&group));paths.push_back(group);command.resource=group;command.type=15;break;}
+                command.uint_values[0]=reader.value<uint32_t>();const bool even=reader.boolean();
+                void* group=nullptr;
+                if(staged&&n>=8&&n<=8192){
+                    for(const auto id:indices)get(id,0);
+                    group=staged->take_group(StagedResources::group_key(indices,matrices,even));
+                }
+                if(!group){
+                    for(size_t j=0;j<n;++j)sources[j]=path(indices[j],even);
+                    check(spdf_d2d_create_geometry_group(surface,sources.data(),matrices.data(),static_cast<uint32_t>(n),even?1u:0u,&group));
+                }
+                paths.push_back(group);command.resource=group;command.type=15;break;}
             case 12:{command.resource=bitmap(reader.value<uint32_t>());command.type=22;command.values[2]=1;command.values[3]=1;
                 command.uint_values[0]=reader.boolean()?1u:0u;break;}
             case 13:{const auto& mesh=get(reader.value<uint32_t>(),2);if(mesh.size%72||mesh.size>65536*72)throw std::runtime_error("mesh size");
@@ -294,6 +319,35 @@ extern "C" __declspec(dllexport) int32_t spdf_d2d_stage_path(
         reader.paths.clear();
         stage.paths.emplace(std::make_pair(id,even!=0),leaflet_rust_upload::StagedResources::StagedPath{size,std::unique_ptr<Surface::Path>(path)});
         stage.remaining-=size*4;return S_OK;
+    }catch(...){return E_INVALIDARG;}
+}
+extern "C" __declspec(dllexport) int32_t spdf_d2d_stage_group(
+    void* handle,uint32_t even,const uint8_t* bytes,size_t size) noexcept {
+    if(!handle||!bytes||even>1||size%52||size/52<8||size/52>8192)return E_INVALIDARG;
+    try{
+        auto& stage=*static_cast<leaflet_rust_upload::StagedResources*>(handle);
+        const auto count=size/52;
+        if(count>stage.remaining/256||stage.groups.size()>=128)return S_FALSE;
+        std::vector<void*> sources(count);
+        std::vector<uint32_t> ids(count);
+        std::vector<SpdfD2DTransform> matrices(count);
+        leaflet_rust_upload::Reader reader{bytes,size};
+        for(size_t i=0;i<count;++i){
+            const auto id=reader.value<uint32_t>();ids[i]=id;
+            const auto found=stage.paths.find({id,even!=0});
+            if(found==stage.paths.end())return S_FALSE;
+            sources[i]=found->second.value.get();
+            std::array<float,6> matrix{};
+            for(auto& value:matrix)value=reader.number();
+            std::memcpy(&matrices[i],matrix.data(),sizeof(matrices[i]));
+        }
+        auto key=stage.group_key(ids,matrices,even!=0);
+        if(stage.groups.count(key))return S_FALSE;
+        void* raw=nullptr;
+        const auto result=spdf_d2d_create_geometry_group(&stage.worker,sources.data(),matrices.data(),static_cast<uint32_t>(count),even,&raw);
+        if(FAILED(result))return result;
+        stage.groups.emplace(std::move(key),std::unique_ptr<Surface::Path>(static_cast<Surface::Path*>(raw)));
+        stage.remaining-=count*256;return S_OK;
     }catch(...){return E_INVALIDARG;}
 }
 extern "C" __declspec(dllexport) int32_t spdf_d2d_import_staged_rust_scene(

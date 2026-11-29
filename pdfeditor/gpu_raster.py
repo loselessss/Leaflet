@@ -1967,7 +1967,7 @@ class _DisplayListDevice(_mupdf.FzDevice2):
             # entire GPU scene. Empty clipping paths remain conservative below
             # because they affect subsequent drawing.
             commands = _path_commands(path, allow_empty=True)
-            if not commands:
+            if not any(command[0] in ("line", "cubic") for command in commands):
                 return
             self._features.add("vector")
             self._append_item(VectorPath(

@@ -44,6 +44,10 @@ class StagedUpload:
         self._upload_path = library.spdf_d2d_stage_path
         self._upload_path.argtypes = [c.c_void_p, c.c_uint32, c.c_uint32, c.c_void_p, c.c_size_t]
         self._upload_path.restype = c.c_int32
+        self._upload_group = library.spdf_d2d_stage_group
+        self._upload_group.argtypes = [c.c_void_p, c.c_uint32, c.c_void_p, c.c_size_t]
+        self._upload_group.restype = c.c_int32
+        self.uploaded_groups = 0
         self._finish = library.spdf_d2d_import_staged_rust_scene
         self._finish.argtypes = [
             c.c_void_p, c.c_void_p, c.c_size_t, c.c_float, c.c_float,
@@ -86,6 +90,10 @@ class StagedUpload:
                         if width:
                             hr = self._upload_bitmap(
                                 self._handle, index, width, height, stride, pointer, length, self._decoder)
+                        elif stride == 1:
+                            hr = self._upload_group(self._handle, height, pointer, length)
+                            if hr == 0:
+                                self.uploaded_groups += 1
                         else:
                             hr = self._upload_path(self._handle, index, height, pointer, length)
                         _check_hresult(hr, "early GPU resource upload")
