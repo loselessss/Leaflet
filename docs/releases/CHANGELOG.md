@@ -8,6 +8,12 @@
 
 ### 성능 개선
 
+- Allow large mixed vector/image pages to prepare independent objects in up to four lanes while limiting retained-record duplication.
+
+- Reuse a shared Rust renderer pool across pages, continuously dispatch object preparation, overlap ordered scene import, and transfer native buffers without copying.
+
+- Share captured page resources between Rust preparation workers and coordinate nearby-page CPU and temporary-memory reservations.
+
 - Show the first preview sooner on large pages and prepare nearby pages while processing paths on the visible page.
 - Reduce image and mask pixel copies when preparing GPU scenes.
 - Release image buffers earlier to reduce memory use while preparing GPU scenes.

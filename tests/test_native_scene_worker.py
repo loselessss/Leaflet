@@ -45,6 +45,76 @@ class NativeSceneWorkerTests(unittest.TestCase):
             check=True,capture_output=True,timeout=20,env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         with self.output.open('rb') as stream:return result.load(stream)
 
+    def test_shared_service_reuses_process_cancels_and_restarts(self):
+        from pdfeditor.native_scene_service import start_scene_job,close_scene_services
+        self.addCleanup(close_scene_services)
+        self.input.write_bytes(fixtures.soft_mask_pdf_bytes())
+        expected=self.invoke("--pack-images")
+        jobs=[]
+        for index in range(3):
+            output=self.root/f"service-{index}.scene"
+            job=start_scene_job([*native_command(),str(self.input),str(output),
+                "--pack-images",*(["--background"] if index else [])])
+            jobs.append((job,output))
+        service=jobs[0][0].service
+        for job,output in jobs:
+            self.assertIs(job.service,service)
+            self.assertEqual(job.wait(timeout=20),0)
+            with output.open("rb") as stream:self.assertEqual(result.load(stream),expected)
+        cancelled=start_scene_job([*native_command(),str(self.input),
+            str(self.root/"cancelled.scene"),"--background"])
+        cancelled.terminate()
+        self.assertNotEqual(cancelled.wait(timeout=20),0)
+        service.process.kill()
+        service.process.wait(timeout=5)
+        recovered=start_scene_job([*native_command(),str(self.input),
+            str(self.output),"--pack-images"])
+        self.assertIsNot(recovered.service,service)
+        self.assertEqual(recovered.wait(timeout=20),0)
+        with self.output.open("rb") as stream:self.assertEqual(result.load(stream),expected)
+        with recovered.service.lock:
+            recovered.service.idle_since -= 31
+        self.assertIsNotNone(recovered.service.process.wait(timeout=3))
+
+    def test_large_mixed_page_matches_serial_preparation(self):
+        with pymupdf.open() as doc:
+            page=doc.new_page(width=600,height=800)
+            content=doc.get_new_xref()
+            doc.update_object(content,"<<>>")
+            doc.update_stream(content,b"0 0 0 RG 1 w\n"+b"10 10 40 40 re S\n"*8192)
+            page.set_contents(content)
+            pixels=pymupdf.Pixmap(pymupdf.csRGB,pymupdf.IRect(0,0,256,256),False)
+            pixels.clear_with(190)
+            image=page.insert_image(pymupdf.Rect(10,10,50,50),stream=pixels.tobytes("png"))
+            for index in range(1,64):
+                x=(index%8)*60
+                y=(index//8)*60
+                page.insert_image(pymupdf.Rect(x,y,x+40,y+40),xref=image)
+            doc.save(self.input)
+        expected=self.invoke("--prepare-workers","1","--pack-images")
+        self.assertTrue(expected.supported,expected.reason)
+        for workers in ("4","8"):
+            self.assertEqual(self.invoke("--prepare-workers",workers,"--pack-images"),expected)
+
+    def test_shared_page_lanes_preserve_repeated_image_order(self):
+        with pymupdf.open() as doc:
+            page=doc.new_page(width=600,height=800)
+            pixels=pymupdf.Pixmap(pymupdf.csRGB,pymupdf.IRect(0,0,1800,1800),False)
+            pixels.clear_with(190)
+            image=page.insert_image(pymupdf.Rect(10,10,190,190),stream=pixels.tobytes("png"))
+            for index in range(1,8):
+                x=(index%3)*190
+                y=(index//3)*190
+                page.insert_image(pymupdf.Rect(x,y,x+180,y+180),xref=image)
+            page.insert_text((20,750),"Shared resources and ordered output")
+            doc.save(self.input)
+        for packed in ((),("--pack-images",)):
+            expected=self.invoke("--prepare-workers","1",*packed)
+            self.assertTrue(expected.supported,expected.reason)
+            for workers in ("4","8"):
+                with self.subTest(workers=workers,packed=bool(packed)):
+                    self.assertEqual(self.invoke("--prepare-workers",workers,*packed),expected)
+
     def test_native_primitives_are_identical_to_python_control_path(self):
         for name in ('linear_gradient_pdf_bytes','radial_gradient_pdf_bytes','soft_mask_pdf_bytes',
                      'blended_mask_pdf_bytes','tiling_pattern_pdf_bytes','image_mask_pdf_bytes',

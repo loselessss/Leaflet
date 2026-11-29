@@ -851,3 +851,24 @@ extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_open(const ch
     }catch(const std::exception& e){error=e.what();}catch(...){error="native PDF open failure";}
     mupdf::ll_fz_drop_page(page);mupdf::ll_fz_drop_document(doc);return nullptr;
 }
+
+// A lane keeps immutable captured resources and owns its mutable glyph caches.
+// The source job (and its PDF) stays alive until all lanes have joined.
+static std::unique_ptr<leaflet_scene::Job> clone_scene_lane(const leaflet_scene::Job& source) {
+    using namespace leaflet_scene;
+    auto lane=std::make_unique<Job>();
+    lane->page=source.page;lane->deadline=source.deadline;
+    lane->glyphs=source.glyphs;lane->glyph_bytes=source.glyph_bytes;
+    lane->records.reserve(source.records.size());
+    for(const auto& record:source.records) {
+        auto copy=placed_record(*record,identity);
+        if(record->tile)copy->tile=clone_scene_lane(*record->tile);
+        lane->records.push_back(std::move(copy));
+    }
+    return lane;
+}
+extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_clone_lane(const leaflet_scene::Job* source) noexcept {
+    try {return source?clone_scene_lane(*source).release():nullptr;}
+    catch(const std::exception& e){leaflet_scene::error=e.what();return nullptr;}
+    catch(...){leaflet_scene::error="native lane clone failure";return nullptr;}
+}

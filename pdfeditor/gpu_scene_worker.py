@@ -22,7 +22,7 @@ def main(argv=None):
     parser.add_argument("--base-scene")  # Older callers may send a reference-extractor recipe; Rust rebuilds from PDF.
     parser.add_argument("--disk-cache-key")
     parser.add_argument("--transfer-workers", type=int, choices=(0, 1, 2, 4), default=2)
-    parser.add_argument("--prepare-workers", type=int, choices=(1, 2, 3, 4), default=4)
+    parser.add_argument("--prepare-workers", type=int, choices=(1, 2, 3, 4, 8), default=4)
     args = parser.parse_args(argv)
 
     document = pymupdf.open(args.snapshot, filetype="pdf")

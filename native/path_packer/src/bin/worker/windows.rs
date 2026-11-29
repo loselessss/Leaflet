@@ -1,4 +1,5 @@
 //! The only unsafe boundary: owned DLLs, checked native buffers and Windows CNG.
+use std::sync::Arc;
 use std::{ffi::{c_void,c_char,CStr,CString},path::Path,ptr};
 use std::os::windows::ffi::OsStrExt;
 type Handle=*mut c_void;
@@ -27,13 +28,20 @@ impl Drop for Library{fn drop(&mut self){unsafe{FreeLibrary(self.0);}}}
 type Open=unsafe extern "C" fn(*const c_char,i32,f64,*mut f64,*mut *const u8,*mut usize)->Handle;
 type Materialize=unsafe extern "C" fn(Handle,*const u8,usize,*mut *const u8,*mut usize)->Handle;
 type DropFn=unsafe extern "C" fn(Handle);
+type CloneLane=unsafe extern "C" fn(Handle)->Handle;
 pub struct Native {
+    clone_lane:Option<CloneLane>,
     open:Open,materialize:Materialize,drop_job:DropFn,drop_buffer:DropFn,
     error:unsafe extern "C" fn()->*const c_char,
     _bridge:Library,_sdk:Library,
 }
 impl Native {
-    pub fn load(bridge:&Path,sdk:&Path,version:&str)->Result<Self,String>{
+    pub fn load(bridge:&Path,sdk:&Path,version:&str)->Result<Arc<Self>,String>{
+        type Key=(std::path::PathBuf,std::path::PathBuf,String);
+        static CACHE:std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Key,Arc<Native>>>>=std::sync::OnceLock::new();
+        let key=(bridge.to_path_buf(),sdk.to_path_buf(),version.to_string());
+        let mut cache=CACHE.get_or_init(Default::default).lock().map_err(|_|"native library cache poisoned")?;
+        if let Some(native)=cache.get(&key){return Ok(Arc::clone(native));}
         let sdk=Library::load(sdk,false)?;let bridge=Library::load(bridge,false)?;
         unsafe{
             let abi:unsafe extern "C" fn()->u32=bridge.symbol(b"leaflet_scene_abi\0")?;
@@ -42,35 +50,36 @@ impl Native {
             if actual_abi!=5{return Err(format!("native scene ABI mismatch (bridge={actual_abi}, worker=5)"));}
             let actual_version=CStr::from_ptr(get_version()).to_string_lossy();
             if actual_version!=version{return Err(format!("native MuPDF version mismatch (bridge={actual_version}, runtime={version})"));}
-            Ok(Self{open:bridge.symbol(b"leaflet_scene_open\0")?,materialize:bridge.symbol(b"leaflet_scene_materialize\0")?,
+            let native=Arc::new(Self{clone_lane:bridge.symbol(b"leaflet_scene_clone_lane\0").ok(),open:bridge.symbol(b"leaflet_scene_open\0")?,materialize:bridge.symbol(b"leaflet_scene_materialize\0")?,
                 drop_job:bridge.symbol(b"leaflet_scene_drop\0")?,drop_buffer:bridge.symbol(b"leaflet_path_drop\0")?,
-                error:bridge.symbol(b"leaflet_scene_error\0")?,_bridge:bridge,_sdk:sdk})
+                error:bridge.symbol(b"leaflet_scene_error\0")?,_bridge:bridge,_sdk:sdk});
+            cache.insert(key,Arc::clone(&native));Ok(native)
         }
     }
     fn message(&self)->String{unsafe{let p=(self.error)();if p.is_null(){"native PDF failure".into()}else{CStr::from_ptr(p).to_string_lossy().into_owned()}}}
-    pub fn open<'a>(&'a self,path:&Path,page:i32,timeout:f64)->Result<Job<'a>,String>{
+    pub fn open(self:&Arc<Self>,path:&Path,page:i32,timeout:f64)->Result<Job,String>{
         let path=CString::new(path.to_str().ok_or("invalid PDF path")?).map_err(|_|"invalid PDF path")?;
         let mut area=[0.;4];let mut data=ptr::null();let mut length=0;
         let handle=unsafe{(self.open)(path.as_ptr(),page,timeout,area.as_mut_ptr(),&mut data,&mut length)};
         if handle.is_null(){return Err(self.message());}
-        let job=Job{native:self,handle,data,length,area};job.metadata()?;Ok(job)
+        let job=Job{native:Arc::clone(self),handle,data,length,area};job.metadata()?;Ok(job)
     }
 }
-pub struct Job<'a>{native:&'a Native,handle:Handle,data:*const u8,length:usize,pub area:[f64;4]}
-impl<'a> Job<'a>{
+pub struct Job{native:Arc<Native>,handle:Handle,data:*const u8,length:usize,pub area:[f64;4]}
+impl Job{
     pub fn metadata(&self)->Result<&[u8],String>{checked_bytes(self.data,self.length)}
-    pub fn materialize(&mut self,requests:&[u8])->Result<Buffer<'a>,String>{
+    pub fn materialize(&mut self,requests:&[u8])->Result<Buffer,String>{
         // The bridge allocates a detached Result, released by Buffer::drop.
         let mut data=ptr::null();let mut length=0;
         let handle=unsafe{(self.native.materialize)(self.handle,requests.as_ptr(),requests.len(),&mut data,&mut length)};
         if handle.is_null(){return Err(self.native.message());}
-        let buffer=Buffer{native:self.native,handle,data,length};buffer.bytes()?;Ok(buffer)
+        let buffer=Buffer{native:Arc::clone(&self.native),handle,data,length};buffer.bytes()?;Ok(buffer)
     }
 }
-impl Drop for Job<'_>{fn drop(&mut self){unsafe{(self.native.drop_job)(self.handle);}}}
-pub struct Buffer<'a>{native:&'a Native,handle:Handle,data:*const u8,length:usize}
-impl Buffer<'_>{pub fn bytes(&self)->Result<&[u8],String>{checked_bytes(self.data,self.length)}}
-impl Drop for Buffer<'_>{fn drop(&mut self){unsafe{(self.native.drop_buffer)(self.handle);}}}
+impl Drop for Job{fn drop(&mut self){unsafe{(self.native.drop_job)(self.handle);}}}
+pub struct Buffer{native:Arc<Native>,handle:Handle,data:*const u8,length:usize}
+impl Buffer{pub fn bytes(&self)->Result<&[u8],String>{checked_bytes(self.data,self.length)}}
+impl Drop for Buffer{fn drop(&mut self){unsafe{(self.native.drop_buffer)(self.handle);}}}
 fn checked_bytes<'a>(data:*const u8,length:usize)->Result<&'a [u8],String>{
     if length>512*1024*1024||(length>0&&data.is_null()){return Err("native buffer budget exceeded".into());}
     if length==0{Ok(&[])}else{Ok(unsafe{std::slice::from_raw_parts(data,length)})}
@@ -100,5 +109,30 @@ pub fn sha256(prefix:&[u8],data:&[u8])->Result<[u8;32],String>{
         success(BCryptCreateHash(algorithm.0,&mut hash,object.as_mut_ptr(),length,ptr::null(),0,0))?;let hash=Hash(hash);
         for input in [prefix,data]{for block in input.chunks(64*1024*1024){success(BCryptHashData(hash.0,block.as_ptr(),block.len() as u32,0))?;}}
         let mut output=[0;32];success(BCryptFinishHash(hash.0,output.as_mut_ptr(),32,0))?;Ok(output)
+    }
+}
+
+
+// SDK wrappers supply thread-local contexts. Immutable DLL entry points and
+// retained resources can cross threads. Each mutable Job has one owner.
+unsafe impl Send for Native {}
+unsafe impl Sync for Native {}
+unsafe impl Send for Job {}
+// Detached native buffers are immutable. Arc keeps both DLLs loaded until drop.
+unsafe impl Send for Buffer {}
+pub struct CapturedJob(Arc<Job>);
+unsafe impl Send for CapturedJob {}
+unsafe impl Sync for CapturedJob {}
+impl Job {
+    pub fn can_clone(&self)->bool{self.native.clone_lane.is_some()}
+    pub fn captured(self)->CapturedJob{CapturedJob(Arc::new(self))}
+}
+impl CapturedJob {
+    pub fn clone_lane(&self)->Result<Job,String>{
+        let source=&self.0;
+        let clone=source.native.clone_lane.ok_or("native lane cloning unavailable")?;
+        let handle=unsafe{clone(source.handle)};
+        if handle.is_null(){return Err(source.native.message());}
+        Ok(Job{native:Arc::clone(&source.native),handle,data:ptr::null(),length:0,area:source.area})
     }
 }

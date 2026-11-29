@@ -51,6 +51,8 @@ def invalidate_render_memory():
 
 def process_memory_bytes(process):
     """Sample an owned Windows worker without opening another process handle."""
+    if hasattr(process, "memory_bytes"):
+        return process.memory_bytes()
     if os.name != "nt":
         return 0
     try:

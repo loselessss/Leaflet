@@ -602,6 +602,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 arguments.append("--pack-images")
             if speculative:
                 arguments.extend(("--transfer-workers", "1", "--prepare-workers", "1"))
+                if "--bridge" in command:
+                    arguments.append("--background")
             if region is not None:
                 arguments.extend(["--viewport", *(str(v) for v in region)])
             cache_key = (None if region is not None else
@@ -634,13 +636,21 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 previous = environment.get("PYTHONPATH", "")
                 environment["PYTHONPATH"] = (cwd + os.pathsep + previous
                                                if previous else cwd)
-            process = subprocess.Popen(
-                command + arguments, cwd=cwd, env=environment,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) |
-                               (getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-                                if speculative else 0)))
+            if ("--bridge" in command and
+                    os.environ.get("MUPDF_MT") != "0" and
+                    os.environ.get("LEAFLET_SCENE_SERVICE", "1") != "0"):
+                from .native_scene_service import start_scene_job
+                process = start_scene_job(
+                    command + arguments, cwd=cwd, env=environment,
+                    cleanup_directory=directory)
+            else:
+                process = subprocess.Popen(
+                    command + arguments, cwd=cwd, env=environment,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) |
+                                   (getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+                                    if speculative else 0)))
         except Exception as error:
             shutil.rmtree(directory, ignore_errors=True)
             if not speculative:
@@ -1588,6 +1598,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self.stop_rendering(keep_vector_refine_worker=promote)
         if promote:
             job["speculative"] = False
+            prioritize = getattr(self._vector_refine_process, "promote", None)
+            if callable(prioritize):
+                prioritize()
         self._begin_page_switch(document, active_page)
         self._gpu_initial_frame_pending = self._d2d_requested
         self._rasterized_pages.clear()

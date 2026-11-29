@@ -202,6 +202,22 @@ fn gradient_input(p:&mut Reader<'_>,scene:&mut Scene,index:&mut HashMap<u64,Vec<
 // independent fill/clip bounds are deferred. Scope analysis runs after joining.
 struct PendingBounds { command:usize, resource:u32, matrix:Matrix, bounds:Option<Rect> }
 
+// Owned path batches can be scheduled on the reader's persistent pool.
+// Path storage moves out of the builder and returns before scope analysis.
+pub struct NativeBoundsBatch {
+    paths:std::sync::Arc<HashMap<u32,Vec<u8>>>,
+    items:Vec<(usize,u32,Matrix)>,
+}
+pub struct NativeBoundsResult { bounds:Vec<(usize,Option<Rect>)> }
+impl NativeBoundsBatch {
+    pub fn run(self)->CompileResult<NativeBoundsResult>{
+        let mut bounds=Vec::with_capacity(self.items.len());
+        for (command,resource,matrix) in self.items {
+            bounds.push((command,validated_path_bounds(&self.paths[&resource],matrix)?));
+        }
+        Ok(NativeBoundsResult{bounds})
+    }
+}
 fn finish_bounds(scene:&mut Scene, pending:&mut [PendingBounds], workers:usize)->CompileResult<()> {
     if pending.is_empty() { return Ok(()); }
     let resources=&scene.resources;
@@ -399,6 +415,36 @@ pub fn append(&mut self,data:&[u8])->CompileResult<()>{
 fn finish_scene(mut self)->CompileResult<Scene>{
     finish_bounds(&mut self.scene,&mut self.pending,self.workers)?;
     Ok(self.scene)
+}
+pub fn finish_scheduled(
+    mut self,workers:usize,
+    schedule:impl FnOnce(Vec<NativeBoundsBatch>)->CompileResult<Vec<NativeBoundsResult>>,
+)->CompileResult<RustCompiledScene>{
+    if !self.pending.is_empty(){
+        let mut paths=HashMap::new();
+        for item in &self.pending {
+            if !paths.contains_key(&item.resource){
+                if let Resource::Path(bytes)=&mut self.scene.resources[item.resource as usize]{
+                    paths.insert(item.resource,std::mem::take(bytes));
+                }
+            }
+        }
+        let paths=std::sync::Arc::new(paths);
+        let count=workers.clamp(1,4).min(self.pending.len().div_ceil(256)).max(1);
+        let size=self.pending.len().div_ceil(count);
+        let batches=self.pending.chunks(size).map(|items|NativeBoundsBatch{
+            paths:std::sync::Arc::clone(&paths),
+            items:items.iter().map(|item|(item.command,item.resource,item.matrix)).collect(),
+        }).collect();
+        let results=schedule(batches)?;
+        for result in results {
+            for (command,bounds) in result.bounds {self.scene.commands[command].bounds=bounds;}
+        }
+        let paths=std::sync::Arc::try_unwrap(paths).map_err(|_|invalid("path preparation still owns resources"))?;
+        for (resource,bytes) in paths {self.scene.resources[resource as usize]=Resource::Path(bytes);}
+        self.pending.clear();
+    }
+    self.finish()
 }
 pub fn finish(self)->CompileResult<RustCompiledScene>{
     let owned=self.finish_scene()?;

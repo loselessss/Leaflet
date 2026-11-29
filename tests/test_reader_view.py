@@ -152,7 +152,7 @@ class ReaderViewTests(unittest.TestCase):
         self.view._vector_pages[0] = VectorPage(True, features=("image-downsample",))
         process = Mock(returncode=1)
         process.poll.return_value = 1
-        with patch("pdfeditor.reader_view.subprocess.Popen", return_value=process) as launch:
+        with patch("pdfeditor.native_scene_service.start_scene_job", return_value=process) as launch,                 patch("pdfeditor.reader_view.subprocess.Popen", new=launch):
             self.view._start_vector_refine_worker(0)
         args = launch.call_args.args[0]
         self.assertIn("--viewport", args)
@@ -324,8 +324,9 @@ class ReaderViewTests(unittest.TestCase):
         self.enterContext(patch('pdfeditor.reader_prefetch.render_memory',
             return_value=RenderMemory(budget * MIB, 16)))
         self.enterContext(patch('pdfeditor.render_memory.process_memory_bytes', return_value=0))
-        self.spawn = self.enterContext(patch('pdfeditor.reader_view.subprocess.Popen',
-            side_effect=lambda *a, **kw: Mock(poll=Mock(return_value=None))))
+        self.spawn = Mock(side_effect=lambda *a, **kw: Mock(poll=Mock(return_value=None)))
+        self.enterContext(patch('pdfeditor.native_scene_service.start_scene_job',new=self.spawn))
+        self.enterContext(patch('pdfeditor.reader_view.subprocess.Popen',new=self.spawn))
         for page in range(1, count + 1):
             self.view._start_vector_refine_worker(page, speculative=True)
 

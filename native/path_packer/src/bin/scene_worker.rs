@@ -4,22 +4,27 @@ compile_error!("Build worker with --no-default-features --features worker");
 #[cfg(windows)] #[path="worker/windows.rs"] mod windows;
 #[cfg(windows)] #[path="worker/packet.rs"] mod packet;
 #[cfg(windows)] #[path="worker/cache.rs"] mod cache;
+#[cfg(windows)] #[path="worker/orchestrator.rs"] mod orchestrator;
+#[cfg(windows)] #[path="worker/service.rs"] mod service;
 #[cfg(windows)]
 use std::{path::PathBuf,time::Instant,io::Write};
 
 #[cfg(windows)]
 struct Args{input:PathBuf,output:PathBuf,bridge:PathBuf,sdk:PathBuf,version:String,page:i32,scale:f64,timeout:f64,
-    viewport:Option<[f64;4]>,cache:Option<PathBuf>,key:Option<String>,budget:usize,workers:usize,prepare_workers:usize,pack_images:bool}
+    viewport:Option<[f64;4]>,cache:Option<PathBuf>,key:Option<String>,budget:usize,workers:usize,prepare_workers:usize,pack_images:bool,priority:u8,cancel:Option<PathBuf>}
 #[cfg(windows)]
 impl Args{
     fn parse()->Result<Self,String>{
-        let words:Vec<String>=std::env::args().skip(1).collect();
+        Self::parse_words(std::env::args().skip(1).collect())
+    }
+    fn parse_words(words:Vec<String>)->Result<Self,String>{
         if words.iter().any(|s|s=="--help"){return Err("Leaflet GPU scene worker: INPUT RESULT --bridge DLL --mupdf DLL --expected-mupdf VERSION [--page N --scale S --timeout T --viewport x0 y0 x1 y1 --cache-db DB --cache-limit BYTES --disk-cache-key KEY]".into());}
         let mut a=Self{input:PathBuf::new(),output:PathBuf::new(),bridge:PathBuf::new(),sdk:PathBuf::new(),version:String::new(),
-            page:0,scale:1.,timeout:10.,viewport:None,cache:None,key:None,budget:0,workers:2,prepare_workers:4,pack_images:false};
+            page:0,scale:1.,timeout:10.,viewport:None,cache:None,key:None,budget:0,workers:2,prepare_workers:std::env::var("LEAFLET_PREPARE_WORKERS").ok().and_then(|s|s.parse().ok()).filter(|n|matches!(n,4|8)).unwrap_or(4),pack_images:false,priority:0,cancel:None};
         let mut i=0;let mut positional=0;
         while i<words.len(){let name=&words[i];i+=1;
             if !name.starts_with("--"){match positional{0=>a.input=PathBuf::from(name),1=>a.output=PathBuf::from(name),_=>return Err("too many worker paths".into())}positional+=1;continue;}
+            if name=="--background"{a.priority=1;continue;}
             if name=="--aggressive-band-merge"{continue;}
             if name=="--pack-images"{a.pack_images=true;continue;}
             let value=words.get(i).ok_or("missing worker option")?;i+=1;
@@ -36,7 +41,7 @@ impl Args{
             }
         }
         if positional!=2||a.bridge.as_os_str().is_empty()||a.sdk.as_os_str().is_empty()||a.version.is_empty()||a.page<0||!a.scale.is_finite()
-            ||a.scale<1.||a.scale>64.||!a.timeout.is_finite()||a.timeout<0.||a.timeout>3600.||!(1..=4).contains(&a.prepare_workers)||a.workers>4||a.budget>16*1024*1024*1024{
+            ||a.scale<1.||a.scale>64.||!a.timeout.is_finite()||a.timeout<0.||a.timeout>3600.||!(1..=8).contains(&a.prepare_workers)||a.workers>4||a.budget>16*1024*1024*1024{
             return Err("invalid worker request".into());}
         if let Some(r)=a.viewport{if r.iter().any(|v|!v.is_finite())||r[2]<=r[0]||r[3]<=r[1]{return Err("invalid worker viewport".into());}}
         Ok(a)
@@ -57,7 +62,9 @@ fn compile(a:&Args,start:Instant)->Result<(Vec<u8>,Option<[f64;4]>),String>{
         viewport=viewport.map(|r|[r[0].max(job.area[0]),r[1].max(job.area[1]),r[2].min(job.area[2]),r[3].min(job.area[3])]);
         if viewport.is_some_and(|r|r[2]<=r[0]||r[3]<=r[1]){return Err("invalid worker viewport".into());}
         let plan=native_input::plan(job.metadata()?,job.area,a.scale,viewport)?;
-        if a.pack_images {
+        if job.can_clone() {
+            orchestrator::compile(a,start,job,plan)?
+        } else if a.pack_images {
             let mut builder=NativeSceneBuilder::new(a.prepare_workers,true);
             // A raster request alone may contain a large image. Process it
             // separately so its raw output never accumulates with other images.
@@ -111,6 +118,17 @@ fn run(a:&Args)->Result<(),String>{
     })();if result.is_err(){let _=std::fs::remove_file(temporary);}result
 }
 fn main(){
-    #[cfg(windows)]{match Args::parse().and_then(|a|run(&a)){Ok(())=>{},Err(e)=>{eprintln!("{e}");std::process::exit(1);}}}
+    #[cfg(windows)]{
+        let words:Vec<_>=std::env::args().skip(1).collect();
+        if words.first().is_some_and(|s|s=="--service"){
+            let result=(||{
+                let directory=words.get(1).ok_or("missing service directory")?;
+                let parent=words.get(2).ok_or("missing service parent")?.parse::<u32>().map_err(|_|"invalid parent")?;
+                service::serve(PathBuf::from(directory),parent)
+            })();
+            if let Err(error)=result{eprintln!("{error}");std::process::exit(1);}
+            return;
+        }
+        match Args::parse().and_then(|a|run(&a)){Ok(())=>{},Err(e)=>{eprintln!("{e}");std::process::exit(1);}}}
     #[cfg(not(windows))]{eprintln!("Windows native worker required");std::process::exit(1);}
 }
