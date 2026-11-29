@@ -1,5 +1,5 @@
 //! The only unsafe boundary: owned DLLs, checked native buffers and Windows CNG.
-use std::sync::Arc;
+use std::sync::{atomic::{AtomicBool,Ordering},Arc};
 use std::{ffi::{c_void,c_char,CStr,CString},path::Path,ptr};
 use std::os::windows::ffi::OsStrExt;
 type Handle=*mut c_void;
@@ -28,9 +28,13 @@ impl Drop for Library{fn drop(&mut self){unsafe{FreeLibrary(self.0);}}}
 type Open=unsafe extern "C" fn(*const c_char,i32,f64,*mut f64,*mut *const u8,*mut usize)->Handle;
 type Materialize=unsafe extern "C" fn(Handle,*const u8,usize,*mut *const u8,*mut usize)->Handle;
 type DropFn=unsafe extern "C" fn(Handle);
+type WarmRasterColor=unsafe extern "C" fn(Handle,*const u8,usize);
 type CloneLane=unsafe extern "C" fn(Handle)->Handle;
 pub struct Native {
     clone_lane:Option<CloneLane>,
+    warm_raster_color:Option<WarmRasterColor>,
+    warm_default_raster_color:Option<unsafe extern "C" fn()>,
+    default_color_scheduled:AtomicBool,
     open:Open,materialize:Materialize,drop_job:DropFn,drop_buffer:DropFn,
     error:unsafe extern "C" fn()->*const c_char,
     _bridge:Library,_sdk:Library,
@@ -50,11 +54,21 @@ impl Native {
             if actual_abi!=5{return Err(format!("native scene ABI mismatch (bridge={actual_abi}, worker=5)"));}
             let actual_version=CStr::from_ptr(get_version()).to_string_lossy();
             if actual_version!=version{return Err(format!("native MuPDF version mismatch (bridge={actual_version}, runtime={version})"));}
-            let native=Arc::new(Self{clone_lane:bridge.symbol(b"leaflet_scene_clone_lane\0").ok(),open:bridge.symbol(b"leaflet_scene_open\0")?,materialize:bridge.symbol(b"leaflet_scene_materialize\0")?,
+            let native=Arc::new(Self{
+                warm_default_raster_color:bridge.symbol(b"leaflet_scene_warm_default_raster_color\0").ok(),
+                default_color_scheduled:AtomicBool::new(false),
+                warm_raster_color:bridge.symbol(b"leaflet_scene_warm_raster_color\0").ok(),clone_lane:bridge.symbol(b"leaflet_scene_clone_lane\0").ok(),open:bridge.symbol(b"leaflet_scene_open\0")?,materialize:bridge.symbol(b"leaflet_scene_materialize\0")?,
                 drop_job:bridge.symbol(b"leaflet_scene_drop\0")?,drop_buffer:bridge.symbol(b"leaflet_path_drop\0")?,
                 error:bridge.symbol(b"leaflet_scene_error\0")?,_bridge:bridge,_sdk:sdk});
             cache.insert(key,Arc::clone(&native));Ok(native)
         }
+    }
+    pub fn schedule_default_color(&self)->bool{
+        self.warm_default_raster_color.is_some()
+            && !self.default_color_scheduled.swap(true,Ordering::Relaxed)
+    }
+    pub fn warm_default_color(&self){
+        if let Some(warm)=self.warm_default_raster_color{unsafe{warm();}}
     }
     fn message(&self)->String{unsafe{let p=(self.error)();if p.is_null(){"native PDF failure".into()}else{CStr::from_ptr(p).to_string_lossy().into_owned()}}}
     pub fn open(self:&Arc<Self>,path:&Path,page:i32,timeout:f64)->Result<Job,String>{
@@ -62,10 +76,10 @@ impl Native {
         let mut area=[0.;4];let mut data=ptr::null();let mut length=0;
         let handle=unsafe{(self.open)(path.as_ptr(),page,timeout,area.as_mut_ptr(),&mut data,&mut length)};
         if handle.is_null(){return Err(self.message());}
-        let job=Job{native:Arc::clone(self),handle,data,length,area};job.metadata()?;Ok(job)
+        let job=Job{native:Arc::clone(self),handle,data,length,area,_captured_source:None};job.metadata()?;Ok(job)
     }
 }
-pub struct Job{native:Arc<Native>,handle:Handle,data:*const u8,length:usize,pub area:[f64;4]}
+pub struct Job{native:Arc<Native>,handle:Handle,data:*const u8,length:usize,pub area:[f64;4],_captured_source:Option<CapturedJob>}
 impl Job{
     pub fn metadata(&self)->Result<&[u8],String>{checked_bytes(self.data,self.length)}
     pub fn materialize(&mut self,requests:&[u8])->Result<Buffer,String>{
@@ -120,6 +134,7 @@ unsafe impl Sync for Native {}
 unsafe impl Send for Job {}
 // Detached native buffers are immutable. Arc keeps both DLLs loaded until drop.
 unsafe impl Send for Buffer {}
+#[derive(Clone)]
 pub struct CapturedJob(Arc<Job>);
 unsafe impl Send for CapturedJob {}
 unsafe impl Sync for CapturedJob {}
@@ -128,11 +143,19 @@ impl Job {
     pub fn captured(self)->CapturedJob{CapturedJob(Arc::new(self))}
 }
 impl CapturedJob {
+    pub fn supports_raster_color_warmup(&self)->bool{
+        self.0.native.warm_raster_color.is_some()
+    }
+    pub fn warm_raster_color(&self,plan:&[u8]){
+        if let Some(warm)=self.0.native.warm_raster_color{
+            unsafe{warm(self.0.handle,plan.as_ptr(),plan.len());}
+        }
+    }
     pub fn clone_lane(&self)->Result<Job,String>{
         let source=&self.0;
         let clone=source.native.clone_lane.ok_or("native lane cloning unavailable")?;
         let handle=unsafe{clone(source.handle)};
         if handle.is_null(){return Err(source.native.message());}
-        Ok(Job{native:Arc::clone(&source.native),handle,data:ptr::null(),length:0,area:source.area})
+        Ok(Job{native:Arc::clone(&source.native),handle,data:ptr::null(),length:0,area:source.area,_captured_source:Some(self.clone())})
     }
 }

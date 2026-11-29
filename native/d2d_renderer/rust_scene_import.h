@@ -18,8 +18,31 @@ struct Resource {
     std::optional<uint32_t> profile,mask;std::array<float,4> view{};std::array<float,2> step{};
     const uint8_t* bytes=nullptr;size_t size=0, pixel_bytes=0;
 };
+// Each early bitmap is produced on a separate context of the same D2D device.
+struct StagedResources {
+    struct Entry {uint32_t width,height,stride;size_t size;std::unique_ptr<Surface::Bitmap> bitmap;};
+    Surface* target;
+    Surface worker;
+    std::map<uint32_t,Entry> bitmaps;
+    struct StagedPath {size_t size;std::unique_ptr<Surface::Path> value;};
+    std::map<std::pair<uint32_t,bool>,StagedPath> paths;
+    Surface::Path* take_path(uint32_t id,bool even,size_t size) {
+        const auto found=paths.find({id,even});
+        if(found==paths.end()||found->second.size!=size)return nullptr;
+        auto* path=found->second.value.release();paths.erase(found);path->owner=target;return path;
+    }
+    size_t remaining=32*1024*1024;
+    explicit StagedResources(Surface* surface):target(surface){}
+    Surface::Bitmap* take(uint32_t index,const Resource& resource){
+        auto found=bitmaps.find(index);
+        if(found==bitmaps.end())return nullptr;
+        const auto& entry=found->second;
+        if(entry.width!=resource.w||entry.height!=resource.h||entry.stride!=resource.stride||entry.size!=resource.size)return nullptr;
+        auto* bitmap=found->second.bitmap.release();bitmaps.erase(found);bitmap->owner=target;return bitmap;
+    }
+};
 struct Program {
-    void* surface;UnpackImage unpack;std::vector<Resource> resources;
+    void* surface;UnpackImage unpack;StagedResources* staged;std::vector<Resource> resources;
     std::vector<void*> paths,bitmaps,styles;
     std::map<uint32_t,ComPtr<ID2D1ColorContext>> profiles;
     std::map<uint32_t,std::unique_ptr<Surface::Pattern>> patterns;
@@ -28,13 +51,17 @@ struct Program {
     std::vector<SpdfD2DSceneCommand> commands;
     std::vector<std::vector<SpdfD2DGradientStop>> stops;
     std::vector<std::vector<float>> tables;
-    explicit Program(void* s,UnpackImage decode=nullptr):surface(s),unpack(decode){}
+    explicit Program(void* s,UnpackImage decode=nullptr,StagedResources* preloaded=nullptr):surface(s),unpack(decode),staged(preloaded){}
     ~Program(){for(auto p:paths)spdf_d2d_destroy_path(p);for(auto p:bitmaps)spdf_d2d_destroy_bitmap(p);for(auto p:styles)spdf_d2d_destroy_stroke_style(p);}
     static void check(int32_t hr){if(hr<0)throw std::runtime_error("native resource creation failed");}
     const Resource& get(uint32_t index,uint32_t kind){if(index>=resources.size()||resources[index].kind!=kind)throw std::runtime_error("invalid resource");return resources[index];}
     void* path(uint32_t index,bool even){
         const auto key=std::make_pair(index,even);auto found=path_index.find(key);if(found!=path_index.end())return found->second;
-        const auto& resource=get(index,0);Reader reader{resource.bytes,resource.size};std::vector<SpdfD2DPathCommand> list;
+        const auto& resource=get(index,0);
+        if(staged){if(auto* early=staged->take_path(index,even,resource.size)){
+            paths.push_back(early);path_index[key]=early;return early;
+        }}
+        Reader reader{resource.bytes,resource.size};std::vector<SpdfD2DPathCommand> list;
         while(reader.left){if(list.size()>=1048576)throw std::runtime_error("path segment limit");SpdfD2DPathCommand command{};command.type=reader.value<uint8_t>();
             const size_t n=command.type==1||command.type==2?2:command.type==3?6:command.type==4?0:99;
             if(n==99)throw std::runtime_error("invalid path tag");for(size_t i=0;i<n;++i)command.points[i]=reader.number();list.push_back(command);
@@ -59,7 +86,10 @@ struct Program {
         if(index>=resources.size())throw std::runtime_error("invalid image index");
         const auto& resource=resources[index];void* result=nullptr;
         std::vector<uint8_t> scratch;
-        if(resource.kind==1)check(spdf_d2d_create_bitmap(surface,pixels(resource,scratch),resource.w,resource.h,resource.stride,&result));
+        if(resource.kind==1){
+            if(staged)result=staged->take(index,resource);
+            if(!result)check(spdf_d2d_create_bitmap(surface,pixels(resource,scratch),resource.w,resource.h,resource.stride,&result));
+        }
         else if(resource.kind==3)check(static_cast<Surface*>(surface)->create_jpeg(resource.bytes,resource.size,resource.w,resource.h,resource.target_w,resource.target_h,reinterpret_cast<Surface::Bitmap**>(&result)));
         else if(resource.kind==5)check(static_cast<Surface*>(surface)->create_mask_image(pixels(resource,scratch),resource.w,resource.h,reinterpret_cast<Surface::Bitmap**>(&result)));
         else if(resource.kind==6){
@@ -193,20 +223,86 @@ struct Program {
 };
 }
 
-extern "C" __declspec(dllexport) int32_t spdf_d2d_import_packed_rust_scene(
+static int32_t import_rust_scene(
     void* surface,const void* bytes,size_t size,float width,float height,void** output,
-    leaflet_rust_upload::UnpackImage unpack) noexcept {
+    leaflet_rust_upload::UnpackImage unpack,leaflet_rust_upload::StagedResources* staged) noexcept {
     if(!surface||!bytes||!output||size<8||size>512*1024*1024||!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return static_cast<int32_t>(E_INVALIDARG);
     *output=nullptr;
+    if(staged&&staged->target!=surface)return E_INVALIDARG;
     try {
         leaflet_rust_upload::Reader reader{static_cast<const uint8_t*>(bytes),size};
         if(std::memcmp(reader.take(8),"LFSC\x04\0\0\0",8)!=0)return static_cast<int32_t>(E_INVALIDARG);
-        leaflet_rust_upload::Program program(surface,unpack);program.load(reader,width,height);
+        leaflet_rust_upload::Program program(surface,unpack,staged);program.load(reader,width,height);
         return spdf_d2d_create_scene(surface,program.commands.data(),static_cast<uint32_t>(program.commands.size()),output);
     } catch(...){return static_cast<int32_t>(E_INVALIDARG);}
+}
+
+extern "C" __declspec(dllexport) int32_t spdf_d2d_import_packed_rust_scene(
+    void* surface,const void* bytes,size_t size,float width,float height,void** output,
+    leaflet_rust_upload::UnpackImage unpack) noexcept {
+    return import_rust_scene(surface,bytes,size,width,height,output,unpack,nullptr);
 }
 
 extern "C" __declspec(dllexport) int32_t spdf_d2d_import_rust_scene(
     void* surface,const void* bytes,size_t size,float width,float height,void** output) noexcept {
     return spdf_d2d_import_packed_rust_scene(surface,bytes,size,width,height,output,nullptr);
+}
+
+extern "C" __declspec(dllexport) int32_t spdf_d2d_begin_staged_upload(void* target,void** output) noexcept {
+    if(!target||!output)return E_INVALIDARG;
+    *output=nullptr;
+    try{
+        auto stage=std::make_unique<leaflet_rust_upload::StagedResources>(static_cast<Surface*>(target));
+        const auto result=stage->worker.initialize_worker(*stage->target,1,1);
+        if(FAILED(result))return result;
+        *output=stage.release();return S_OK;
+    }catch(...){return E_OUTOFMEMORY;}
+}
+extern "C" __declspec(dllexport) int32_t spdf_d2d_stage_bitmap(
+    void* handle,uint32_t id,uint32_t width,uint32_t height,uint32_t stride,
+    const uint8_t* bytes,size_t size,leaflet_rust_upload::UnpackImage unpack) noexcept {
+    if(!handle||!bytes||!width||!height||uint64_t(width)*4>stride||size==0)return E_INVALIDARG;
+    try{
+        auto& stage=*static_cast<leaflet_rust_upload::StagedResources*>(handle);
+        const auto expected=uint64_t(height)*stride;
+        if(expected>stage.remaining||size>expected||stage.bitmaps.count(id))return E_INVALIDARG;
+        std::vector<uint8_t> raw;
+        if(size!=expected){
+            if(!unpack)return E_INVALIDARG;
+            raw.resize(size_t(expected));if(!unpack(bytes,size,raw.data(),raw.size()))return E_INVALIDARG;
+            bytes=raw.data();
+        }
+        void* object=nullptr;
+        auto result=spdf_d2d_create_bitmap(&stage.worker,bytes,width,height,stride,&object);
+        if(FAILED(result))return result;
+        auto bitmap=std::unique_ptr<Surface::Bitmap>(static_cast<Surface::Bitmap*>(object));
+        stage.bitmaps.emplace(id,leaflet_rust_upload::StagedResources::Entry{width,height,stride,size,std::move(bitmap)});
+        stage.remaining-=size_t(expected);return S_OK;
+    }catch(...){return E_OUTOFMEMORY;}
+}
+extern "C" __declspec(dllexport) int32_t spdf_d2d_stage_path(
+    void* handle,uint32_t id,uint32_t even,const uint8_t* bytes,size_t size) noexcept {
+    if(!handle||!bytes||!size||even>1)return E_INVALIDARG;
+    try{
+        auto& stage=*static_cast<leaflet_rust_upload::StagedResources*>(handle);
+        if(size>stage.remaining/4||stage.paths.size()>=4096||stage.paths.count({id,even!=0}))return E_INVALIDARG;
+        leaflet_rust_upload::Program reader(&stage.worker);
+        leaflet_rust_upload::Resource resource{};
+        resource.bytes=bytes;resource.size=size;
+        reader.resources.push_back(resource);
+        auto* path=static_cast<Surface::Path*>(reader.path(0,even!=0));
+        reader.paths.clear();
+        stage.paths.emplace(std::make_pair(id,even!=0),leaflet_rust_upload::StagedResources::StagedPath{size,std::unique_ptr<Surface::Path>(path)});
+        stage.remaining-=size*4;return S_OK;
+    }catch(...){return E_INVALIDARG;}
+}
+extern "C" __declspec(dllexport) int32_t spdf_d2d_import_staged_rust_scene(
+    void* surface,const void* bytes,size_t size,float width,float height,void** output,
+    leaflet_rust_upload::UnpackImage unpack,void* handle) noexcept {
+    if(!handle)return E_INVALIDARG;
+    return import_rust_scene(surface,bytes,size,width,height,output,unpack,
+        static_cast<leaflet_rust_upload::StagedResources*>(handle));
+}
+extern "C" __declspec(dllexport) void spdf_d2d_end_staged_upload(void* handle) noexcept {
+    delete static_cast<leaflet_rust_upload::StagedResources*>(handle);
 }

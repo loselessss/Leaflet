@@ -42,7 +42,7 @@ fn memory_allowance() -> usize {
     (status.available as usize / 8).clamp(64 * MIB, 512 * MIB)
 }
 // Large captured pages can now reuse their records without reopening the PDF.
-// Keep mixed vector/image pages at four lanes to limit glyph/cache duplication.
+// Keep mixed vector/image pages at four lanes to limit raster contention.
 pub fn suitable(metadata: &[u8]) -> bool {
     let records = metadata.len() / 48;
     let mut images = 0;
@@ -158,11 +158,30 @@ fn pool() -> &'static Arc<Pool> {
         )
     })
 }
+pub fn prepare_default_color(native: &Arc<windows::Native>, args: &Args) {
+    if args.priority != 0
+        || args.prepare_workers < 2
+        || args.viewport.is_some()
+        || args.scale != 1.0
+        || std::env::var("MUPDF_MT").as_deref() == Ok("0")
+        || std::thread::available_parallelism().map_or(1, |cores| cores.get()) < 2
+        || !native.schedule_default_color()
+    {
+        return;
+    }
+    let native = Arc::clone(native);
+    pool().submit(
+        args.priority,
+        None,
+        Box::new(move || native.warm_default_color()),
+    );
+}
 #[derive(Clone)]
 struct Task {
     start: usize,
     end: usize,
     bytes: usize,
+    raster: bool,
 }
 fn u32_at(data: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(data[at..at + 4].try_into().unwrap())
@@ -182,6 +201,7 @@ fn tasks(plan: &[u8], metadata: &[u8], batch: usize) -> Vec<Task> {
                     start: first * REQUEST,
                     end: index * REQUEST,
                     bytes: 2 * MIB,
+                    raster: false,
                 });
             }
             let dims = u32_at(metadata, record * 48 + 4);
@@ -200,6 +220,7 @@ fn tasks(plan: &[u8], metadata: &[u8], batch: usize) -> Vec<Task> {
                 start: index * REQUEST,
                 end: (index + 1) * REQUEST,
                 bytes: image.max(pixels).max(2 * MIB),
+                raster,
             });
             first = index + 1;
         }
@@ -209,6 +230,7 @@ fn tasks(plan: &[u8], metadata: &[u8], batch: usize) -> Vec<Task> {
             start: first * REQUEST,
             end: plan.len(),
             bytes: 2 * MIB,
+            raster: false,
         });
     }
     output
@@ -234,12 +256,7 @@ pub fn compile(
         && std::env::var("MUPDF_MT").as_deref() != Ok("0");
     let count = if parallel {
         let records = job.metadata()?.len() / 48;
-        let record_limit = if records > 4096 {
-            let clone_bytes = records.saturating_mul(512).max(1);
-            (pool().capacity / (clone_bytes * 4)).clamp(1, 4)
-        } else {
-            8
-        };
+        let record_limit = if records > 4096 { 4 } else { 8 };
         args.prepare_workers.min(pool().workers).min(record_limit)
     } else {
         1
@@ -249,6 +266,7 @@ pub fn compile(
         job.metadata()?,
         if count > 1 { 64 } else { usize::MAX },
     );
+    let stream_enabled = args.stream_resources && job.metadata()?.len() / 48 >= 8192;
     let mut lanes: Vec<_> = (0..count).map(|_| Mutex::new(None)).collect();
     let source = if count > 1 {
         Some(job.captured())
@@ -257,15 +275,52 @@ pub fn compile(
         None
     };
     let page = Arc::new(Page { lanes, source });
+    let warm_color = page
+        .source
+        .as_ref()
+        .filter(|source| {
+            source.supports_raster_color_warmup()
+                && plan.chunks_exact(REQUEST).any(|request| {
+                    u32_at(request, 0) == 1 && u32_at(request, 8) > u32_at(request, 4)
+                })
+        })
+        .cloned();
     let plan = Arc::new(plan);
     let cancel = args.cancel.clone();
     let deadline = start + Duration::from_secs_f64(args.timeout);
+    let mut color_ready = warm_color.map(|source| {
+        let (done, ready) = mpsc::channel();
+        let plan = Arc::clone(&plan);
+        let cancel = cancel.clone();
+        pool().submit(
+            args.priority,
+            args.cancel
+                .as_ref()
+                .map(|path| path.with_extension("foreground")),
+            Box::new(move || {
+                if Instant::now() < deadline && !cancel.as_ref().is_some_and(|path| path.exists()) {
+                    source.warm_raster_color(&plan);
+                }
+                drop(source);
+                let _ = done.send(());
+            }),
+        );
+        ready
+    });
     let (sender, receiver) = mpsc::channel::<(usize, usize, Result<Completed, String>)>();
     let mut next = 0;
     let mut imported = 0;
     let mut active = 0;
     let mut free: Vec<_> = (0..count).rev().collect();
     let mut ready = BTreeMap::new();
+    let mut stream = stream_enabled
+        .then(|| std::fs::File::create(args.output.with_extension("resources")))
+        .and_then(Result::ok)
+        .map(std::io::BufWriter::new);
+    let mut resource_cursor = 0;
+    let mut command_cursor = 0;
+    let mut seen_paths = std::collections::HashSet::new();
+    let mut resource_budget = 32 * MIB;
     let mut builder = NativeSceneBuilder::new(args.prepare_workers, args.pack_images);
     let result = (|| {
         while imported < tasks.len() {
@@ -275,7 +330,17 @@ pub fn compile(
             if cancel.as_ref().is_some_and(|path| path.exists()) {
                 return Err("GPU scene preparation cancelled".into());
             }
-            while next < tasks.len() && !free.is_empty() {
+            if color_ready
+                .as_ref()
+                .is_some_and(|ready| !matches!(ready.try_recv(), Err(mpsc::TryRecvError::Empty)))
+            {
+                color_ready = None;
+            }
+            let reserved_lane = usize::from(color_ready.is_some());
+            while next < tasks.len() && free.len() > reserved_lane {
+                if color_ready.is_some() && tasks[next].raster {
+                    break;
+                }
                 let Some(reservation) = pool().try_reserve(tasks[next].bytes) else {
                     break;
                 };
@@ -314,6 +379,7 @@ pub fn compile(
                             })
                         }))
                         .unwrap_or_else(|_| Err("GPU preparation lane panicked".into()));
+                        drop(page);
                         let _ = sender.send((index, lane, result));
                     }),
                 );
@@ -331,6 +397,20 @@ pub fn compile(
                         builder
                             .append(completed.buffer.bytes()?)
                             .map_err(|e| e.to_string())?;
+                        if let Some(writer) = stream.as_mut() {
+                            if builder
+                                .stage_resources(
+                                    &mut resource_cursor,
+                                    &mut command_cursor,
+                                    &mut seen_paths,
+                                    &mut resource_budget,
+                                    writer,
+                                )
+                                .is_err()
+                            {
+                                stream = None;
+                            }
+                        }
                         imported += 1;
                     }
                 }
@@ -374,6 +454,9 @@ pub fn compile(
             break;
         }
         active -= 1;
+    }
+    if let Some(ready) = color_ready {
+        let _ = ready.recv();
     }
     result
 }

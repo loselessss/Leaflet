@@ -4,6 +4,7 @@
 #include <memory>
 #include <stdexcept>
 #include <map>
+#include <mutex>
 #include <chrono>
 
 namespace leaflet_scene {
@@ -32,6 +33,14 @@ struct Record {
 };
 struct GlyphOutline {Result path;bool even_odd=false;};
 struct Job {std::vector<std::unique_ptr<Record>> records;Result metadata;bool failed=false;fz_rect page;
+    // A preparation lane borrows the normalized records and the paint state.
+    // Its source is pinned by the Rust handle for the lane's entire lifetime.
+    const Job* captured_source=nullptr;
+    struct PaintState {uint32_t index; const Record* defaults; int flags;};
+    std::vector<PaintState> paint_states;
+    const auto& read_records() const {return captured_source?captured_source->records:records;}
+    const auto& read_paint_states() const {return captured_source?captured_source->paint_states:paint_states;}
+
     fz_document* owned_document=nullptr;fz_page* owned_page=nullptr;
     std::map<std::pair<fz_font*,int>,GlyphOutline> glyphs;size_t glyph_bytes=0;
     size_t record_limit=1048576;
@@ -203,6 +212,29 @@ bool gradient(const fz_shade* s) {
     return s&&s->function&&s->function_stride>=mupdf::ll_fz_colorspace_n(s->colorspace)&&
         (s->type==FZ_LINEAR||(s->type==FZ_RADIAL&&std::abs(s->u.l_or_r.coords[0][2])<=1e-6f&&s->u.l_or_r.coords[1][2]>1e-6f));
 }
+static void index_paint_states(Job& job) {
+    const Record* defaults=nullptr;
+    int flags=0;
+    for(uint32_t i=0;i<job.records.size();++i){
+        const auto& record=*job.records[i];
+        if(record.kind==20)defaults=&record;
+        else if(record.kind==19)flags=(flags|record.set)&~record.clear;
+        else continue;
+        job.paint_states.push_back({i,defaults,flags});
+    }
+}
+static void replay_paint_state(const Job& job,uint32_t start,fz_device* device) {
+    const auto& states=job.read_paint_states();
+    const auto next=std::lower_bound(states.begin(),states.end(),start,
+        [](const Job::PaintState& state,uint32_t index){return state.index<index;});
+    int flags=0;
+    if(next!=states.begin()){
+        const auto& state=*(next-1);
+        if(state.defaults)dispatch(*state.defaults,device);
+        flags=state.flags;
+    }
+    mupdf::ll_fz_render_flags(device,flags,~flags);
+}
 // Request mode 2 captures actual mask coverage, including luminosity and transfer.
 void raster(Job& job,Result& out,uint32_t start,uint32_t end,uint32_t mode,fz_rect area,double scale) {
     if(!(scale>0&&scale<=64)||!std::isfinite(scale))throw std::runtime_error("invalid raster scale");
@@ -218,12 +250,10 @@ void raster(Job& job,Result& out,uint32_t start,uint32_t end,uint32_t mode,fz_re
     if(mode==7)mupdf::ll_fz_clear_pixmap_with_value(pix.get(),255);
     std::unique_ptr<fz_device,DevDrop> dev(mupdf::ll_fz_new_draw_device(transform,pix.get()));
     // Restore paint state preceding the selected range without replaying its ink.
-    const Record* defaults=nullptr;int flags=0;
-    for(uint32_t i=0;i<(mode==7?0:start);++i) {const auto& r=*job.records[i];if(r.kind==20)defaults=&r;if(r.kind==19)flags=(flags|r.set)&~r.clear;}
-    if(defaults)dispatch(*defaults,dev.get());mupdf::ll_fz_render_flags(dev.get(),flags,~flags);
-    for(uint32_t i=mode==7?0:start;i<=end;++i)dispatch(*job.records[i],dev.get());
+    replay_paint_state(job,(mode==7?0:start),dev.get());
+    for(uint32_t i=mode==7?0:start;i<=end;++i)dispatch(*job.read_records()[i],dev.get());
     if(mode==7){int clips=0;
-        for(uint32_t i=0;i<=end;++i){const auto k=job.records[i]->kind;
+        for(uint32_t i=0;i<=end;++i){const auto k=job.read_records()[i]->kind;
             if(k==2||k==3||k==6||k==7||k==11||k==13)++clips;else if(k==12)--clips;}
         while(clips-->0)mupdf::ll_fz_pop_clip(dev.get());}
     if(mode==2||mode==3) {
@@ -236,7 +266,7 @@ void raster(Job& job,Result& out,uint32_t start,uint32_t end,uint32_t mode,fz_re
     if(pix->n!=4||pix->stride<w*4)throw std::runtime_error("native raster layout");
     if(mode==2||mode==3)mask_begin_event(out,area);
     Result p;matrix(p,fz_matrix{float(w/scale),0,0,float(h/scale),float(box.x0/scale),float(box.y0/scale)});
-    uint32_t preparation=0;const auto source_kind=job.records[start]->kind;
+    uint32_t preparation=0;const auto source_kind=job.read_records()[start]->kind;
     // High image-flag bits describe actual preparation, not GPU drawing.
     if(source_kind==8)preparation|=0x100;       // CPU shading bitmap.
     if(source_kind==15)preparation|=0x200;     // CPU composite region.
@@ -265,7 +295,7 @@ bool jpeg_rgb(fz_colorspace* cs) {
 bool image_mask_clipped(const Job& job,const Record& r,uint32_t start) {
     if(!r.image||!r.image->mask)return false;
     std::vector<const Record*> clips;
-    for(uint32_t i=0;i<start;++i){const auto& previous=*job.records[i];
+    for(uint32_t i=0;i<start;++i){const auto& previous=*job.read_records()[i];
         if(previous.kind==2||previous.kind==3||previous.kind==6||previous.kind==7||previous.kind==11||previous.kind==13)clips.push_back(&previous);
         else if(previous.kind==12&&!clips.empty())clips.pop_back();}
     for(const auto* clip:clips)if(clip->kind==11&&clip->image==r.image->mask){
@@ -306,8 +336,8 @@ bool jpeg_image(Job& job,Result& out,const Record& r,uint32_t start,size_t fallb
     }
     if(!frame)return false;
     bool defaults_ok=true;
-    for(uint32_t i=0;i<start;++i)if(job.records[i]->kind==20){
-        auto* cs=mupdf::ll_fz_default_rgb(job.records[i]->defaults);defaults_ok=!cs||jpeg_rgb(cs);}
+    for(uint32_t i=0;i<start;++i)if(job.read_records()[i]->kind==20){
+        auto* cs=mupdf::ll_fz_default_rgb(job.read_records()[i]->defaults);defaults_ok=!cs||jpeg_rgb(cs);}
     if(!defaults_ok)return false;
     Result p;matrix(p,r.matrix);put(p,uint32_t(im->w));put(p,uint32_t(im->h));put(p,target_w);put(p,target_h);put(p,uint64_t(size));blob(p,bytes,size);
     event(out,24,p);return true;
@@ -320,8 +350,8 @@ bool color_image(Job& job,Result& out,const Record& r,uint32_t start,fz_rect loc
     if(r.kind!=9||im->imagemask||im->use_colorkey||im->bpc!=8||im->w<=0||im->h<=0||
         im->w>8192||im->h>8192||uint64_t(im->w)*im->h>16*1024*1024||uint64_t(w)*h>8*1024*1024)return false;
     auto* cs=im->colorspace;
-    for(uint32_t i=0;i<start;++i)if(job.records[i]->kind==20&&cs&&(cs->flags&FZ_COLORSPACE_IS_DEVICE)){
-        auto* defaults=job.records[i]->defaults;
+    for(uint32_t i=0;i<start;++i)if(job.read_records()[i]->kind==20&&cs&&(cs->flags&FZ_COLORSPACE_IS_DEVICE)){
+        auto* defaults=job.read_records()[i]->defaults;
         auto* effective=cs->type==FZ_COLORSPACE_CMYK?mupdf::ll_fz_default_cmyk(defaults):mupdf::ll_fz_default_rgb(defaults);
         if(effective)cs=effective;
     }
@@ -373,7 +403,7 @@ bool color_image(Job& job,Result& out,const Record& r,uint32_t start,fz_rect loc
 // coordinates would add transparent borders and blur pixels when magnified.
 void raster_image(Job& job,Result& out,uint32_t start,uint32_t end,fz_rect area,double density) {
     const Record* image=nullptr;
-    for(uint32_t i=start;i<=end;++i)if(job.records[i]->kind==9||job.records[i]->kind==10){image=job.records[i].get();break;}
+    for(uint32_t i=start;i<=end;++i)if(job.read_records()[i]->kind==9||job.read_records()[i]->kind==10){image=job.read_records()[i].get();break;}
     if(!image)throw std::runtime_error("image request without image");
     const auto m=image->matrix;
     const auto inverse=mupdf::ll_fz_invert_matrix(m);
@@ -418,10 +448,8 @@ void raster_image(Job& job,Result& out,uint32_t start,uint32_t end,fz_rect area,
     std::unique_ptr<fz_pixmap,PixDrop> pix(mupdf::ll_fz_new_pixmap_with_bbox(mupdf::ll_fz_device_rgb(),fz_irect{x0,y0,x1,y1},nullptr,1));
     mupdf::ll_fz_clear_pixmap(pix.get());
     std::unique_ptr<fz_device,DevDrop> dev(mupdf::ll_fz_new_draw_device(mupdf::ll_fz_concat(inverse,scale),pix.get()));
-    const Record* defaults=nullptr;int flags=0;
-    for(uint32_t i=0;i<start;++i){const auto& r=*job.records[i];if(r.kind==20)defaults=&r;if(r.kind==19)flags=(flags|r.set)&~r.clear;}
-    if(defaults)dispatch(*defaults,dev.get());mupdf::ll_fz_render_flags(dev.get(),flags,~flags);
-    for(uint32_t i=start;i<=end;++i)dispatch(*job.records[i],dev.get());
+    replay_paint_state(job,start,dev.get());
+    for(uint32_t i=start;i<=end;++i)dispatch(*job.read_records()[i],dev.get());
     mupdf::ll_fz_close_device(dev.get());
     if(pix->n!=4)throw std::runtime_error("native image layout");
     const fz_matrix crop={float(w/tw),0,0,float(h/th),float(x0/tw),float(y0/th)};
@@ -477,13 +505,18 @@ void materialize(Job& job,Result& out,const Record& r,fz_rect area,double scale)
     if(r.kind==21){
         Result body;const auto inverse=mupdf::ll_fz_invert_matrix(r.tile_basis);
         const auto fallback=[&](){
-            const auto found=std::find_if(job.records.begin(),job.records.end(),[&](const auto& record){return record.get()==&r;});
-            if(found==job.records.end())throw std::runtime_error("missing pattern record");
-            const auto index=uint32_t(found-job.records.begin());raster(job,out,index,index,1,area,scale);
+            const auto found=std::find_if(job.read_records().begin(),job.read_records().end(),[&](const auto& record){return record.get()==&r;});
+            if(found==job.read_records().end())throw std::runtime_error("missing pattern record");
+            const auto index=uint32_t(found-job.read_records().begin());raster(job,out,index,index,1,area,scale);
         };
         // Templates are restricted to independent vector primitives. Keep
         // their original records for exact CPU escape, emit local coordinates.
-        for(const auto& source:r.tile->records){
+        // Pattern templates contain only independent paths and shades. A
+        // local view keeps their materialization state off the shared job.
+        Job pattern;
+        pattern.captured_source=r.tile.get();
+        pattern.deadline=job.deadline;
+        for(const auto& source:pattern.read_records()){
             Record placed;placed.kind=source->kind;placed.flags=source->flags;
             placed.path=mupdf::ll_fz_keep_path(source->path);placed.shade=mupdf::ll_fz_keep_shade(source->shade);
             placed.stroke=mupdf::ll_fz_keep_stroke_state(source->stroke);placed.cs=mupdf::ll_fz_keep_colorspace(source->cs);
@@ -491,7 +524,7 @@ void materialize(Job& job,Result& out,const Record& r,fz_rect area,double scale)
             placed.matrix=mupdf::ll_fz_concat(source->matrix,inverse);placed.scissor=mupdf::ll_fz_transform_rect(source->scissor,inverse);
             placed.area=mupdf::ll_fz_transform_rect(source->area,inverse);placed.alpha=source->alpha;placed.params=source->params;
             placed.set=source->set;placed.clear=source->clear;std::copy(source->color,source->color+FZ_MAX_COLORS,placed.color);
-            try{materialize(*r.tile,body,placed,r.view,scale);}
+            try{materialize(pattern,body,placed,r.view,scale);}
             catch(const std::runtime_error& e){
                 if(!std::strcmp(e.what(),"native mesh budget exceeded")||!std::strcmp(e.what(),"native scene budget exceeded")){fallback();return;}
                 throw;
@@ -550,17 +583,23 @@ void materialize(Job& job,Result& out,const Record& r,fz_rect area,double scale)
             // Type3 stroke/clip text has different coverage semantics. Keep its
             // existing capture path, including when a filled glyph is cached.
             if(s->font->t3procs&&r.kind!=4)throw std::runtime_error("font has no vector outline");
-            auto key=std::make_pair(s->font,gid);auto found=job.glyphs.find(key);
-            if(found==job.glyphs.end()) {
+            const auto key=std::make_pair(s->font,gid);
+            const GlyphOutline* cached=nullptr;
+            if(job.captured_source){
+                const auto found=job.captured_source->glyphs.find(key);
+                if(found!=job.captured_source->glyphs.end())cached=&found->second;
+            }
+            auto local=job.glyphs.find(key);
+            if(!cached&&local==job.glyphs.end()) {
                 std::unique_ptr<fz_path,void(*)(const fz_path*)> p(mupdf::ll_fz_outline_glyph(s->font,gid,identity),mupdf::ll_fz_drop_path);
                 GlyphOutline outline;
                 if(p)outline.path=path_bytes(p.get());
                 else outline=type3_outline(job,s->font,gid);
                 job.glyph_bytes+=outline.path.bytes.size();
                 if(job.glyph_bytes>256*1024*1024)throw std::runtime_error("native glyph budget exceeded");
-                found=job.glyphs.emplace(key,std::move(outline)).first;
+                local=job.glyphs.emplace(key,std::move(outline)).first;
             }
-            auto m=s->trm;m.e=item.x;m.f=item.y;glyphs.push_back({&found->second,r.kind==4?mupdf::ll_fz_concat(m,r.matrix):m});
+            auto m=s->trm;m.e=item.x;m.f=item.y;glyphs.push_back({cached?cached:&local->second,r.kind==4?mupdf::ll_fz_concat(m,r.matrix):m});
         }
         if(r.kind==4)for(const auto& glyph:glyphs) {
             // A borrowed temporary record must not drop the original resources.
@@ -793,6 +832,7 @@ extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_collect(fz_pa
         mupdf::ll_fz_run_page(page,device.get(),identity,&job->cookie);mupdf::ll_fz_close_device(device.get());
         if(job->failed)return nullptr;
         normalize_records(*job);
+        index_paint_states(*job);
         for(const auto& r:job->records){put(job->metadata,r->kind);
             const uint32_t flags=r->raster_text?0x80000000u:r->image?(uint32_t(std::min(r->image->w,65535))|(uint32_t(std::min(r->image->h,65535))<<16)):
                 r->shade?(gradient(r->shade)?uint32_t(r->shade->type):4u):r->flags;
@@ -809,11 +849,11 @@ extern "C" __declspec(dllexport) Result* leaflet_scene_materialize(leaflet_scene
             if(std::chrono::steady_clock::now()>=job->deadline)throw std::runtime_error("GPU scene time budget exceeded");
             const auto mode=read<uint32_t>(p,end),start=read<uint32_t>(p,end),last=read<uint32_t>(p,end);(void)read<uint32_t>(p,end);
             const double x0=read<double>(p,end),y0=read<double>(p,end),x1=read<double>(p,end),y1=read<double>(p,end),scale=read<double>(p,end);
-            if(start>last||last>=job->records.size()||mode>7||mode==4)throw std::runtime_error("invalid native request");
+            if(start>last||last>=job->read_records().size()||mode>7||mode==4)throw std::runtime_error("invalid native request");
             if(mode==5||mode==6)raster_image(*job,*out,start,last,fz_rect{float(x0),float(y0),float(x1),float(y1)},scale);
             else if(mode)raster(*job,*out,start,last,mode,fz_rect{float(x0),float(y0),float(x1),float(y1)},scale);
             else {
-                const auto& r=*job->records[start];
+                const auto& r=*job->read_records()[start];
                 try {materialize(*job,*out,r,fz_rect{float(x0),float(y0),float(x1),float(y1)},scale);}
                 catch(const std::runtime_error& e) {
                     if(r.kind==8&&!std::strcmp(e.what(),"native mesh budget exceeded")) {
@@ -852,23 +892,105 @@ extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_open(const ch
     mupdf::ll_fz_drop_page(page);mupdf::ll_fz_drop_document(doc);return nullptr;
 }
 
-// A lane keeps immutable captured resources and owns its mutable glyph caches.
-// The source job (and its PDF) stays alive until all lanes have joined.
+// Each lane only allocates its mutable preparation state.
 static std::unique_ptr<leaflet_scene::Job> clone_scene_lane(const leaflet_scene::Job& source) {
-    using namespace leaflet_scene;
-    auto lane=std::make_unique<Job>();
-    lane->page=source.page;lane->deadline=source.deadline;
-    lane->glyphs=source.glyphs;lane->glyph_bytes=source.glyph_bytes;
-    lane->records.reserve(source.records.size());
-    for(const auto& record:source.records) {
-        auto copy=placed_record(*record,identity);
-        if(record->tile)copy->tile=clone_scene_lane(*record->tile);
-        lane->records.push_back(std::move(copy));
-    }
+    auto lane=std::make_unique<leaflet_scene::Job>();
+    lane->captured_source=&source;
+    lane->deadline=source.deadline;
+    lane->glyph_bytes=source.glyph_bytes;
     return lane;
 }
 extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_clone_lane(const leaflet_scene::Job* source) noexcept {
     try {return source?clone_scene_lane(*source).release():nullptr;}
     catch(const std::exception& e){leaflet_scene::error=e.what();return nullptr;}
     catch(...){leaflet_scene::error="native lane clone failure";return nullptr;}
+}
+
+#if FZ_ENABLE_ICC
+// The SDK publishes an ICC link after constructing it. Serialize the two
+// preflight paths so they cannot both build the same cold link.
+static std::mutex raster_color_initialization;
+#endif
+
+// Use a synthetic sample so the common default-profile link can be prepared
+// while the foreground page is still being collected.
+extern "C" __declspec(dllexport) void leaflet_scene_warm_default_raster_color() noexcept {
+#if FZ_ENABLE_ICC
+    using namespace leaflet_scene;
+    try {
+        std::lock_guard<std::mutex> lock(raster_color_initialization);
+        std::unique_ptr<fz_pixmap,PixDrop> sample(mupdf::ll_fz_new_pixmap(
+            mupdf::ll_fz_device_cmyk(),1,1,nullptr,0));
+        mupdf::ll_fz_clear_pixmap(sample.get());
+        const fz_color_params perceptual{FZ_RI_PERCEPTUAL,1,0,0};
+        std::unique_ptr<fz_pixmap,PixDrop> converted(mupdf::ll_fz_convert_pixmap(
+            sample.get(),mupdf::ll_fz_device_rgb(),nullptr,nullptr,perceptual,1));
+    }catch(...){
+        // The document's raster preflight can still prepare the actual link.
+    }
+#endif
+}
+
+// Prepare the shared byte-pixmap color transform without changing any paint
+// operation. The Rust coordinator delays dependent raster requests until this
+// bounded preflight completes.
+extern "C" __declspec(dllexport) void leaflet_scene_warm_raster_color(
+    const leaflet_scene::Job* job,const unsigned char* requests,size_t length) noexcept {
+#if FZ_ENABLE_ICC
+    using namespace leaflet_scene;
+    try {
+        if(!job||!requests||length%56||length>budget)return;
+        const auto& records=job->read_records();
+        const auto& states=job->read_paint_states();
+        const auto* request=requests;
+        const auto* finish=requests+length;
+        while(request<finish){
+            const auto* next=request+56;
+            const auto mode=read<uint32_t>(request,next);
+            const auto start=read<uint32_t>(request,next);
+            const auto end=read<uint32_t>(request,next);
+            request=next;
+            if(mode!=1||start>=end||end>=records.size()||records[start]->kind!=15)continue;
+            const auto state=std::lower_bound(states.begin(),states.end(),start,
+                [](const Job::PaintState& entry,uint32_t index){return entry.index<index;});
+            auto* defaults=state!=states.begin()&&(state-1)->defaults?(state-1)->defaults->defaults:nullptr;
+            std::vector<fz_colorspace*> colorspaces{mupdf::ll_fz_device_rgb()};
+            for(uint32_t i=start;i<=end;++i){
+                if((i&63)==0&&std::chrono::steady_clock::now()>=job->deadline)return;
+                const auto& record=*records[i];
+                if(record.kind==20){defaults=record.defaults;continue;}
+                if(record.kind==15){
+                    auto* cs=record.cs?record.cs:colorspaces.back();
+                    if(record.cs&&defaults&&cs->type==FZ_COLORSPACE_RGB&&(cs->flags&FZ_COLORSPACE_IS_DEVICE))
+                        cs=mupdf::ll_fz_default_rgb(defaults);
+                    colorspaces.push_back(cs);
+                    continue;
+                }
+                if(record.kind==16){
+                    if(colorspaces.size()==1)break;
+                    colorspaces.pop_back();
+                    continue;
+                }
+                // The soft-mask draw target has independent color state.
+                if(record.kind==13||record.kind==17||record.kind==21)break;
+                if(record.kind!=9||record.alpha==0||record.image->w>8||record.image->h>8||
+                    !record.image->colorspace||record.image->colorspace->type!=FZ_COLORSPACE_CMYK)continue;
+                auto* target=colorspaces.back();
+                if(!target||target->type!=FZ_COLORSPACE_RGB)continue;
+                std::lock_guard<std::mutex> lock(raster_color_initialization);
+                if(std::chrono::steady_clock::now()>=job->deadline)return;
+                auto matrix=record.matrix;
+                std::unique_ptr<fz_pixmap,PixDrop> sample(mupdf::ll_fz_get_pixmap_from_image(
+                    record.image,nullptr,&matrix,nullptr,nullptr));
+                std::unique_ptr<fz_pixmap,PixDrop> converted(mupdf::ll_fz_convert_pixmap(
+                    sample.get(),target,nullptr,defaults,record.params,1));
+                return;
+            }
+        }
+    }catch(...){
+        // Rendering still performs the authoritative conversion on a cache miss.
+    }
+#else
+    (void)job;(void)requests;(void)length;
+#endif
 }

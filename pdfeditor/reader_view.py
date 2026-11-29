@@ -590,6 +590,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         directory = tempfile.mkdtemp(prefix="spdf-gpu-scene-")
         snapshot_path = os.path.join(directory, "page.pdf")
         result_path = os.path.join(directory, "scene.pickle")
+        gpu_stage = None
         try:
             worker_page = self._document.write_gpu_page_snapshot(page, snapshot_path)
             from .paths import gpu_scene_worker_command, is_frozen, resource
@@ -600,6 +601,12 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             if ("--bridge" in command and self._d2d_surface is not None and
                     self._d2d_surface.supports_packed_images):
                 arguments.append("--pack-images")
+                if (not speculative and region is None and scale == 1.0 and
+                        os.environ.get("LEAFLET_GPU_EARLY_UPLOAD") == "1"):
+                    from .gpu_scene_stage import StagedUpload
+                    gpu_stage = StagedUpload.start(self._d2d_surface, result_path)
+                    if gpu_stage is not None:
+                        arguments.append("--stream-resources")
             if speculative:
                 arguments.extend(("--transfer-workers", "1", "--prepare-workers", "1"))
                 if "--bridge" in command:
@@ -652,7 +659,10 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                                    (getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
                                     if speculative else 0)))
         except Exception as error:
-            shutil.rmtree(directory, ignore_errors=True)
+            if gpu_stage is not None:
+                gpu_stage.close(cleanup=directory)
+            else:
+                shutil.rmtree(directory, ignore_errors=True)
             if not speculative:
                 if region is None:
                     self._finish_failed_vector_refine(
@@ -669,6 +679,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             "page": page, "scale": scale, "directory": directory,
             "viewport": region,
             "result": result_path,
+            "gpu_stage": gpu_stage,
             "disk_cache_key": cache_key,
             "speculative": speculative,
             "started": started,
@@ -770,8 +781,14 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             else:
                 process.kill()
             return
+        gpu_stage = job.get("gpu_stage")
         reader = job.get("result_reader")
         if reader is None:
+            if gpu_stage is not None:
+                gpu_stage.seal()
+                if not gpu_stage.done():
+                    self._vector_refine_poll_timer.start(5)
+                    return
             failure_reason = None
             if job.get("terminating"):
                 failure_reason = "GPU scene worker timed out"
@@ -855,6 +872,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             else:
                 self._discard_native_vector_page(job["page"])
                 self._vector_pages[job["page"]] = scene
+                if (gpu_stage is not None and gpu_stage.uploaded and
+                        gpu_stage.surface is self._d2d_surface and scene.compiled_packet):
+                    self._native_vector_draws(job["page"], scene, gpu_stage=gpu_stage)
             self.viewport().update()
         elif current and not usable:
             if job.get("viewport") is None:
@@ -867,6 +887,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         # A pan during extraction may have used up some of the new crop's
         # margin. If it still covers the screen, finish drawing it before
         # preparing another crop. The next pan will check the margin again.
+        if gpu_stage is not None:
+            gpu_stage.close()
         self._schedule_vector_refine(guard=False)
         self._schedule_page_prefetch()
 
@@ -896,9 +918,14 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._dispose_vector_refine_job(process, job)
 
     def _dispose_vector_refine_job(self, process, job):
+        gpu_stage = job.get("gpu_stage") if job is not None else None
+        if gpu_stage is not None:
+            gpu_stage.seal()
         if job is not None and job.get("result_reader") is not None:
             # The background reader owns its files until decoding finishes.
             job["result_reader"].cancel()
+            if gpu_stage is not None:
+                gpu_stage.close()
             return
         if process is not None and process.poll() is None:
             process.terminate()
@@ -910,7 +937,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                     process.wait(timeout=0.2)
                 except subprocess.TimeoutExpired:
                     pass
-        if job is not None:
+        if gpu_stage is not None:
+            gpu_stage.close(cleanup=job["directory"])
+        elif job is not None:
             shutil.rmtree(job["directory"], ignore_errors=True)
 
     def rasterization_device(self, page):
@@ -1040,7 +1069,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             pa * ie + pc * iff + pe + viewport_origin.x(),
             pb * ie + pd * iff + pf + viewport_origin.y())
 
-    def _native_vector_draws(self, page, scene):
+    def _native_vector_draws(self, page, scene, *, gpu_stage=None):
         cached = self._d2d_vector_paths.get(page)
         if cached is not None and cached[0] is scene and \
                 all(not path.closed for path in cached[2]) and \
@@ -1053,7 +1082,11 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         if scene.compiled_packet:
             width, height = (self._page_sizes[page] if page in self._page_sizes
                              else self._document.page_size(page))
-            retained = self._d2d_surface.create_rust_scene(scene, width, height)
+            retained = gpu_stage.create_scene(scene, width, height) if gpu_stage else None
+            if retained is None:
+                if gpu_stage is not None:
+                    return ()
+                retained = self._d2d_surface.create_rust_scene(scene, width, height)
             draws = range(scene.command_count)
             self._d2d_vector_paths[page] = (scene, draws, (), retained)
             return draws

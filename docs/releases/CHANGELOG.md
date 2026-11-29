@@ -8,6 +8,12 @@
 
 ### 성능 개선
 
+- Add opt-in early GPU uploads for complex pages, overlapping resource creation with scene preparation.
+
+- Prepare the default CMYK color conversion while collecting the first page, and warm document-specific transforms before eligible parallel composition.
+
+- Share normalized drawing records and index preceding paint state once per page to reduce GPU preparation work.
+
 - Allow large mixed vector/image pages to prepare independent objects in up to four lanes while limiting retained-record duplication.
 
 - Reuse a shared Rust renderer pool across pages, continuously dispatch object preparation, overlap ordered scene import, and transfer native buffers without copying.

@@ -65,6 +65,60 @@ class RustSceneGpuTests(unittest.TestCase):
                 self.assertEqual(first,second)
         finally:new.close()
 
+    def test_early_gpu_upload_reuses_paths_without_changing_pixels(self):
+        import subprocess
+        import tempfile
+        import time
+
+        import pymupdf
+        from pdfeditor.gpu_scene_stage import StagedUpload
+        from pdfeditor.scene_worker_result import load
+        from tests.benchmark_gpu_pipeline import render_sample
+        from tests.test_native_scene_worker import WORKER, native_command
+
+        if not WORKER.is_file() or not self.surface.supports_packed_images:
+            self.skipTest("Packed worker or renderer unavailable")
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "page.pdf"
+            output = Path(folder) / "page.result"
+            with pymupdf.open() as document:
+                page = document.new_page(width=100, height=100)
+                content = document.get_new_xref()
+                document.update_object(content, "<<>>")
+                document.update_stream(content, b"0 .5 1 rg 10 10 m 70 15 l 30 70 l h f\n" * 8192)
+                page.set_contents(content)
+                document.save(source)
+            stage = StagedUpload.start(self.surface, output)
+            if stage is None:
+                self.skipTest("Early upload adapter unavailable")
+            try:
+                subprocess.run(native_command() + [str(source), str(output),
+                               "--pack-images", "--stream-resources"],
+                               check=True, capture_output=True, timeout=20)
+                deadline = time.monotonic() + 5
+                while not stage.uploaded and not stage.done() and time.monotonic() < deadline:
+                    time.sleep(.002)
+                self.assertGreater(stage.uploaded, 0)
+                stage.seal()
+                while not stage.done() and time.monotonic() < deadline:
+                    time.sleep(.002)
+                self.assertTrue(stage.done())
+                with output.open("rb") as stream:
+                    scene = load(stream)
+                first = self.surface.create_rust_scene(scene, 100, 100)
+                second = stage.create_scene(scene, 100, 100)
+                self.assertIsNotNone(second)
+                try:
+                    transform = (2., 0., 0., 2., 4., 4.)
+                    self.assertEqual(
+                        render_sample(self.surface, first, transform, 256, 256, "completed", .001)[3],
+                        render_sample(self.surface, second, transform, 256, 256, "completed", .001)[3])
+                finally:
+                    first.close()
+                    second.close()
+            finally:
+                stage.close()
+
     def test_worker_uploads_packed_images_without_changing_pixels(self):
         import subprocess
         import tempfile

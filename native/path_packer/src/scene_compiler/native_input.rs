@@ -412,6 +412,40 @@ pub fn append(&mut self,data:&[u8])->CompileResult<()>{
     }
     Ok(())
 }
+#[cfg(feature="worker")]
+pub fn stage_resources(&self, resource_cursor:&mut usize, command_cursor:&mut usize,
+    seen_paths:&mut std::collections::HashSet<(u32,bool)>, remaining:&mut usize,
+    output:&mut impl std::io::Write)->std::io::Result<()>{
+    for (id,resource) in self.scene.resources.iter().enumerate().skip(*resource_cursor) {
+        let Resource::Image{pixels,width,height,stride}=resource else{continue;};
+        let raw_bytes=(*height as usize).saturating_mul(*stride as usize);
+        if raw_bytes<8192 || raw_bytes>*remaining {continue;}
+        *remaining-=raw_bytes;
+        for value in [id as u32,*width,*height,*stride,pixels.len() as u32]{
+            output.write_all(&value.to_le_bytes())?;
+        }
+        output.write_all(pixels)?;
+    }
+    *resource_cursor=self.scene.resources.len();
+    for command in self.scene.commands.iter().skip(*command_cursor){
+        let (id,even)=match command.op {
+            Operation::Path{resource,even_odd,..} | Operation::Linear{resource,even_odd,..}
+            | Operation::Radial{resource,even_odd,..} => (resource,even_odd),
+            Operation::Clip{resource,even_odd} if command.axis_clip.is_none() => (resource,even_odd),
+            Operation::StrokeClip{resource,..} => (resource,false),
+            _=>continue,
+        };
+        let Resource::Path(data)=&self.scene.resources[id as usize] else{continue;};
+        if data.len()>*remaining/4 || seen_paths.len()>=4096 || !seen_paths.insert((id,even)){continue;}
+        *remaining-=data.len()*4;
+        for value in [id,0,u32::from(even),0,data.len() as u32]{
+            output.write_all(&value.to_le_bytes())?;
+        }
+        output.write_all(data)?;
+    }
+    *command_cursor=self.scene.commands.len();
+    output.flush()
+}
 fn finish_scene(mut self)->CompileResult<Scene>{
     finish_bounds(&mut self.scene,&mut self.pending,self.workers)?;
     Ok(self.scene)

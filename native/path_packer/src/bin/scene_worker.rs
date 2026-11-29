@@ -11,7 +11,7 @@ use std::{path::PathBuf,time::Instant,io::Write};
 
 #[cfg(windows)]
 struct Args{input:PathBuf,output:PathBuf,bridge:PathBuf,sdk:PathBuf,version:String,page:i32,scale:f64,timeout:f64,
-    viewport:Option<[f64;4]>,cache:Option<PathBuf>,key:Option<String>,budget:usize,workers:usize,prepare_workers:usize,pack_images:bool,priority:u8,cancel:Option<PathBuf>}
+    viewport:Option<[f64;4]>,cache:Option<PathBuf>,key:Option<String>,budget:usize,workers:usize,prepare_workers:usize,pack_images:bool,priority:u8,cancel:Option<PathBuf>,stream_resources:bool}
 #[cfg(windows)]
 impl Args{
     fn parse()->Result<Self,String>{
@@ -20,10 +20,11 @@ impl Args{
     fn parse_words(words:Vec<String>)->Result<Self,String>{
         if words.iter().any(|s|s=="--help"){return Err("Leaflet GPU scene worker: INPUT RESULT --bridge DLL --mupdf DLL --expected-mupdf VERSION [--page N --scale S --timeout T --viewport x0 y0 x1 y1 --cache-db DB --cache-limit BYTES --disk-cache-key KEY]".into());}
         let mut a=Self{input:PathBuf::new(),output:PathBuf::new(),bridge:PathBuf::new(),sdk:PathBuf::new(),version:String::new(),
-            page:0,scale:1.,timeout:10.,viewport:None,cache:None,key:None,budget:0,workers:2,prepare_workers:std::env::var("LEAFLET_PREPARE_WORKERS").ok().and_then(|s|s.parse().ok()).filter(|n|matches!(n,4|8)).unwrap_or(4),pack_images:false,priority:0,cancel:None};
+            page:0,scale:1.,timeout:10.,viewport:None,cache:None,key:None,budget:0,workers:2,prepare_workers:std::env::var("LEAFLET_PREPARE_WORKERS").ok().and_then(|s|s.parse().ok()).filter(|n|matches!(n,4|8)).unwrap_or(4),pack_images:false,priority:0,cancel:None,stream_resources:false};
         let mut i=0;let mut positional=0;
         while i<words.len(){let name=&words[i];i+=1;
             if !name.starts_with("--"){match positional{0=>a.input=PathBuf::from(name),1=>a.output=PathBuf::from(name),_=>return Err("too many worker paths".into())}positional+=1;continue;}
+            if name=="--stream-resources"{a.stream_resources=true;continue;}
             if name=="--background"{a.priority=1;continue;}
             if name=="--aggressive-band-merge"{continue;}
             if name=="--pack-images"{a.pack_images=true;continue;}
@@ -55,6 +56,7 @@ fn compile(a:&Args,start:Instant)->Result<(Vec<u8>,Option<[f64;4]>),String>{
     }}
     if start.elapsed().as_secs_f64()>=a.timeout{return Err("GPU scene time budget exceeded".into());}
     let native=windows::Native::load(&a.bridge,&a.sdk,&a.version)?;
+    orchestrator::prepare_default_color(&native,a);
     let mut viewport=a.viewport;
     use _path_packer::scene_compiler::native_input::{self,NativeSceneBuilder};
     let compiled={
