@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.39.6 - 2026-11-30
+
+### 개선
+
+- Remove the reader system tray option so the app exits when its last window closes.
+
+### 성능 개선
+
+- Display zoomed illustrations with overlapping transparency effects faster while preserving their edge colors.
+
 ## 1.39.5 - 2026-11-30
 
 ### 버그 수정

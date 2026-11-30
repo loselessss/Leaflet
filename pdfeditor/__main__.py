@@ -50,15 +50,6 @@ def main(*, allow_residency=True):
     from .windows_integration import packaged_workspace
     workspace = args.workspace or packaged_workspace() or settings.startup_workspace()
     set_current_process_app_id(workspace)
-    allow_residency = allow_residency and not args.no_resident
-
-    # A launch that only forwards a file needs no QApplication, UI DLLs or
-    # theme initialization. Blocking local-socket waits work before the GUI
-    # event loop exists. Authenticated peer handoffs keep their own channel.
-    if allow_residency and workspace == "reader" and not args.peer and settings.reader_resident():
-        from .reader_launch import forward_to_resident
-        if forward_to_resident(args.path):
-            return
 
     from PyQt5.QtCore import Qt
     from PyQt5.QtGui import QIcon
@@ -81,8 +72,6 @@ def main(*, allow_residency=True):
     # contexts. Embedded hosts retain full control of their own QApplication.
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
-    app._spdf_standalone_reader = workspace == "reader"
-    app._spdf_reader_residency_allowed = allow_residency
     from .app import new_window
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
@@ -108,9 +97,6 @@ def main(*, allow_residency=True):
     # pdfeditor를 내부 모듈로 불러 new_window/AppWindow를 만들면 기본값은 꺼짐이다.
     new_window(args.path, updates_enabled=not args.no_updates,
                workspace_mode=workspace)
-    if allow_residency and workspace == "reader" and settings.reader_resident():
-        from .reader_resident import configure_residency
-        configure_residency(True, updates_enabled=not args.no_updates)
     from .process_workspace import application_bridge
     bridge = application_bridge()
     if args.peer and args.peer_token:

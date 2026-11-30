@@ -62,6 +62,25 @@ pub fn plan(metadata:&[u8],page:Rect,scale:f64,viewport:Option<Rect>)->CompileRe
             }
             if matches!(r.kind,0..=11|13|15|17|21){r.area=intersect(r.area,bounds);}
         }
+        // A zoomed, text-free crop with many overlapping ColorDodge groups
+        // can be replayed once against its actual backdrop at display density.
+        let crop=intersect(view,page);
+        if viewport.is_some() && area(crop)>0. && area(crop)<area(page)*0.15
+            && (crop[2]-crop[0])*scale<4096. && (crop[3]-crop[1])*scale<4096.
+            && area(crop)*scale*scale<4_000_000. {
+            let mut dodge_count=0;
+            let mut has_text_or_tile=false;
+            for r in &raw {
+                if area(intersect(r.area,crop))<=0. {continue;}
+                if matches!(r.kind,4..=7|17|21) {has_text_or_tile=true;break;}
+                if r.kind==15 && r.flags>>8==6 {dodge_count+=1;}
+            }
+            if !has_text_or_tile && dodge_count>=8 {
+                let mut out=Vec::new();
+                request(&mut out,8,0,raw.len()-1,crop,scale);
+                return Ok(out);
+            }
+        }
         // Extremely deep/large backdrop groups retain a bounded CPU escape.
         let mut local_captures=std::collections::BTreeMap::new();
         for (i,r) in raw.iter().enumerate(){

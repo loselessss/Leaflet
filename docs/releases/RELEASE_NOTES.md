@@ -1,5 +1,11 @@
 # Leaflet Release Notes
 
+## 1.39.6 - 2026-11-30
+
+- The app now exits when its last window closes.
+
+- Display zoomed illustrations with overlapping transparency effects faster while preserving their edge colors.
+
 ## 1.39.5 - 2026-11-30
 
 - Keep more complex transparency groups on the GPU.

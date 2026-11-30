@@ -1790,16 +1790,6 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
                 action.setChecked(settings.startup_workspace() == mode)
                 modes.addAction(action)
                 action.triggered.connect(lambda _checked, mode=mode: self._select_startup_workspace(mode))
-            if (self.workspace_mode == "reader" and
-                    getattr(QApplication.instance(), "_spdf_reader_residency_allowed", True)):
-                resident = startup.addAction(localize(
-                    "Keep reader in system tray", "리더를 트레이에 상주"))
-                resident.setCheckable(True)
-                resident.setChecked(settings.reader_resident())
-                resident.setToolTip(localize(
-                    "Close documents on exit, but keep reader modules ready. OCR is not kept running.",
-                    "닫을 때 문서와 캐시는 정리하고 리더 모듈만 대기합니다. OCR은 상주하지 않습니다."))
-                resident.triggered.connect(self._set_reader_resident)
         if self._renderer_settings_enabled():
             self._add_renderer_menu(parent_menu)
         menu = parent_menu.addMenu(tr("언어"))
@@ -1917,27 +1907,8 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             if hasattr(view, "apply_render_cache_settings"):
                 view.apply_render_cache_settings()
 
-    def _set_reader_resident(self, enabled):
-        if not getattr(QApplication.instance(), "_spdf_reader_residency_allowed", True):
-            return
-        try:
-            settings.set_reader_resident(enabled)
-        except OSError as error:
-            self._show_shell_status(str(error), 8000)
-            return
-        from .reader_resident import configure_residency
-        if getattr(QApplication.instance(), "_spdf_standalone_reader", False):
-            if not configure_residency(enabled, updates_enabled=self.updates_enabled):
-                self._show_shell_status(localize(
-                    "Tray residency is unavailable; closing will exit normally.",
-                    "트레이 상주를 사용할 수 없어 닫을 때 정상 종료합니다."), 8000)
-
     def request_exit(self):
-        resident = getattr(QApplication.instance(), "_spdf_reader_resident", None)
-        if resident is not None and self.workspace_mode == "reader":
-            resident.quit()
-        else:
-            self.close()
+        self.close()
 
     def _current_render_backend(self):
         tab = self._tabs.currentWidget()
@@ -2389,10 +2360,6 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             if not tab.maybe_save():
                 ev.ignore()
                 return
-        resident = getattr(QApplication.instance(), "_spdf_reader_resident", None)
-        if resident is not None and resident.park(self):
-            ev.ignore()
-            return
         # 저장 여부가 모두 확정됐으면 무거운 이미지/워커 정리보다 창을 먼저
         # 감춰 사용자가 X 버튼의 반응을 즉시 느끼게 한다.
         self.hide()

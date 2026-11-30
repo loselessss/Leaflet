@@ -247,11 +247,16 @@ void raster(Job& job,Result& out,uint32_t start,uint32_t end,uint32_t mode,fz_re
     if(w>32768||h>32768||w*h>16*1024*1024)throw std::runtime_error("native raster budget");
     std::unique_ptr<fz_pixmap,PixDrop> pix(mupdf::ll_fz_new_pixmap_with_bbox(mupdf::ll_fz_device_rgb(),box,nullptr,1));
     mupdf::ll_fz_clear_pixmap(pix.get());
-    if(mode==7)mupdf::ll_fz_clear_pixmap_with_value(pix.get(),255);
+    if(mode==7||mode==8)mupdf::ll_fz_clear_pixmap_with_value(pix.get(),255);
     std::unique_ptr<fz_device,DevDrop> dev(mupdf::ll_fz_new_draw_device(transform,pix.get()));
     // Restore paint state preceding the selected range without replaying its ink.
     replay_paint_state(job,(mode==7?0:start),dev.get());
-    for(uint32_t i=mode==7?0:start;i<=end;++i)dispatch(*job.read_records()[i],dev.get());
+    for(uint32_t i=mode==7?0:start;i<=end;++i){
+        const auto& r=*job.read_records()[i];
+        if(mode==8&&r.kind==15&&r.cs)
+            mupdf::ll_fz_begin_group(dev.get(),r.area,mupdf::ll_fz_device_rgb(),r.isolated,r.knockout,r.blend,r.alpha);
+        else dispatch(r,dev.get());
+    }
     if(mode==7){int clips=0;
         for(uint32_t i=0;i<=end;++i){const auto k=job.read_records()[i]->kind;
             if(k==2||k==3||k==6||k==7||k==11||k==13)++clips;else if(k==12)--clips;}
@@ -270,7 +275,7 @@ void raster(Job& job,Result& out,uint32_t start,uint32_t end,uint32_t mode,fz_re
     // High image-flag bits describe actual preparation, not GPU drawing.
     if(source_kind==8)preparation|=0x100;       // CPU shading bitmap.
     if(source_kind==15)preparation|=0x200;     // CPU composite region.
-    if(mode==7)preparation|=0x200;
+    if(mode==7||mode==8)preparation|=0x200;
     if(source_kind==17||source_kind==21)preparation|=0x4000; // CPU pattern bitmap.
     if(source_kind>=4&&source_kind<=7)preparation|=0x1000; // Glyph fallback.
     if(mode==2||mode==3||source_kind==13)preparation|=0x400; // Mask coverage.
@@ -849,7 +854,7 @@ extern "C" __declspec(dllexport) Result* leaflet_scene_materialize(leaflet_scene
             if(std::chrono::steady_clock::now()>=job->deadline)throw std::runtime_error("GPU scene time budget exceeded");
             const auto mode=read<uint32_t>(p,end),start=read<uint32_t>(p,end),last=read<uint32_t>(p,end);(void)read<uint32_t>(p,end);
             const double x0=read<double>(p,end),y0=read<double>(p,end),x1=read<double>(p,end),y1=read<double>(p,end),scale=read<double>(p,end);
-            if(start>last||last>=job->read_records().size()||mode>7||mode==4)throw std::runtime_error("invalid native request");
+            if(start>last||last>=job->read_records().size()||mode>8||mode==4)throw std::runtime_error("invalid native request");
             if(mode==5||mode==6)raster_image(*job,*out,start,last,fz_rect{float(x0),float(y0),float(x1),float(y1)},scale);
             else if(mode)raster(*job,*out,start,last,mode,fz_rect{float(x0),float(y0),float(x1),float(y1)},scale);
             else {

@@ -318,6 +318,21 @@ class NativeSceneCompilerTests(unittest.TestCase):
                 plan_native_scene(data,(0.,0.,100.,100.))
         with self.assertRaises(ValueError):compile_native_scene(b'bad')
 
+    def test_dense_dodge_capture_requires_bounded_text_free_crop(self):
+        from pdfeditor._path_packer import plan_native_scene
+
+        def event(kind, flags=0):
+            return struct.pack('<II5d', kind, flags, 1., 1., 11., 11., 1.)
+
+        groups = (event(15, 6 << 8) + event(0) + event(16)) * 8
+        page = (0., 0., 100., 100.)
+        crop = (0., 0., 12., 12.)
+        packet = plan_native_scene(groups, page, 8., crop)
+        self.assertEqual(struct.unpack_from('<III', packet), (8, 0, 23))
+        for data, viewport in ((groups, None), (groups + event(4), crop),
+                               (groups[:-144], crop)):
+            self.assertNotEqual(struct.unpack_from('<I', plan_native_scene(data, page, 8., viewport)), (8,))
+
     def test_cmyk_transparency_uses_gpu_rgb_approximation(self):
         with pymupdf.open(stream=fixtures.cmyk_group_pdf_bytes(alpha=.5),filetype='pdf') as doc:
             scene=compile_vector_page(doc[0])
