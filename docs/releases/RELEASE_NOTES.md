@@ -1,5 +1,9 @@
 # Leaflet Release Notes
 
+## Unreleased (1.39.7)
+
+- Reduced GPU copying when zooming in on complex PDFs by reusing the same background for curved edges and transparency masks.
+
 ## 1.39.6 - 2026-11-30
 
 - The app now exits when its last window closes.

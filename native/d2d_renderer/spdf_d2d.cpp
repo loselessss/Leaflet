@@ -36,6 +36,17 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
+constexpr D2D1_BLEND_MODE pdf_blend_modes[] = {
+    D2D1_BLEND_MODE_MULTIPLY, // mode zero is handled above
+    D2D1_BLEND_MODE_MULTIPLY, D2D1_BLEND_MODE_SCREEN,
+    D2D1_BLEND_MODE_OVERLAY, D2D1_BLEND_MODE_DARKEN,
+    D2D1_BLEND_MODE_LIGHTEN, D2D1_BLEND_MODE_COLOR_DODGE,
+    D2D1_BLEND_MODE_COLOR_BURN, D2D1_BLEND_MODE_HARD_LIGHT,
+    D2D1_BLEND_MODE_SOFT_LIGHT, D2D1_BLEND_MODE_DIFFERENCE,
+    D2D1_BLEND_MODE_EXCLUSION, D2D1_BLEND_MODE_HUE,
+    D2D1_BLEND_MODE_SATURATION, D2D1_BLEND_MODE_COLOR,
+    D2D1_BLEND_MODE_LUMINOSITY};
+
 constexpr UINT SCRATCH_STORAGE_MAX_ARRAY_SLICES = 128;
 constexpr std::size_t SCRATCH_STORAGE_MAX_SLOTS = 256;
 // Targets are writable inputs; plain slices are copy destinations sampled at close.
@@ -400,6 +411,7 @@ public:
         // Geometry realizations cache tessellation for repeated zoom/pan frames.
         // They are optional and FillGeometry remains the compatibility path.
         d2d_context_.As(&d2d_context1_);
+        d2d_context_.As(&d2d_context6_);
         result = DWriteCreateFactory(
             DWRITE_FACTORY_TYPE_SHARED,
             __uuidof(IDWriteFactory),
@@ -1335,7 +1347,11 @@ public:
             : d2d_context_->CreateBitmap(size, nullptr, 0, properties, &capture.source);
         if (FAILED(result)) return result;
         if (nonisolated) {
-            result = copy_composite_pixels(capture.source.Get(), capture.previous.Get());
+            if (mode != 0 || (opacity > 0 && opacity < 1)) {
+                result = save_backdrop(capture, capture.source->GetPixelSize());
+            } else {
+                result = copy_composite_pixels(capture.source.Get(), capture.previous.Get());
+            }
             if (FAILED(result)) return result;
         }
         if (isolated_clip) {
@@ -1350,8 +1366,7 @@ public:
             if (SUCCEEDED(result)) result = create_brush(0xffffffff, &white);
             if (FAILED(result)) return result;
             // Ordinary clips preserve the existing backdrop for child blends.
-            result = copy_composite_pixels(capture.source.Get(), capture.previous.Get(),
-                                           capture.source_origin);
+            result = save_backdrop(capture, capture.source->GetPixelSize());
             if (SUCCEEDED(result)) {
                 d2d_context_->SetTarget(capture.mask.Get());
                 d2d_context_->Clear(D2D1::ColorF(0, 0, 0, 0));
@@ -1392,6 +1407,7 @@ public:
         composite_bytes_ += capture.bytes;
         composite_captures_.push_back(capture);
         d2d_context_->SetTarget(capture.source.Get());
+        if (capture.saved_backdrop) initialize_from_backdrop(capture.saved_backdrop.Get());
         if (capture.cropped) {
             auto adjusted = capture.previous_transform;
             adjusted._31 -= capture.destination_origin.x;
@@ -1480,8 +1496,7 @@ public:
             mask_image.Get(), alpha_transfer, transfer_count,
             transfer_effect, mask_image);
         if (FAILED(result)) return result;
-        result = copy_composite_pixels(content.Get(), capture.previous.Get(),
-                                       capture.source_origin);
+        result = save_backdrop(capture, content->GetPixelSize());
         if (FAILED(result)) {
             d2d_context_->SetTarget(capture.source.Get());
             return result;
@@ -1510,6 +1525,7 @@ public:
         capture.source = content;
         capture.building_mask = false;
         d2d_context_->SetTarget(content.Get());
+        initialize_from_backdrop(capture.saved_backdrop.Get());
         return S_OK;
     }
 
@@ -1568,15 +1584,32 @@ public:
             if (SUCCEEDED(result)) recycle_capture(capture, nullptr);
             return result;
         }
+        // Blend the isolated source directly into the active destination.
+        if (!clip && !capture.nonisolated && capture.mode != 0 &&
+                d2d_context6_) {
+            ComPtr<ID2D1Image> input = capture.source;
+            result = apply_group_opacity(capture.opacity, input);
+            if (FAILED(result)) {
+                d2d_context_->SetTransform(capture.previous_transform);
+                return result;
+            }
+            d2d_context6_->BlendImage(input.Get(), pdf_blend_modes[capture.mode],
+                nullptr, nullptr, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+            d2d_context_->SetTransform(capture.previous_transform);
+            recycle_capture(capture, nullptr);
+            return S_OK;
+        }
         if (capture.mode == 0 && !clip && !capture.nonisolated) {
             d2d_context_->DrawBitmap(capture.source.Get(), nullptr,
                 capture.opacity, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
         } else {
-            ComPtr<ID2D1Bitmap1> backdrop;
-            result = borrow_scratch(capture.source->GetPixelSize(), D2D1_BITMAP_OPTIONS_NONE, backdrop);
-            if (SUCCEEDED(result)) {
-                result = copy_composite_pixels(backdrop.Get(), capture.previous.Get(),
-                                               capture.source_origin);
+            auto backdrop = capture.saved_backdrop;
+            if (!backdrop) {
+                result = borrow_scratch(capture.source->GetPixelSize(), D2D1_BITMAP_OPTIONS_NONE, backdrop);
+                if (SUCCEEDED(result)) {
+                    result = copy_composite_pixels(backdrop.Get(), capture.previous.Get(),
+                                                   capture.source_origin);
+                }
             }
             if (capture.nonisolated&&capture.mode==0) {
                 // Normal non-isolated group: its source already contains the
@@ -1666,7 +1699,6 @@ public:
                 if (SUCCEEDED(result)) recycle_capture(capture, backdrop);
                 return result;
             }
-            ComPtr<ID2D1Effect> alpha;
             ComPtr<ID2D1Effect> blend;
             ComPtr<ID2D1Image> source = capture.source;
             ComPtr<ID2D1Effect> recovered;
@@ -1674,31 +1706,12 @@ public:
                 result=d2d_context_->CreateEffect(CLSID_LeafletBackdropSource,&recovered);
                 if(SUCCEEDED(result)){recovered->SetInput(0,backdrop.Get());recovered->SetInput(1,capture.source.Get());
                     recovered->SetInput(2,capture.mask_input.Get());recovered->GetOutput(&source);}}
-            if (SUCCEEDED(result) && capture.opacity != 1) {
-                result = d2d_context_->CreateEffect(CLSID_D2D1ColorMatrix, &alpha);
-            }
-            if (SUCCEEDED(result) && alpha) {
-                alpha->SetInput(0, source.Get());
-                const auto matrix = D2D1::Matrix5x4F(
-                    1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,capture.opacity, 0,0,0,0);
-                result = alpha->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, matrix);
-                alpha->GetOutput(&source);
-            }
+            if (SUCCEEDED(result)) result = apply_group_opacity(capture.opacity, source);
             if (SUCCEEDED(result)) result = d2d_context_->CreateEffect(CLSID_D2D1Blend, &blend);
             if (SUCCEEDED(result)) {
-                constexpr D2D1_BLEND_MODE modes[] = {
-                    D2D1_BLEND_MODE_MULTIPLY, // mode zero is handled above
-                    D2D1_BLEND_MODE_MULTIPLY, D2D1_BLEND_MODE_SCREEN,
-                    D2D1_BLEND_MODE_OVERLAY, D2D1_BLEND_MODE_DARKEN,
-                    D2D1_BLEND_MODE_LIGHTEN, D2D1_BLEND_MODE_COLOR_DODGE,
-                    D2D1_BLEND_MODE_COLOR_BURN, D2D1_BLEND_MODE_HARD_LIGHT,
-                    D2D1_BLEND_MODE_SOFT_LIGHT, D2D1_BLEND_MODE_DIFFERENCE,
-                    D2D1_BLEND_MODE_EXCLUSION, D2D1_BLEND_MODE_HUE,
-                    D2D1_BLEND_MODE_SATURATION, D2D1_BLEND_MODE_COLOR,
-                    D2D1_BLEND_MODE_LUMINOSITY};
                 blend->SetInput(0, backdrop.Get());
                 blend->SetInput(1, source.Get());
-                result = blend->SetValue(D2D1_BLEND_PROP_MODE, modes[capture.mode]);
+                result = blend->SetValue(D2D1_BLEND_PROP_MODE, pdf_blend_modes[capture.mode]);
                 if (SUCCEEDED(result)) {
                     d2d_context_->DrawImage(blend.Get(), D2D1::Point2F(0, 0),
                         D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
@@ -2319,6 +2332,7 @@ public:
         auto result = d2d_device_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &d2d_context_);
         if (FAILED(result)) return result;
         d2d_context_.As(&d2d_context1_);
+        d2d_context_.As(&d2d_context6_);
         d2d_context_->SetDpi(dpi_, dpi_);
         configure_antialiasing();
         return prepare_worker_target(width, height);
@@ -2427,6 +2441,7 @@ private:
         ComPtr<ID2D1Bitmap1> source;
         ComPtr<ID2D1Bitmap1> mask;
         ComPtr<ID2D1Bitmap1> mask_input;
+        ComPtr<ID2D1Bitmap1> saved_backdrop;
         ComPtr<ID2D1Geometry> clip_geometry;
         D2D1_MATRIX_3X2_F clip_transform{};
         bool isolated_clip = false;
@@ -2473,6 +2488,40 @@ private:
         if (!pending_mask_effect_) return;
         for (UINT i = 0; i < 3; ++i) pending_mask_effect_->SetInput(i, nullptr);
         free_mask_effect_ = std::move(pending_mask_effect_);
+    }
+
+    HRESULT apply_group_opacity(float opacity, ComPtr<ID2D1Image>& image) noexcept {
+        if (opacity == 1) return S_OK;
+        ComPtr<ID2D1Effect> alpha;
+        auto result = d2d_context_->CreateEffect(CLSID_D2D1ColorMatrix, &alpha);
+        if (FAILED(result)) return result;
+        alpha->SetInput(0, image.Get());
+        const auto matrix = D2D1::Matrix5x4F(
+            1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,opacity, 0,0,0,0);
+        result = alpha->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, matrix);
+        if (SUCCEEDED(result)) alpha->GetOutput(image.ReleaseAndGetAddressOf());
+        return result;
+    }
+
+    // These scopes need the same untouched backdrop for their initial pixels and
+    // its closing interpolation. Snapshot it once and keep it live until pop.
+    HRESULT save_backdrop(CompositeCapture& capture, D2D1_SIZE_U size) noexcept {
+        auto result = borrow_scratch(size, D2D1_BITMAP_OPTIONS_NONE, capture.saved_backdrop);
+        if (FAILED(result)) return result;
+        return copy_composite_pixels(capture.saved_backdrop.Get(), capture.previous.Get(),
+                                     capture.source_origin);
+    }
+
+    void initialize_from_backdrop(ID2D1Bitmap1* backdrop) noexcept {
+        D2D1_MATRIX_3X2_F transform;
+        d2d_context_->GetTransform(&transform);
+        const auto blend = d2d_context_->GetPrimitiveBlend();
+        d2d_context_->SetTransform(D2D1::Matrix3x2F::Identity());
+        d2d_context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        d2d_context_->DrawBitmap(backdrop, nullptr, 1.0f,
+                                 D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        d2d_context_->SetPrimitiveBlend(blend);
+        d2d_context_->SetTransform(transform);
     }
 
     HRESULT copy_composite_pixels(ID2D1Bitmap1* destination, ID2D1Bitmap1* source,
@@ -2706,6 +2755,7 @@ private:
     struct CachedColorEffect {ComPtr<ID2D1ColorContext> source;ComPtr<ID2D1Effect> effect;UINT intent;};
     std::vector<CachedColorEffect> color_effects_;
     ComPtr<ID2D1DeviceContext1> d2d_context1_;
+    ComPtr<ID2D1DeviceContext6> d2d_context6_;
     ComPtr<ID2D1Bitmap1> target_;
     ComPtr<IDWriteFactory> dwrite_factory_;
     std::unordered_map<std::uint32_t, ComPtr<ID2D1SolidColorBrush>> brushes_;

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (1.39.7)
+
+### 성능 개선
+
+- Reduced GPU copying when zooming in on complex PDFs by reusing the same background for curved edges and transparency masks.
+
 ## 1.39.6 - 2026-11-30
 
 ### 개선
