@@ -6,12 +6,18 @@
 
 - Open HWPX documents in the standard Reader view and save body or table-cell text changes in Editor mode.
 
+### 개선
+
+- Open Annotation Manager automatically for HWPX files containing memos. In Editor mode, edit existing memos or add a memo to selected text.
+- Show a short progress message and a small spinner at the bottom left while opening a document or preparing GPU rendering.
+
 ### 성능 개선
 
 - Reduced GPU copying when zooming in on complex PDFs by reusing the same background for curved edges and transparency masks.
 
 ### 버그 수정
 
+- Preserve stored line layout for HWPX text when adding memos and show memo pages and attached text in Annotation Manager.
 - Fixed white blocks around transparent artwork when zooming in closely on some PDFs.
 - Fixed two small windows flashing before the home screen appeared.
 

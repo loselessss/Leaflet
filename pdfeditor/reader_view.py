@@ -116,6 +116,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
     viewport_changed = pyqtSignal()
     render_failed = pyqtSignal(str)
     render_device_changed = pyqtSignal(str)
+    render_preparation_changed = pyqtSignal(bool)
     ZOOM_MIN = 0.1
     FLIP_THRESHOLD = 120
 
@@ -205,6 +206,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._sharp_poll_timer.timeout.connect(self._poll_sharp_refine)
         self._sharp_attempted = {}
         self._sharp_pending_key = None
+        self._render_preparing = False
+        self._render_preparation_timer = QTimer(self, singleShot=True, interval=0)
+        self._render_preparation_timer.timeout.connect(self._update_render_preparation)
         self.canvas = _ReaderCanvas(self)
         enable_opengl = opengl_allowed() if use_opengl is None else use_opengl
         render_mode = settings.render_backend() if use_opengl is None else "auto"
@@ -473,6 +477,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                     job["scale"] == self._vector_raster_scale())
 
     def _schedule_vector_refine(self, delay=VECTOR_SCENE_REFINE_DELAY_MS, *, guard=True):
+        self._render_preparation_timer.start()
         remaining = self._vector_refine_timer.remainingTime()
         if remaining >= 0:
             delay = min(delay, remaining)  # Continuous dragging must not starve preparation.
@@ -516,6 +521,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             self._vector_refine_timer.start(max(0, int(delay)))
 
     def _refresh_next_vector_page(self):
+        self._render_preparation_timer.start()
         if (getattr(self, "_gpu_initial_frame_pending", False)
                 or self._zoom_animation_timer.isActive()):
             # Painting will rearm the queue; do not spin while hidden/occluded.
@@ -693,6 +699,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         else:
             self._vector_refine_process = process
             self._vector_refine_job = job
+            self._render_preparation_timer.start()
         self._vector_refine_poll_timer.start(30)
 
     def _poll_vector_refine_worker(self):
@@ -755,6 +762,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._install_viewport_scene(page, scene, native=cached)
         if page in self._vector_refine_pages:
             self._vector_refine_pages.remove(page)
+            self._render_preparation_timer.start()
         return scene
 
     def _poll_vector_refine_job(self, process, job):
@@ -819,6 +827,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         else:
             self._vector_refine_process = None
             self._vector_refine_job = None
+            self._render_preparation_timer.start()
         document = job["document"]
         if "started" in job:
             self._prefetch_metrics["scene_prepare_ms"] = (
@@ -915,6 +924,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             self._prefetch_attempted.discard((job["generation"], job["page"], job["scale"]))
         self._vector_refine_process = None
         self._vector_refine_job = None
+        self._render_preparation_timer.start()
         self._dispose_vector_refine_job(process, job)
 
     def _dispose_vector_refine_job(self, process, job):
@@ -988,6 +998,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._d2d_size = None
         if disable:
             self._d2d_requested = False
+            self._render_preparation_timer.start()
             QTimer.singleShot(0, self._schedule_refine)
         self._rasterized_pages.clear()
         self._notify_render_device()
@@ -1810,7 +1821,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
     def _cancel_sharp_refine(self):
         self._sharp_refine_timer.stop()
         self._sharp_poll_timer.stop()
-        self._sharp_pending_key = None
+        if self._sharp_pending_key is not None:
+            self._sharp_pending_key = None
+            self._render_preparation_timer.start()
         self._sharp_attempted.clear()
         if self._d2d_surface is not None:
             cancel = getattr(self._d2d_surface, "cancel_sharp", None)
@@ -1847,6 +1860,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 continue  # Keep the fast frame on optional refinement failure.
             if pending:
                 self._sharp_pending_key = (page, key)
+                self._render_preparation_timer.start()
                 self._sharp_poll_timer.start()
                 return
             # A declined optional job must release the temporary preview and
@@ -1867,8 +1881,29 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             return
         self._sharp_poll_timer.stop()
         self._sharp_pending_key = None
+        self._render_preparation_timer.start()
         self.viewport().update()
         self._sharp_refine_timer.start(0)
+
+    def _update_render_preparation(self):
+        preparing = False
+        document = self._document
+        if self._d2d_requested and document is not None and self.isVisible():
+            pages = set(self._vector_refine_pages)
+            job = self._vector_refine_job
+            if (job is not None and not job.get("speculative") and
+                    job["document"] is document and
+                    job["generation"] == document.render_generation):
+                pages.add(job["page"])
+            if self._sharp_pending_key is not None:
+                pages.add(self._sharp_pending_key[0])
+            if pages:
+                exposed = self._visible_scene_rect()
+                preparing = any(page in pages and rect.intersects(exposed)
+                                for page, _preview, rect in self.canvas._pages)
+        if self._render_preparing != preparing:
+            self._render_preparing = preparing
+            self.render_preparation_changed.emit(preparing)
 
     def _visible_scene_rect(self):
         return self.mapToScene(self.viewport().rect()).boundingRect()
@@ -1882,6 +1917,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
     def _viewport_moved(self, *_args):
         if self._updating:
             return
+        if self._render_preparing or self._vector_refine_pages or self._vector_refine_job:
+            self._render_preparation_timer.start()
         if self._d2d_requested and self._d2d_vector_paths:
             self._gpu_pan_idle_timer.start()
         pending = self._sharp_pending_key
@@ -2055,6 +2092,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             self._zoom_animation_timer.stop()
         self._pending.clear()
         self._vector_refine_pages.clear()
+        self._render_preparation_timer.start()
 
     def clear(self):
         self.stop_rendering()

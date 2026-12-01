@@ -19,6 +19,20 @@ SECTION = b"""<?xml version="1.0" encoding="UTF-8"?>
   </hp:run></hp:p>
 </hs:sec>"""
 
+MEMO_FIELD = """<hp:ctrl><hp:fieldBegin id="17" type="MEMO" fieldid="31">
+    <hp:parameters><hp:stringParam name="Author">검토자 &amp; A</hp:stringParam></hp:parameters>
+    <hp:subList><hp:p><hp:run><hp:t>첫째 줄<hp:lineBreak/>둘째<hp:tab/>줄</hp:t></hp:run></hp:p>
+    <hp:p><hp:run><hp:t>다음 문단</hp:t></hp:run></hp:p></hp:subList>
+  </hp:fieldBegin></hp:ctrl>""".encode("utf-8")
+
+
+def section_with_memos():
+    legacy_memo = MEMO_FIELD.replace(b' type="MEMO"', b'').replace(
+        b'name="Author">' + '검토자 &amp; A'.encode(),
+        b'name="Command">MEMO/65535/2/1/2/Legacy/;')
+    other_field = MEMO_FIELD.replace(b'type="MEMO"', b'type="CROSSREF"')
+    return SECTION.replace(b'<hp:t>Name', MEMO_FIELD + legacy_memo + other_field + b'<hp:t>Name')
+
 
 class HwpxTests(unittest.TestCase):
     def setUp(self):
@@ -26,10 +40,10 @@ class HwpxTests(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.path = Path(self.folder.name) / "sample.hwpx"
 
-    def write_package(self, signed=False):
+    def write_package(self, signed=False, section=SECTION):
         with ZipFile(self.path, "w") as archive:
             archive.writestr("mimetype", b"application/hwp+zip")
-            archive.writestr("Contents/section0.xml", SECTION)
+            archive.writestr("Contents/section0.xml", section)
             archive.writestr("BinData/image.png", b"unchanged resource")
             if signed:
                 archive.writestr("META-INF/signatures.xml", b"<signatures/>")
@@ -57,6 +71,77 @@ class HwpxTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             document.save({0: "edit"})
         self.assertEqual(self.path.read_bytes(), b"external contents")
+
+    def test_reads_inline_and_legacy_memos_and_preserves_them_when_saving(self):
+        self.write_package(section=section_with_memos())
+        document = HwpxDocument(self.path)
+        self.assertEqual([memo.author for memo in document.memos], ["검토자 & A", "Legacy"])
+        self.assertEqual([memo.text for memo in document.memos],
+                         ["첫째 줄\n둘째\t줄\n다음 문단"] * 2)
+        self.assertEqual([field.text for field in document.fields], ["Name & date", ""])
+        saved = document.save({0: "Edited body text"})
+        self.assertEqual(saved.memos, document.memos)
+
+    def test_add_and_edit_memos_in_one_save_and_replay_undo(self):
+        self.write_package(section=section_with_memos())
+        document = HwpxDocument(self.path)
+        base = document.snapshot(self.path.with_name("baseline.hwpx"))
+        anchor = base.memo_anchor("d a t e", {})
+        new = base.new_memo(anchor, "새 메모 <A>\n확인\t완료", "Leaflet", [])
+        saved = base.save({0: "Full name & date tomorrow"}, memo_texts={0: "수정 <&>\n"},
+                          new_memos=[new], destination=document)
+        self.assertEqual([(memo.text, memo.author) for memo in saved.memos],
+                         [("수정 <&>\n", "검토자 & A"), (base.memos[1].text, "Legacy"),
+                          (new.text, "Leaflet")])
+        self.assertEqual("".join(field.text for field in saved.fields), "Full name & date tomorrow")
+        self.assertEqual([field.text for field in saved.fields if field.memo_ids], ["date"])
+        with ZipFile(self.path) as archive:
+            self.assertEqual(archive.read("BinData/image.png"), b"unchanged resource")
+        base.save({}, destination=saved)
+        with ZipFile(self.path) as archive:
+            self.assertEqual(archive.read("Contents/section0.xml"), section_with_memos())
+
+    def test_rich_memo_body_is_preserved(self):
+        section = section_with_memos().replace(b"<hp:lineBreak/>", b"<hp:pic/>", 1)
+        self.write_package(section=section)
+        document = HwpxDocument(self.path)
+        self.assertFalse(document.memos[0].editable)
+        with self.assertRaises(ValueError):
+            document.save({}, memo_texts={0: "Replace picture"})
+        with ZipFile(self.path) as archive:
+            self.assertEqual(archive.read("Contents/section0.xml"), section)
+
+    def test_new_memo_preserves_line_geometry_and_rebases_utf16_offsets(self):
+        cache = (b'<hp:linesegarray><hp:lineseg textpos="0" vertpos="0"/>'
+                 b'<hp:lineseg textpos="11" vertpos="1800"/></hp:linesegarray>')
+        section = SECTION.replace(b'Name &amp; date</hp:t></hp:run>',
+                                  'A😀 target after</hp:t></hp:run>'.encode() + cache)
+        self.write_package(section=section)
+        document = HwpxDocument(self.path)
+        memo = document.new_memo(document.memo_anchor("target", {}), "Review", "Leaflet", [])
+        saved = document.save({}, new_memos=[memo])
+        self.assertEqual(saved.memos[0].location_hint, ("target", "A😀 ", " after"))
+        with ZipFile(self.path) as archive:
+            data = archive.read("Contents/section0.xml")
+            self.assertIn(cache.replace(b'textpos="11"', b'textpos="27"'), data)
+
+    def test_locates_repeated_memo_text_by_context_and_keeps_ambiguous_locations_empty(self):
+        import pymupdf
+        from pdfeditor.hwpx_memo_location import MemoLocator
+
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((50, 80), "Alpha repeated phrase for reading")
+            pdf.new_page().insert_text((50, 120), "Beta repeated phrase for review")
+            locator = MemoLocator({"review": ("repeated phrase", "Beta ", " for review"),
+                                   "ambiguous": ("repeated phrase", "", ""),
+                                   "point": ("", "Beta ", "repeated phrase")})
+            for index, page in enumerate(pdf):
+                locator.add_page(index, page)
+            locations = locator.locations()
+        self.assertEqual(set(locations), {"review", "point"})
+        self.assertEqual(locations["review"].page, 1)
+        self.assertEqual(locations["point"].page, 1)
+        self.assertGreater(locations["review"].rects[0][2], locations["point"].rects[0][2])
 
     def test_signed_package_can_be_read(self):
         self.write_package(signed=True)

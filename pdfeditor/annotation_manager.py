@@ -29,7 +29,9 @@ def annotation_kind(kind):
 class _AnnotationItem(QTreeWidgetItem):
     def __lt__(self, other):
         if self.treeWidget().sortColumn() == 0:
-            return self.data(0, Qt.UserRole)["page"] < other.data(0, Qt.UserRole)["page"]
+            page = self.data(0, Qt.UserRole)["page"]
+            other_page = other.data(0, Qt.UserRole)["page"]
+            return page is not None and (other_page is None or page < other_page)
         return super().__lt__(other)
 
 
@@ -140,7 +142,7 @@ class AnnotationManager(QDialog):
 
     def refresh(self):
         previous = self.selected()
-        self._selection_key = (previous["page"], previous["xref"], previous.get("id")) if previous else None
+        self._selection_key = self._row_key(previous) if previous else None
         self._timer.stop()
         self.document = self.owner.doc
         self._page = 0
@@ -153,7 +155,55 @@ class AnnotationManager(QDialog):
         self._selection_changed()
         self._update_count()
         if self.document is not None and self.isVisible():
-            self._timer.start(0)
+            memos = getattr(self.owner, "source_memos", None)
+            if memos is None:
+                self._timer.start(0)
+            else:
+                self._load_source_memos(memos)
+
+    def _load_source_memos(self, memos):
+        self._page = self.document.page_count
+        first = None
+        for index, memo in enumerate(memos):
+            page, quote = self.owner.source_memo_location(memo)
+            item = self._add_annotation(dict(page=page, id=index, xref=None, source_memo=True,
+                                             kind="Text", text=memo.text, author=memo.author, quote=quote,
+                                             editable=getattr(memo, "editable", True)))
+            if first is None and not item.isHidden():
+                first = item
+        self._finish_loading()
+        if self.selected() is None and first is not None:
+            self.table.setCurrentItem(first)
+
+    @staticmethod
+    def _row_key(data):
+        if data.get("source_memo"):
+            return "source", data["id"]
+        return data["page"], data["xref"], data.get("id")
+
+    def select_source_memo(self, index):
+        self.search.clear()
+        self.kind_filter.setCurrentIndex(0)
+        for row in range(self.table.topLevelItemCount()):
+            item = self.table.topLevelItem(row)
+            data = item.data(0, Qt.UserRole)
+            if data.get("source_memo") and data["id"] == index:
+                self.table.setCurrentItem(item)
+                self.table.scrollToItem(item)
+                break
+
+    def _add_annotation(self, data):
+        preview = data["text"] or data.get("quote", "") or localize("(No content)", "(내용 없음)")
+        page = str(data["page"] + 1) if data["page"] is not None else "—"
+        item = _AnnotationItem([page, annotation_kind(data["kind"]),
+                                " ".join(preview.split())[:160], data.get("author", "")])
+        item.setData(0, Qt.UserRole, data)
+        item.setToolTip(2, preview[:2000])
+        self.table.addTopLevelItem(item)
+        item.setHidden(not self._matches(data))
+        if self._row_key(data) == self._selection_key and not item.isHidden():
+            self.table.setCurrentItem(item)
+        return item
 
     def _load_next_page(self):
         if not self.isVisible() or not self._valid_document():
@@ -165,24 +215,19 @@ class AnnotationManager(QDialog):
             self.table.setSortingEnabled(True)
             return
         for annotation in annotations:
-            data = dict(annotation, page=self._page)
-            preview = data["text"] or data.get("quote", "") or localize("(No content)", "(내용 없음)")
-            item = _AnnotationItem([str(self._page + 1), annotation_kind(data["kind"]),
-                                    " ".join(preview.split())[:160], data.get("author", "")])
-            item.setData(0, Qt.UserRole, data)
-            item.setToolTip(2, preview[:2000])
-            self.table.addTopLevelItem(item)
-            item.setHidden(not self._matches(data))
-            if (data["page"], data["xref"], data.get("id")) == self._selection_key and not item.isHidden():
-                self.table.setCurrentItem(item)
+            self._add_annotation(dict(annotation, page=self._page))
         self._page += 1
-        self._update_count()
         if self._page < self.document.page_count:
+            self._update_count()
             self._timer.start(1)
         else:
-            self.table.setSortingEnabled(True)
-            self.table.sortItems(0, Qt.AscendingOrder)
-            self._selection_changed()
+            self._finish_loading()
+
+    def _finish_loading(self):
+        self.table.setSortingEnabled(True)
+        self.table.sortItems(0, Qt.AscendingOrder)
+        self._update_count()
+        self._selection_changed()
 
     def _matches(self, data):
         kind = self.kind_filter.currentData()
@@ -191,7 +236,8 @@ class AnnotationManager(QDialog):
         if kind not in ("all", "other") and kind != data["kind"]:
             return False
         query = self.search.text().strip().casefold()
-        return not query or query in " ".join((str(data["page"] + 1), data["text"],
+        page = str(data["page"] + 1) if data["page"] is not None else ""
+        return not query or query in " ".join((page, data["text"],
             data.get("quote", ""), data.get("author", ""), annotation_kind(data["kind"]))).casefold()
 
     def apply_filter(self, *_args):
@@ -207,6 +253,8 @@ class AnnotationManager(QDialog):
         text = localize("%d / %d annotations", "%d / %d개 주석") % (visible, total)
         if self.document is not None and self._page < self.document.page_count:
             text += localize(" · Reading page %d / %d…", " · %d / %d쪽 읽는 중…") % (self._page + 1, self.document.page_count)
+        elif self.document is not None and getattr(self.owner, "locating_source_memos", lambda: False)():
+            text += localize(" · Finding memo locations…", " · 메모 위치 찾는 중…")
         self._set_count_text(text)
 
     def _set_count_text(self, text):
@@ -214,35 +262,52 @@ class AnnotationManager(QDialog):
         self.count_label.setProperty("_spdf_i18n_source_text", text)
         self.count_label.setText(text)
 
-    def _selection_changed(self):
+    def update_actions(self):
         data = self.selected()
         valid = self._valid_document()
         allowed = valid and command_allowed(self.owner, "annotation")
-        self.go_button.setEnabled(valid and data is not None)
-        self.edit_button.setEnabled(allowed and data is not None and data["kind"] in EDITABLE_COMMENT_KINDS)
+        source = valid and getattr(self.owner, "can_edit_source_memos", lambda: False)()
+        self.go_button.setEnabled(valid and data is not None and data["page"] is not None)
+        self.edit_button.setEnabled(data is not None and (
+            (source and data.get("editable", False)) or
+            (allowed and data["kind"] in EDITABLE_COMMENT_KINDS)))
         self.delete_button.setEnabled(allowed and data is not None)
-        self.save_button.setEnabled(valid and command_allowed(self.owner, "save"))
-        if valid and self.document.annotation_mode:
+        self.save_button.setEnabled(source or (valid and command_allowed(self.owner, "save")))
+        if source:
+            undo, redo = self.owner._text_undo.canUndo(), self.owner._text_undo.canRedo()
+        elif valid and self.document.annotation_mode:
             undo, redo = self.document.can_undo_annotation, self.document.can_redo_annotation
         else:
             undo, redo = bool(getattr(self.owner, "_undo_stack", ())), bool(getattr(self.owner, "_redo_stack", ()))
-        history = valid and command_allowed(self.owner, "history")
+        history = source or (valid and command_allowed(self.owner, "history"))
         self.undo_button.setEnabled(history and undo)
         self.redo_button.setEnabled(history and redo)
+
+    def _selection_changed(self):
+        self.update_actions()
+        data = self.selected()
         text = data["text"] if data else ""
         if data and data.get("quote"):
-            text += ("\n\n" if text else "") + localize("Highlighted text:\n", "표시된 텍스트:\n") + data["quote"]
+            label = (localize("Text with the memo\n", "메모가 달린 글자\n") if data.get("source_memo")
+                     else localize("Highlighted text:\n", "표시된 텍스트:\n"))
+            text += ("\n\n" if text else "") + label + data["quote"]
         self.details.setPlainText(text)
 
     def go_to_selected(self):
         data = self.selected()
-        if self._valid_document() and data:
-            self.owner.navigate_to_annotation(data["page"], data["xref"])
+        if self._valid_document() and data and data["page"] is not None:
+            if data.get("source_memo"):
+                self.owner.navigate_to_source_memo(data["id"])
+            else:
+                self.owner.navigate_to_annotation(data["page"], data["xref"])
 
     def edit_selected(self):
         data = self.selected()
         if self._valid_document() and data and self.edit_button.isEnabled():
-            self.owner.edit_managed_annotation(data["page"], data["xref"])
+            if data.get("source_memo"):
+                self.owner.edit_source_memo(data["id"])
+            else:
+                self.owner.edit_managed_annotation(data["page"], data["xref"])
 
     def delete_selected(self):
         data = self.selected()
@@ -250,11 +315,11 @@ class AnnotationManager(QDialog):
             self.owner.delete_managed_annotation(data["page"], data["xref"])
 
     def _history(self, forward):
-        if self._valid_document() and command_allowed(self.owner, "history"):
+        if self._valid_document() and (self.redo_button if forward else self.undo_button).isEnabled():
             (self.owner.redo if forward else self.owner.undo)()
 
     def _save(self):
-        if self._valid_document() and command_allowed(self.owner, "save"):
+        if self._valid_document() and self.save_button.isEnabled():
             if self.owner.save():
                 self.refresh()
 

@@ -36,6 +36,35 @@ BOOKMARK_PAGE_ROLE = Qt.UserRole + 10
 BOOKMARK_INDEX_ROLE = Qt.UserRole + 11
 
 
+class StatusSpinner(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(16, 16)
+        self._angle = 0
+        self._timer = QTimer(self, interval=40)
+        self._timer.timeout.connect(self._advance)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._timer.start()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def _advance(self):
+        self._angle = (self._angle - 18) % 360
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(self.palette().color(QPalette.Highlight), 2)
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        painter.drawArc(QRectF(2, 2, 12, 12), self._angle * 16, 260 * 16)
+
+
 class BookmarkTree(QTreeWidget):
     """Hierarchical PDF outline that emits zero-based destination pages."""
 

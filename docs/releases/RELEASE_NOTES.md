@@ -3,6 +3,8 @@
 ## Unreleased (1.40.0)
 
 - Added support for HWPX documents.
+- View HWPX memos and jump to their attached text in Annotation Manager. In Editor mode, edit memos or add them to selected text.
+- Show what Leaflet is preparing beside the spinner at the bottom left.
 
 - Reduced GPU copying when zooming in on complex PDFs by reusing the same background for curved edges and transparency masks.
 - Fixed white blocks around transparent artwork when zooming in closely on some PDFs.

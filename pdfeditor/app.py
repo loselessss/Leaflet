@@ -14,7 +14,7 @@ from PyQt5.QtWidgets import (
     QAction, QActionGroup, QApplication, QCheckBox, QDialog, QDialogButtonBox,
     QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListView,
     QMainWindow, QMenu, QMenuBar, QMessageBox, QProgressDialog, QPushButton,
-    QSpinBox, QSplitter, QStackedWidget, QStatusBar, QTabWidget, QToolBar,
+    QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStatusBar, QTabWidget, QToolBar,
     QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -40,7 +40,7 @@ from .textsel import TextSelectMixin
 from .update_dialog import UpdateCheckWorker, UpdateDialog
 from .update_service import GitHubUpdateService, UpdateError
 from .viewer import ViewerMixin
-from .widgets import BookmarkTree, PageNumberDelegate, PageView, ThumbList
+from .widgets import BookmarkTree, PageNumberDelegate, PageView, StatusSpinner, ThumbList
 from .workspaces import WindowWorkspaceMixin, workspace_policy
 from .tab_lifecycle import TabLifecycleMixin
 from .file_history import FileHistoryMixin
@@ -71,8 +71,54 @@ def _make_action(parent, text, shortcut, slot, icon_name=None):
 
 
 class _TranslatedStatusBar(QStatusBar):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._document_preparation = ""
+        self._gpu_preparing = False
+        left = QWidget(self)
+        layout = QHBoxLayout(left)
+        layout.setContentsMargins(4, 0, 0, 0)
+        layout.setSpacing(6)
+        self._spinner = StatusSpinner(left)
+        self._spinner.hide()
+        layout.addWidget(self._spinner)
+        self._preparation_label = QLabel(left)
+        self._preparation_label.setTextFormat(Qt.PlainText)
+        self._preparation_label.hide()
+        layout.addWidget(self._preparation_label)
+        message = QLabel(left)
+        message.setTextFormat(Qt.PlainText)
+        message.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        layout.addWidget(message, 1)
+        # Keep the left row visible while a timed status message is shown.
+        self.addPermanentWidget(left, 1)
+        self.messageChanged.connect(message.setText)
+
     def showMessage(self, message, timeout=0):
         super().showMessage(tr(message), timeout)
+
+    def set_document_preparing(self, preparing, *, refreshing=False):
+        label = ""
+        if preparing:
+            label = (localize("Updating preview…", "미리보기 갱신 중…") if refreshing
+                     else localize("Opening document…", "문서 여는 중…"))
+        self._document_preparation = label
+        self._update_spinner()
+
+    def set_gpu_preparing(self, preparing):
+        self._gpu_preparing = preparing
+        self._update_spinner()
+
+    def _update_spinner(self):
+        label = self._document_preparation
+        if not label and self._gpu_preparing:
+            label = localize("Preparing GPU rendering…", "GPU 렌더링 준비 중…")
+        self._spinner.setToolTip(label)
+        self._spinner.setAccessibleName(label)
+        self._preparation_label.setProperty("_spdf_i18n_source_text", label)
+        self._preparation_label.setText(label)
+        self._spinner.setVisible(bool(label))
+        self._preparation_label.setVisible(bool(label))
 
 
 def _render_diagnostic_summary(info):
@@ -357,6 +403,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
                 localize("Detailed rendering failed: ", "선명한 화면 표시 실패: ") + error, 6000))
             self.view.render_device_changed.connect(
                 lambda _device: self._on_render_device_changed())
+            self.view.render_preparation_changed.connect(self.statusBar().set_gpu_preparing)
         else:
             self.view = PageView()
 
@@ -609,8 +656,8 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         a = self.menuBar().addMenu("주석(&A)")
         self._act(a, "선택 영역 형광펜", "Ctrl+H",
                   self.highlight_selection, "highlight")
-        self._act(a, "메모 추가 (위치 클릭)", "Ctrl+M",
-                  self.start_note_mode, "note")
+        self._add_note_act = self._act(a, "메모 추가 (위치 클릭)", "Ctrl+M",
+                                      self.start_note_mode, "note")
         a.addSeparator()
         self._act(a, "주석 관리...", "Ctrl+Shift+M",
                   self.toggle_notes_panel, "notes")

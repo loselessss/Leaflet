@@ -153,6 +153,52 @@ class AnnotationManagerTests(unittest.TestCase):
                 edit.assert_not_called()
             self.assertFalse(tab._dirty)
 
+    def test_hwpx_memo_manager_opens_for_selected_tab_and_is_read_only(self):
+        from pathlib import Path
+        from zipfile import ZipFile
+        from PyQt5.QtCore import QProcess
+        from pdfeditor.hwpx_tab import HwpxTab
+        from tests.test_hwpx import SECTION, section_with_memos
+
+        def start_fixture_preview(tab):
+            tab._preview_file = Path(tab._folder.name) / "preview.pdf"
+            tab._preview_revision = tab._source.revision
+            tab._preview_file.write_bytes(source.read_bytes())
+            return True
+
+        with self.windows() as (module, source):
+            window = module.new_window(workspace_mode="reader")
+            tabs = []
+            with patch.object(HwpxTab, "_start_preview", start_fixture_preview):
+                for name, section in (("notes", section_with_memos()), ("plain", SECTION)):
+                    path = source.with_name(f"{name}.hwpx")
+                    with ZipFile(path, "w") as package:
+                        package.writestr("mimetype", b"application/hwp+zip")
+                        package.writestr("Contents/section0.xml", section)
+                    tabs.append(window.open_in_tab(str(path)))
+                self.app.processEvents()
+            notes, plain = tabs
+            for tab in tabs:
+                tab._preview_finished(0, QProcess.NormalExit)
+                self.assertIsNone(tab._annotation_manager)
+
+            window._tabs.setCurrentWidget(notes)
+            self.app.processEvents()
+            manager = notes._annotation_manager
+            self.assertTrue(manager.isVisible())
+            self.assertEqual(manager.table.topLevelItemCount(), 2)
+            self.assertIn("다음 문단", manager.details.toPlainText())
+            manager.search.setText("legacy")
+            self.assertEqual(self.visible_count(manager), 1)
+            self.select(manager, lambda data: data["author"] == "Legacy")
+            for button in (manager.edit_button, manager.delete_button, manager.save_button):
+                self.assertFalse(button.isEnabled())
+            manager.close()
+            window._tabs.setCurrentWidget(plain)
+            window._tabs.setCurrentWidget(notes)
+            self.app.processEvents()
+            self.assertFalse(manager.isVisible())
+
     def test_editor_manager_uses_document_history_and_returns_from_artboards(self):
         from PyQt5.QtWidgets import QMessageBox
         with self.windows() as (module, source):

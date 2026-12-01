@@ -1,19 +1,21 @@
 """Leaflet's HWPX reader and limited original-file editor."""
 
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 
 from PyQt5.QtCore import QAbstractTableModel, QFileSystemWatcher, QModelIndex, QProcess, QProcessEnvironment
-from PyQt5.QtCore import QEvent, Qt, QTimer
-from PyQt5.QtGui import QPixmap
-from PyQt5.QtWidgets import QDockWidget, QHeaderView, QLabel, QMessageBox, QProgressBar
-from PyQt5.QtWidgets import QTableView, QUndoCommand, QUndoStack, QVBoxLayout, QWidget
+from PyQt5.QtCore import QRectF, Qt, QTimer
+from PyQt5.QtWidgets import QDockWidget, QHeaderView, QInputDialog, QMenu, QMessageBox, QTableView, QUndoCommand, QUndoStack
 
 from .app import DocumentTab
 from .core import Document
 from .document_snapshot import DocumentSnapshot
-from .hwpx import HWPX_ERRORS, HwpxDocument, embedded_preview, renderer_path
-from .i18n import localize
+from .hwpx import HWPX_ERRORS, HwpxDocument, NewHwpxMemo, normalize_memo, renderer_path
+from .hwpx_memo_location import MemoLocation, MemoLocator
+from .i18n import localize, tr
+from .meta import APP_NAME
+from .textsel import _ordered_words, words_to_text
 
 
 class _TextChange(QUndoCommand):
@@ -26,6 +28,27 @@ class _TextChange(QUndoCommand):
 
     def redo(self):
         self.model.update(self.row, self.new)
+
+
+class _MemoChange(QUndoCommand):
+    def __init__(self, values, index, old, new):
+        super().__init__()
+        self.values = values
+        self.index = index
+        self.old = old
+        self.new = new
+
+    def undo(self):
+        if self.old is None:
+            del self.values[self.index]
+        else:
+            self.values[self.index] = self.old
+
+    def redo(self):
+        if self.old is None:
+            self.values.insert(self.index, self.new)
+        else:
+            self.values[self.index] = self.new
 
 
 class _TextModel(QAbstractTableModel):
@@ -86,6 +109,18 @@ class HwpxTab(DocumentTab):
     def __init__(self, shell):
         super().__init__(shell)
         self._source = None
+        self._edit_base = None
+        self._memo_values = []
+        self._saved_text_values = {}
+        self._displayed_text_values = {}
+        self._preview_text_values = {}
+        self.source_memos = ()
+        self._memo_locations = {}
+        self._memo_location_hints = {}
+        self._memo_locator = None
+        self._memo_location_timer = QTimer(self, singleShot=True)
+        self._memo_location_timer.timeout.connect(self._index_next_memo_page)
+        self._open_memo_manager_pending = False
         self._folder = None
         self._loading_preview = False
         self._preview_number = 0
@@ -102,24 +137,6 @@ class HwpxTab(DocumentTab):
         self._preview_timer = QTimer(self, singleShot=True, interval=60000)
         self._preview_timer.timeout.connect(self._process.kill)
 
-        self._loading_panel = QWidget(self.view)
-        self._loading_panel.setAttribute(Qt.WA_TransparentForMouseEvents)
-        panel = QVBoxLayout(self._loading_panel)
-        panel.addStretch()
-        self._loading_image = QLabel(self._loading_panel)
-        self._loading_image.hide()
-        panel.addWidget(self._loading_image, alignment=Qt.AlignHCenter)
-        message = QLabel(localize("Opening document…", "문서를 불러오는 중…"), self._loading_panel)
-        panel.addWidget(message, alignment=Qt.AlignHCenter)
-        progress = QProgressBar(self._loading_panel)
-        progress.setRange(0, 0)
-        progress.setTextVisible(False)
-        progress.setFixedWidth(160)
-        panel.addWidget(progress, alignment=Qt.AlignHCenter)
-        panel.addStretch()
-        self._loading_panel.hide()
-        self.view.installEventFilter(self)
-
         self._text_undo = QUndoStack(self)
         self._text_undo.indexChanged.connect(self._text_changed)
         self._text_undo.cleanChanged.connect(lambda _clean: self._update_edit_actions())
@@ -132,11 +149,15 @@ class HwpxTab(DocumentTab):
         self._text_dock.visibilityChanged.connect(
             lambda _visible: self._edit_act.setChecked(not self._text_dock.isHidden()))
         self._edit_act.setVisible(shell.workspace_mode != "reader" and not shell.read_only)
+        self._add_note_act.setText(localize("Add memo to selection…", "선택한 글자에 메모 추가…"))
+        self._add_note_act.setVisible(False)
 
     def open_path(self, path):
         self._open_error = None
         try:
             self._source = HwpxDocument(path)
+            self._edit_base = self._source
+            self._memo_values = list(self._source.memos)
             self._folder = tempfile.TemporaryDirectory(
                 prefix="leaflet-hwpx-", ignore_cleanup_errors=True)
         except HWPX_ERRORS as error:
@@ -150,21 +171,6 @@ class HwpxTab(DocumentTab):
             self._loading_preview = False
             self._show_open_error(localize(
                 "The HWPX preview engine is missing.", "HWPX 미리보기 엔진을 찾을 수 없습니다."))
-            return
-        image = embedded_preview(self._source.path)
-        thumbnail = QPixmap()
-        if image and thumbnail.loadFromData(image, "PNG"):
-            self._loading_image.setPixmap(thumbnail.scaled(
-                240, 260, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            self._loading_image.show()
-        self._loading_panel.setGeometry(self.view.viewport().geometry())
-        self._loading_panel.raise_()
-        self._loading_panel.show()
-
-    def eventFilter(self, watched, event):
-        if watched is self.view and event.type() == QEvent.Resize:
-            self._loading_panel.setGeometry(self.view.viewport().geometry())
-        return super().eventFilter(watched, event)
 
     def _show_open_error(self, message):
         self._open_error = message
@@ -180,12 +186,13 @@ class HwpxTab(DocumentTab):
         self._preview_number += 1
         self._preview_file = Path(self._folder.name) / f"preview-{self._preview_number}.pdf"
         self._preview_revision = self._source.revision
-        self.statusBar().showMessage(localize("Preparing page preview…", "페이지 미리보기 준비 중…"))
+        self._preview_text_values = self._saved_text_values
+        self.statusBar().set_document_preparing(True, refreshing=self.doc is not None)
+        self._preview_timer.start()
         self._process.start(renderer, [
             "export-pdf", self._source.path, "-o", str(self._preview_file),
             "--fallback-mono", "Malgun Gothic",
         ])
-        self._preview_timer.start()
         return True
 
     def _preview_error(self, error):
@@ -198,18 +205,18 @@ class HwpxTab(DocumentTab):
             return
         path = self._preview_file
         try:
-            if self._source.revision != self._preview_revision:
-                QTimer.singleShot(0, self._start_preview)
+            stale_preview = self._source.revision != self._preview_revision
+            if stale_preview and self._start_preview():
                 return
-            if code or not path.is_file():
+            if code or stale_preview or not path.is_file():
                 raise ValueError(localize("Could not render the HWPX preview.",
                                           "HWPX 미리보기를 만들지 못했습니다."))
             preview = Document(self._source.path, read_only=True, annotations_enabled=False,
                                snapshot=DocumentSnapshot(path, root=self._folder.name))
         except HWPX_ERRORS as error:
+            self.statusBar().set_document_preparing(False)
             if self._loading_preview:
                 self._loading_preview = False
-                self._loading_panel.hide()
                 self._show_open_error(str(error))
                 self._shell._finish_tab_load(self)
             else:
@@ -226,20 +233,183 @@ class HwpxTab(DocumentTab):
             self._pending_view_state = self.capture_view_state()
             self.view.clear()
             self._cache.clear()
+            self._reset_textsel()
+        self._displayed_text_values = self._preview_text_values
+        self.source_memos = tuple(self._memo_values if self._can_edit_text() else self._source.memos)
+        self._prepare_memo_locations()
         self._set_document(preview, self._source.path)
+        if self._memo_locator is not None:
+            self._memo_location_timer.start(1)
         QTimer.singleShot(0, lambda d=preview, rev=self._preview_revision:
                           self._cache_first_page(d, rev))
         if previous is not None:
             previous.close()
         self.statusBar().clearMessage()
+        self.statusBar().set_document_preparing(False)
         if self._loading_preview:
             self._loading_preview = False
-            self._loading_panel.hide()
             if self._shell.read_only:
                 self._watcher.addPath(self._source.path)
             elif self._shell.workspace_mode == "editor" and self._can_edit_text():
                 self._text_dock.show()
+            self._open_memo_manager_pending = bool(self.source_memos)
             self._shell._finish_tab_load(self)
+            self._show_pending_memo_manager()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._open_memo_manager_pending:
+            QTimer.singleShot(0, self._show_pending_memo_manager)
+
+    def _show_pending_memo_manager(self):
+        if (self._open_memo_manager_pending and self.source_memos and self.isVisible()
+                and not getattr(self, "_closing_doc", False)
+                and self._shell._tabs.currentWidget() is self):
+            self._open_memo_manager_pending = False
+            self.toggle_notes_panel()
+
+    def _memo_key(self, memo):
+        if isinstance(memo, NewHwpxMemo):
+            return self._edit_base.fields[memo.row].section, str(memo.field_id)
+        return memo.section, memo.field_id
+
+    def _prepare_memo_locations(self):
+        self._memo_location_timer.stop()
+        self._memo_locations.clear()
+        self._memo_location_page = 0
+        hints = {self._memo_key(memo): memo.location_hint for memo in self._source.memos
+                 if memo.location_hint}
+        for memo in self.source_memos:
+            if not isinstance(memo, NewHwpxMemo) or self._memo_key(memo) in hints:
+                continue
+            field = self._edit_base.fields[memo.row]
+            text = self._displayed_text_values.get(memo.row, field.text)
+            try:
+                start, end = memo.offsets(text)
+            except ValueError:
+                continue
+            hints[self._memo_key(memo)] = text[start:end], text[max(0, start - 160):start], text[end:end + 160]
+        self._memo_location_hints = hints
+        locator = MemoLocator(hints)
+        self._memo_locator = locator if locator else None
+
+    def _index_next_memo_page(self):
+        if self.doc is None or self._memo_locator is None or getattr(self, "_closing_doc", False):
+            return
+        page = self._memo_location_page
+        try:
+            self._memo_locator.add_page(page, self.doc._doc[page])
+        except (RuntimeError, ValueError):
+            self._memo_locator = None
+            self._notes_changed()
+            return
+        self._memo_location_page += 1
+        if self._memo_location_page < self.doc.page_count:
+            self._memo_location_timer.start(1)
+        else:
+            self._memo_locations.update(self._memo_locator.locations())
+            self._memo_locator = None
+            self._notes_changed()
+
+    def locating_source_memos(self):
+        return self._memo_locator is not None
+
+    def source_memo_location(self, memo):
+        key = self._memo_key(memo)
+        location = self._memo_locations.get(key)
+        page = location.page if location is not None else (0 if self.doc.page_count == 1 else None)
+        hint = self._memo_location_hints.get(key, ())
+        return page, hint[0] if hint else ""
+
+    def navigate_to_source_memo(self, index):
+        if self.doc is None or not 0 <= index < len(self.source_memos):
+            return False
+        memo = self.source_memos[index]
+        page, _quote = self.source_memo_location(memo)
+        if page is None:
+            return False
+        self._shell._tabs.setCurrentWidget(self)
+        self.show_page(page)
+        location = self._memo_locations.get(self._memo_key(memo))
+        if location is not None and location.rects:
+            rects = [QRectF(x0, y0, x1 - x0, y1 - y0) for x0, y0, x1, y1 in location.rects]
+            self.view.canvas.set_selection(rects)
+            self.view.ensure_rect_visible(rects[0])
+        self._shell.raise_()
+        return self.page_index == page
+
+    def can_edit_source_memos(self):
+        return (self.doc is not None and self._shell.workspace_mode == "editor"
+                and self._can_edit_text() and not getattr(self, "_closing_doc", False))
+
+    def edit_source_memo(self, index):
+        if not self.can_edit_source_memos() or not 0 <= index < len(self._memo_values):
+            return
+        memo = self._memo_values[index]
+        if not getattr(memo, "editable", True):
+            return
+        text = self._prompt_memo(memo.text)
+        if text is not None and text != memo.text and self.can_edit_source_memos():
+            if index < len(self._memo_values) and self._memo_values[index] is memo:
+                self._text_undo.push(_MemoChange(self._memo_values, index, memo, replace(memo, text=text)))
+
+    def _prompt_memo(self, previous=None):
+        title = (localize("Add memo", "메모 추가") if previous is None else
+                 localize("Edit memo", "메모 편집"))
+        text, accepted = QInputDialog.getMultiLineText(
+            self._annotation_manager or self, title, localize("Content", "내용"), previous or "")
+        if accepted:
+            try:
+                return normalize_memo(text)
+            except ValueError as error:
+                self.statusBar().showMessage(str(error), 6000)
+        return None
+
+    def start_note_mode(self):
+        if not self.can_edit_source_memos():
+            return
+        if not self._selected:
+            self.set_interaction_mode("select", announce=False)
+            self.statusBar().showMessage(localize(
+                "Select the text for the memo, then press Ctrl+M.",
+                "메모를 달 글자를 선택한 다음 Ctrl+M을 누르세요."), 6000)
+            return
+        displayed, page = self.doc, self.page_index
+        selection = _ordered_words(self._selected)
+        words = _ordered_words(self._page_words(page))
+        before = [word for word in words if word[5:8] < selection[0][5:8]][-12:]
+        after = [word for word in words if word[5:8] > selection[-1][5:8]][:12]
+        try:
+            anchor = self._edit_base.memo_anchor(words_to_text(selection), self._displayed_text_values,
+                                                (words_to_text(before), words_to_text(after)))
+        except ValueError as error:
+            self.statusBar().showMessage(str(error), 6000)
+            return
+        text = self._prompt_memo()
+        if not text or not text.strip() or self.doc is not displayed or not self.can_edit_source_memos():
+            return
+        pending = self._memo_values[len(self._edit_base.memos):]
+        try:
+            memo = self._edit_base.new_memo(anchor, text, APP_NAME, pending, self._table.model().values)
+        except ValueError as error:
+            self.statusBar().showMessage(str(error), 6000)
+            return
+        index = len(self._memo_values)
+        key = self._memo_key(memo)
+        self._memo_location_hints[key] = (memo.anchor[memo.start:memo.end], "", "")
+        self._memo_locations[key] = MemoLocation(page, tuple(word[:4] for word in selection))
+        self._text_undo.push(_MemoChange(self._memo_values, index, None, memo))
+        self.toggle_notes_panel()
+        self._annotation_manager.select_source_memo(index)
+
+    def on_context_menu(self, pt, global_pos):
+        if self._selected and self.can_edit_source_memos():
+            menu = QMenu(self)
+            menu.addAction(tr("복사"), self.copy_selection)
+            menu.addAction(self._add_note_act)
+            menu.exec_(global_pos)
+        else:
+            super().on_context_menu(pt, global_pos)
 
     def _cache_first_page(self, document, revision):
         if self.doc is document and not getattr(self, "_closing_doc", False):
@@ -286,12 +456,21 @@ class HwpxTab(DocumentTab):
         self._save_act.setEnabled(allowed)
         self._undo_act.setEnabled(allowed and self._text_undo.canUndo())
         self._redo_act.setEnabled(allowed and self._text_undo.canRedo())
+        if hasattr(self, "_memo_values"):
+            self._add_note_act.setVisible(self.can_edit_source_memos())
 
     def _text_changed(self, _index):
         self._dirty = not self._text_undo.isClean()
         self._recovery.revision += 1
         self._update_edit_actions()
         self._update_title()
+        if self.can_edit_source_memos():
+            memos = tuple(self._memo_values)
+            if memos != self.source_memos:
+                self.source_memos = memos
+                self._notes_changed()
+            elif self._annotation_manager is not None and self._annotation_manager.isVisible():
+                self._annotation_manager.update_actions()
 
     def undo(self):
         if self._can_edit_text():
@@ -309,7 +488,15 @@ class HwpxTab(DocumentTab):
         if not self._dirty:
             return True
         try:
-            self._source = self._source.save(self._table.model().values)
+            if self._edit_base is self._source:
+                # Memo markers split text runs. Replay commands against stable offsets after saving.
+                self._edit_base = self._source.snapshot(Path(self._folder.name) / "original.hwpx")
+            values = dict(self._table.model().values)
+            count = len(self._edit_base.memos)
+            memo_texts = {index: memo.text for index, memo in enumerate(self._memo_values[:count])}
+            self._source = self._edit_base.save(values, memo_texts=memo_texts,
+                                              new_memos=self._memo_values[count:], destination=self._source)
+            self._saved_text_values = values
         except HWPX_ERRORS as error:
             QMessageBox.warning(self, localize("Could not save HWPX", "HWPX 저장 실패"), str(error))
             return False
@@ -330,6 +517,9 @@ class HwpxTab(DocumentTab):
 
     def prepare_close_doc(self):
         super().prepare_close_doc()
+        self._memo_location_timer.stop()
+        self._memo_locator = None
+        self.statusBar().set_document_preparing(False)
         if self._process.state() != QProcess.NotRunning:
             self._process.kill()
 
