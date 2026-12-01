@@ -8,15 +8,20 @@
 
 ### 개선
 
-- Open Annotation Manager automatically for HWPX files containing memos. In Editor mode, edit existing memos or add a memo to selected text.
-- Show a short progress message and a small spinner at the bottom left while opening a document or preparing GPU rendering.
+- Open Annotation Manager automatically for HWPX files containing memos. Edit existing memos or add a memo to selected text in Reader and Editor modes.
+- Show a short progress message and a small spinner at the bottom left when opening a document or preparing a newly selected page for GPU rendering.
+- Keep the rendering label stable when switching away from a PDF tab.
 
 ### 성능 개선
 
+- Save changes to existing HWPX memo text without rebuilding the document preview.
+- Keep text and lines sharp while zooming PDFs with GPU rendering, using direct vector drawing on larger pages when recent frames show enough headroom.
+- Keep the last GPU frame visible while preparing a new zoom level for PDFs with complex transparency.
 - Reduced GPU copying when zooming in on complex PDFs by reusing the same background for curved edges and transparency masks.
 
 ### 버그 수정
 
+- Locate HWPX memos attached to empty table cells or repeated text.
 - Preserve stored line layout for HWPX text when adding memos and show memo pages and attached text in Annotation Manager.
 - Fixed white blocks around transparent artwork when zooming in closely on some PDFs.
 - Fixed two small windows flashing before the home screen appeared.

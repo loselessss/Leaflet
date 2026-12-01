@@ -153,10 +153,11 @@ class AnnotationManagerTests(unittest.TestCase):
                 edit.assert_not_called()
             self.assertFalse(tab._dirty)
 
-    def test_hwpx_memo_manager_opens_for_selected_tab_and_is_read_only(self):
+    def test_hwpx_reader_memo_manager_opens_and_saves_memo_changes(self):
         from pathlib import Path
         from zipfile import ZipFile
         from PyQt5.QtCore import QProcess
+        from pdfeditor.hwpx import HwpxDocument
         from pdfeditor.hwpx_tab import HwpxTab
         from tests.test_hwpx import SECTION, section_with_memos
 
@@ -191,8 +192,25 @@ class AnnotationManagerTests(unittest.TestCase):
             manager.search.setText("legacy")
             self.assertEqual(self.visible_count(manager), 1)
             self.select(manager, lambda data: data["author"] == "Legacy")
-            for button in (manager.edit_button, manager.delete_button, manager.save_button):
-                self.assertFalse(button.isEnabled())
+            self.assertTrue(manager.edit_button.isEnabled())
+            self.assertTrue(manager.save_button.isEnabled())
+            self.assertFalse(manager.delete_button.isEnabled())
+            self.assertFalse(notes._can_edit_text())
+            self.assertFalse(notes._edit_act.isVisible())
+            old_document = notes.doc
+            with patch.object(notes, "_prompt_memo", return_value="Reader update"):
+                manager.edit_selected()
+            self.assertTrue(notes._dirty)
+            manager.undo_button.click()
+            self.assertEqual(notes.source_memos[1].text, notes._source.memos[1].text)
+            manager.redo_button.click()
+            self.assertEqual(notes.source_memos[1].text, "Reader update")
+            manager.save_button.click()
+            self.assertFalse(notes._dirty)
+            self.assertIs(notes.doc, old_document)
+            saved = HwpxDocument(notes._source.path)
+            self.assertEqual(saved.memos[1].text, "Reader update")
+            self.assertEqual([field.text for field in saved.fields], ["Name & date", ""])
             manager.close()
             window._tabs.setCurrentWidget(plain)
             window._tabs.setCurrentWidget(notes)

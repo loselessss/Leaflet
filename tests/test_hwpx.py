@@ -143,6 +143,37 @@ class HwpxTests(unittest.TestCase):
         self.assertEqual(locations["point"].page, 1)
         self.assertGreater(locations["review"].rects[0][2], locations["point"].rects[0][2])
 
+    def test_layout_locates_memo_in_empty_cell_and_repeated_heading(self):
+        from pdfeditor.hwpx_memo_location import MemoLocation, layout_memo_locations, layout_sections
+
+        end = b'<hp:ctrl><hp:fieldEnd beginIDRef="17"/></hp:ctrl>'
+        cell = (b'<hp:t/>' + MEMO_FIELD + end + b'</hp:run></hp:p></hp:subList>'
+                b'<hp:cellAddr colAddr="4" rowAddr="7"/>')
+        section = SECTION.replace(b'<hp:t/>\n    </hp:run></hp:p></hp:subList>', cell)
+        self.write_package(section=section)
+        memo = HwpxDocument(self.path).memos[0]
+        self.assertEqual(memo.location_hint, ("", "", ""))
+        self.assertEqual(memo.layout_address, (1, 7, 4))
+
+        layout = self.path.with_suffix(".txt")
+        layout.write_text(
+            "=== 1쪽 (트리 800.0x1000.0px) ===\n"
+            "    Column       y= 10.0.. 990.0 h= 980.0 x= 10.0 w= 780.0 col=0\n"
+            "      TextLine     y= 15.0.. 30.0 h= 15.0 x= 20.0 w= 760.0 pi=0 line=0\n"
+            "=== 2쪽 (트리 800.0x1000.0px) ===\n"
+            "    Column       y= 10.0.. 990.0 h= 980.0 x= 10.0 w= 780.0 col=0\n"
+            "      TextLine     y= 25.0.. 40.0 h= 15.0 x= 20.0 w= 760.0 pi=0 line=0\n"
+            "      Table        y= 50.0.. 150.0 h= 100.0 x= 30.0 w= 700.0 pi=1 ci=0\n"
+            "        TableCell    y= 50.0.. 90.0 h= 40.0 x= 50.0 w= 100.0 r=7 c=4\n",
+            encoding="utf-8")
+        manifest = self.path.with_suffix(".json")
+        manifest.write_text('{"pageCount":2,"pages":[{"section":0},{"section":1}]}')
+        locations = layout_memo_locations(layout, layout_sections(manifest, 2, 2),
+            [(600, 750)] * 2, {"empty": (1, *memo.layout_address), "heading": (1, 0)},
+            {"heading": MemoLocation(0, ((20, 20, 40, 30),))})
+        self.assertEqual(locations["empty"], MemoLocation(1, ((37.5, 37.5, 112.5, 67.5),)))
+        self.assertEqual(locations["heading"].page, 1)
+
     def test_signed_package_can_be_read(self):
         self.write_package(signed=True)
         document = HwpxDocument(self.path)

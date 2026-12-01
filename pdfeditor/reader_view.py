@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from weakref import WeakKeyDictionary
 
 from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (QColor, QImage, QMouseEvent, QPainter, QPixmap,
@@ -42,6 +43,12 @@ GPU_SCENE_WORKER_TIMEOUT_SECONDS = 12.0
 VECTOR_SCENE_REFINE_DELAY_MS = 120
 ZOOM_ANIMATION_DURATION_SECONDS = 0.12
 ZOOM_ANIMATION_FRAME_MS = 16
+ZOOM_DIRECT_MAX_COMMANDS = 512
+ZOOM_DIRECT_MAX_PACKET_BYTES = 512 * 1024
+ZOOM_ADAPTIVE_MAX_COMMANDS = 4096
+ZOOM_ADAPTIVE_MAX_PACKET_BYTES = 4 * 1024 * 1024
+ZOOM_ADAPTIVE_FAST_SECONDS = 0.010
+ZOOM_ADAPTIVE_SLOW_SECONDS = ZOOM_ANIMATION_FRAME_MS / 1000
 GPU_PAN_IDLE_MS = 60
 CPU_RASTER_SCENE_FEATURES = frozenset(("raster-shading", "cpu-island", "raster-pattern", "text-raster-fallback"))
 GPU_PENDING_SCENE_REASONS = frozenset(("GPU scene awaiting first frame",
@@ -160,6 +167,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._native_retention_budget = 0
         self._reported_render_device = None
         self._rasterized_pages = {}
+        self._suspended_rasterized_pages = {}
         self._tile_timer = QTimer(self)
         self._tile_timer.setSingleShot(True)
         self._tile_timer.timeout.connect(self._render_next_tile)
@@ -194,6 +202,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._zoom_animation_position = None
         self._zoom_animation_anchor = None
         self._zoom_animation_started = 0.0
+        self._zoom_vector_headroom = WeakKeyDictionary()
         self._gpu_pan_idle_timer = QTimer(self)
         self._gpu_pan_idle_timer.setSingleShot(True)
         self._gpu_pan_idle_timer.setInterval(GPU_PAN_IDLE_MS)
@@ -207,6 +216,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._sharp_attempted = {}
         self._sharp_pending_key = None
         self._render_preparing = False
+        self._gpu_preparation_page = None
         self._render_preparation_timer = QTimer(self, singleShot=True, interval=0)
         self._render_preparation_timer.timeout.connect(self._update_render_preparation)
         self.canvas = _ReaderCanvas(self)
@@ -294,6 +304,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         pages = tuple(self._page_sizes)
         active = self.canvas._active_page
         self.stop_rendering()
+        self._suspended_rasterized_pages.clear()
         self._vector_refine_attempted.clear()
         self._prefetch_attempted.clear()
         self._prefetch_failures.clear()
@@ -419,7 +430,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 "GPU scene time budget exceeded":
             return scene
         if refreshed is not scene:
-            self._discard_native_vector_page(page)
+            self._discard_native_vector_page(page, preserve_overview=refreshed.supported)
         self._vector_pages[page] = refreshed
         return refreshed
 
@@ -726,10 +737,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             else:
                 self._document.stash_gpu_viewport_scene(page, previous)
         if cached is not None and cached[0].viewport is None and cached[3] is not None:
-            if ("rgb-transparency-approximation" in cached[0].features
-                    and self._d2d_surface.retain_scene_overview(cached[3])):
-                self._gpu_overview_page = page
-            elif (previous is None and self._standby_gpu_scene is None
+            if (not self._retain_gpu_overview(page, cached)
+                    and previous is None and self._standby_gpu_scene is None
                   and _gpu_scene_upload_cost(cached[0]) <= self._native_retention_budget):
                 self._standby_gpu_scene = (page, cached)
                 self._trim_nearby_native_pages()
@@ -879,7 +888,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                         not self._viewport_scene_covers(job["page"], previous)):
                     self._install_viewport_scene(job["page"], scene)
             else:
-                self._discard_native_vector_page(job["page"])
+                self._discard_native_vector_page(job["page"], preserve_overview=True)
                 self._vector_pages[job["page"]] = scene
                 if (gpu_stage is not None and gpu_stage.uploaded and
                         gpu_stage.surface is self._d2d_surface and scene.compiled_packet):
@@ -958,9 +967,11 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         Decoding embedded images is not PDF rasterization. Only raster shading
         and CPU composition islands require CPU page-content rasterization.
         """
-        if self._d2d_surface is None or self.render_device != "gpu":
+        if self._d2d_surface is None:
+            return self._suspended_rasterized_pages.get(page, "CPU")
+        if self.render_device != "gpu":
             return "CPU"
-        return self._rasterized_pages.get(page, "CPU")
+        return self._rasterized_pages.get(page, self._suspended_rasterized_pages.get(page, "CPU"))
 
     def _notify_render_device(self):
         device = self.render_device
@@ -998,15 +1009,30 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._d2d_size = None
         if disable:
             self._d2d_requested = False
+            self._suspended_rasterized_pages.clear()
             self._render_preparation_timer.start()
             QTimer.singleShot(0, self._schedule_refine)
         self._rasterized_pages.clear()
         self._notify_render_device()
 
-    def _discard_native_vector_page(self, page):
+    def _discard_native_vector_page(self, page, *, preserve_overview=False):
         cached = self._d2d_vector_paths.pop(page, None)
         if cached is not None:
+            if preserve_overview:
+                self._retain_gpu_overview(page, cached)
             self._close_native_vector_scene(cached)
+
+    def _retain_gpu_overview(self, page, cached):
+        scene, _draws, _resources, retained = cached
+        if (self._d2d_surface is None or retained is None or scene.viewport is not None
+                or "rgb-transparency-approximation" not in scene.features):
+            return False
+        if not self._d2d_surface.retain_scene_overview(retained):
+            return False
+        # Retain the GPU bitmap across scene replacement. Native scene
+        # resources can be released while the next exact frame is prepared.
+        self._gpu_overview_page = page
+        return True
 
     @staticmethod
     def _close_native_vector_scene(cached):
@@ -1325,15 +1351,57 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             self._document.trim_gpu_scene_memory(self._page_sizes)
             self._trim_nearby_native_pages()
 
+    def _zoom_vector_limits(self, scene):
+        if (scene.viewport is not None or not scene.compiled_packet
+                or scene.features != ("rust-compiler",)):
+            return False, False
+        commands, size = scene.command_count, len(scene.compiled_packet)
+        if commands <= ZOOM_DIRECT_MAX_COMMANDS and size <= ZOOM_DIRECT_MAX_PACKET_BYTES:
+            return True, False
+        adaptive = (commands <= ZOOM_ADAPTIVE_MAX_COMMANDS
+                    and size <= ZOOM_ADAPTIVE_MAX_PACKET_BYTES
+                    and self._d2d_surface.info.driver == "hardware")
+        return False, adaptive
+
+    def _has_zoom_vector_headroom(self, retained, requested_zoom):
+        sample = self._zoom_vector_headroom.get(retained)
+        if sample is None:
+            return False
+        size, zoom = sample
+        # Allow a wheel step beyond the scale we measured. A much larger jump
+        # can change which geometry Direct2D needs to replay.
+        return size == self._d2d_size and requested_zoom <= zoom * 1.25
+
+    def _record_zoom_vector_frame(self, retained_scenes, seconds):
+        for retained in retained_scenes:
+            if seconds >= ZOOM_ADAPTIVE_SLOW_SECONDS:
+                self._zoom_vector_headroom.pop(retained, None)
+            elif (seconds <= ZOOM_ADAPTIVE_FAST_SECONDS
+                    or self._has_zoom_vector_headroom(retained, self.zoom)):
+                size, zoom = self._zoom_vector_headroom.get(retained, (None, 0))
+                self._zoom_vector_headroom[retained] = (
+                    self._d2d_size, max(zoom, self.zoom) if size == self._d2d_size else self.zoom)
+
     def _draw_vector_page(self, page, scene):
         page_transform = self._page_transforms[page]
         scale = self._vector_raster_scale()
         cached = self._d2d_vector_paths.get(page)
         animating = self._zoom_animation_timer.isActive()
+        small, adaptive = self._zoom_vector_limits(scene)
+        if (animating and cached is not None and cached[0] is scene
+                and cached[3] is not None and not cached[3].closed
+                and (small or (adaptive and self._has_zoom_vector_headroom(
+                    cached[3], max(self._zoom_animation_start, self._zoom_animation_target))))):
+            # Draw the original vectors at the current animation scale.
+            # Reuse the uploaded scene so the animation never waits for import.
+            self._d2d_surface.draw_scene(
+                cached[3], self._retained_page_transform(page), reuse_groups=True)
+            return cached[3] if adaptive else None
         if animating and self._draw_cached_gpu_preview(page):
             return
         if page in self._previews and (
-                (animating and (cached is None or cached[0] is not scene or len(cached[1]) >= 256))
+                (animating and (adaptive or cached is None or cached[0] is not scene
+                                or len(cached[1]) >= 256))
                 or (self._gpu_pan_idle_timer.isActive() and
                     (cached is None or cached[0] is not scene))):
             if animating or not self._draw_cached_gpu_preview(page):
@@ -1392,7 +1460,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             if not animating and not self._sharp_poll_timer.isActive():
                 if not self._sharp_refine_timer.isActive():
                     self._sharp_refine_timer.start(90)
-            return
+            return retained if adaptive else None
         width, height = self._page_sizes[page]
         self._d2d_surface.fill_rect(0, 0, width, height, 0xffffffff)
         for kind, resource, *values in draws:
@@ -1543,8 +1611,10 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 round(self.viewport().height() * ratio), 96.0 * ratio)
             self._d2d_size = size
         exposed = self._visible_scene_rect()
+        started = time.perf_counter()
         self._d2d_surface.begin_frame(reader_background().rgba())
         rasterized = {}
+        measured_scenes = []
         night_pages = []
         active_overlays = []
         for page, preview, rect in self.canvas._pages:
@@ -1558,7 +1628,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             vector_scene = standby_scene if standby_scene is not None else self._display_vector_scene(page)
             if vector_scene is not None and vector_scene.supported:
                 if standby_scene is None:
-                    self._draw_vector_page(page, vector_scene)
+                    measured = self._draw_vector_page(page, vector_scene)
+                    if measured is not None:
+                        measured_scenes.append(measured)
                 rasterized[page] = ("GPU" if CPU_RASTER_SCENE_FEATURES.isdisjoint(vector_scene.features)
                                     else "CPU+GPU")
             else:
@@ -1582,12 +1654,15 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             self._set_page_transform(self._page_transforms[page])
             self._draw_d2d_overlays()
         self._d2d_surface.end_frame()
+        if measured_scenes:
+            self._record_zoom_vector_frame(measured_scenes, time.perf_counter() - started)
         if self._d2d_tiles:
             # Release CPU tile uploads after the page switches to vector drawing.
             for key in tuple(self._d2d_tiles):
                 if rasterized.get(key[0]) in ("GPU", "CPU+GPU"):
                     self._d2d_tiles.pop(key)[1].close()
         self._rasterized_pages = rasterized
+        self._suspended_rasterized_pages.clear()
         self._notify_render_device()
 
     def paintEvent(self, event):
@@ -1627,6 +1702,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
 
     def render_document(self, document, pages, active_page):
         pages = list(pages)
+        changed = document is not self._document
+        if changed or active_page != self.canvas._active_page:
+            self._gpu_preparation_page = active_page if self._d2d_requested else None
         if self._vector_refine_process is None:
             for page in pages:
                 pending = self._prefetch_jobs.get(page)
@@ -1648,9 +1726,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._begin_page_switch(document, active_page)
         self._gpu_initial_frame_pending = self._d2d_requested
         self._rasterized_pages.clear()
-        changed = document is not self._document
         generation = document.render_generation
         if changed or getattr(self, "_document_generation", None) != generation:
+            self._suspended_rasterized_pages.clear()
             self._night_display = None
             self._release_night_masks()
             self._vector_refine_attempted.clear()
@@ -1821,9 +1899,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
     def _cancel_sharp_refine(self):
         self._sharp_refine_timer.stop()
         self._sharp_poll_timer.stop()
-        if self._sharp_pending_key is not None:
-            self._sharp_pending_key = None
-            self._render_preparation_timer.start()
+        self._sharp_pending_key = None
         self._sharp_attempted.clear()
         if self._d2d_surface is not None:
             cancel = getattr(self._d2d_surface, "cancel_sharp", None)
@@ -1860,7 +1936,6 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 continue  # Keep the fast frame on optional refinement failure.
             if pending:
                 self._sharp_pending_key = (page, key)
-                self._render_preparation_timer.start()
                 self._sharp_poll_timer.start()
                 return
             # A declined optional job must release the temporary preview and
@@ -1881,26 +1956,22 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             return
         self._sharp_poll_timer.stop()
         self._sharp_pending_key = None
-        self._render_preparation_timer.start()
         self.viewport().update()
         self._sharp_refine_timer.start(0)
 
     def _update_render_preparation(self):
         preparing = False
-        document = self._document
-        if self._d2d_requested and document is not None and self.isVisible():
-            pages = set(self._vector_refine_pages)
-            job = self._vector_refine_job
-            if (job is not None and not job.get("speculative") and
-                    job["document"] is document and
-                    job["generation"] == document.render_generation):
-                pages.add(job["page"])
-            if self._sharp_pending_key is not None:
-                pages.add(self._sharp_pending_key[0])
-            if pages:
-                exposed = self._visible_scene_rect()
-                preparing = any(page in pages and rect.intersects(exposed)
-                                for page, _preview, rect in self.canvas._pages)
+        page = self._gpu_preparation_page
+        if page is not None and self._d2d_requested and self._document is not None:
+            scene = self._display_vector_scene(page)
+            if scene is None or scene.supported or scene.reason not in GPU_PENDING_SCENE_REASONS:
+                self._gpu_preparation_page = None
+            elif self.isVisible():
+                # While preparation is queued or running, the reader uses only
+                # its initial preview. Subsequent refinement has no status text.
+                preparing = not self._cpu_tiles_needed(page, scene)
+        else:
+            self._gpu_preparation_page = None
         if self._render_preparing != preparing:
             self._render_preparing = preparing
             self.render_preparation_changed.emit(preparing)
@@ -1917,8 +1988,6 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
     def _viewport_moved(self, *_args):
         if self._updating:
             return
-        if self._render_preparing or self._vector_refine_pages or self._vector_refine_job:
-            self._render_preparation_timer.start()
         if self._d2d_requested and self._d2d_vector_paths:
             self._gpu_pan_idle_timer.start()
         pending = self._sharp_pending_key
@@ -2101,6 +2170,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self._prefetch_ready.clear()
         self._prefetch_failures.clear()
         self._document = None
+        self._gpu_preparation_page = None
+        self._suspended_rasterized_pages.clear()
         self._previews.clear()
         for _identity, bitmap in tuple(self._d2d_previews.values()):
             bitmap.close()
@@ -2283,6 +2354,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
     def hideEvent(self, event):
         self.canvas.cancel_pan()
         self.stop_rendering()
+        if self._d2d_surface is not None and self.render_device == "gpu":
+            # The tab still describes its last frame while the surface is gone.
+            self._suspended_rasterized_pages.update(self._rasterized_pages)
         self._release_d2d_surface()
         super().hideEvent(event)
 

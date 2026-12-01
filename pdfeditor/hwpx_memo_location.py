@@ -1,7 +1,10 @@
 """Locate HWPX memo anchors on the PDF pages actually displayed by Leaflet."""
 
+from collections import defaultdict
 from dataclasses import dataclass
+import json
 from os.path import commonprefix
+import re
 from unicodedata import normalize
 
 import pymupdf
@@ -15,6 +18,100 @@ def _compact(text):
 class MemoLocation:
     page: int
     rects: tuple
+
+
+_LAYOUT_PAGE = re.compile(rb"^=== (\d+)\S+ .*? ([\d.]+)x([\d.]+)px\)")
+_LAYOUT_NODE = re.compile(
+    rb"^( +)(\S+) +y= *(-?[\d.]+)\.\. *(-?[\d.]+) h= *[\d.]+ "
+    rb"x= *(-?[\d.]+) w= *([\d.]+) *(.*)$"
+)
+_LAYOUT_PARAGRAPH = re.compile(rb"\bpi=(\d+)\b")
+_LAYOUT_CELL = re.compile(rb"\br=(\d+) c=(\d+)\b")
+_LAYOUT_OUTPUT_LIMIT = 32 * 1024 * 1024
+
+
+def layout_sections(path, count, section_count):
+    if path.stat().st_size > _LAYOUT_OUTPUT_LIMIT:
+        return ()
+    report = json.loads(path.read_bytes())
+    pages = report["pages"]
+    if report["pageCount"] != count or len(pages) != count:
+        return ()
+    sections = tuple(page["section"] for page in pages)
+    if any(type(section) is not int or not 0 <= section < section_count for section in sections):
+        return ()
+    return sections
+
+
+def layout_memo_locations(path, sections, page_sizes, addresses, text_locations):
+    """Read the pinned rhwp layout tree for positions without unique PDF text."""
+    if path.stat().st_size > _LAYOUT_OUTPUT_LIMIT:
+        return {}
+    wanted = set(addresses.values())
+    regions = defaultdict(lambda: defaultdict(set))
+    headings = 0
+    with path.open("rb") as stream:
+        for line in stream:
+            header = _LAYOUT_PAGE.match(line)
+            if header is not None:
+                page = int(header[1]) - 1
+                if page != headings or page >= len(page_sizes):
+                    return {}
+                headings += 1
+                section = sections[page]
+                width, height = page_sizes[page]
+                tree_width, tree_height = float(header[2]), float(header[3])
+                if min(tree_width, tree_height) <= 0:
+                    return {}
+                sx, sy = width / tree_width, height / tree_height
+                if abs(sx - sy) > 0.01:
+                    return {}
+                parents = []
+                continue
+            node = _LAYOUT_NODE.match(line) if headings else None
+            if node is None:
+                continue
+            indent, kind, y0, y1, x0, w, details = node.groups()
+            depth = len(indent)
+            while parents and parents[-1][0] >= depth:
+                parents.pop()
+            parent = parents[-1] if parents else (0, None, None)
+            address = None
+            paragraph = None
+            if parent[1] == b"Column" and kind in (b"TextLine", b"Table"):
+                index = _LAYOUT_PARAGRAPH.search(details)
+                if index is not None:
+                    paragraph = int(index[1])
+                    if kind == b"TextLine":
+                        address = (section, paragraph)
+            elif parent[1] == b"Table" and parent[2] is not None and kind == b"TableCell":
+                cell = _LAYOUT_CELL.search(details)
+                if cell is not None:
+                    address = (section, parent[2], int(cell[1]), int(cell[2]))
+            parents.append((depth, kind, paragraph))
+            if address in wanted:
+                x, y = float(x0), float(y0)
+                rect = (max(0., x * sx), max(0., y * sy),
+                        min(width, (x + float(w)) * sx), min(height, float(y1) * sy))
+                if rect[0] < rect[2] and rect[1] < rect[3]:
+                    regions[address][page].add(rect)
+    if headings != len(page_sizes):
+        return {}
+    located = {}
+    for key, address in addresses.items():
+        choices = regions.get(address, {})
+        text = text_locations.get(key)
+        if text is not None and text.page in choices:
+            x0, y0, x1, y1 = text.rects[0]
+            x, y = (x0 + x1) / 2, (y0 + y1) / 2
+            if any(left - 2 <= x <= right + 2 and top - 2 <= y <= bottom + 2
+                   for left, top, right, bottom in choices[text.page]):
+                located[key] = text
+                continue
+        if len(choices) == 1:
+            page, rects = next(iter(choices.items()))
+            located[key] = MemoLocation(page, tuple(sorted(rects, key=lambda rect: (rect[1], rect[0]))))
+    return located
 
 
 class MemoLocator:

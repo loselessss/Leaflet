@@ -1194,6 +1194,20 @@ class ReaderViewTests(unittest.TestCase):
         finally:
             self.view._d2d_surface = None
 
+    def test_hidden_tab_retains_its_gpu_label_after_releasing_surface(self):
+        view = self.view
+        surface = Mock()
+        surface.info.driver = "hardware"
+        view._d2d_surface = surface
+        view._rasterized_pages = {0: "GPU"}
+        view.hide()
+
+        self.assertIsNone(view._d2d_surface)
+        surface.close.assert_called_once()
+        self.assertEqual(view.rasterization_device(0), "GPU")
+        view.set_render_backend("cpu")
+        self.assertEqual(view.rasterization_device(0), "CPU")
+
     def test_forced_gpu_mode_rejects_direct2d_warp(self):
         from types import SimpleNamespace
         from pdfeditor import reader_view
@@ -1546,6 +1560,107 @@ class ReaderViewTests(unittest.TestCase):
         view._finish_failed_vector_refine(0, "unsupported test scene")
         view._plan_tiles()
         self.assertTrue(view._pending)
+
+    def test_animated_zoom_draws_small_retained_vector_scene_directly(self):
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        retained = Mock(closed=False)
+        surface = Mock()
+        surface.draw_scene_preview.return_value = True
+        view._d2d_surface = surface
+        view._zoom_animation_timer.start(1000)
+
+        for features, commands, direct in (
+                (("rust-compiler",), 270, True),
+                (("rust-compiler", "gpu-mask"), 270, False),
+                (("rust-compiler",), 1200, False)):
+            with self.subTest(features=features, commands=commands):
+                scene = VectorPage(True, features=features, compiled_packet=b"scene",
+                                   command_count=commands)
+                view._d2d_vector_paths[0] = (scene, range(commands), (), retained)
+                surface.reset_mock()
+                view._draw_vector_page(0, scene)
+                if direct:
+                    surface.draw_scene.assert_called_once_with(
+                        retained, view._retained_page_transform(0), reuse_groups=True)
+                    surface.draw_scene_preview.assert_not_called()
+                else:
+                    surface.draw_scene_preview.assert_called_once()
+                    surface.draw_scene.assert_not_called()
+
+    def test_larger_vector_zoom_requires_a_fast_frame_and_backs_off(self):
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        scene = VectorPage(True, features=("rust-compiler",),
+                           compiled_packet=b"scene", command_count=1200)
+        retained = Mock(closed=False)
+        surface = Mock()
+        surface.info.driver = "hardware"
+        surface.draw_scene_preview.return_value = True
+        view._d2d_surface = surface
+        view._d2d_size = (view.viewport().size(), 1.0)
+        view._d2d_vector_paths[0] = (scene, range(1200), (), retained)
+        view._zoom_animation_timer.start(1000)
+
+        view._draw_vector_page(0, scene)
+        surface.draw_scene_preview.assert_called_once()
+        view._record_zoom_vector_frame((retained,), .008)
+        self.assertIs(view._draw_vector_page(0, scene), retained)
+        surface.draw_scene.assert_called_once()
+        view._record_zoom_vector_frame((retained,), .018)
+        view._draw_vector_page(0, scene)
+        self.assertEqual(surface.draw_scene_preview.call_count, 2)
+
+    def test_gpu_preparation_status_tracks_open_and_navigation_only(self):
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        view._d2d_requested = True
+        pending = VectorPage(False, reason="GPU scene awaiting first frame")
+        ready = VectorPage(True, features=("image-downsample",))
+        changes = []
+        view.render_preparation_changed.connect(changes.append)
+        # Opening on a new reader has no previously presented document.
+        view._document = None
+        with patch.object(view, "_gpu_vector_page", return_value=pending):
+            view.render_document(self.doc, [0], 0)
+            view._update_render_preparation()
+        view._vector_pages[0] = ready
+        view._update_render_preparation()
+        self.assertEqual(changes, [True, False])
+
+        view._sharp_pending_key = (0, object())
+        view._vector_refine_pages = [0]
+        view._update_render_preparation()
+        self.assertEqual(changes, [True, False])
+        with patch.object(view, "_gpu_vector_page", return_value=pending):
+            view.render_document(self.doc, [1], 1)
+            view._update_render_preparation()
+        view._finish_failed_vector_refine(1, "unsupported test scene")
+        view._update_render_preparation()
+        self.assertEqual(changes, [True, False, True, False])
+
+    def test_replacing_transparency_scene_preserves_gpu_overview(self):
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        surface = Mock()
+        surface.retain_scene_overview.return_value = True
+        surface.draw_scene_preview.return_value = True
+        view._d2d_surface = surface
+        scene = VectorPage(True, features=("rgb-transparency-approximation",))
+        retained = Mock(closed=False)
+        view._d2d_vector_paths[0] = (scene, range(1200), (), retained)
+
+        view._discard_native_vector_page(0, preserve_overview=True)
+
+        surface.retain_scene_overview.assert_called_once_with(retained)
+        retained.close.assert_called_once()
+        self.assertTrue(view._draw_cached_gpu_preview(0))
+        surface.draw_scene_preview.assert_called_once_with(
+            None, view._retained_page_transform(0))
 
     def test_return_to_retained_crop_draws_gpu_frame_before_cpu_preview(self):
         from pdfeditor.gpu_raster import VectorPage

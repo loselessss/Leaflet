@@ -76,6 +76,7 @@ class HwpxMemo:
     number: int = 0
     field_id: str | None = None
     location_hint: tuple = ()
+    layout_address: tuple = ()
 
     @property
     def editable(self):
@@ -314,16 +315,32 @@ def _read_section(section, data):
     active_memos = set()
     paired_memos = set()
     anchors = _MemoAnchorCapture()
+    top_paragraph = -1
+    table_counts = Counter()
+    cell_address = []
+    memo_addresses = []
     field_ids = set()
     pending = None
     parts = []
     memo = None
 
     def start(tag, attributes):
-        nonlocal paragraph, pending, memo, cache_start
+        nonlocal paragraph, pending, memo, cache_start, top_paragraph, cell_address
         if not stack and tag != _SECTION_ROOT:
             raise ValueError("지원하지 않는 HWPX 본문입니다.")
-        name = tag.removeprefix(_PARAGRAPH)
+        name = "sec" if tag == _SECTION_ROOT else tag.removeprefix(_PARAGRAPH)
+        if memo is None:
+            if name == "p" and stack == ["sec"]:
+                top_paragraph += 1
+            elif name == "tbl" and stack == ["sec", "p", "run"]:
+                table_counts[top_paragraph] += 1
+            elif name == "tc" and stack == ["sec", "p", "run", "tbl", "tr"]:
+                cell_address = []
+            elif name == "cellAddr" and stack == ["sec", "p", "run", "tbl", "tr", "tc"]:
+                row, col = attributes.get("rowAddr", ""), attributes.get("colAddr", "")
+                if all(value.isascii() and value.isdigit() and len(value) <= 6
+                       for value in (row, col)):
+                    cell_address[:] = [int(row), int(col)]
         if name == "p":
             paragraph += 1
             paragraphs.append(paragraph)
@@ -380,6 +397,13 @@ def _read_section(section, data):
                 result = memo.finish(section)
                 if result is not None:
                     memos.append(result)
+                    path = stack[:-1]
+                    address = None
+                    if path == ["sec", "p", "run", "ctrl"]:
+                        address = (top_paragraph, None)
+                    elif path == ["sec", "p", "run", "tbl", "tr", "tc", "subList", "p", "run", "ctrl"]:
+                        address = (top_paragraph, cell_address)
+                    memo_addresses.append(address)
                     if memo.id:
                         active_memos.add(memo.id)
                         anchors.begin(memo.id)
@@ -430,8 +454,16 @@ def _read_section(section, data):
     parser.Parse(data, True)
     fields = [replace(field, memo_ids=tuple(id_ for id_ in field.memo_ids if id_ in paired_memos))
               if field.memo_ids else field for field in fields]
-    memos = [replace(memo, location_hint=anchors.hints[memo.field_id])
-             if memo.field_id in anchors.hints else memo for memo in memos]
+    for index, (memo, address) in enumerate(zip(memos, memo_addresses, strict=True)):
+        layout = ()
+        if address is not None:
+            paragraph_index, cell = address
+            if cell is None:
+                layout = (paragraph_index,)
+            elif len(cell) == 2 and table_counts[paragraph_index] == 1:
+                layout = (paragraph_index, *cell)
+        memos[index] = replace(memo, location_hint=anchors.hints.get(memo.field_id, ()),
+                               layout_address=layout)
     return fields, memos, field_ids, {
         index: (*span, index in complex_layouts) for index, span in line_caches.items()}
 
@@ -507,6 +539,7 @@ class HwpxDocument:
                               if (match := _SECTION.fullmatch(name)))
             if not sections:
                 raise ValueError("HWPX 본문을 찾을 수 없습니다.")
+            self.section_names = tuple(name for _, name in sections)
             for _, section in sections:
                 if package.getinfo(section).file_size > _SECTION_LIMIT:
                     raise ValueError("HWPX 본문 구역이 너무 큽니다.")
