@@ -5,12 +5,13 @@
 ; 아래 MyAppVersion을 함께 맞출 것(자동 동기화 안 됨).
 
 #define MyAppName "Leaflet"
-#define MyAppVersion "1.39.7"
+#define MyAppVersion "1.40.0"
 #define MyAppPublisher "Leaflet"
 #define MyAppExeName "Leaflet.exe"
 #define MyProgId "sPDF.Document"
 #define MyAiProgId "Leaflet.Illustrator"
 #define MyEpsProgId "Leaflet.EPS"
+#define MyHwpxProgId "Leaflet.HWPX"
 #define MyAppUserModelId "sPDF.Desktop"
 #define MyEditorAppUserModelId "sPDF.Desktop.Editor"
 
@@ -57,8 +58,8 @@ korean.DesktopShortcuts=Leaflet과 Leaflet 편집기 바탕 화면 바로 가기
 Name: "desktopicons"; Description: "{cm:DesktopShortcuts}"; GroupDescription: "{cm:AdditionalShortcuts}"
 ; PDF/Illustrator 연결은 '연결 프로그램 후보'로만 등록(기본값을 강제로 뺏지 않음).
 ; 사용자가 나중에 Windows '기본 앱'에서 sPDF를 직접 고를 수 있다.
-Name: "associate"; Description: "Add Leaflet to the Open with list for PDF, Illustrator and EPS files"; GroupDescription: "File associations:"; Languages: english
-Name: "associate"; Description: "PDF, Illustrator 및 EPS 파일의 연결 프로그램 목록에 Leaflet 추가"; GroupDescription: "파일 연결:"; Languages: korean
+Name: "associate"; Description: "Add Leaflet to the Open with list for PDF, Illustrator, EPS and HWPX files"; GroupDescription: "File associations:"; Languages: english
+Name: "associate"; Description: "PDF, Illustrator, EPS 및 HWPX 파일의 연결 프로그램 목록에 Leaflet 추가"; GroupDescription: "파일 연결:"; Languages: korean
 ; Windows 8 이상에서는 설치 프로그램이 기본 앱을 직접 바꿀 수 없다.
 ; 선택 시 설치 완료 후 Windows 기본 앱 설정을 열어 사용자가 확정한다.
 Name: "associate\defaultpdf"; Description: "Choose Leaflet as the default PDF app after installation (opens Windows Settings)"; GroupDescription: "File associations:"; Flags: unchecked; Languages: english
@@ -71,6 +72,7 @@ Source: "..\dist\Leaflet-ocr\*"; DestDir: "{app}\ocr"; Flags: ignoreversion recu
 Source: "..\assets\spdf_doc.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\leaflet_ai.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\leaflet_eps.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "..\assets\leaflet_hwpx.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 ; Keep legal documents accessible without starting sPDF.
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -115,18 +117,22 @@ Root: HKA; Subkey: "Software\sPDF"; ValueType: string; ValueName: "UILanguage"; 
 Root: HKA; Subkey: "Software\Classes\{#MyProgId}"; ValueType: string; ValueData: "PDF"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#MyAiProgId}"; ValueType: string; ValueData: "AI"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#MyEpsProgId}"; ValueType: string; ValueData: "EPS"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#MyHwpxProgId}"; ValueType: string; ValueData: "HWPX"; Flags: uninsdeletekey; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\{#MyProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\spdf_doc.ico"
 Root: HKA; Subkey: "Software\Classes\{#MyAiProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_ai.ico"
 Root: HKA; Subkey: "Software\Classes\{#MyEpsProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_eps.ico"
+Root: HKA; Subkey: "Software\Classes\{#MyHwpxProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_hwpx.ico"; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\{#MyProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 Root: HKA; Subkey: "Software\Classes\{#MyAiProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 Root: HKA; Subkey: "Software\Classes\{#MyEpsProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\{#MyHwpxProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: associate
 
 ; --- .pdf/.ai의 '연결 프로그램' 후보 목록에 추가(기본값은 안 건드림) ---
 Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: none; ValueName: "{#MyProgId}"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\.ai\OpenWithProgids"; ValueType: none; ValueName: "{#MyProgId}"; Flags: deletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\.ai\OpenWithProgids"; ValueType: none; ValueName: "{#MyAiProgId}"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\.eps\OpenWithProgids"; ValueType: none; ValueName: "{#MyEpsProgId}"; Flags: uninsdeletevalue; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\.hwpx\OpenWithProgids"; ValueType: none; ValueName: "{#MyHwpxProgId}"; Flags: uninsdeletevalue; Tasks: associate
 
 ; --- Windows '기본 앱' 목록에 sPDF가 나타나도록 Capabilities 등록 ---
 Root: HKA; Subkey: "Software\sPDF\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey; Tasks: associate
@@ -134,6 +140,7 @@ Root: HKA; Subkey: "Software\sPDF\Capabilities"; ValueType: string; ValueName: "
 Root: HKA; Subkey: "Software\sPDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "{#MyProgId}"; Tasks: associate
 Root: HKA; Subkey: "Software\sPDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ai"; ValueData: "{#MyAiProgId}"; Tasks: associate
 Root: HKA; Subkey: "Software\sPDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".eps"; ValueData: "{#MyEpsProgId}"; Tasks: associate
+Root: HKA; Subkey: "Software\sPDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".hwpx"; ValueData: "{#MyHwpxProgId}"; Tasks: associate
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: "Software\sPDF\Capabilities"; Flags: uninsdeletevalue; Tasks: associate
 
 [Run]

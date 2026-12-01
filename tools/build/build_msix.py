@@ -17,6 +17,12 @@ NS = 'http://schemas.microsoft.com/appx/manifest/foundation/windows10'
 UAP = 'http://schemas.microsoft.com/appx/manifest/uap/windows10'
 UAP10 = 'http://schemas.microsoft.com/appx/manifest/uap/windows10/10'
 RESCAP = NS + '/restrictedcapabilities'
+FILE_ASSOCIATIONS = (
+    ('.pdf', 'PDF', 'PdfLogo', 'spdf_doc.ico'),
+    ('.ai', 'AI', 'AiLogo', 'leaflet_ai.ico'),
+    ('.eps', 'EPS', 'EpsLogo', 'leaflet_eps.ico'),
+    ('.hwpx', 'HWPX', 'HwpxLogo', 'leaflet_hwpx.ico'),
+)
 ET.register_namespace('', NS)
 ET.register_namespace('uap', UAP)
 ET.register_namespace('uap10', UAP10)
@@ -59,7 +65,7 @@ def manifest(version, name, publisher, display_name):
         Square150x150Logo=r'Assets\Square150x150Logo.png',
         Square44x44Logo=r'Assets\Square44x44Logo.png',BackgroundColor='transparent')
     extensions = node(app,'Extensions')
-    for suffix, label, logo in (('.pdf', 'PDF', 'PdfLogo'), ('.ai', 'AI', 'AiLogo'), ('.eps', 'EPS', 'EpsLogo')):
+    for suffix, label, logo, _ in FILE_ASSOCIATIONS:
         extension = ET.SubElement(extensions,'{'+UAP+'}Extension',Category='windows.fileTypeAssociation')
         association = ET.SubElement(extension,'{'+UAP+'}FileTypeAssociation',Name='spdf'+suffix)
         ET.SubElement(association,'{'+UAP+'}DisplayName').text=label
@@ -114,7 +120,7 @@ def stage_package(source, destination, *, version, name, publisher, display_name
         image=image.convert('RGBA')
         for label,size in [('StoreLogo',50),('Square44x44Logo',44),('Square150x150Logo',150)]:
             image.resize((size,size),Image.Resampling.LANCZOS).save(assets/(label+'.png'))
-    for label, filename in [('PdfLogo', 'spdf_doc.ico'), ('AiLogo', 'leaflet_ai.ico'), ('EpsLogo', 'leaflet_eps.ico')]:
+    for _, _, label, filename in FILE_ASSOCIATIONS:
         with Image.open(Path(icon).parent / filename) as image:
             image.convert('RGBA').resize((44,44),Image.Resampling.LANCZOS).save(assets/(label+'.png'))
     return destination

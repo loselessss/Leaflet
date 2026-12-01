@@ -1,4 +1,4 @@
-"""아이콘 생성 — Leaflet 앱 아이콘 + PDF/AI/EPS 문서 아이콘.
+"""아이콘 생성 — Leaflet 앱 아이콘 + PDF/AI/EPS/HWPX 문서 아이콘.
 
 외부 이미지 없이 Pillow로 그린다(재생성 가능해야 로고 수정이 쉬움).
 결과: assets/spdf.ico (앱), assets/spdf_doc.ico (연결된 PDF 파일용)
@@ -21,6 +21,7 @@ ACCENT = (16, 112, 88, 255)
 DOC_ACCENT = (190, 48, 62, 255)
 AI_ACCENT = (166, 88, 10, 255)
 EPS_ACCENT = (109, 70, 173, 255)
+HWPX_ACCENT = (28, 85, 166, 255)
 
 
 def draw_app_icon(px, accent=ACCENT, label=None):
@@ -100,6 +101,7 @@ def main():
     build("spdf_doc.ico", "PDF", DOC_ACCENT)
     build("leaflet_ai.ico", "AI", AI_ACCENT)
     build("leaflet_eps.ico", "EPS", EPS_ACCENT)
+    build("leaflet_hwpx.ico", "HWPX", HWPX_ACCENT)
 
 
 if __name__ == "__main__":

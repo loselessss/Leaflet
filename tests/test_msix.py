@@ -34,7 +34,8 @@ class MsixTests(unittest.TestCase):
             found[extension] = association.find('{' + UAP + '}Logo').text
         self.assertEqual(found, {'.pdf': r'Assets\PdfLogo.png',
                                  '.ai': r'Assets\AiLogo.png',
-                                 '.eps': r'Assets\EpsLogo.png'})
+                                 '.eps': r'Assets\EpsLogo.png',
+                                 '.hwpx': r'Assets\HwpxLogo.png'})
 
     def test_manifest_identity_is_escaped_and_preserves_version(self):
         root=ET.fromstring(manifest(APP_VERSION,'Example.sPDF','CN=Example & Co','Example & Co'))
@@ -74,6 +75,7 @@ class MsixTests(unittest.TestCase):
             self.assertTrue((target/'app/ocr/leaflet-ocr.exe').is_file())
             self.assertTrue((target/'app/_internal/native/spdf_d2d_renderer.dll').is_file())
             self.assertTrue((target/'Assets/Square150x150Logo.png').is_file())
+            self.assertTrue((target/'Assets/HwpxLogo.png').is_file())
             with self.assertRaises(FileExistsError):
                 self.stage(source,target)
             inventory=source/'_internal/third-party/build-environment.json'

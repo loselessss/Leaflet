@@ -5,7 +5,7 @@ English | [한국어](README.ko.md)
 A Windows PDF reader and editor with GPU-accelerated zooming and panning,
 annotations, page organization, text editing, and offline Korean/English OCR.
 
-**Version: 1.39.7** · Windows · English and Korean
+**Version: 1.40.0** · Windows · English and Korean
 
 ## Download
 
@@ -15,6 +15,8 @@ Standalone installers are available from [GitHub Releases](https://github.com/lo
 See [release notes](docs/releases/RELEASE_NOTES.md) for recent improvements.
 
 ## What you can do
+
+- **HWPX:** View paginated documents in Reader mode. Use Editor mode to update plain body or table-cell text and save the original HWPX format.
 
 - **Read:** Zoom up to 3200%, pan smoothly, search, use bookmarks and two-page view, and detach tabs into separate windows.
 - **Home:** Browse PDF previews with compact favorites and the latest 30 recent files in one responsive, scrollable screen. Previews are saved for the next launch.

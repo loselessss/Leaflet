@@ -8,7 +8,7 @@ PDF 첫 페이지 미리보기와 즐겨찾기·최근 파일을 보여준다.
 import os
 
 from PyQt5.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QFont, QPalette, QPen
+from PyQt5.QtGui import QFont, QIcon, QPalette, QPen
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QFrame, QHBoxLayout, QLabel, QLayout, QListView, QListWidget,
     QListWidgetItem, QMenu, QPushButton, QScrollArea, QSizePolicy, QStyle,
@@ -20,9 +20,15 @@ from .icons import fluent_icon
 from .i18n import localize, tr
 from .meta import APP_NAME, APP_VERSION
 from .home_previews import HomePreviews
+from .hwpx import is_hwpx
+from .paths import resource
 
 
 class _PreviewDelegate(QStyledItemDelegate):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._hwpx_icon = QIcon(resource("assets", "leaflet_hwpx.ico"))
+
     def paint(self, painter, option, index):
         view = self.parent()
         path = index.data(Qt.UserRole)
@@ -58,6 +64,11 @@ class _PreviewDelegate(QStyledItemDelegate):
             target = QRect(preview.center().x() - size.width() // 2,
                            preview.center().y() - size.height() // 2, size.width(), size.height())
             painter.drawImage(target, image)
+        elif is_hwpx(path):
+            icon_size = 64
+            self._hwpx_icon.paint(painter, QRect(
+                preview.center().x() - icon_size // 2, preview.center().y() - icon_size // 2,
+                icon_size, icon_size))
         else:
             # A paper silhouette remains useful for missing/password-protected files.
             paper = QRect(preview.center().x() - 19, preview.top() + 17, 38, 49)
@@ -222,7 +233,8 @@ class StartPage(QWidget):
         f.setBold(True)
         title.setFont(f)
         self.mode_label = QLabel(localize("Reader mode", "읽기 모드")
-                                 if workspace_mode == "reader" else localize("Editor mode", "편집 모드"))
+                                 if workspace_mode == "reader" else localize("Editor mode", "편집 모드"),
+                                 self)
         self.mode_label.setObjectName("startWorkspaceMode")
         font = self.mode_label.font()
         font.setPointSize(14)
@@ -271,7 +283,7 @@ class StartPage(QWidget):
         row.addWidget(btn)
         target_mode = 'editor' if workspace_mode == 'reader' else 'reader'
         self.switch_mode_button = QPushButton(localize('Switch to Editor', '편집 모드로 전환')
-            if target_mode == 'editor' else localize('Switch to Reader', '읽기 모드로 전환'))
+            if target_mode == 'editor' else localize('Switch to Reader', '읽기 모드로 전환'), self)
         self.switch_mode_button.setObjectName('startWorkspaceSwitch')
         self.switch_mode_button.setIcon(fluent_icon('magic_wand' if target_mode == 'editor' else 'open'))
         self.switch_mode_button.setVisible(workspace_switching and workspace_mode in ('reader', 'editor'))

@@ -1,10 +1,19 @@
 # Changelog
 
-## Unreleased (1.39.7)
+## Unreleased (1.40.0)
+
+### 새 기능
+
+- Open HWPX documents in the standard Reader view and save body or table-cell text changes in Editor mode.
 
 ### 성능 개선
 
 - Reduced GPU copying when zooming in on complex PDFs by reusing the same background for curved edges and transparency masks.
+
+### 버그 수정
+
+- Fixed white blocks around transparent artwork when zooming in closely on some PDFs.
+- Fixed two small windows flashing before the home screen appeared.
 
 ## 1.39.6 - 2026-11-30
 

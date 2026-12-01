@@ -41,6 +41,7 @@ def clean_source_status(status):
     # Font/Pillow differences can change their bytes on the build server.
     allowed = {b" M assets/spdf.ico", b" M assets/spdf_doc.ico",
                b" M assets/leaflet_ai.ico", b" M assets/leaflet_eps.ico",
+               b" M assets/leaflet_hwpx.ico",
                b" M native/bin/spdf_d2d_renderer.dll"}
     return all(line in allowed for line in status.splitlines())
 
@@ -192,6 +193,9 @@ def prepare_source_release(root, version):
     rust_inventory = legal / "rust" / "dependencies.json"
     if rust_inventory.is_file():
         records.extend(json.loads(rust_inventory.read_text(encoding="utf-8")))
+    hwpx_source = legal / "rhwp" / "source.json"
+    if hwpx_source.is_file():
+        records.append(json.loads(hwpx_source.read_text(encoding="utf-8")))
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(check_source_access, records))
     document = dependency_document(version, records)

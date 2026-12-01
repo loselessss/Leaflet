@@ -57,6 +57,7 @@ by this inventory and must retain their own notices.
 | ONNX Runtime | MIT, with third-party notices | [Microsoft](https://github.com/microsoft/onnxruntime) |
 | OpenCV | Apache 2.0, with bundled component notices | [OpenCV](https://github.com/opencv/opencv-python) |
 | NumPy | BSD 3-Clause, with bundled component notices | [NumPy](https://numpy.org/) |
+| rhwp HWPX preview engine | MIT, with third-party notices in `third-party/rhwp/` | [rhwp v0.9.1](https://github.com/edwardkim/rhwp/tree/v0.9.1) |
 | Pillow | HPND-style, with bundled component notices | [Pillow](https://github.com/python-pillow/Pillow) |
 | Python runtime | PSF license and included notices | [Python](https://docs.python.org/3/license.html) |
 | PyInstaller bootloader | GPL with the PyInstaller distribution exception | [PyInstaller](https://pyinstaller.org/en/stable/license.html) |

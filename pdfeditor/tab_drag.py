@@ -144,6 +144,13 @@ class TransferTabBar(QTabBar):
         token = uuid.uuid4().hex
         snapshot_path = None
         if tab._dirty:
+            from .hwpx import is_hwpx
+            if is_hwpx(tab.doc.path):
+                from .i18n import localize
+                tab.statusBar().showMessage(localize(
+                    "Save the HWPX file before moving the tab.",
+                    "탭을 옮기기 전에 HWPX 파일을 저장하세요."), 5000)
+                return
             try:
                 fd, snapshot_path = tempfile.mkstemp(
                     prefix="spdf-tab-", suffix=".pdf")

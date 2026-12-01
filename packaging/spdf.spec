@@ -107,16 +107,21 @@ exe_ocr = EXE(
 )
 
 # --- GUI: PyQt5/PyMuPDF, onnxruntime류 제외(워커가 담당) ---
+rhwp = spec_root / "native" / "bin" / "rhwp.exe"
+if not rhwp.is_file():
+    raise FileNotFoundError("HWPX preview engine is missing; run python -m tools.build.prepare_rhwp")
 a_gui = Analysis(
     [str(spec_root / "run.py")],
     pathex=[str(spec_root)],
     runtime_hooks=[str(spec_root / "tools/build/rth_headless_workers.py")],
     binaries=[(str(d2d_renderer), "native"), (str(mupdf_path_bridge), "native"),
               (str(scene_worker), "native")] + worker_runtimes,
-    datas=[(str(spec_root / "assets/spdf.ico"), "assets"),
+    datas=[(str(rhwp), "native"),
+           (str(spec_root / "assets/spdf.ico"), "assets"),
            (str(spec_root / "assets/spdf_doc.ico"), "assets"),
            (str(spec_root / "assets/leaflet_ai.ico"), "assets"),
-           (str(spec_root / "assets/leaflet_eps.ico"), "assets")] + legal_datas
+           (str(spec_root / "assets/leaflet_eps.ico"), "assets"),
+           (str(spec_root / "assets/leaflet_hwpx.ico"), "assets")] + legal_datas
           + collect_data_files("pymupdf", include_py_files=True, includes=["layout/**"]),
     hiddenimports=["pdfeditor", "fitz", "pdfeditor.gpu_scene_worker", "pdfeditor.ocr_render_worker",
                    "pdfeditor.layout_worker", "pdfeditor._path_packer", "pymupdf.features",

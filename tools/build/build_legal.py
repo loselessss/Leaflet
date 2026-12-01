@@ -65,6 +65,8 @@ def write_legal_bundle(target, root=None):
         if not (rust_legal / "dependencies.json").is_file():
             raise FileNotFoundError("Rebuild the Rust path packer to generate its notices")
         shutil.copytree(rust_legal, target / "rust")
+    if (root / "native" / "bin" / "rhwp.exe").is_file():
+        shutil.copytree(root / "native" / "bin" / "rhwp-legal", target / "rhwp")
     try:
         commit = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=root, text=True, stderr=subprocess.DEVNULL).strip()

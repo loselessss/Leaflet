@@ -219,37 +219,12 @@ public:
                 // Reserve room before allocating so the old scratch pool and
                 // planned storage share the existing byte budget.
                 trim_scratch(limit - storage_bytes_ - bytes);
-                D3D11_TEXTURE2D_DESC desc{};
-                desc.Width = need.width;
-                desc.Height = need.height;
-                desc.ArraySize = count;
-                desc.MipLevels = 1;
-                desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                desc.SampleDesc.Count = 1;
-                desc.Usage = D3D11_USAGE_DEFAULT;
-                desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-                ComPtr<ID3D11Texture2D> texture;
-                auto result = d3d_device_->CreateTexture2D(&desc, nullptr, &texture);
-                ComPtr<IDXGIResource1> resource;
-                if (SUCCEEDED(result))
-                    result = texture.As(&resource);
+                // A saved backdrop is sampled while initializing a capture.
+                // Keep shader inputs and render targets in separate textures.
                 const auto begin = storage_.size();
-                for (UINT i = 0; i < count && SUCCEEDED(result); ++i) {
-                    ComPtr<IDXGISurface2> slice;
-                    ComPtr<ID2D1Bitmap1> bitmap;
-                    result = resource->CreateSubresourceSurface(i, &slice);
-                    const auto options =
-                        i < need.targets ? D2D1_BITMAP_OPTIONS_TARGET : D2D1_BITMAP_OPTIONS_NONE;
-                    const auto props = D2D1::BitmapProperties1(
-                        options, D2D1::PixelFormat(desc.Format, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                        dpi_, dpi_);
-                    if (SUCCEEDED(result))
-                        result =
-                            d2d_context_->CreateBitmapFromDxgiSurface(slice.Get(), &props, &bitmap);
-                    if (SUCCEEDED(result))
-                        storage_.push_back(
-                            {bitmap, need.width, need.height, options, false, bitmap.Get()});
-                }
+                auto result = allocate_storage_slices(need, need.targets, D2D1_BITMAP_OPTIONS_TARGET);
+                if (SUCCEEDED(result)) result = allocate_storage_slices(
+                    need, need.plain, D2D1_BITMAP_OPTIONS_NONE);
                 if (FAILED(result)) {
                     storage_.resize(begin);
                     continue;
@@ -2471,6 +2446,40 @@ private:
         // slice must never migrate into the ordinary bitmap pool on return.
         ID2D1Bitmap1 *identity;
     };
+    HRESULT allocate_storage_slices(const ScratchStorageNeed& need, UINT count,
+                                    D2D1_BITMAP_OPTIONS options) {
+        if (count == 0) return S_OK;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = need.width;
+        desc.Height = need.height;
+        desc.ArraySize = count;
+        desc.MipLevels = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> texture;
+        auto result = d3d_device_->CreateTexture2D(&desc, nullptr, &texture);
+        ComPtr<IDXGIResource1> resource;
+        if (SUCCEEDED(result))
+            result = texture.As(&resource);
+        for (UINT i = 0; i < count && SUCCEEDED(result); ++i) {
+            ComPtr<IDXGISurface2> slice;
+            ComPtr<ID2D1Bitmap1> bitmap;
+            result = resource->CreateSubresourceSurface(i, &slice);
+            const auto props = D2D1::BitmapProperties1(
+                options, D2D1::PixelFormat(desc.Format, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                dpi_, dpi_);
+            if (SUCCEEDED(result))
+                result =
+                    d2d_context_->CreateBitmapFromDxgiSurface(slice.Get(), &props, &bitmap);
+            if (SUCCEEDED(result))
+                storage_.push_back(
+                    {bitmap, need.width, need.height, options, false, bitmap.Get()});
+        }
+        return result;
+    }
+
     std::vector<StorageSlot> storage_;
     std::uint64_t storage_bytes_ = 0;
     struct ScratchEntry {

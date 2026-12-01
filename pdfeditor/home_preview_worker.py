@@ -1,5 +1,6 @@
 """First-page previews in an isolated, headless MuPDF process."""
 import base64
+import io
 import json
 import math
 import os
@@ -14,6 +15,7 @@ def preview(path, *, work_dir=None):
     import pymupdf
     from . import scene_disk_cache as cache
     from .document_snapshot import DocumentSnapshot
+    from .hwpx import embedded_preview, is_hwpx
 
     before = os.stat(path)
     revision = (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
@@ -26,6 +28,16 @@ def preview(path, *, work_dir=None):
                 return {"status": "ready", "png": base64.b64encode(png).decode("ascii")}
         except Exception:
             pass
+    if is_hwpx(path):
+        from PIL import Image
+        embedded = embedded_preview(path)
+        if embedded is None:
+            return {"status": "unavailable"}
+        with Image.open(io.BytesIO(embedded), formats=["PNG"]) as image:
+            image.thumbnail((MAX_EDGE, MAX_HEIGHT))
+            output = io.BytesIO()
+            image.save(output, format="PNG")
+        return _save_png(output.getvalue(), path, revision, cache_key)
     # MuPDF reads only a private, disk-backed copy. A slow poster preview must
     # not keep the original PDF locked while another window saves/replaces it.
     snapshot = DocumentSnapshot(path, root=work_dir)
@@ -36,9 +48,20 @@ def preview(path, *, work_dir=None):
         snapshot.close()
 
 
-def _render(document, path, revision, cache_key):
+def cache_converted_preview(document, path, source_revision):
     import pymupdf
     from . import scene_disk_cache as cache
+
+    stat = os.stat(path)
+    if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns) != source_revision:
+        return
+    revision = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    cache_key = cache.thumbnail_key(path, revision, (pymupdf.VersionBind, MAX_EDGE, MAX_HEIGHT))
+    _render(document, path, revision, cache_key)
+
+
+def _render(document, path, revision, cache_key):
+    import pymupdf
 
     if document.needs_pass or not document.page_count:
         return {"status": "locked" if document.needs_pass else "unavailable"}
@@ -53,7 +76,12 @@ def _render(document, path, revision, cache_key):
                              colorspace=pymupdf.csRGB, alpha=False)
     if pixels.width > MAX_EDGE + 1 or pixels.height > MAX_HEIGHT + 1:
         return {"status": "unavailable"}
-    png = pixels.tobytes("png")
+    return _save_png(pixels.tobytes("png"), path, revision, cache_key)
+
+
+def _save_png(png, path, revision, cache_key):
+    from . import scene_disk_cache as cache
+
     if len(png) > MAX_REPLY // 2:
         return {"status": "unavailable"}
     if cache_key:

@@ -1,8 +1,12 @@
 # Leaflet Release Notes
 
-## Unreleased (1.39.7)
+## Unreleased (1.40.0)
+
+- Added support for HWPX documents.
 
 - Reduced GPU copying when zooming in on complex PDFs by reusing the same background for curved edges and transparency masks.
+- Fixed white blocks around transparent artwork when zooming in closely on some PDFs.
+- Fixed a brief flash of two small windows at startup.
 
 ## 1.39.6 - 2026-11-30
 

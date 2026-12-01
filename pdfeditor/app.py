@@ -29,6 +29,7 @@ from .d2d_backend import probe_d2d_backend
 from .icons import fluent_icon
 from .filetypes import (
     DOCUMENT_OPEN_FILTER, is_illustrator_document, is_supported_document)
+from .hwpx import is_hwpx
 from .i18n import install as install_i18n, localize, tr, translate_tree
 from .meta import APP_NAME, APP_VERSION
 from .ocr import OcrMixin
@@ -1151,12 +1152,15 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
 
     # --- 제목/상태 ----------------------------------------------------
 
+    def _workspace_mode_label(self):
+        return localize("Read", "읽기") if self.read_only else localize("Edit", "편집")
+
     def tab_title(self):
         if self.doc is None:
             return "(빈 탭)"
         name = ("*" if self._dirty else "") + os.path.basename(self.doc.path)
         if self._shell.workspace_mode in ("reader", "editor"):
-            mode = localize("Read", "읽기") if self.read_only else localize("Edit", "편집")
+            mode = self._workspace_mode_label()
             devices = {self.view.rasterization_device(page)
                        for page in self.visible_document_pages()}
             if self.is_editor_overview():
@@ -1592,6 +1596,8 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
     def _sync_view_mode_actions(self):
         for index in range(self._tabs.count()):
             tab = self._tabs.widget(index)
+            if not isinstance(tab, DocumentTab):
+                continue
             tab._presentation_act.setChecked(tab is self._presentation_tab)
             tab._full_screen_act.setChecked(
                 self.isFullScreen() and not self.presentation_active)
@@ -1628,7 +1634,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             return
 
         tab = tab or self._tabs.currentWidget()
-        if tab is None or tab.doc is None:
+        if not isinstance(tab, DocumentTab) or tab.doc is None:
             return
         self._presentation_window_state = {
             "fullscreen": self.isFullScreen(),
@@ -1679,7 +1685,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             return []
         paths = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
         return [path for path in paths
-                if os.path.isfile(path) and is_supported_document(path)]
+                if os.path.isfile(path) and (is_supported_document(path) or is_hwpx(path))]
 
     @staticmethod
     def _page_organizer_owns_drop(watched):
@@ -1912,7 +1918,8 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
 
     def _current_render_backend(self):
         tab = self._tabs.currentWidget()
-        return tab.view._render_mode if isinstance(tab, DocumentTab) else settings.render_backend()
+        view = getattr(tab, "view", None)
+        return getattr(view, "_render_mode", settings.render_backend())
 
     def _select_render_backend(self, mode):
         if mode not in settings.RENDER_BACKENDS:
@@ -1928,8 +1935,10 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
                 continue
             for index in range(window._tabs.count()):
                 tab = window._tabs.widget(index)
+                view = getattr(tab, "view", None)
+                if hasattr(view, "set_render_backend"):
+                    view.set_render_backend(mode)
                 if isinstance(tab, DocumentTab):
-                    tab.view.set_render_backend(mode)
                     tab._update_render_diagnostic()
         self._show_shell_status(localize(
             "Display renderer changed.", "화면 렌더러를 변경했습니다."), 3000)
@@ -2108,7 +2117,10 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
 
     def open_dialog(self):
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "PDF/Illustrator 파일 열기", "", tr(DOCUMENT_OPEN_FILTER))
+            self, localize("Open documents", "문서 열기"), "", localize(
+                "Documents (*.pdf *.ai *.eps *.hwpx);;HWPX files (*.hwpx);;",
+                "문서 (*.pdf *.ai *.eps *.hwpx);;HWPX 파일 (*.hwpx);;")
+            + tr(DOCUMENT_OPEN_FILTER))
         for path in paths:
             self.open_in_tab(path)
 
@@ -2119,7 +2131,11 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             self._tabs.setCurrentWidget(existing)
             self._show_tabs()
             return existing
-        tab = DocumentTab(self)
+        if is_hwpx(path):
+            from .hwpx_tab import HwpxTab
+            tab = HwpxTab(self)
+        else:
+            tab = DocumentTab(self)
         tab._opening_path = path
         self._connect_tab(tab)
         idx = self._tabs.addTab(tab, "불러오는 중...")
@@ -2167,13 +2183,19 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         if self._tabs.indexOf(tab) < 0 or getattr(tab, "_closing_doc", False):
             return
         tab.open_path(path)
+        if not getattr(tab, "_loading_preview", False):
+            self._finish_tab_load(tab)
+
+    def _finish_tab_load(self, tab):
+        if self._tabs.indexOf(tab) < 0:
+            return
         tab._opening_path = None
         tab.load_finished.emit(tab.doc is not None)
         if tab.doc is None:
             self._remove_tab(tab)  # 열기 실패/취소 → 빈 탭 제거
         else:
             self._sync_tab_title(tab)
-            if self.workspace_mode == "editor":
+            if self.workspace_mode == "editor" and not is_hwpx(tab.doc.path):
                 tab.open_page_editor()
 
     # --- 탭 제목/전환/닫기 ---------------------------------------------

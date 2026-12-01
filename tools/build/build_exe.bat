@@ -16,6 +16,9 @@ python native\build_path_packer.py || goto :err
 echo === Building native MuPDF input adapter ===
 python native\build_mupdf_path.py || goto :err
 
+echo === Preparing HWPX preview engine ===
+python -m tools.build.prepare_rhwp || goto :err
+
 REM Verify the repository root before removing its generated build directories.
 if not exist pdfeditor\meta.py goto :err
 if not exist packaging\spdf.spec goto :err
