@@ -106,9 +106,11 @@ class WindowViewModeTests(unittest.TestCase):
         host.isFullScreen.return_value = False
         host.menuBar.return_value.isHidden.return_value = False
         host._tabs.tabBar.return_value.isHidden.return_value = False
+        host._tabs.count.return_value = 0
         tab = Mock(doc=SimpleNamespace())
 
-        AppWindow.toggle_presentation(host, tab)
+        with patch("pdfeditor.app.DocumentTab", type(tab)):
+            AppWindow.toggle_presentation(host, tab)
 
         self.assertIs(host._presentation_tab, tab)
         tab.set_presentation_chrome_hidden.assert_called_once_with(True)
@@ -117,7 +119,8 @@ class WindowViewModeTests(unittest.TestCase):
         host.showFullScreen.assert_called_once_with()
 
         host.presentation_active = True
-        AppWindow.toggle_presentation(host, tab)
+        with patch("pdfeditor.app.DocumentTab", type(tab)):
+            AppWindow.toggle_presentation(host, tab)
 
         self.assertIsNone(host._presentation_tab)
         tab.set_presentation_chrome_hidden.assert_called_with(False)
