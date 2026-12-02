@@ -1,5 +1,9 @@
 # Leaflet Release Notes
 
+## Unreleased (1.40.2)
+
+- Improve document icons in Windows 11 Explorer, including extra large views.
+
 ## 1.40.1 - 2026-12-02
 
 - Added support for HWPX documents.

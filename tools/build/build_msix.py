@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 NS = 'http://schemas.microsoft.com/appx/manifest/foundation/windows10'
 UAP = 'http://schemas.microsoft.com/appx/manifest/uap/windows10'
 UAP10 = 'http://schemas.microsoft.com/appx/manifest/uap/windows10/10'
+DESKTOP7 = 'http://schemas.microsoft.com/appx/manifest/desktop/windows10/7'
 RESCAP = NS + '/restrictedcapabilities'
 FILE_ASSOCIATIONS = (
     ('.pdf', 'PDF', 'PdfLogo', 'spdf_doc.ico'),
@@ -27,6 +28,7 @@ FILE_ASSOCIATION_LOGO_SIZE = 96
 ET.register_namespace('', NS)
 ET.register_namespace('uap', UAP)
 ET.register_namespace('uap10', UAP10)
+ET.register_namespace('desktop7', DESKTOP7)
 ET.register_namespace('rescap', RESCAP)
 
 
@@ -43,7 +45,7 @@ def manifest(version, name, publisher, display_name):
         raise ValueError('Invalid MSIX identity name')
     if not publisher.startswith('CN=') or not display_name.strip():
         raise ValueError('Supply the certificate subject / Store publisher and display name')
-    root = ET.Element('{' + NS + '}Package', IgnorableNamespaces='uap uap10 rescap')
+    root = ET.Element('{' + NS + '}Package', IgnorableNamespaces='uap uap10 desktop7 rescap')
     def node(parent, tag, **attrs):
         return ET.SubElement(parent, '{' + NS + '}' + tag, attrs)
     node(root, 'Identity', Name=name, Publisher=publisher,
@@ -71,6 +73,7 @@ def manifest(version, name, publisher, display_name):
         association = ET.SubElement(extension,'{'+UAP+'}FileTypeAssociation',Name='spdf'+suffix)
         ET.SubElement(association,'{'+UAP+'}DisplayName').text=label
         ET.SubElement(association,'{'+UAP+'}Logo').text='Assets\\'+logo+'.png'
+        ET.SubElement(association,'{'+DESKTOP7+'}Logo').text='Assets\\'+logo+'.ico'
         supported = ET.SubElement(association,'{'+UAP+'}SupportedFileTypes')
         ET.SubElement(supported,'{'+UAP+'}FileType').text=suffix
     editor = node(applications, 'Application', Id='LeafletEditor', Executable=r'app\Leaflet.exe',
@@ -122,10 +125,11 @@ def stage_package(source, destination, *, version, name, publisher, display_name
         for label,size in [('StoreLogo',50),('Square44x44Logo',44),('Square150x150Logo',150)]:
             image.resize((size,size),Image.Resampling.LANCZOS).save(assets/(label+'.png'))
     for _, _, label, filename in FILE_ASSOCIATIONS:
-        with Image.open(Path(icon).parent / filename) as image:
-            largest = max(image.ico.sizes()) if getattr(image, 'ico', None) else image.size
-            source = image.ico.getimage(largest) if getattr(image, 'ico', None) else image
-            source.convert('RGBA').resize(
+        association_icon = Path(icon).parent / filename
+        shutil.copyfile(association_icon, assets / (label + '.ico'))
+        with Image.open(association_icon) as image:
+            # Pillow opens the largest frame of an ICO by default.
+            image.convert('RGBA').resize(
                 (FILE_ASSOCIATION_LOGO_SIZE, FILE_ASSOCIATION_LOGO_SIZE),
                 Image.Resampling.LANCZOS,
             ).save(assets/(label+'.png'))

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (1.40.2)
+
+### 개선
+
+- Let Windows 11 choose from multiple sizes for Store document icons, including the original 256×256 images.
+
 ## 1.40.1 - 2026-12-02
 
 ### 새 기능

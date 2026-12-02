@@ -3,7 +3,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
@@ -25,13 +25,15 @@ class MsixTests(unittest.TestCase):
         self.assertIsNone(apps[1].find('{'+NS+'}Extensions'))
 
     def test_file_types_have_distinct_logos(self):
-        from tools.build.build_msix import UAP
+        from tools.build.build_msix import DESKTOP7, UAP
         root = ET.fromstring(manifest(APP_VERSION, 'Example.sPDF', 'CN=Example', 'Example'))
         associations = root.findall('.//{' + UAP + '}FileTypeAssociation')
         found = {}
         for association in associations:
             extension = association.find('.//{' + UAP + '}FileType').text
             found[extension] = association.find('{' + UAP + '}Logo').text
+            self.assertEqual(association.find('{' + DESKTOP7 + '}Logo').text,
+                             str(PureWindowsPath(found[extension]).with_suffix('.ico')))
         self.assertEqual(found, {'.pdf': r'Assets\PdfLogo.png',
                                  '.ai': r'Assets\AiLogo.png',
                                  '.eps': r'Assets\EpsLogo.png',
@@ -106,6 +108,8 @@ class MsixTests(unittest.TestCase):
             with zipfile.ZipFile(output) as archive:
                 self.assertIn('AppxManifest.xml',archive.namelist())
                 self.assertIn('app/ocr/leaflet-ocr.exe',archive.namelist())
+                self.assertEqual(archive.read('Assets/PdfLogo.ico'),
+                                 Path('assets/spdf_doc.ico').read_bytes())
 
     def test_packaged_identity_does_not_set_legacy_app_id(self):
         from pdfeditor.windows_integration import set_current_process_app_id
