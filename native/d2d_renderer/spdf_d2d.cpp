@@ -1316,14 +1316,11 @@ public:
                 static_cast<UINT32>(pixel_bottom - pixel_top));
             capture.cropped = true;
         }
-        const bool direct_clip = !isolated_clip && clip && refining() && mode == 0 &&
-            opacity == 1.0f &&
-            can_draw_clip_geometry(capture.previous_transform, d2d_context_->GetPrimitiveBlend()) &&
-            std::none_of(composite_captures_.begin(), composite_captures_.end(),
-                [](const CompositeCapture& parent) { return parent.building_mask; });
-        // Direct geometry clips need only their source surface.
+        // General clip groups retain the mask route: direct coverage changes
+        // edge pixels on some D2D implementations. The isolated clip path
+        // above remains eligible for its separately validated fusion.
         capture.bytes = static_cast<std::uint64_t>(size.width) * size.height * 4 *
-            (mask_build ? 4 : (isolated_clip || direct_clip ? 1 : (clip == nullptr ? 2 : 3)));
+            (mask_build ? 4 : (isolated_clip ? 1 : (clip == nullptr ? 2 : 3)));
         if(nonisolated&&mode!=0){capture.mask_input=pending_coverage_.back();pending_coverage_.pop_back();
             const auto pixels=capture.mask_input->GetPixelSize();const auto bytes=std::uint64_t(pixels.width)*pixels.height*4;
             composite_bytes_-=bytes;capture.bytes+=bytes;}
@@ -1360,12 +1357,6 @@ public:
             capture.clip_transform = capture.previous_transform;
             // Submit previous users before clearing a pooled source bitmap.
             result = d2d_context_->Flush();
-            if (FAILED(result)) return result;
-        } else if (direct_clip) {
-            capture.clip_geometry = clip->resource;
-            capture.clip_transform = capture.previous_transform;
-            result = copy_composite_pixels(capture.source.Get(), capture.previous.Get(),
-                                           capture.source_origin);
             if (FAILED(result)) return result;
         } else if (clip != nullptr) {
             result = borrow_scratch(size, D2D1_BITMAP_OPTIONS_TARGET, capture.mask);
