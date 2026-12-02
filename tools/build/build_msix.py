@@ -18,11 +18,12 @@ UAP = 'http://schemas.microsoft.com/appx/manifest/uap/windows10'
 UAP10 = 'http://schemas.microsoft.com/appx/manifest/uap/windows10/10'
 RESCAP = NS + '/restrictedcapabilities'
 FILE_ASSOCIATIONS = (
-    ('.pdf', 'PDF', 'PdfLogo', 'spdf_doc.ico'),
-    ('.ai', 'AI', 'AiLogo', 'leaflet_ai.ico'),
-    ('.eps', 'EPS', 'EpsLogo', 'leaflet_eps.ico'),
-    ('.hwpx', 'HWPX', 'HwpxLogo', 'leaflet_hwpx.ico'),
+    ('.pdf', 'PDF', 'PdfLogo', 'spdf_doc_256.png'),
+    ('.ai', 'AI', 'AiLogo', 'leaflet_ai_256.png'),
+    ('.eps', 'EPS', 'EpsLogo', 'leaflet_eps_256.png'),
+    ('.hwpx', 'HWPX', 'HwpxLogo', 'leaflet_hwpx_256.png'),
 )
+FILE_ASSOCIATION_LOGO_SIZE = 96
 ET.register_namespace('', NS)
 ET.register_namespace('uap', UAP)
 ET.register_namespace('uap10', UAP10)
@@ -122,7 +123,10 @@ def stage_package(source, destination, *, version, name, publisher, display_name
             image.resize((size,size),Image.Resampling.LANCZOS).save(assets/(label+'.png'))
     for _, _, label, filename in FILE_ASSOCIATIONS:
         with Image.open(Path(icon).parent / filename) as image:
-            image.convert('RGBA').resize((44,44),Image.Resampling.LANCZOS).save(assets/(label+'.png'))
+            image.convert('RGBA').resize(
+                (FILE_ASSOCIATION_LOGO_SIZE, FILE_ASSOCIATION_LOGO_SIZE),
+                Image.Resampling.LANCZOS,
+            ).save(assets/(label+'.png'))
     return destination
 
 

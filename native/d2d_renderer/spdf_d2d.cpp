@@ -181,6 +181,16 @@ const std::array<unsigned char,33*33*33*4>& document_night_cube() noexcept {
     return cube;
 }
 
+bool can_draw_clip_geometry(const D2D1_MATRIX_3X2_F& transform,
+                            D2D1_PRIMITIVE_BLEND blend) noexcept {
+    // COPY/knockout parents must preserve the original clearing extent.
+    if (blend != D2D1_PRIMITIVE_BLEND_SOURCE_OVER) return false;
+    auto inverse = *D2D1::Matrix3x2F::ReinterpretBaseType(&transform);
+    return inverse.Invert() && std::isfinite(inverse._11) && std::isfinite(inverse._12) &&
+           std::isfinite(inverse._21) && std::isfinite(inverse._22) &&
+           std::isfinite(inverse._31) && std::isfinite(inverse._32);
+}
+
 class Surface {
 public:
     ~Surface();
@@ -1201,6 +1211,18 @@ public:
             return E_INVALIDARG;
         }
         CompositeCapture capture;
+        if (refining() && nonisolated && mode == 0 && opacity == 1.0f &&
+                d2d_context_->GetPrimitiveBlend() == D2D1_PRIMITIVE_BLEND_SOURCE_OVER &&
+                std::none_of(composite_captures_.begin(), composite_captures_.end(),
+                    [](const CompositeCapture& parent) { return parent.building_mask; })) {
+            // This group draws normally into its own copy of the backdrop and
+            // replaces that backdrop in full. Draw into the active target instead.
+            capture.passthrough = true;
+            capture.nonisolated = true;
+            d2d_context_->GetTransform(&capture.previous_transform);
+            composite_captures_.push_back(std::move(capture));
+            return S_OK;
+        }
         ComPtr<ID2D1Image> current;
         d2d_context_->GetTarget(&current);
         auto result = current.As(&capture.previous);
@@ -1294,10 +1316,13 @@ public:
                 static_cast<UINT32>(pixel_bottom - pixel_top));
             capture.cropped = true;
         }
-        // Direct isolated clips need only a source. Other scopes reserve their
-        // temporary backdrop and explicit coverage/mask inputs as before.
+        const bool direct_clip = !isolated_clip && clip && refining() &&
+            can_draw_clip_geometry(capture.previous_transform, d2d_context_->GetPrimitiveBlend()) &&
+            std::none_of(composite_captures_.begin(), composite_captures_.end(),
+                [](const CompositeCapture& parent) { return parent.building_mask; });
+        // Direct geometry clips need only their source surface.
         capture.bytes = static_cast<std::uint64_t>(size.width) * size.height * 4 *
-            (mask_build ? 4 : (isolated_clip ? 1 : (clip == nullptr ? 2 : 3)));
+            (mask_build ? 4 : (isolated_clip || direct_clip ? 1 : (clip == nullptr ? 2 : 3)));
         if(nonisolated&&mode!=0){capture.mask_input=pending_coverage_.back();pending_coverage_.pop_back();
             const auto pixels=capture.mask_input->GetPixelSize();const auto bytes=std::uint64_t(pixels.width)*pixels.height*4;
             composite_bytes_-=bytes;capture.bytes+=bytes;}
@@ -1335,13 +1360,24 @@ public:
             // Submit previous users before clearing a pooled source bitmap.
             result = d2d_context_->Flush();
             if (FAILED(result)) return result;
+        } else if (direct_clip) {
+            capture.clip_geometry = clip->resource;
+            capture.clip_transform = capture.previous_transform;
+            result = copy_composite_pixels(capture.source.Get(), capture.previous.Get(),
+                                           capture.source_origin);
+            if (FAILED(result)) return result;
         } else if (clip != nullptr) {
             result = borrow_scratch(size, D2D1_BITMAP_OPTIONS_TARGET, capture.mask);
             ComPtr<ID2D1SolidColorBrush> white;
             if (SUCCEEDED(result)) result = create_brush(0xffffffff, &white);
             if (FAILED(result)) return result;
-            // Ordinary clips preserve the existing backdrop for child blends.
-            result = save_backdrop(capture, capture.source->GetPixelSize());
+            // The parent is untouched during this clip. Initialize the source
+            // directly and sample the original again only when the clip closes.
+            if (queue_backdrop(capture.source->GetPixelSize())) {
+                draw_backdrop(capture.source.Get(), capture.previous.Get(), capture.source_origin);
+            } else {
+                result = save_backdrop(capture, capture.source->GetPixelSize());
+            }
             if (SUCCEEDED(result)) {
                 d2d_context_->SetTarget(capture.mask.Get());
                 d2d_context_->Clear(D2D1::ColorF(0, 0, 0, 0));
@@ -1471,7 +1507,11 @@ public:
             mask_image.Get(), alpha_transfer, transfer_count,
             transfer_effect, mask_image);
         if (FAILED(result)) return result;
-        result = save_backdrop(capture, content->GetPixelSize());
+        if (queue_backdrop(content->GetPixelSize())) {
+            draw_backdrop(content.Get(), capture.previous.Get(), capture.source_origin);
+        } else {
+            result = save_backdrop(capture, content->GetPixelSize());
+        }
         if (FAILED(result)) {
             d2d_context_->SetTarget(capture.source.Get());
             return result;
@@ -1500,7 +1540,7 @@ public:
         capture.source = content;
         capture.building_mask = false;
         d2d_context_->SetTarget(content.Get());
-        initialize_from_backdrop(capture.saved_backdrop.Get());
+        if (capture.saved_backdrop) initialize_from_backdrop(capture.saved_backdrop.Get());
         return S_OK;
     }
 
@@ -1509,7 +1549,9 @@ public:
                 !mask_captures_.empty() ||
                 composite_captures_.back().building_mask ||
                 ((composite_captures_.back().mask != nullptr ||
-                  composite_captures_.back().passthrough) &&
+                  composite_captures_.back().clip_geometry != nullptr ||
+                  (composite_captures_.back().passthrough &&
+                   !composite_captures_.back().nonisolated)) &&
                  !composite_captures_.back().isolated_clip) != clip) return E_UNEXPECTED;
         auto capture = composite_captures_.back();
         composite_captures_.pop_back();
@@ -1526,21 +1568,26 @@ public:
         d2d_context_->SetPrimitiveBlend(capture.previous_blend);
         d2d_context_->SetTarget(capture.previous.Get());
         d2d_context_->SetTransform(D2D1::Matrix3x2F::Identity());
-        if (capture.isolated_clip) {
-            // Apply clip coverage directly while drawing the isolated source.
-            // The bitmap brush maps source DIPs back through the clip transform.
+        if (capture.clip_geometry) {
+            // Geometry coverage controls how much of the destination gets
+            // replaced. A source initialized from the backdrop uses COPY so
+            // translucent pixels in that backdrop are not counted twice.
             auto inverse = *D2D1::Matrix3x2F::ReinterpretBaseType(&capture.clip_transform);
             if (!inverse.Invert()) return E_INVALIDARG;
             ComPtr<ID2D1BitmapBrush1> brush;
             result = d2d_context_->CreateBitmapBrush(capture.source.Get(),
                 D2D1::BitmapBrushProperties1(D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP,
                     D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR),
-                D2D1::BrushProperties(capture.opacity,
+                D2D1::BrushProperties(capture.isolated_clip ? capture.opacity : 1.0f,
                     D2D1::Matrix3x2F::Translation(capture.destination_origin.x,
                                                 capture.destination_origin.y) * inverse), &brush);
             if (SUCCEEDED(result)) {
                 d2d_context_->SetTransform(capture.clip_transform);
+                if (!capture.isolated_clip)
+                    d2d_context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
                 d2d_context_->FillGeometry(capture.clip_geometry.Get(), brush.Get());
+                if (!capture.isolated_clip)
+                    d2d_context_->SetPrimitiveBlend(capture.previous_blend);
             }
             d2d_context_->SetTransform(capture.previous_transform);
             if (SUCCEEDED(result)) recycle_capture(capture, nullptr);
@@ -1580,7 +1627,9 @@ public:
         } else {
             auto backdrop = capture.saved_backdrop;
             if (!backdrop) {
-                result = borrow_scratch(capture.source->GetPixelSize(), D2D1_BITMAP_OPTIONS_NONE, backdrop);
+                const auto size = capture.source->GetPixelSize();
+                result = borrow_scratch(size, queue_backdrop(size) ?
+                    D2D1_BITMAP_OPTIONS_TARGET : D2D1_BITMAP_OPTIONS_NONE, backdrop);
                 if (SUCCEEDED(result)) {
                     result = copy_composite_pixels(backdrop.Get(), capture.previous.Get(),
                                                    capture.source_origin);
@@ -2249,13 +2298,7 @@ public:
         return !composite_captures_.empty() && composite_captures_.back().isolated_clip;
     }
     bool can_fuse_isolated_clip(Path* path, D2D1_MATRIX_3X2_F matrix) const noexcept {
-        // Direct geometric composition needs a finite inverse for the brush.
-        auto inverse = *D2D1::Matrix3x2F::ReinterpretBaseType(&matrix);
-        if (!inverse.Invert() || !std::isfinite(inverse._11) || !std::isfinite(inverse._12) ||
-                !std::isfinite(inverse._21) || !std::isfinite(inverse._22) ||
-                !std::isfinite(inverse._31) || !std::isfinite(inverse._32)) return false;
-        // COPY/knockout parents must preserve the original clearing extent.
-        if (d2d_context_->GetPrimitiveBlend() != D2D1_PRIMITIVE_BLEND_SOURCE_OVER) return false;
+        if (!can_draw_clip_geometry(matrix, d2d_context_->GetPrimitiveBlend())) return false;
         // Mask transfer functions can magnify a one-unit color/alpha rounding
         // change. Preserve the original graph while any mask is being built.
         for (const auto& capture : composite_captures_)
@@ -2293,6 +2336,11 @@ public:
         return result;
     }
     bool refining() const noexcept { return static_cast<bool>(cancel_token_); }
+    bool queue_backdrop(D2D1_SIZE_U region) const noexcept {
+        // Small captures benefit from staying in the draw batch. Dedicated
+        // bitmap copies are faster for large backdrops.
+        return refining() && static_cast<uint64_t>(region.width) * region.height <= 65536;
+    }
     bool cancelled() const noexcept { return cancel_token_ && cancel_token_->load(); }
     HRESULT initialize_worker(const Surface& parent, UINT32 width, UINT32 height) noexcept {
         worker_context_ = true;
@@ -2512,10 +2560,33 @@ private:
         return result;
     }
 
-    // These scopes need the same untouched backdrop for their initial pixels and
-    // its closing interpolation. Snapshot it once and keep it live until pop.
+    // Sample the original on the same context as the surrounding drawing.
+    // Both worker surfaces are drawable, so the copy can stay in the GPU batch.
+    void draw_backdrop(ID2D1Bitmap1* destination, ID2D1Bitmap1* source,
+                       D2D1_POINT_2U origin) noexcept {
+        ComPtr<ID2D1Image> previous;
+        d2d_context_->GetTarget(&previous);
+        D2D1_MATRIX_3X2_F transform;
+        d2d_context_->GetTransform(&transform);
+        const auto blend = d2d_context_->GetPrimitiveBlend();
+        const auto ratio = 96.0f / dpi_;
+        const auto size = destination->GetSize();
+        const auto source_rect = D2D1::RectF(origin.x * ratio, origin.y * ratio,
+            origin.x * ratio + size.width, origin.y * ratio + size.height);
+        const auto dest_rect = D2D1::RectF(0, 0, size.width, size.height);
+        d2d_context_->SetTarget(destination);
+        d2d_context_->SetTransform(D2D1::Matrix3x2F::Identity());
+        d2d_context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        d2d_context_->DrawBitmap(source, dest_rect, 1.0f,
+            D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, source_rect);
+        d2d_context_->SetPrimitiveBlend(blend);
+        d2d_context_->SetTransform(transform);
+        d2d_context_->SetTarget(previous.Get());
+    }
+
     HRESULT save_backdrop(CompositeCapture& capture, D2D1_SIZE_U size) noexcept {
-        auto result = borrow_scratch(size, D2D1_BITMAP_OPTIONS_NONE, capture.saved_backdrop);
+        const auto options = queue_backdrop(size) ? D2D1_BITMAP_OPTIONS_TARGET : D2D1_BITMAP_OPTIONS_NONE;
+        auto result = borrow_scratch(size, options, capture.saved_backdrop);
         if (FAILED(result)) return result;
         return copy_composite_pixels(capture.saved_backdrop.Get(), capture.previous.Get(),
                                      capture.source_origin);
@@ -2535,13 +2606,18 @@ private:
 
     HRESULT copy_composite_pixels(ID2D1Bitmap1* destination, ID2D1Bitmap1* source,
             D2D1_POINT_2U origin = D2D1::Point2U()) noexcept {
+        if (queue_backdrop(destination->GetPixelSize()) &&
+                (destination->GetOptions() & D2D1_BITMAP_OPTIONS_TARGET) != 0) {
+            draw_backdrop(destination, source, origin);
+            return S_OK;
+        }
         const auto dimensions = destination->GetPixelSize();
         const auto pixels = D2D1::RectU(origin.x, origin.y,
             origin.x + dimensions.width, origin.y + dimensions.height);
         ComPtr<ID2D1Image> previous;
         d2d_context_->GetTarget(&previous);
-        // Explicit copies are submission boundaries. Keep these GPU copies
-        // rather than adding texture-sampling draws for every small capture.
+        // The immediate renderer can have a swap-chain target that cannot be
+        // sampled. CopyFromBitmap is a submission boundary in that path.
         auto result = d2d_context_->Flush();
         if (FAILED(result)) return result;
         // Submitted bitmap draws no longer depend on mutable effect inputs.

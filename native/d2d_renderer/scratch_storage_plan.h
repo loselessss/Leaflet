@@ -12,7 +12,7 @@ bool prepare_storage_plan(Surface *surface, Scene *scene, const SpdfD2DTransform
         D2D1_MATRIX_3X2_F previous;
         D2D1_POINT_2F origin{};
         bool cropped = false, building = false, isolated = false;
-        bool mask = false;
+        bool deferred_clip = false;
         D2D1_PRIMITIVE_BLEND blend = D2D1_PRIMITIVE_BLEND_SOURCE_OVER;
         std::size_t key = SIZE_MAX;
         UINT targets = 0, plain = 0;
@@ -42,7 +42,7 @@ bool prepare_storage_plan(Surface *surface, Scene *scene, const SpdfD2DTransform
             return *D2D1::Matrix3x2F::ReinterpretBaseType(&m);
         };
         const auto add = [&](Frame &f, UINT targets, UINT plain) {
-            if (!targets && !plain)
+            if (!targets)
                 return;
             std::size_t k = 0;
             for (; k < counts.size(); ++k)
@@ -58,10 +58,10 @@ bool prepare_storage_plan(Surface *surface, Scene *scene, const SpdfD2DTransform
             }
             auto &c = counts[k];
             c.live_target += targets;
-            c.live_plain += plain;
             c.uses += targets + plain;
-            c.need.targets = (std::max)(c.need.targets, c.live_target);
+            c.live_plain += plain;
             c.need.plain = (std::max)(c.need.plain, c.live_plain);
+            c.need.targets = (std::max)(c.need.targets, c.live_target);
             f.key = k;
             f.targets = targets;
             f.plain = plain;
@@ -115,11 +115,10 @@ bool prepare_storage_plan(Surface *surface, Scene *scene, const SpdfD2DTransform
                 const auto f = stack.back();
                 stack.pop_back();
                 if (f.key != SIZE_MAX) {
-                    // A mask borrows its backdrop input only while closing.
-                    // Nested masks need not reserve these plain inputs together.
-                    if (f.mask) {
+                    if (f.deferred_clip) {
+                        // Clipped scopes need the backdrop only during the final blend.
                         auto& count = counts[f.key];
-                        count.need.plain = (std::max)(count.need.plain, count.live_plain + 1);
+                        count.need.targets = (std::max)(count.need.targets, count.live_target + 1);
                         ++count.uses;
                     }
                     counts[f.key].live_target -= f.targets;
@@ -160,9 +159,7 @@ bool prepare_storage_plan(Surface *surface, Scene *scene, const SpdfD2DTransform
                     const auto &child = scene->data->commands[index + 1];
                     auto *path = scene->bindings[child.binding_index].path.get();
                     auto m = adjusted(child.command);
-                    auto inverse = m;
-                    bool can =
-                        path && inverse.Invert() && blend == D2D1_PRIMITIVE_BLEND_SOURCE_OVER;
+                    bool can = path && can_draw_clip_geometry(m, blend);
                     for (const auto &p : stack)
                         if (p.building)
                             can = false;
@@ -241,13 +238,25 @@ bool prepare_storage_plan(Surface *surface, Scene *scene, const SpdfD2DTransform
                         matrix._32 -= f.origin.y;
                     }
                 }
+                if (nonisolated && mode == 0 && c.values[0] == 1.0f &&
+                    blend == D2D1_PRIMITIVE_BLEND_SOURCE_OVER &&
+                    std::none_of(stack.begin(), stack.end(),
+                                 [](const Frame& parent) { return parent.building; }))
+                    passthrough = true;
                 f.building = mask;
-                f.mask = mask;
+                const bool queued = surface->queue_backdrop(D2D1::SizeU(width, height));
+                const bool direct_clip = clip && !isolated && !passthrough &&
+                    can_draw_clip_geometry(f.previous, blend) &&
+                    std::none_of(stack.begin(), stack.end(),
+                                 [](const Frame& parent) { return parent.building; });
+                f.deferred_clip = queued && (mask || (clip && !isolated && !passthrough && !direct_clip));
                 f.isolated = isolated;
                 if (!passthrough && (mode != 0 || clip || mask || nonisolated)) {
-                    const UINT targets = mask ? 3 : (isolated ? 0 : (clip ? 2 : 1));
-                    const UINT plain =
-                        mask || isolated || (nonisolated && (c.values[0] == 0 || c.values[0] == 1)) ? 0 : 1;
+                    const bool snapshot = mode != 0 ||
+                        (nonisolated && c.values[0] > 0.0f && c.values[0] < 1.0f);
+                    const UINT targets = mask ? 3 : (isolated ? 0 :
+                        ((clip && !direct_clip) || (queued && snapshot) ? 2 : 1));
+                    const UINT plain = !queued && !isolated && !direct_clip && (mask || clip || snapshot) ? 1 : 0;
                     add(f, targets, plain);
                 }
                 stack.push_back(f);
@@ -269,9 +278,8 @@ bool prepare_storage_plan(Surface *surface, Scene *scene, const SpdfD2DTransform
             }
         std::stable_sort(needs.begin(), needs.end(),
                          [](const ScratchStorageNeed &a, const ScratchStorageNeed &b) {
-                             const auto ac = a.targets + a.plain, bc = b.targets + b.plain;
-                             return static_cast<unsigned long long>(a.uses) * bc >
-                                    static_cast<unsigned long long>(b.uses) * ac;
+                             return static_cast<unsigned long long>(a.uses) * (b.targets + b.plain) >
+                                    static_cast<unsigned long long>(b.uses) * (a.targets + a.plain);
                          });
         return surface->prepare_storage(needs);
     } catch (...) {

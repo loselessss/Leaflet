@@ -1,9 +1,10 @@
 # Leaflet Release Notes
 
-## Unreleased (1.40.0)
+## 1.40.0 - 2026-12-02
 
 - Added support for HWPX documents.
-- Choose whether to show an initial CPU preview and report GPU fallback from the renderer menu.
+- Report pages that could not be rendered on the GPU from the renderer menu.
+- Improve Store file-association icons for PDF, AI, EPS and HWPX on high-DPI screens.
 - View, edit, and add HWPX memos in Reader and Editor modes.
 - Jump to HWPX memos attached to empty table cells or repeated text.
 - Show progress at the bottom left when opening a document or preparing a page after navigation.
@@ -11,6 +12,7 @@
 - Reduce preview flicker when zooming PDFs with complex transparency, and keep the renderer label stable when switching tabs.
 
 - Reduced GPU copying when zooming in on complex PDFs by reusing the same background for curved edges and transparency masks.
+- Zoomed pages with overlapping transparency effects become sharp sooner.
 - Fixed white blocks around transparent artwork when zooming in closely on some PDFs.
 - Fixed a brief flash of two small windows at startup.
 

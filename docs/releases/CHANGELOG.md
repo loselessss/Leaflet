@@ -1,14 +1,15 @@
 # Changelog
 
-## Unreleased (1.40.0)
+## 1.40.0 - 2026-12-02
 
 ### 새 기능
 
 - Open HWPX documents in the standard Reader view and save body or table-cell text changes in Editor mode.
-- Choose whether to show a CPU preview before a page's first GPU frame. Report GPU fallback from the renderer menu.
+- Report pages that could not be rendered on the GPU from the renderer menu.
 
 ### 개선
 
+- Use larger Store file-association icons for clearer PDF, AI, EPS and HWPX icons on high-DPI screens.
 - Open Annotation Manager automatically for HWPX files containing memos. Edit existing memos or add a memo to selected text in Reader and Editor modes.
 - Show a short progress message and a small spinner at the bottom left when opening a document or preparing a newly selected page for GPU rendering.
 - Keep the rendering label stable when switching away from a PDF tab.
@@ -20,6 +21,9 @@
 - Keep the last GPU frame visible while preparing a new zoom level for PDFs with complex transparency.
 - Keep pages on the GPU during zoom and pan after their first GPU frame.
 - Reduced GPU copying when zooming in on complex PDFs by reusing the same background for curved edges and transparency masks.
+- Draw eligible transparency groups directly on the GPU to reduce repeat drawing when zooming complex PDFs.
+- Prepare zoomed pages with complex transparency faster by reducing temporary GPU copies.
+- Apply curved clip boundaries directly on the GPU during zoom updates, reducing temporary surfaces.
 
 ### 버그 수정
 

@@ -75,6 +75,9 @@ class MsixTests(unittest.TestCase):
             self.assertTrue((target/'app/ocr/leaflet-ocr.exe').is_file())
             self.assertTrue((target/'app/_internal/native/spdf_d2d_renderer.dll').is_file())
             self.assertTrue((target/'Assets/Square150x150Logo.png').is_file())
+            from PIL import Image
+            with Image.open(target/'Assets/PdfLogo.png') as logo:
+                self.assertEqual(logo.size, (96, 96))
             self.assertTrue((target/'Assets/HwpxLogo.png').is_file())
             with self.assertRaises(FileExistsError):
                 self.stage(source,target)

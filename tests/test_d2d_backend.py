@@ -256,7 +256,9 @@ class D2DBackendTests(unittest.TestCase):
                 foreground = rect(21.2, 3.2, 23.7, 23.7)
                 operations = (
                     ("composite_push", 0, .7, False, True),
+                    ("composite_push", 0, 1, False, False),
                     ("path", background, 0x8000ff00, None, 1, None, None),
+                    ("composite_pop", None),
                     ("clip_group_push", content, (1, 0, 0, 1, 0, 0)),
                     ("composite_mask_begin", (4, 4, 18, 18), False, 0),
                     ("path", content, 0xaaffffff, None, 1, None, None),
