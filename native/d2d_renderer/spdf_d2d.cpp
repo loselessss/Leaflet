@@ -1316,7 +1316,8 @@ public:
                 static_cast<UINT32>(pixel_bottom - pixel_top));
             capture.cropped = true;
         }
-        const bool direct_clip = !isolated_clip && clip && refining() &&
+        const bool direct_clip = !isolated_clip && clip && refining() && mode == 0 &&
+            opacity == 1.0f &&
             can_draw_clip_geometry(capture.previous_transform, d2d_context_->GetPrimitiveBlend()) &&
             std::none_of(composite_captures_.begin(), composite_captures_.end(),
                 [](const CompositeCapture& parent) { return parent.building_mask; });

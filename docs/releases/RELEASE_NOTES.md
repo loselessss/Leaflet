@@ -1,6 +1,6 @@
 # Leaflet Release Notes
 
-## 1.40.0 - 2026-12-02
+## 1.40.1 - 2026-12-02
 
 - Added support for HWPX documents.
 - Report pages that could not be rendered on the GPU from the renderer menu.

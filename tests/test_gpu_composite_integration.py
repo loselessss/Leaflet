@@ -804,11 +804,9 @@ class CompositeIntegrationTests(unittest.TestCase):
                                 expected = render(reference, transform)
                                 actual = render(operations, transform)
                                 error = [abs(a-b) for a, b in zip(actual, expected)]
-                                # Direct GPU clip fusion can differ slightly at
-                                # antialiased edges across GPU implementations.
-                                # Keep the average-error bound below as the guard
-                                # against differences affecting broad regions.
-                                limit = 8
+                                # Three overlapping captures can accumulate one
+                                # extra UNORM8 step across GPU implementations.
+                                limit = 4 if kind == "repeated" else 3
                                 self.assertLessEqual(max(error), limit, self.surface.info)
                                 self.assertLess(sum(error) / len(error), .25, self.surface.info)
         finally:
