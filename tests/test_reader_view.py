@@ -1561,6 +1561,55 @@ class ReaderViewTests(unittest.TestCase):
         view._plan_tiles()
         self.assertTrue(view._pending)
 
+    def test_disabled_initial_preview_defers_cpu_until_gpu_fails(self):
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        view.set_gpu_cpu_preview(False)
+        view._d2d_requested = view._d2d_hardware_requested = True
+        surface = Mock()
+        surface.info.driver = "hardware"
+        view._d2d_surface = surface
+        pending = VectorPage(False, reason="GPU scene awaiting first frame")
+        view._previews.clear()
+        with patch.object(view, "_gpu_vector_page", return_value=pending), \
+                patch.object(self.doc, "render", wraps=self.doc.render) as render:
+            view.render_document(self.doc, [0], 0)
+            view._paint_d2d()
+            render.assert_not_called()
+            surface.draw_bitmap.assert_not_called()
+            view._finish_failed_vector_refine(0, "unsupported test scene")
+            view._paint_d2d()
+            render.assert_called_once()
+            surface.draw_bitmap.assert_called_once()
+
+    def test_gpu_page_stays_on_gpu_when_zoom_has_no_cached_bitmap(self):
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        surface = Mock()
+        surface.info.driver = "hardware"
+        surface.draw_sharp_scene.return_value = False
+        surface.draw_scene_preview.return_value = False
+        view._d2d_surface = surface
+        scene = VectorPage(True, features=("rgb-transparency-approximation",))
+        retained = Mock(closed=False)
+        view._vector_pages[0] = scene
+        view._d2d_vector_paths[0] = (scene, range(300), (), retained)
+
+        # The worker completes the first frame after the CPU preview.
+        view._paint_d2d()
+        surface.draw_bitmap.assert_called_once()
+        self.assertNotIn(0, view._gpu_presented_pages)
+        surface.draw_sharp_scene.return_value = True
+        view._paint_d2d()
+        self.assertIn(0, view._gpu_presented_pages)
+
+        view._zoom_animation_timer.start(1000)
+        view._paint_d2d()
+        surface.draw_bitmap.assert_called_once()
+        surface.draw_scene.assert_called_once()
+
     def test_animated_zoom_draws_small_retained_vector_scene_directly(self):
         from pdfeditor.gpu_raster import VectorPage
 

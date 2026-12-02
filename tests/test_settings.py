@@ -172,6 +172,13 @@ class AutomaticUpdateScheduleTests(unittest.TestCase):
         self.assertTrue(settings.set_render_diagnostics(False))
         self.assertFalse(settings.render_diagnostics())
 
+    def test_gpu_cpu_preview_defaults_on_and_persists(self):
+        self.assertTrue(settings.gpu_cpu_preview())
+        settings.set_gpu_cpu_preview(False)
+        self.assertFalse(settings.gpu_cpu_preview())
+        settings.set_gpu_cpu_preview(True)
+        self.assertTrue(settings.gpu_cpu_preview())
+
     def test_automatic_check_is_limited_to_once_per_24_hours(self):
         settings.mark_automatic_update_check(now=1000)
 

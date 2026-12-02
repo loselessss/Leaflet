@@ -995,17 +995,38 @@ class EmbeddedModeTests(unittest.TestCase):
     def test_view_menu_has_renderer_and_live_cache_settings_for_document(self):
         from PyQt5.QtWidgets import QMenu
         from pdfeditor import settings
+        from pdfeditor.gpu_report import failure_diagnostic
         with self.document_windows() as (module, source), \
                 patch('pdfeditor.app.settings.automatic_update_check_due', return_value=False):
             window = module.new_window(str(source), updates_enabled=True, workspace_mode='reader')
             self.app.processEvents()
             tab = window._tabs.currentWidget()
-            menu = next(action.menu() for action in tab._menubar.actions()
-                        if '(&V)' in action.text())
-            renderer = next(action.menu() for action in menu.actions()
-                            if action.text() == 'Display Renderer')
+            renderer = next(action.menu() for section in tab._menubar.actions() if section.menu()
+                            for action in section.menu().actions()
+                            if action.menu() and action.text() == 'Display Renderer')
             actions = {action.text(): action for action in renderer.actions()}
             self.assertIn('GPU (Direct2D)', actions)
+            preview = actions['CPU preview before the first GPU frame']
+            report = actions['Report GPU fallback…']
+            self.assertTrue(preview.isChecked())
+            preview.trigger()
+            self.assertFalse(settings.gpu_cpu_preview())
+            self.assertFalse(tab.view._gpu_cpu_preview)
+            with patch.object(tab.view, '_render_mode', 'auto'), \
+                    patch('pdfeditor.gpu_report.show_gpu_report') as show, \
+                    patch.object(tab.view, 'render_diagnostic', return_value={
+                        'mode': 'fallback', 'reason': r'unsupported shading in C:\Private\sample.pdf'}):
+                info = failure_diagnostic(tab.view, 0)
+                self.assertIsNotNone(info)
+                with patch.object(window, '_gpu_fallback_report_context', return_value=(tab, info)), \
+                        patch.object(tab, 'zoom_percent', return_value=100):
+                    renderer.aboutToShow.emit()
+                    self.assertTrue(report.isEnabled())
+                    report.trigger()
+                body = show.call_args.args[1]
+                self.assertIn('Unsupported PDF scene (shading)', body)
+                self.assertNotIn('sample.pdf', body)
+                self.assertNotIn('Private', body)
             cache = next(m for m in renderer.findChildren(QMenu) if m.title() == 'Vector page cache')
             with patch.object(tab.view, 'apply_render_cache_settings') as apply:
                 next(action for action in cache.actions() if action.text() == '2048 MB').trigger()

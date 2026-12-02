@@ -5,6 +5,7 @@
 ### 새 기능
 
 - Open HWPX documents in the standard Reader view and save body or table-cell text changes in Editor mode.
+- Choose whether to show a CPU preview before a page's first GPU frame. Report GPU fallback from the renderer menu.
 
 ### 개선
 
@@ -17,6 +18,7 @@
 - Save changes to existing HWPX memo text without rebuilding the document preview.
 - Keep text and lines sharp while zooming PDFs with GPU rendering, using direct vector drawing on larger pages when recent frames show enough headroom.
 - Keep the last GPU frame visible while preparing a new zoom level for PDFs with complex transparency.
+- Keep pages on the GPU during zoom and pan after their first GPU frame.
 - Reduced GPU copying when zooming in on complex PDFs by reusing the same background for curved edges and transparency masks.
 
 ### 버그 수정

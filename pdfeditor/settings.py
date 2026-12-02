@@ -247,6 +247,16 @@ def render_diagnostics():
     return bool(_load().get("render_diagnostics", False))
 
 
+def gpu_cpu_preview():
+    return _load().get("gpu_cpu_preview", True) is not False
+
+
+def set_gpu_cpu_preview(enabled):
+    data = _load()
+    data["gpu_cpu_preview"] = bool(enabled)
+    _save(data)
+
+
 DISK_CACHE_SIZES = (0, 50, 100, 250, 500)
 RENDER_CACHE_SIZES = (0, 256, 512, 1024, 2048)
 

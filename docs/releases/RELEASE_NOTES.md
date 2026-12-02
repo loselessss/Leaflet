@@ -3,6 +3,7 @@
 ## Unreleased (1.40.0)
 
 - Added support for HWPX documents.
+- Choose whether to show an initial CPU preview and report GPU fallback from the renderer menu.
 - View, edit, and add HWPX memos in Reader and Editor modes.
 - Jump to HWPX memos attached to empty table cells or repeated text.
 - Show progress at the bottom left when opening a document or preparing a page after navigation.

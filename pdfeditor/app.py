@@ -1896,6 +1896,15 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
                 lambda action=action, selected=mode:
                 action.setChecked(self._current_render_backend() == selected))
         renderer.addSeparator()
+        cpu_preview = renderer.addAction(localize(
+            "CPU preview before the first GPU frame", "첫 GPU 화면 전 CPU 미리보기"))
+        cpu_preview.setCheckable(True)
+        cpu_preview.setChecked(settings.gpu_cpu_preview())
+        cpu_preview.setToolTip(localize(
+            "Show a CPU preview while waiting for a page's first GPU frame.",
+            "페이지가 GPU로 처음 표시되기 전까지 CPU 미리보기를 보여줍니다."))
+        cpu_preview.triggered.connect(self._set_gpu_cpu_preview)
+        renderer.aboutToShow.connect(lambda: cpu_preview.setChecked(settings.gpu_cpu_preview()))
         diagnostic = renderer.addAction(localize(
             "Rendering diagnostics", "렌더링 진단 표시"))
         diagnostic.setCheckable(True)
@@ -1904,6 +1913,11 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             "Show the actual rendering path and CPU fallback reason for the current page.",
             "현재 페이지의 실제 렌더링 경로와 CPU 대체 사유를 표시합니다."))
         diagnostic.triggered.connect(self._set_render_diagnostics)
+        report = renderer.addAction(localize("Report GPU fallback…", "GPU 미지원 제보…"))
+        report.setEnabled(False)
+        report.triggered.connect(self._report_gpu_fallback)
+        renderer.aboutToShow.connect(
+            lambda: report.setEnabled(self._gpu_fallback_report_context() is not None))
         memory_menu = renderer.addMenu(localize("Vector page cache", "벡터 페이지 캐시 메모리"))
         memory_menu.setToolTipsVisible(True)
         memory_group = QActionGroup(memory_menu)
@@ -2000,6 +2014,36 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             tab = self._tabs.widget(index)
             if isinstance(tab, DocumentTab):
                 tab._update_render_diagnostic()
+
+    def _set_gpu_cpu_preview(self, enabled):
+        try:
+            settings.set_gpu_cpu_preview(enabled)
+        except OSError as error:
+            self._show_shell_status(str(error), 8000)
+            return
+        for window in [self, *(window for window in _app_windows if window is not self)]:
+            if window._renderer_settings_enabled():
+                for index in range(window._tabs.count()):
+                    view = getattr(window._tabs.widget(index), "view", None)
+                    if hasattr(view, "set_gpu_cpu_preview"):
+                        view.set_gpu_cpu_preview(enabled)
+
+    def _gpu_fallback_report_context(self):
+        from .gpu_report import failure_diagnostic
+
+        tab = self._tabs.currentWidget()
+        if tab is None or tab.doc is None:
+            return None
+        info = failure_diagnostic(tab.view, tab.page_index)
+        return (tab, info) if info is not None else None
+
+    def _report_gpu_fallback(self):
+        from .gpu_report import report_text, show_gpu_report
+
+        context = self._gpu_fallback_report_context()
+        if context is not None:
+            tab, info = context
+            show_gpu_report(self, report_text(tab.view, tab.page_index, tab.zoom_percent(), info))
 
     def _select_ui_language(self, language_code):
         if language_code == settings.ui_language():
