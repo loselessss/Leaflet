@@ -764,6 +764,8 @@ class EmbeddedModeTests(unittest.TestCase):
 
     def test_reader_rotation_actions_are_view_only_and_thumbnails_follow(self):
         from PyQt5.QtCore import Qt
+        from PyQt5.QtTest import QTest
+        import time
         with self.document_windows() as (module, source):
             original = source.read_bytes()
             reader = module.new_window(workspace_mode="reader")
@@ -779,6 +781,10 @@ class EmbeddedModeTests(unittest.TestCase):
             self.settle()
             tab._render_visible_thumbs()
             self.assertEqual(tab.view.page_rotation(0), 90)
+            deadline = time.monotonic() + 10
+            while (tab.thumbs.item(0).data(Qt.UserRole + 1) <= 1
+                   and time.monotonic() < deadline):
+                QTest.qWait(30)
             self.assertGreater(tab.thumbs.item(0).data(Qt.UserRole + 1), 1)
             self.assertEqual(tab.doc._doc[0].rotation, 0)
             self.assertFalse(tab.doc._doc.is_dirty)
