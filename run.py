@@ -5,4 +5,4 @@ ensure_project_environment(__file__)
 
 from pdfeditor.__main__ import main
 
-main()
+main(development=True)

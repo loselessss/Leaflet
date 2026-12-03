@@ -25,7 +25,7 @@ class MsixTests(unittest.TestCase):
         self.assertIsNone(apps[1].find('{'+NS+'}Extensions'))
 
     def test_file_types_have_distinct_logos(self):
-        from tools.build.build_msix import DESKTOP7, UAP
+        from tools.build.build_msix import COM, DESKTOP2, DESKTOP5, DESKTOP7, PDF_THUMBNAIL_CLSID, UAP
         root = ET.fromstring(manifest(APP_VERSION, 'Example.sPDF', 'CN=Example', 'Example'))
         associations = root.findall('.//{' + UAP + '}FileTypeAssociation')
         found = {}
@@ -34,6 +34,16 @@ class MsixTests(unittest.TestCase):
             found[extension] = association.find('{' + UAP + '}Logo').text
             self.assertEqual(association.find('{' + DESKTOP7 + '}Logo').text,
                              str(PureWindowsPath(found[extension]).with_suffix('.ico')))
+            handler = association.find('{' + DESKTOP2 + '}ThumbnailHandler')
+            if extension == '.pdf':
+                self.assertEqual(handler.get('Clsid'), PDF_THUMBNAIL_CLSID)
+                self.assertEqual(association.get('{' + DESKTOP5 + '}ThumbnailTypeOverlay'),
+                                 r'Assets\Square44x44Logo.png')
+            else:
+                self.assertIsNone(handler)
+        thumbnail_class = root.find('.//{' + COM + '}Class')
+        self.assertEqual(thumbnail_class.get('Id'), PDF_THUMBNAIL_CLSID)
+        self.assertEqual(thumbnail_class.get('Path'), r'app\_internal\native\leaflet_pdf_thumbnail.dll')
         self.assertEqual(found, {'.pdf': r'Assets\PdfLogo.png',
                                  '.ai': r'Assets\AiLogo.png',
                                  '.eps': r'Assets\EpsLogo.png',
@@ -52,6 +62,7 @@ class MsixTests(unittest.TestCase):
     def make_source(self, root):
         source=root/'dist'
         for path in ('Leaflet.exe','_internal/native/spdf_d2d_renderer.dll',
+                     '_internal/native/leaflet_pdf_thumbnail.dll',
                      '_internal/LICENSE','_internal/LICENSES.md','_internal/SOURCE_CODE.md'):
             file=source/path
             file.parent.mkdir(parents=True,exist_ok=True)
@@ -76,6 +87,7 @@ class MsixTests(unittest.TestCase):
             target=self.stage(source,root/'package')
             self.assertTrue((target/'app/ocr/leaflet-ocr.exe').is_file())
             self.assertTrue((target/'app/_internal/native/spdf_d2d_renderer.dll').is_file())
+            self.assertTrue((target/'app/_internal/native/leaflet_pdf_thumbnail.dll').is_file())
             self.assertTrue((target/'Assets/Square150x150Logo.png').is_file())
             from PIL import Image
             with Image.open(target/'Assets/PdfLogo.png') as logo:

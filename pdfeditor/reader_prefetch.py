@@ -176,13 +176,13 @@ class ReaderPrefetchMixin:
             self._schedule_page_prefetch()
             return
         self._trim_prefetch_workers()
-        document.reserve_gpu_scene_memory(32 * MIB, self._page_sizes)
-        document.trim_gpu_scene_memory(self._page_sizes)
-        self._trim_nearby_native_pages()
         if ((self._vector_refine_pages and self._vector_refine_process is None) or
                 getattr(self, "_gpu_initial_frame_pending", False)):
             self._schedule_page_prefetch()
             return
+        document.reserve_gpu_scene_memory(32 * MIB, self._page_sizes)
+        document.trim_gpu_scene_memory(self._page_sizes)
+        self._trim_nearby_native_pages()
         budget = document.gpu_scene_memory_budget()
         if budget - document._gpu_vector_cache_bytes < 32 * MIB:
             return

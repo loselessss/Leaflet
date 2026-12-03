@@ -316,6 +316,15 @@ class RecoveryStoreTests(unittest.TestCase):
                 lock.unlock()
         self.temp.cleanup()
 
+    def test_empty_recovery_sessions_are_not_locked(self):
+        empty = self.store.root / ("a" * 32)
+        empty.mkdir()
+        (empty / "partial.tmp").write_bytes(b"partial")
+        with patch.object(self.store, "_claim", wraps=self.store._claim) as claim:
+            self.assertEqual(self.store.available(), [])
+            claim.assert_not_called()
+        self.assertTrue((empty / "partial.tmp").exists())
+
     def test_live_session_not_offered_but_crashed_session_can_be_restored(self):
         from pdfeditor.recovery import RecoveryStore
         token = self.store.new_token()

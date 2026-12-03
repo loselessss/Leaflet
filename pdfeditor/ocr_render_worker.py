@@ -15,19 +15,20 @@ def main():
         document = pymupdf.open(job["path"])
         if document.needs_pass and not document.authenticate(job.get("password") or ""):
             raise ValueError("PDF password is incorrect")
+        pixel_budget = min(job.get("max_page_bytes", MAX_PAGE_BYTES), MAX_PAGE_BYTES)
         for line in source:
             request = json.loads(line)
             page = document[request["page"]]
             longest = max(page.rect.width, page.rect.height)
             zoom = job.get("zoom") or max(1., min(6., job["target"] / longest))
             width, height = page.rect.width * zoom, page.rect.height * zoom
-            if width * height * 3 > MAX_PAGE_BYTES:
-                raise ValueError("OCR page exceeds the pixel memory limit")
+            if width * height * 3 > pixel_budget:
+                raise ValueError("Page exceeds the pixel memory limit")
             pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False,
                                   colorspace=pymupdf.csRGB)
             pixels = pix.samples
-            if len(pixels) > MAX_PAGE_BYTES:
-                raise ValueError("OCR page exceeds the pixel memory limit")
+            if len(pixels) > pixel_budget:
+                raise ValueError("Page exceeds the pixel memory limit")
             header = dict(width=pix.width, height=pix.height, zoom=zoom, size=len(pixels))
             output.write(json.dumps(header).encode() + b"\n")
             output.write(pixels)

@@ -103,8 +103,8 @@ class RecoveryStore:
     def available(self):
         entries = []
         for folder in self.root.iterdir():
-            if (not folder.is_dir() or not _ID.fullmatch(folder.name) or
-                    folder == self.session or not self._claim(folder)):
+            if (not _ID.fullmatch(folder.name) or folder == self.session or not folder.is_dir()
+                    or not any(folder.glob("*.recovery")) or not self._claim(folder)):
                 continue
             for path in folder.glob("*.recovery"):
                 if path.stem in self._active:

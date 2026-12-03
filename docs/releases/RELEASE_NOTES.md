@@ -2,8 +2,11 @@
 
 ## Unreleased (1.40.2)
 
+- The editor checks for unsaved work to recover, reducing reader startup delays.
 - Large PDFs sharpen sooner after zooming in GPU mode. Panning also takes fewer GPU copy operations.
+- Keep zooming and scrolling while page thumbnails load in the sidebar.
 - Improve document icons in Windows 11 Explorer, including extra large views.
+- Preview PDF files on the desktop and in File Explorer, with a small Leaflet badge in the lower-right corner.
 
 ## 1.40.1 - 2026-12-02
 

@@ -1161,7 +1161,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._position_timer.stop()
         self._zoom_render_timer.stop()
         self._recovery.clear()
-        self._thumb_timer.stop()
+        self._stop_thumbnail_jobs()
         self._thumbnail_width_timer.stop()
         self._save_thumbnail_width()
         w = getattr(self, "_ocr_worker", None)
@@ -1229,16 +1229,18 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
 
     def _update_render_diagnostic(self):
         visible = settings.render_diagnostics()
-        self._render_diagnostic_label.setVisible(visible)
-        if not visible or self.doc is None or self.is_editor_overview() or not hasattr(
-                self.view, "render_diagnostic"):
-            self._render_diagnostic_label.setText("")
-            self._render_diagnostic_label.setToolTip("")
-            return
-        text, tooltip = _render_diagnostic_summary(
-            self.view.render_diagnostic(self.page_index))
-        self._render_diagnostic_label.setText(text)
-        self._render_diagnostic_label.setToolTip(tooltip)
+        label = self._render_diagnostic_label
+        label.setVisible(visible)
+        text, tooltip = "", ""
+        if (visible and self.doc is not None and not self.is_editor_overview()
+                and hasattr(self.view, "render_diagnostic")):
+            text, tooltip = _render_diagnostic_summary(self.view.render_diagnostic(self.page_index))
+        # The state is localized from the live renderer. Showing or polishing
+        # the widget later must not replay a previous diagnostic.
+        label.setProperty("_spdf_i18n_source_text", text)
+        label.setProperty("_spdf_i18n_source_toolTip", tooltip)
+        label.setText(text)
+        label.setToolTip(tooltip)
 
     def _update_page_label(self):
         if self.doc is None:
@@ -1567,41 +1569,23 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         self._fluent_backdrop_applied = False
         translate_tree(self)
 
-        if self._recovery_store is not None and not getattr(
-                application, "_spdf_recovery_prompted", False):
+        if (not self.read_only and self._recovery_store is not None
+                and not getattr(application, "_spdf_recovery_prompted", False)):
             application._spdf_recovery_prompted = True
             QTimer.singleShot(400, lambda: self.show_recovery(automatic=True))
 
     def show_recovery(self, automatic=False):
-        if self.isHidden():
+        if self.isHidden() or self._recovery_store is None:
             return
         if getattr(self, "_recovery_dialog_open", False):
             return
         if automatic and getattr(self, "_recovery_prompt_handled", False):
             return
         if self.workspace_mode == "reader":
-            if self._recovery_store is None:
-                return
-            try:
-                available = self._recovery_store.available()
-            except OSError as error:
-                QMessageBox.warning(self, tr("미저장 작업 복구"), str(error))
-                return
-            if not available:
-                if not automatic:
-                    QMessageBox.information(self, tr("미저장 작업 복구"), localize(
-                        "There are no recovery copies from interrupted sessions.",
-                        "이전 실행에서 남은 복구용 사본이 없습니다."))
-                return
-            # Let the independent editor claim the abandoned recovery sessions.
-            for folder, lock in list(self._recovery_store._locks.items()):
-                if folder != self._recovery_store.session:
-                    lock.unlock()
-                    del self._recovery_store._locks[folder]
-            return self.open_editor(recovery=True)
-        if self.read_only:
+            if not automatic:
+                return self.open_editor(recovery=True)
             return
-        if self.isHidden():
+        if self.read_only:
             return
         from .recovery_ui import show_recovery_dialog
         self._recovery_dialog_open = True
@@ -1713,16 +1697,13 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         return True
 
     def eventFilter(self, watched, event):
-        inside_window = watched is self or (
-            isinstance(watched, QWidget) and self.isAncestorOf(watched))
-        if inside_window and event.type() in (
-                QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
-            if self._handle_document_drop(watched, event):
-                return True
-        if event.type() == QEvent.KeyPress and (
-                watched is self or
-                isinstance(watched, QWidget) and self.isAncestorOf(watched)):
-            if self._handle_presentation_key(event):
+        kind = event.type()
+        if kind in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop, QEvent.KeyPress) and (
+                watched is self or isinstance(watched, QWidget) and self.isAncestorOf(watched)):
+            if kind == QEvent.KeyPress:
+                if self._handle_presentation_key(event):
+                    return True
+            elif self._handle_document_drop(watched, event):
                 return True
         return super().eventFilter(watched, event)
 
@@ -2559,7 +2540,6 @@ def new_window(path=None, force_new=False, updates_enabled=None, *,
             previous = _app_windows[-1]
             window.move(previous.x() + 30, previous.y() + 30)
         _app_windows.append(window)
-        translate_tree(window)
         window.show()
     else:
         window.showNormal() if window.isMinimized() else window.show()

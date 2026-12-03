@@ -16,7 +16,12 @@ ROOT = Path(__file__).resolve().parents[2]
 NS = 'http://schemas.microsoft.com/appx/manifest/foundation/windows10'
 UAP = 'http://schemas.microsoft.com/appx/manifest/uap/windows10'
 UAP10 = 'http://schemas.microsoft.com/appx/manifest/uap/windows10/10'
+COM = 'http://schemas.microsoft.com/appx/manifest/com/windows10'
+DESKTOP2 = 'http://schemas.microsoft.com/appx/manifest/desktop/windows10/2'
+DESKTOP5 = 'http://schemas.microsoft.com/appx/manifest/desktop/windows10/5'
 DESKTOP7 = 'http://schemas.microsoft.com/appx/manifest/desktop/windows10/7'
+PDF_THUMBNAIL_CLSID = '7b441eff-f232-4f21-9b1a-78639d8c6646'
+PDF_THUMBNAIL_DLL = r'app\_internal\native\leaflet_pdf_thumbnail.dll'
 RESCAP = NS + '/restrictedcapabilities'
 FILE_ASSOCIATIONS = (
     ('.pdf', 'PDF', 'PdfLogo', 'spdf_doc.ico'),
@@ -28,6 +33,9 @@ FILE_ASSOCIATION_LOGO_SIZE = 96
 ET.register_namespace('', NS)
 ET.register_namespace('uap', UAP)
 ET.register_namespace('uap10', UAP10)
+ET.register_namespace('com', COM)
+ET.register_namespace('desktop2', DESKTOP2)
+ET.register_namespace('desktop5', DESKTOP5)
 ET.register_namespace('desktop7', DESKTOP7)
 ET.register_namespace('rescap', RESCAP)
 
@@ -45,7 +53,8 @@ def manifest(version, name, publisher, display_name):
         raise ValueError('Invalid MSIX identity name')
     if not publisher.startswith('CN=') or not display_name.strip():
         raise ValueError('Supply the certificate subject / Store publisher and display name')
-    root = ET.Element('{' + NS + '}Package', IgnorableNamespaces='uap uap10 desktop7 rescap')
+    root = ET.Element('{' + NS + '}Package',
+                      IgnorableNamespaces='uap uap10 com desktop2 desktop5 desktop7 rescap')
     def node(parent, tag, **attrs):
         return ET.SubElement(parent, '{' + NS + '}' + tag, attrs)
     node(root, 'Identity', Name=name, Publisher=publisher,
@@ -76,6 +85,14 @@ def manifest(version, name, publisher, display_name):
         ET.SubElement(association,'{'+DESKTOP7+'}Logo').text='Assets\\'+logo+'.ico'
         supported = ET.SubElement(association,'{'+UAP+'}SupportedFileTypes')
         ET.SubElement(supported,'{'+UAP+'}FileType').text=suffix
+        if suffix == '.pdf':
+            association.set('{'+DESKTOP5+'}ThumbnailTypeOverlay', r'Assets\Square44x44Logo.png')
+            ET.SubElement(association, '{'+DESKTOP2+'}ThumbnailHandler', Clsid=PDF_THUMBNAIL_CLSID)
+    com_extension = ET.SubElement(extensions, '{'+COM+'}Extension', Category='windows.comServer')
+    com_server = ET.SubElement(com_extension, '{'+COM+'}ComServer')
+    surrogate = ET.SubElement(com_server, '{'+COM+'}SurrogateServer', DisplayName='Leaflet PDF thumbnails')
+    ET.SubElement(surrogate, '{'+COM+'}Class', Id=PDF_THUMBNAIL_CLSID, Path=PDF_THUMBNAIL_DLL,
+                  ThreadingModel='MTA')
     editor = node(applications, 'Application', Id='LeafletEditor', Executable=r'app\Leaflet.exe',
                   EntryPoint='Windows.FullTrustApplication')
     editor.set('{'+UAP10+'}Parameters', '--workspace editor')
@@ -94,6 +111,7 @@ def stage_package(source, destination, *, version, name, publisher, display_name
         raise ValueError('MSIX staging must be outside the application directory')
     manifest_bytes = manifest(version,name,publisher,display_name)
     for file in ('Leaflet.exe','_internal/native/spdf_d2d_renderer.dll',
+                 '_internal/native/leaflet_pdf_thumbnail.dll',
                  '_internal/LICENSE','_internal/LICENSES.md','_internal/SOURCE_CODE.md',
                  '_internal/third-party/build-environment.json'):
         if not (source/file).is_file():

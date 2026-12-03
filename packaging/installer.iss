@@ -9,6 +9,7 @@
 #define MyAppPublisher "Leaflet"
 #define MyAppExeName "Leaflet.exe"
 #define MyProgId "sPDF.Document"
+#define MyPdfThumbnailClsid "{{7b441eff-f232-4f21-9b1a-78639d8c6646}"
 #define MyAiProgId "Leaflet.Illustrator"
 #define MyEpsProgId "Leaflet.EPS"
 #define MyHwpxProgId "Leaflet.HWPX"
@@ -34,6 +35,7 @@ SetupIconFile=..\assets\spdf.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 ArchitecturesInstallIn64BitMode=x64compatible
 ShowLanguageDialog=yes
+ChangesAssociations=yes
 LicenseFile=..\LICENSE
 
 [Languages]
@@ -119,6 +121,12 @@ Root: HKA; Subkey: "Software\Classes\{#MyAiProgId}"; ValueType: string; ValueDat
 Root: HKA; Subkey: "Software\Classes\{#MyEpsProgId}"; ValueType: string; ValueData: "EPS"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#MyHwpxProgId}"; ValueType: string; ValueData: "HWPX"; Flags: uninsdeletekey; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\{#MyProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\spdf_doc.ico"
+; PDF thumbnails are registered with Leaflet's own association. Explorer adds the overlay.
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}"; ValueType: string; ValueData: "Leaflet PDF thumbnails"; Flags: uninsdeletekey; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}\InprocServer32"; ValueType: string; ValueData: "{app}\_internal\native\leaflet_pdf_thumbnail.dll"; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Free"; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyProgId}\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#MyPdfThumbnailClsid}"; Flags: uninsdeletekey; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyProgId}"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\{#MyAppExeName},0"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\{#MyAiProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_ai.ico"
 Root: HKA; Subkey: "Software\Classes\{#MyEpsProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_eps.ico"
 Root: HKA; Subkey: "Software\Classes\{#MyHwpxProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_hwpx.ico"; Tasks: associate

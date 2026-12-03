@@ -115,6 +115,7 @@ a_gui = Analysis(
     pathex=[str(spec_root)],
     runtime_hooks=[str(spec_root / "tools/build/rth_headless_workers.py")],
     binaries=[(str(d2d_renderer), "native"), (str(mupdf_path_bridge), "native"),
+              (str(spec_root / "native/bin/leaflet_pdf_thumbnail.dll"), "native"),
               (str(scene_worker), "native")] + worker_runtimes,
     datas=[(str(rhwp), "native"),
            (str(spec_root / "assets/spdf.ico"), "assets"),
@@ -127,7 +128,7 @@ a_gui = Analysis(
                    "pdfeditor.layout_worker", "pdfeditor._path_packer", "pymupdf.features",
                    "packaging.version", "yaml"],
     excludes=["pymupdf.layout", "rapidocr", "onnxruntime", "cv2", "onnx", "tensorrt", "paddle",
-              "tkinter", "matplotlib", "PIL.AvifImagePlugin"],
+              "tkinter", "matplotlib", "PIL.AvifImagePlugin", "pdfeditor.dev_function_inspector"],
 )
 a_gui.binaries, a_gui.datas = trim_payload(a_gui.binaries, a_gui.datas, gui=True)
 # Headless layout jobs reuse ORT from the OCR directory. Both executables need

@@ -46,6 +46,11 @@ class ViewerMixin(NavigationMixin):
         self._thumb_timer.setSingleShot(True)
         self._thumb_timer.setInterval(80)
         self._thumb_timer.timeout.connect(self._render_visible_thumbs)
+        self._thumb_job = None
+        self._thumb_failed = set()
+        self._thumb_job_timer = QTimer(self)
+        self._thumb_job_timer.setInterval(20)
+        self._thumb_job_timer.timeout.connect(self._finish_thumbnail_job)
         # Continuous wheel / fine zoom events used to synchronously rasterize
         # the whole page for every step. Keep the old image briefly and render
         # only the final requested scale.
@@ -449,33 +454,36 @@ class ViewerMixin(NavigationMixin):
 
     def _render_visible_thumbs(self):
         """보이는 항목 중 아직 안 그린 것만 렌더(레이지, 설계 §3.1)."""
-        if self.doc is None or (getattr(self, "_page_list_enabled", False)
-                                and self._sidebar_mode == "thumbnails"):
+        if self.doc is None or not self.thumbs.isVisible() or self._thumb_job is not None:
             return
         if not getattr(self, "_view_ready", True):
             self._schedule_thumbs()
             return
         width = self.thumbs.thumbnail_width()
         visible = self.thumbs.visible_rows()
+        pixel_ratio = render_pixel_ratio(self.thumbs)
+        generation = self.doc.render_generation
+        self._thumb_failed.intersection_update(
+            (generation, row, width, pixel_ratio) for row in visible)
         for row in visible:
-            if self.thumbs.is_rendered(row, width):
+            if (self.thumbs.is_rendered(row, width)
+                    or (generation, row, width, pixel_ratio) in self._thumb_failed):
                 continue
             pw, _ = self._displayed_page_size(row)
-            zoom = width / pw if pw else 0.2
-            pixel_ratio = render_pixel_ratio(self.thumbs)
-            image = qimage_from_render(
-                *self.doc.render(row, zoom * pixel_ratio, copy_pixels=False),
-                device_pixel_ratio=pixel_ratio)
+            zoom = (width / pw if pw else 0.2) * pixel_ratio
             rotation = getattr(self.view, "page_rotation", lambda _page: 0)(row)
-            if rotation:
-                image = image.transformed(QTransform().rotate(rotation))
-            self.thumbs.set_thumb(
-                row, image,
-                rendered_width=width,
-            )
-            # Yield to the first-page paint and input between thumbnails.
-            # Recheck visibility next time instead of retaining a stale queue.
-            if any(not self.thumbs.is_rendered(other, width) for other in visible):
+            from .sidebar_thumbnail_worker import submit
+            try:
+                job = submit(self.doc, row, zoom)
+            except OSError:
+                job = None
+            if job is not None:
+                self._thumb_job = (job, self.doc, generation, row, width, pixel_ratio, rotation)
+                self._thumb_job_timer.start()
+            else:
+                # Modified pages and protected documents stay on the live PDF.
+                self._display_thumbnail(row, width, pixel_ratio, rotation,
+                                        self.doc.render(row, zoom, copy_pixels=False))
                 self._schedule_thumbs()
             break
         if visible:
@@ -483,6 +491,41 @@ class ViewerMixin(NavigationMixin):
                 max(0, visible[0] - 4),
                 min(self.doc.page_count - 1, visible[-1] + 4))
         self.update_thumbnail_viewport_marker()
+
+    def _finish_thumbnail_job(self):
+        if self._thumb_job is None:
+            return
+        job, document, generation, row, width, ratio, rotation = self._thumb_job
+        if not job.done():
+            return
+        self._thumb_job_timer.stop()
+        self._thumb_job = None
+        if (self.doc is document and document.render_generation == generation
+                and self.thumbs.isVisible() and row in self.thumbs.visible_rows()
+                and width == self.thumbs.thumbnail_width()
+                and ratio == render_pixel_ratio(self.thumbs)
+                and rotation == getattr(self.view, "page_rotation", lambda _page: 0)(row)):
+            try:
+                rendered = job.result()
+            except Exception:
+                self._thumb_failed.add((generation, row, width, ratio))
+            else:
+                self._display_thumbnail(row, width, ratio, rotation, rendered)
+        self._schedule_thumbs()
+
+    def _display_thumbnail(self, row, width, pixel_ratio, rotation, rendered):
+        image = qimage_from_render(*rendered, device_pixel_ratio=pixel_ratio)
+        if rotation:
+            image = image.transformed(QTransform().rotate(rotation))
+        self.thumbs.set_thumb(row, image, rendered_width=width)
+
+    def _stop_thumbnail_jobs(self):
+        self._thumb_timer.stop()
+        self._thumb_job_timer.stop()
+        if self._thumb_job is not None:
+            self._thumb_job[0].cancel()
+        self._thumb_job = None
+        self._thumb_failed.clear()
 
     def on_thumbnail_width_changed(self, _width):
         """기존 아이콘은 유지하고 리사이즈가 멈추면 새 폭으로 교체한다."""

@@ -650,18 +650,34 @@ class EmbeddedModeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.new_window(read_only=True, workspace_mode="editor")
 
-    def test_empty_recovery_does_not_open_editor_at_reader_startup(self):
-        with self.document_windows() as (module, source):
+    def test_only_editor_automatically_checks_recovery(self):
+        from PyQt5.QtTest import QTest
+        store = Mock()
+        with (
+            self.document_windows() as (module, _source),
+            patch.object(self.app, "_spdf_recovery_store", store, create=True),
+            patch.object(self.app, "_spdf_recovery_prompted", False, create=True),
+            patch("pdfeditor.recovery_ui.show_recovery_dialog") as prompt,
+        ):
             reader = module.new_window(workspace_mode="reader")
-            reader._recovery_store = Mock()
-            reader._recovery_store.available.return_value = []
+            QTest.qWait(475)
+            self.assertFalse(self.app._spdf_recovery_prompted)
             with patch.object(reader, "open_editor") as open_editor:
                 reader.show_recovery(automatic=True)
-            open_editor.assert_not_called()
+                open_editor.assert_not_called()
+                reader.show_recovery()
+                open_editor.assert_called_once_with(recovery=True)
+            store.available.assert_not_called()
+            prompt.assert_not_called()
+
+            editor = module.new_window(workspace_mode="editor")
+            QTest.qWait(475)
+            prompt.assert_called_once_with(editor, automatic=True)
 
     def test_recovery_prompt_is_not_reentered_by_startup_timer(self):
         with self.document_windows() as (module, source):
             editor = module.new_window(workspace_mode="editor")
+            editor._recovery_store = Mock()
             with patch("pdfeditor.recovery_ui.show_recovery_dialog",
                        side_effect=lambda *args, **kwargs: editor.show_recovery(automatic=True)) as prompt:
                 editor.show_recovery()

@@ -4,12 +4,21 @@
 
 ### 성능 개선
 
+- Check for unsaved recovery copies only in the editor to reduce reader startup delays.
+- Render sidebar thumbnails for unchanged PDFs in a background process so they do not interrupt scrolling or zooming.
+- Reduce repeated work in Windows input and avoid rescanning already translated child widgets when panels are shown again.
+- Defer speculative GPU cache maintenance until the visible page is ready.
 - Start preparing higher-resolution images for the visible area as soon as zoom settles. When panning at the same zoom, copy overlapping areas of the previous GPU frame in larger blocks.
 - Reduce GPU preparation time for grouped artwork by preparing fill geometry only for paths drawn with a solid fill.
 
 ### 개선
 
+- Show PDF thumbnails on the Windows desktop and in File Explorer, with a small Leaflet icon in the lower-right corner.
 - Let Windows 11 choose from multiple sizes for Store document icons, including the original 256×256 images.
+
+### 버그 수정
+
+- Keep the renderer status current after switching back to GPU rendering following zoom or panning.
 
 ## 1.40.1 - 2026-12-02
 

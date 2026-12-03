@@ -1,7 +1,7 @@
 import sys
 
 
-def main(*, allow_residency=True):
+def main(*, allow_residency=True, development=False):
     if "--home-preview-worker" in sys.argv:
         from .home_preview_worker import main as preview_main
         index = sys.argv.index("--home-preview-worker")
@@ -43,6 +43,8 @@ def main(*, allow_residency=True):
     parser.add_argument("--no-updates", action="store_true")
     parser.add_argument("--no-resident", action="store_true",
                         help="Open a fresh process and exit when its last window closes")
+    if development and not getattr(sys, "frozen", False):
+        parser.add_argument("--profile", action="store_true", help="Show development function timings")
     args = parser.parse_args()
     from .paths import is_packaged
     # MSIX updates are installed through the package channel, not Inno Setup.
@@ -95,8 +97,12 @@ def main(*, allow_residency=True):
 
     # 공식 실행 진입점에서만 자체 업데이트를 켠다. 다른 프로그램이
     # pdfeditor를 내부 모듈로 불러 new_window/AppWindow를 만들면 기본값은 꺼짐이다.
-    new_window(args.path, updates_enabled=not args.no_updates,
-               workspace_mode=workspace)
+    window = new_window(args.path, updates_enabled=not args.no_updates, workspace_mode=workspace)
+    if getattr(args, "profile", False):
+        from .dev_function_inspector import FunctionInspector
+        inspector = FunctionInspector(window)
+        app.aboutToQuit.connect(inspector.stop_capture)
+        inspector.show()
     from .process_workspace import application_bridge
     bridge = application_bridge()
     if args.peer and args.peer_token:

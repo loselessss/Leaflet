@@ -486,16 +486,8 @@ class Document:
             target = fitz._as_pdf_page(snapshot[0])
             mupdf.pdf_dict_puts(target.obj(), "Group", mupdf.pdf_graft_object(target.doc(), group))
 
-    def write_gpu_page_snapshot(self, index, path):
-        """Write worker input without a whole-page Python bytes buffer.
-
-        An unchanged private snapshot can be linked into the job directory.
-        The link keeps the immutable input alive if the UI closes the document.
-        Edits, applied annotation operations, and encrypted input use a
-        single-page export.
-        Return the page number to read from the worker input.
-        """
-        self._doc[index]  # Validate before handing the page number to a worker.
+    def link_immutable_snapshot(self, path):
+        """Keep an unchanged private PDF alive independently of the UI document."""
         source = getattr(self, "_snapshot", None)
         if (source is not None and self._doc.name == source.path
                 and not self._doc.is_dirty
@@ -505,10 +497,16 @@ class Document:
                      (self.annotations_in_pdf and self._annotation_store.cursor == 0))):
             try:
                 os.link(source.path, path)
-                return index
+                return True
             except OSError:
-                # Cross-volume or unsupported filesystem: export instead.
                 pass
+        return False
+
+    def write_gpu_page_snapshot(self, index, path):
+        """Return the page number in a linked snapshot or a single-page worker export."""
+        self._doc[index]  # Validate before handing the page number to a worker.
+        if self.link_immutable_snapshot(path):
+            return index
         with fitz.open() as snapshot:
             self._insert_gpu_snapshot_page(snapshot, index)
             # Existing compressed streams stay compressed. Do not spend UI

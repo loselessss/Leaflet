@@ -2,6 +2,9 @@
 import sys
 from PyQt5.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QTimer, Qt, pyqtSignal
 
+if sys.platform == 'win32':
+    from ctypes.wintypes import MSG
+
 
 def windows_dark_mode():
     if sys.platform != 'win32':
@@ -23,11 +26,8 @@ class _WindowsThemeEvents(QAbstractNativeEventFilter):
     def nativeEventFilter(self, event_type, message):
         if sys.platform == 'win32' and bytes(event_type) in (
                 b'windows_generic_MSG', b'windows_dispatcher_MSG'):
-            from ctypes import wintypes
-            import ctypes
-            msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
-            if msg.message in (0x001a, 0x031a):  # WM_SETTINGCHANGE / WM_THEMECHANGED
-                self.controller.timer.start()
+            if MSG.from_address(int(message)).message in (0x001a, 0x031a):
+                self.controller.timer.start()  # WM_SETTINGCHANGE / WM_THEMECHANGED
         return False, 0
 
 

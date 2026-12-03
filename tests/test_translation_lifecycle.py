@@ -116,6 +116,39 @@ class TranslationLifecycleTests(unittest.TestCase):
         self.assertEqual(child.walks, 0)
         sip.delete(parent)
 
+    def test_repeated_show_and_polish_do_not_walk_the_same_window(self):
+        class CountingWidget(QWidget):
+            walks = 0
+
+            def findChildren(self, *args, **kwargs):
+                self.walks += 1
+                return super().findChildren(*args, **kwargs)
+
+        window = CountingWidget()
+        button = QPushButton("저장", window)
+        self.app._spdf_translate_tree(window)
+        window.walks = 0
+        for kind in (QEvent.Show, QEvent.Polish):
+            self.translator.eventFilter(window, QEvent(kind))
+            self.translator.eventFilter(button, QEvent(kind))
+        self.translator.flush_pending()
+        self.assertEqual(window.walks, 0)
+        self.assertEqual(button.text(), "Save")
+        set_language("ko")
+        self.translator.eventFilter(window, QEvent(QEvent.Show))
+        self.translator.flush_pending()
+        self.assertEqual(window.walks, 1)
+        self.assertEqual(button.text(), "저장")
+        sip.delete(window)
+
+    def test_untranslated_dynamic_text_is_not_saved_as_original(self):
+        button = QPushButton("Current document")
+        self.app._spdf_translate_tree(button)
+        button.setText("Another document")
+        self.app._spdf_translate_tree(button)
+        self.assertEqual(button.text(), "Another document")
+        sip.delete(button)
+
     def test_reparented_scheduled_child_still_translates(self):
         parent = QWidget()
         child = QPushButton("저장", parent)

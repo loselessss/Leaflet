@@ -24,6 +24,7 @@
 #include <d2d1effects.h>
 #include <d2d1effects_2.h>
 #include <d3d11_1.h>
+#include <chrono>
 #include <dwrite.h>
 #include <dxgi1_2.h>
 #include <dxgi1_4.h>
@@ -2150,7 +2151,9 @@ public:
         return result;
     }
 
-    HRESULT end_frame() noexcept {
+    HRESULT end_frame(double* timings = nullptr) noexcept {
+        using Clock = std::chrono::steady_clock;
+        using Milliseconds = std::chrono::duration<double, std::milli>;
         if (!d2d_context_ || !drawing_) {
             return E_UNEXPECTED;
         }
@@ -2197,7 +2200,9 @@ public:
             return E_UNEXPECTED;
         }
         drawing_ = false;
+        const auto draw_started = timings ? Clock::now() : Clock::time_point{};
         auto result = d2d_context_->EndDraw();
+        if (timings) timings[0] = Milliseconds(Clock::now() - draw_started).count();
         if (SUCCEEDED(result)) recycle_mask_effect();
         if (result == D2DERR_RECREATE_TARGET) {
             if (!swap_chain_) return result;
@@ -2213,11 +2218,13 @@ public:
             return result;
         }
         if (!swap_chain_) return S_OK;
+        const auto present_started = timings ? Clock::now() : Clock::time_point{};
         if (multithread_) multithread_->Enter();
         // Do not hold the factory-wide resource lock for a full vsync while
         // another context is trying to finish the exact frame.
         result = swap_chain_->Present(sharp_pending() ? 0 : 1, 0);
         if (multithread_) multithread_->Leave();
+        if (timings) timings[1] = Milliseconds(Clock::now() - present_started).count();
         return result;
     }
 
@@ -5443,6 +5450,13 @@ std::int32_t spdf_d2d_end_frame(void* surface) noexcept {
         return static_cast<std::int32_t>(E_INVALIDARG);
     }
     return static_cast<std::int32_t>(static_cast<Surface*>(surface)->end_frame());
+}
+
+extern "C" __declspec(dllexport) std::int32_t spdf_d2d_end_frame_timed(
+    void* surface, double* timings) noexcept {
+    if (!surface || !timings) return static_cast<std::int32_t>(E_INVALIDARG);
+    timings[0] = timings[1] = -1;
+    return static_cast<std::int32_t>(static_cast<Surface*>(surface)->end_frame(timings));
 }
 
 void spdf_d2d_destroy_bitmap(void* bitmap) noexcept {

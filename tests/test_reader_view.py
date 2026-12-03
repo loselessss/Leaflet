@@ -1186,6 +1186,40 @@ class ReaderViewTests(unittest.TestCase):
         self.assertIn("CPU", tooltip)
         self.assertIn("GPU", tooltip)
 
+    def test_localization_preserves_the_current_renderer_diagnostic(self):
+        from types import SimpleNamespace
+        from PyQt5.QtWidgets import QLabel
+        from pdfeditor import i18n
+        from pdfeditor.app import DocumentTab, _render_diagnostic_summary
+
+        label = QLabel()
+        tab = SimpleNamespace(
+            doc=self.doc, view=self.view, page_index=0, _render_diagnostic_label=label,
+            is_editor_overview=lambda: False)
+        with (
+            patch.object(self.app, "_spdf_i18n_filter", None, create=True),
+            patch.object(self.app, "_spdf_translate_tree", None, create=True),
+            patch("pdfeditor.app.settings.render_diagnostics", return_value=True),
+        ):
+            previous_language = i18n.language()
+            translation = i18n.install(self.app, "en")
+            try:
+                for language in ("en", "ko"):
+                    i18n.set_language(language)
+                    for info in (
+                        {"mode": "pending", "reason": "GPU scene awaiting first frame"},
+                        {"mode": "direct", "features": ("gpu-mask",)},
+                        {"mode": "fallback", "reason": "GPU scene worker timed out"},
+                    ):
+                        with patch.object(self.view, "render_diagnostic", return_value=info):
+                            DocumentTab._update_render_diagnostic(tab)
+                        i18n.translate_tree(label)
+                        self.assertEqual((label.text(), label.toolTip()), _render_diagnostic_summary(info))
+            finally:
+                self.app.removeEventFilter(translation)
+                i18n.set_language(previous_language)
+                label.deleteLater()
+
     def test_raster_label_tracks_completed_frames_not_composition_device(self):
         from types import SimpleNamespace
         self.view._gpu_surface = Mock()

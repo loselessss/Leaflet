@@ -6,7 +6,7 @@ must never be required for the existing CPU/OpenGL display path.
 
 import ctypes
 from functools import lru_cache
-from ctypes import (CDLL, POINTER, Structure, byref, c_float, c_int32,
+from ctypes import (CDLL, POINTER, Structure, byref, c_double, c_float, c_int32,
                     c_size_t, c_uint32, c_uint64, c_ubyte, c_void_p, c_wchar)
 from dataclasses import dataclass
 import os
@@ -16,6 +16,21 @@ import sys
 
 ABI_VERSION = 28
 DRIVER_NAMES = {0: "none", 1: "hardware", 2: "warp"}
+_collect_frame_timings = False
+_frame_timings = {}
+
+
+def set_frame_timing_enabled(enabled):
+    global _collect_frame_timings
+    _collect_frame_timings = bool(enabled)
+
+
+def frame_timing_stats():
+    return _frame_timings.copy()
+
+
+def reset_frame_timings():
+    _frame_timings.clear()
 
 
 class _NativeInfo(Structure):
@@ -247,6 +262,10 @@ def _load_library(path):
     library.spdf_d2d_cancel_sharp.restype = None
     library.spdf_d2d_end_frame.argtypes = [c_void_p]
     library.spdf_d2d_end_frame.restype = c_int32
+    timed_frame = getattr(library, "spdf_d2d_end_frame_timed", None)
+    if timed_frame is not None:
+        timed_frame.argtypes = [c_void_p, POINTER(c_double)]
+        timed_frame.restype = c_int32
     library.spdf_d2d_destroy_bitmap.argtypes = [c_void_p]
     library.spdf_d2d_destroy_bitmap.restype = None
     library.spdf_d2d_destroy_path.argtypes = [c_void_p]
@@ -909,9 +928,18 @@ class D2DSurface:
     def end_frame(self):
         if self.closed:
             raise RuntimeError("Direct2D surface is closed")
-        _check_hresult(
-            self._library.spdf_d2d_end_frame(self._handle),
-            "Direct2D frame presentation")
+        timed_end = (getattr(self._library, "spdf_d2d_end_frame_timed", None)
+                     if _collect_frame_timings else None)
+        if timed_end is None:
+            result = self._library.spdf_d2d_end_frame(self._handle)
+        else:
+            timings = (c_double * 2)()
+            result = timed_end(self._handle, timings)
+            for name, ms in zip(("D2D EndDraw", "DXGI Present"), timings):
+                if ms >= 0:
+                    calls, total, peak = _frame_timings.get(name, (0, 0.0, 0.0))
+                    _frame_timings[name] = calls + 1, total + ms, max(peak, ms)
+        _check_hresult(result, "Direct2D frame presentation")
 
     def close(self):
         if not self.closed:

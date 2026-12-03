@@ -617,9 +617,10 @@ def install(app, language_code=None):
     from functools import lru_cache
     from PyQt5 import sip
     from PyQt5.QtCore import QEvent, QObject, QTimer
-    from PyQt5.QtWidgets import QComboBox, QListWidget, QTabWidget, QLineEdit
+    from PyQt5.QtWidgets import QComboBox, QListWidget, QTabWidget, QLineEdit, QWidget
 
     accessors = {}
+    translated_windows = weakref.WeakKeyDictionary()
 
     @lru_cache(maxsize=2048)
     def translate_source_text(text, language_code):
@@ -636,33 +637,31 @@ def install(app, language_code=None):
         kind = type(obj)
         pairs = accessors.get(kind)
         if pairs is None:
-            pairs = tuple((getter, setter) for getter, setter in (
+            # Editable text is document or UI state, not a label.
+            editable = issubclass(kind, QLineEdit)
+            pairs = tuple((getter, setter, "_spdf_i18n_source_" + getter) for getter, setter in (
                 ("text", "setText"), ("title", "setTitle"),
                 ("windowTitle", "setWindowTitle"),
                 ("toolTip", "setToolTip"), ("statusTip", "setStatusTip"),
                 ("placeholderText", "setPlaceholderText"))
-                if callable(getattr(kind, getter, None)) and callable(getattr(kind, setter, None)))
+                if not (getter == "text" and editable)
+                and callable(getattr(kind, getter, None)) and callable(getattr(kind, setter, None)))
             accessors[kind] = pairs
-        for getter, setter in pairs:
-            # Editable values (including spin-box editors) are user/model
-            # state, not translatable labels. Never replay their initial text.
-            if getter == "text" and isinstance(obj, QLineEdit):
-                continue
-            get = getattr(obj, getter, None)
-            put = getattr(obj, setter, None)
-            if callable(get) and callable(put):
-                try:
-                    old = get()
-                    property_name = "_spdf_i18n_source_" + getter
-                    stored_source = obj.property(property_name)
-                    source = stored_source or old
-                    new = translate_source_text(source, language())
-                    if new != old:
-                        put(new)
+        current_language = language()
+        for getter, setter, property_name in pairs:
+            try:
+                old = getattr(obj, getter)()
+                stored_source = obj.property(property_name)
+                source = stored_source or old
+                if not source:
+                    continue
+                new = translate_source_text(source, current_language)
+                if new != old:
                     if stored_source is None:
                         obj.setProperty(property_name, source)
-                except (RuntimeError, TypeError):
-                    pass
+                    getattr(obj, setter)(new)
+            except (RuntimeError, TypeError, AttributeError):
+                pass
         if isinstance(obj, QComboBox):
             for index in range(obj.count()):
                 old = obj.itemText(index)
@@ -683,20 +682,24 @@ def install(app, language_code=None):
                 if new != old:
                     obj.setTabText(index, new)
 
-    def translate_tree(root, visited=None):
-        if visited is not None and (root, language()) in visited:
+    def translate_tree(root, visited=None, pending=None):
+        current_language = language()
+        if sip.isdeleted(root) or (visited is not None and root in visited):
             return
         try:
             children = root.findChildren(QObject)
         except RuntimeError:
             return
         for child in [root] + children:
+            if pending is not None:
+                pending.pop(id(child), None)
             if visited is not None:
-                key = (child, language())
-                if key in visited:
+                if child in visited:
                     continue
-                visited.add(key)
+                visited.add(child)
             translate_object(child)
+        if isinstance(root, QWidget) and root.isWindow():
+            translated_windows[root] = current_language
 
     class TranslationFilter(QObject):
         def __init__(self, parent):
@@ -704,66 +707,72 @@ def install(app, language_code=None):
             self.pending = {}
             self.flush_scheduled = False
 
-        def schedule(self, root):
+        def schedule(self, root, *, subtree=True, window_show=False):
             key = id(root)
-            self.pending[key] = (weakref.ref(root), language())
+            previous = self.pending.get(key)
+            if previous is not None and previous[0]() is root:
+                subtree |= previous[1]
+                window_show |= previous[2]
+                reference = previous[0]
+            else:
+                reference = weakref.ref(root)
+            self.pending[key] = (reference, subtree, window_show)
             if self.flush_scheduled:
                 return
             self.flush_scheduled = True
             QTimer.singleShot(0, self.flush_pending)
 
+        def translate_now(self, root):
+            translate_tree(root, pending=self.pending)
+
         def flush_pending(self):
             self.flush_scheduled = False
-            visited = set()
-            # Translate only the highest queued ancestor in each language.
-            # Child-first Show/Polish events otherwise enumerate overlapping
-            # subtrees even when individual objects are already visited.
-            roots = {}
-            for key, (reference, scheduled_language) in tuple(self.pending.items()):
+            pending, self.pending = self.pending, {}
+            roots = set()
+            objects = []
+            current_language = language()
+            for reference, subtree, window_show in pending.values():
                 root = reference()
-                if root is not None and not sip.isdeleted(root):
-                    roots[(root, scheduled_language)] = key
+                if root is None or sip.isdeleted(root):
+                    continue
+                new_window = (window_show and isinstance(root, QWidget) and root.isWindow()
+                              and translated_windows.get(root) != current_language)
+                if subtree or new_window:
+                    roots.add(root)
                 else:
-                    self.pending.pop(key, None)
-            for (root, scheduled_language), key in roots.items():
+                    objects.append(root)
+
+            visited = set()
+            # Only real child additions and newly shown windows require a walk.
+            # Coalesce overlapping roots before asking Qt for their descendants.
+            for root in roots:
                 if sip.isdeleted(root):
-                    self.pending.pop(key, None)
                     continue
                 parent = root.parent()
-                while parent is not None and (parent, scheduled_language) not in roots:
+                while parent is not None and parent not in roots:
                     parent = parent.parent()
-                if parent is not None:
-                    self.pending.pop(key, None)
-                    continue
-                self.flush(key, visited)
-
-        def flush(self, key, visited=None):
-            pending = self.pending.pop(key, None)
-            if pending is None:
-                return
-            reference, scheduled_language = pending
-            root = reference()
-            if root is not None and not sip.isdeleted(root):
-                current_language = language()
-                try:
-                    set_language(scheduled_language)
+                if parent is None:
                     translate_tree(root, visited)
-                finally:
-                    set_language(current_language)
+            for obj in objects:
+                if obj not in visited:
+                    translate_object(obj)
 
         def eventFilter(self, watched, event):
             # Qt can emit Polish/ChildAdded from inside a widget constructor.
             # Calling getters on that half-built C++ object can access invalid
             # memory (not a catchable Python exception). Defer every traversal;
             # for ChildAdded inspect the completed parent, not event.child().
-            if event.type() in (QEvent.Show, QEvent.Polish, QEvent.ChildAdded):
+            kind = event.type()
+            if kind == QEvent.ChildAdded:
                 self.schedule(watched)
+            elif kind in (QEvent.Show, QEvent.Polish):
+                self.schedule(watched, subtree=False, window_show=kind == QEvent.Show)
             return False
 
     event_filter = TranslationFilter(app)
     app.installEventFilter(event_filter)
     app._spdf_i18n_filter = event_filter
-    app._spdf_translate_tree = translate_tree
+    app._spdf_translate_tree = event_filter.translate_now
     return event_filter
 
 
