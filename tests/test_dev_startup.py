@@ -33,7 +33,7 @@ class DevelopmentStartupTests(unittest.TestCase):
         (package / '__main__.py').write_text('''
 import json,os,sys
 from pathlib import Path
-def main(*,allow_residency=True):
+def main(*,allow_residency=True,development=False):
     output=Path(os.environ['LEAFLET_STARTUP_TEST_OUTPUT'])
     temporary=output.with_suffix('.tmp')
     temporary.write_text(json.dumps({
