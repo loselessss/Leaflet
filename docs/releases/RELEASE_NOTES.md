@@ -1,6 +1,6 @@
 # Leaflet Release Notes
 
-## Unreleased (1.40.2)
+## 1.40.2 - 2026-12-03
 
 - The editor checks for unsaved work to recover, reducing reader startup delays.
 - Large PDFs sharpen sooner after zooming in GPU mode. Panning also takes fewer GPU copy operations.
