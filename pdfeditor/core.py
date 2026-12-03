@@ -491,7 +491,8 @@ class Document:
 
         An unchanged private snapshot can be linked into the job directory.
         The link keeps the immutable input alive if the UI closes the document.
-        Edited, annotated, or encrypted input uses a single-page export.
+        Edits, applied annotation operations, and encrypted input use a
+        single-page export.
         Return the page number to read from the worker input.
         """
         self._doc[index]  # Validate before handing the page number to a worker.
@@ -500,7 +501,8 @@ class Document:
                 and not self._doc.is_dirty
                 and not self._password and not self._doc.is_encrypted
                 and not self._doc.metadata.get("encryption")
-                and self._annotation_store is None):
+                and (self._annotation_store is None or
+                     (self.annotations_in_pdf and self._annotation_store.cursor == 0))):
             try:
                 os.link(source.path, path)
                 return index

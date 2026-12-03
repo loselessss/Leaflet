@@ -62,7 +62,7 @@ struct Program {
     std::vector<void*> paths,bitmaps,styles;
     std::map<uint32_t,ComPtr<ID2D1ColorContext>> profiles;
     std::map<uint32_t,std::unique_ptr<Surface::Pattern>> patterns;
-    std::map<std::pair<uint32_t,bool>,void*> path_index;
+    std::map<std::pair<uint32_t,bool>,Surface::Path*> path_index;
     std::map<uint32_t,void*> image_index;
     std::vector<SpdfD2DSceneCommand> commands;
     std::vector<std::vector<SpdfD2DGradientStop>> stops;
@@ -71,8 +71,14 @@ struct Program {
     ~Program(){for(auto p:paths)spdf_d2d_destroy_path(p);for(auto p:bitmaps)spdf_d2d_destroy_bitmap(p);for(auto p:styles)spdf_d2d_destroy_stroke_style(p);}
     static void check(int32_t hr){if(hr<0)throw std::runtime_error("native resource creation failed");}
     const Resource& get(uint32_t index,uint32_t kind){if(index>=resources.size()||resources[index].kind!=kind)throw std::runtime_error("invalid resource");return resources[index];}
-    void* path(uint32_t index,bool even){
-        const auto key=std::make_pair(index,even);auto found=path_index.find(key);if(found!=path_index.end())return found->second;
+    Surface::Path* path(uint32_t index,bool even,bool prepare_fill=false){
+        auto* owner=static_cast<Surface*>(surface);
+        const auto key=std::make_pair(index,even);
+        auto found=path_index.find(key);
+        if(found!=path_index.end()){
+            if(prepare_fill)owner->realize_path(found->second);
+            return found->second;
+        }
         const auto& resource=get(index,0);
         if(staged){if(auto* early=staged->take_path(index,even,resource.size)){
             paths.push_back(early);path_index[key]=early;return early;
@@ -82,7 +88,10 @@ struct Program {
             const size_t n=command.type==1||command.type==2?2:command.type==3?6:command.type==4?0:99;
             if(n==99)throw std::runtime_error("invalid path tag");for(size_t i=0;i<n;++i)command.points[i]=reader.number();list.push_back(command);
         }
-        void* result=nullptr;check(spdf_d2d_create_path(surface,list.data(),static_cast<uint32_t>(list.size()),even?1u:0u,&result));
+        // Clips, gradients and group members use the original geometry. Only
+        // a standalone solid fill consumes its tessellated representation.
+        Surface::Path* result=nullptr;
+        check(owner->create_path(list.data(),static_cast<uint32_t>(list.size()),even,&result,prepare_fill));
         paths.push_back(result);path_index[key]=result;return result;
     }
     void set_pixel_size(Resource& resource,uint64_t size) const {
@@ -187,7 +196,7 @@ struct Program {
             switch(operation){
             case 0:{const auto id=reader.value<uint32_t>();const bool fill=reader.boolean();if(fill)command.uint_values[0]=reader.value<uint32_t>();
                 if(reader.boolean())stroke_color=reader.value<uint32_t>();command.values[0]=reader.number();command.stroke_style=style(reader);
-                const bool even=reader.boolean();reader.boolean();reader.boolean();reader.boolean();command.resource=path(id,even);command.type=fill?15u:0u;break;}
+                const bool even=reader.boolean();reader.boolean();reader.boolean();reader.boolean();command.resource=path(id,even,fill);command.type=fill?15u:0u;break;}
             case 1:{clip_id=reader.value<uint32_t>();clip_even=reader.boolean();command.type=8;break;}
             case 2:{const auto id=reader.value<uint32_t>();const auto thickness=reader.number();auto* stroke_style=style(reader);void* expanded=nullptr;
                 check(spdf_d2d_create_stroked_path(surface,path(id,false),thickness,stroke_style,&expanded));paths.push_back(expanded);command.resource=expanded;command.type=8;break;}
@@ -315,7 +324,7 @@ extern "C" __declspec(dllexport) int32_t spdf_d2d_stage_path(
         leaflet_rust_upload::Resource resource{};
         resource.bytes=bytes;resource.size=size;
         reader.resources.push_back(resource);
-        auto* path=static_cast<Surface::Path*>(reader.path(0,even!=0));
+        auto* path=reader.path(0,even!=0,true);
         reader.paths.clear();
         stage.paths.emplace(std::make_pair(id,even!=0),leaflet_rust_upload::StagedResources::StagedPath{size,std::unique_ptr<Surface::Path>(path)});
         stage.remaining-=size*4;return S_OK;

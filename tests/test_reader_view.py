@@ -144,6 +144,15 @@ class ReaderViewTests(unittest.TestCase):
         self.view._schedule_vector_refine(120)
         self.assertLessEqual(self.view._vector_refine_timer.remainingTime(), 15)
 
+    def test_toolbar_zoom_starts_image_refinement_when_view_zoom_is_already_set(self):
+        from pdfeditor.gpu_raster import VectorPage
+        self.view._render_mode = "gpu"
+        self.view._vector_pages[0] = VectorPage(True, features=("image-downsample",))
+        self.view.zoom = self.view.canvas.zoom * 2
+        self.view.preview_zoom(self.view.zoom)
+        self.assertEqual(self.view._vector_refine_pages, [0])
+        self.assertEqual(self.view._vector_refine_timer.remainingTime(), 0)
+
     def test_high_zoom_worker_receives_region_without_whole_page_cache_key(self):
         from pdfeditor.gpu_raster import VectorPage
         self.view._apply_preview_zoom(8.0)
@@ -152,7 +161,8 @@ class ReaderViewTests(unittest.TestCase):
         self.view._vector_pages[0] = VectorPage(True, features=("image-downsample",))
         process = Mock(returncode=1)
         process.poll.return_value = 1
-        with patch("pdfeditor.native_scene_service.start_scene_job", return_value=process) as launch,                 patch("pdfeditor.reader_view.subprocess.Popen", new=launch):
+        with patch("pdfeditor.native_scene_service.start_scene_job", return_value=process) as launch, \
+                patch("pdfeditor.reader_view.subprocess.Popen", new=launch):
             self.view._start_vector_refine_worker(0)
         args = launch.call_args.args[0]
         self.assertIn("--viewport", args)

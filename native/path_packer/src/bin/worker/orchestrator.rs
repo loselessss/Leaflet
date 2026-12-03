@@ -46,11 +46,11 @@ fn memory_allowance() -> usize {
 }
 // Large captured pages can now reuse their records without reopening the PDF.
 // Keep mixed vector/image pages at four lanes to limit raster contention.
-pub fn suitable(metadata: &[u8]) -> bool {
-    let records = metadata.len() / 48;
+fn suitable<'a>(selected: impl ExactSizeIterator<Item = &'a [u8]>) -> bool {
+    let records = selected.len();
     let mut images = 0;
     let mut pixels = 0u64;
-    for record in metadata.chunks_exact(48) {
+    for record in selected {
         if matches!(u32_at(record, 0), 9..=11) {
             let dims = u32_at(record, 4);
             images += 1;
@@ -254,8 +254,18 @@ pub fn compile(
     job: windows::Job,
     plan: Vec<u8>,
 ) -> Result<RustCompiledScene, String> {
+    let metadata = job.metadata()?;
     let parallel = args.prepare_workers > 1
-        && suitable(job.metadata()?)
+        && (if args.viewport.is_some() {
+            // Only the selected records will be materialized for this crop.
+            // Offscreen images must not trigger expensive parallel PDF lanes.
+            suitable(plan.chunks_exact(REQUEST).map(|request| {
+                let offset = u32_at(request, 4) as usize * 48;
+                &metadata[offset..offset + 48]
+            }))
+        } else {
+            suitable(metadata.chunks_exact(48))
+        })
         && std::env::var("MUPDF_MT").as_deref() != Ok("0");
     let count = if parallel {
         let records = job.metadata()?.len() / 48;
@@ -528,17 +538,18 @@ mod tests {
             record[..4].copy_from_slice(&9u32.to_le_bytes());
             record[4..8].copy_from_slice(&(256u32 | (256u32 << 16)).to_le_bytes());
         }
-        assert!(suitable(&metadata));
+        assert!(suitable(metadata.chunks_exact(48)));
+        assert!(!suitable(metadata.chunks_exact(48).take(1)));
         metadata.truncate(4097 * 48);
-        assert!(!suitable(&metadata));
+        assert!(!suitable(metadata.chunks_exact(48)));
     }
     #[test]
     fn image_threshold_and_command_limit() {
         let mut metadata = vec![0u8; 48];
         metadata[..4].copy_from_slice(&11u32.to_le_bytes());
         metadata[4..8].copy_from_slice(&(6000u32 | (4000u32 << 16)).to_le_bytes());
-        assert!(suitable(&metadata));
+        assert!(suitable(metadata.chunks_exact(48)));
         metadata.resize(4097 * 48, 0);
-        assert!(!suitable(&metadata));
+        assert!(!suitable(metadata.chunks_exact(48)));
     }
 }

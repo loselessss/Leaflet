@@ -2,6 +2,7 @@
 
 ## Unreleased (1.40.2)
 
+- Large PDFs sharpen sooner after zooming in GPU mode. Panning also takes fewer GPU copy operations.
 - Improve document icons in Windows 11 Explorer, including extra large views.
 
 ## 1.40.1 - 2026-12-02

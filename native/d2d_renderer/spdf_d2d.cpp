@@ -719,11 +719,19 @@ public:
         }catch(...){return E_OUTOFMEMORY;}
     }
 
+    void realize_path(Path* path) noexcept {
+        if (d2d_context1_ && path && path->resource && !path->fill_realization) {
+            // High zoom uses the original geometry to preserve sharpness.
+            d2d_context1_->CreateFilledGeometryRealization(
+                path->resource.Get(), 0.05f, &path->fill_realization);
+        }
+    }
+
     HRESULT create_path(
         const SpdfD2DPathCommand* commands,
         std::uint32_t command_count,
         bool even_odd,
-        Path** path) noexcept {
+        Path** path, bool prepare_fill = true) noexcept {
         if (!d2d_factory_ || commands == nullptr || command_count == 0 || path == nullptr) {
             return E_INVALIDARG;
         }
@@ -817,7 +825,7 @@ public:
                 ((a[0] == b[0] && b[1] == c[1] && c[0] == d[0] && d[1] == a[1]) ||
                  (a[1] == b[1] && b[0] == c[0] && c[1] == d[1] && d[0] == a[0]));
         }
-        realize_path(result_path);
+        if (prepare_fill) realize_path(result_path);
         *path = result_path;
         return S_OK;
     }
@@ -2704,15 +2712,6 @@ private:
         bool luminosity = false;
     };
 
-    void realize_path(Path* path) noexcept {
-        if (d2d_context1_ && path != nullptr && path->resource) {
-            // High zoom bypasses this approximation rather than increasing
-            // tessellation storage for every ordinary-zoom page.
-            d2d_context1_->CreateFilledGeometryRealization(
-                path->resource.Get(), 0.05f, &path->fill_realization);
-        }
-    }
-
     HRESULT create_brush(
         std::uint32_t argb,
         ID2D1SolidColorBrush** brush) noexcept {
@@ -4483,51 +4482,58 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
         job->tile_count = job->regions.size();
         job->coverage.reserve(job->tile_count);
         job->tiles.reserve(job->tile_count);
-        std::vector<D2D1_RECT_U> missing;
-        missing.reserve(job->tile_count);
-        // Copy every available pixel, including partially covered tiles.
-        // Only the newly exposed strips need PDF replay after a small pan.
-        for (const auto& region : job->regions) {
-            std::vector<D2D1_RECT_U> needed{region};
-            for (auto& raster : scene_rasters_) {
-                float dx, dy;
-                if (!sharp_offset(scene, t, raster, dx, dy)) continue;
-                const auto size = raster.bitmap->GetPixelSize();
-                std::vector<D2D1_RECT_U> remaining;
-                for (const auto& part : needed) {
-                    const auto left = (std::max)(float(part.left), dx);
-                    const auto top = (std::max)(float(part.top), dy);
-                    const auto right = (std::min)(float(part.right), dx + size.width);
-                    const auto bottom = (std::min)(float(part.bottom), dy + size.height);
-                    if (!(left < right && top < bottom)) { remaining.push_back(part); continue; }
-                    if (!job->bitmap) {
-                        const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
-                            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi_, dpi_);
-                        const auto result = d2d_context_->CreateBitmap(D2D1::SizeU(job->width, job->height),
-                            nullptr, 0, properties, &job->bitmap);
-                        if (FAILED(result)) return result;
-                    }
-                    const auto copied = D2D1::RectU(static_cast<UINT32>(left), static_cast<UINT32>(top),
-                        static_cast<UINT32>(right), static_cast<UINT32>(bottom));
-                    const auto source = D2D1::RectU(static_cast<UINT32>(left - dx), static_cast<UINT32>(top - dy),
-                        static_cast<UINT32>(right - dx), static_cast<UINT32>(bottom - dy));
-                    const auto destination = D2D1::Point2U(copied.left, copied.top);
-                    if (FAILED(job->bitmap->CopyFromBitmap(&destination, raster.bitmap.Get(), &source))) {
-                        remaining.push_back(part); continue;
-                    }
-                    job->coverage.push_back(copied);
-                    raster.used = ++raster_clock_;
-                    if (part.top < copied.top) remaining.push_back(D2D1::RectU(part.left, part.top, part.right, copied.top));
-                    if (copied.bottom < part.bottom) remaining.push_back(D2D1::RectU(part.left, copied.bottom, part.right, part.bottom));
-                    if (part.left < copied.left) remaining.push_back(D2D1::RectU(part.left, copied.top, copied.left, copied.bottom));
-                    if (copied.right < part.right) remaining.push_back(D2D1::RectU(copied.right, copied.top, part.right, copied.bottom));
+        // Cached atlases are contiguous. Copy each overlap before dividing the
+        // exposed strips into worker tiles, so tile edges do not split GPU copies.
+        std::vector<D2D1_RECT_U> needed{D2D1::RectU(0, 0, job->width, job->height)};
+        for (auto& raster : scene_rasters_) {
+            float dx, dy;
+            if (!sharp_offset(scene, t, raster, dx, dy)) continue;
+            const auto size = raster.bitmap->GetPixelSize();
+            std::vector<D2D1_RECT_U> remaining;
+            for (const auto& part : needed) {
+                const auto left = (std::max)(float(part.left), dx);
+                const auto top = (std::max)(float(part.top), dy);
+                const auto right = (std::min)(float(part.right), dx + size.width);
+                const auto bottom = (std::min)(float(part.bottom), dy + size.height);
+                if (!(left < right && top < bottom)) { remaining.push_back(part); continue; }
+                if (!job->bitmap) {
+                    const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi_, dpi_);
+                    const auto result = d2d_context_->CreateBitmap(D2D1::SizeU(job->width, job->height),
+                        nullptr, 0, properties, &job->bitmap);
+                    if (FAILED(result)) return result;
                 }
-                needed.swap(remaining);
-                if (needed.empty() || needed.size() > 128) break;
+                const auto copied = D2D1::RectU(static_cast<UINT32>(left), static_cast<UINT32>(top),
+                    static_cast<UINT32>(right), static_cast<UINT32>(bottom));
+                const auto source = D2D1::RectU(static_cast<UINT32>(left - dx), static_cast<UINT32>(top - dy),
+                    static_cast<UINT32>(right - dx), static_cast<UINT32>(bottom - dy));
+                const auto destination = D2D1::Point2U(copied.left, copied.top);
+                if (FAILED(job->bitmap->CopyFromBitmap(&destination, raster.bitmap.Get(), &source))) {
+                    remaining.push_back(part); continue;
+                }
+                job->coverage.push_back(copied);
+                raster.used = ++raster_clock_;
+                if (part.top < copied.top) remaining.push_back(D2D1::RectU(part.left, part.top, part.right, copied.top));
+                if (copied.bottom < part.bottom) remaining.push_back(D2D1::RectU(part.left, copied.bottom, part.right, part.bottom));
+                if (part.left < copied.left) remaining.push_back(D2D1::RectU(part.left, copied.top, copied.left, copied.bottom));
+                if (copied.right < part.right) remaining.push_back(D2D1::RectU(copied.right, copied.top, part.right, copied.bottom));
             }
-            missing.insert(missing.end(), needed.begin(), needed.end());
+            needed.swap(remaining);
+            if (needed.empty() || needed.size() > 128) break;
         }
-        job->regions.swap(missing);
+        if (!job->coverage.empty()) {
+            std::vector<D2D1_RECT_U> missing;
+            missing.reserve(job->tile_count);
+            for (const auto& tile : job->regions) {
+                for (const auto& part : needed) {
+                    const auto area = D2D1::RectU((std::max)(tile.left, part.left),
+                        (std::max)(tile.top, part.top), (std::min)(tile.right, part.right),
+                        (std::min)(tile.bottom, part.bottom));
+                    if (area.left < area.right && area.top < area.bottom) missing.push_back(area);
+                }
+            }
+            job->regions.swap(missing);
+        }
         job->tile_count = job->coverage.size() + job->regions.size();
         if (job->regions.empty()) {
             cancel_sharp();

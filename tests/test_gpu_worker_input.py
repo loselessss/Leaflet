@@ -65,6 +65,21 @@ class GpuWorkerInputTests(unittest.TestCase):
         finally:
             doc.close()
 
+    def test_reader_annotation_journal_only_requires_export_after_an_edit(self):
+        doc = Document(str(self.source), read_only=True, annotations_enabled=True,
+                       annotations_in_pdf=True)
+        try:
+            target = self.root / "unmodified.pdf"
+            self.assertEqual(doc.write_gpu_page_snapshot(1, target), 1)
+            self.assertTrue(os.path.samefile(target, doc._snapshot.path))
+            doc.add_note(1, 80, 80, "worker preview")
+            target = self.root / "annotated.pdf"
+            self.assertEqual(doc.write_gpu_page_snapshot(1, target), 0)
+            with fitz.open(target) as pdf:
+                self.assertEqual(pdf[0].first_annot.info["content"], "worker preview")
+        finally:
+            doc.close()
+
     def test_link_failure_falls_back_without_changing_pixels(self):
         doc = Document(str(self.source), read_only=True, isolated=True)
         try:

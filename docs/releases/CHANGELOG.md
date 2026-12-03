@@ -2,6 +2,11 @@
 
 ## Unreleased (1.40.2)
 
+### 성능 개선
+
+- Start preparing higher-resolution images for the visible area as soon as zoom settles. When panning at the same zoom, copy overlapping areas of the previous GPU frame in larger blocks.
+- Reduce GPU preparation time for grouped artwork by preparing fill geometry only for paths drawn with a solid fill.
+
 ### 개선
 
 - Let Windows 11 choose from multiple sizes for Store document icons, including the original 256×256 images.

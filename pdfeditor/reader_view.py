@@ -1881,7 +1881,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             position = self.viewport().rect().center()
         if anchor is _CURRENT_ZOOM_ANCHOR:
             anchor = self.canvas._page_point(self.mapToScene(position))
-        old_zoom = self.zoom
+        # Toolbar zoom can set view.zoom before asking the canvas to relayout.
+        # The canvas still describes the frame actually on screen.
+        old_zoom = self.canvas.zoom
         self.zoom = max(self.ZOOM_MIN, min(self.ZOOM_MAX, zoom))
         self.stop_rendering(
             keep_zoom_animation=True, keep_vector_refine_worker=True)
@@ -1903,7 +1905,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                     break
         self._schedule_refine(90)
         if not self._zoom_animation_timer.isActive() and self.zoom != old_zoom:
-            self._schedule_vector_refine()
+            self._schedule_vector_refine(0)
         self.viewport().update()
         self.viewport_changed.emit()
         if self.zoom != old_zoom:
