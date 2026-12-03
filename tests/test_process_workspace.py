@@ -95,7 +95,17 @@ class ProcessIsolationTests(unittest.TestCase):
         QTest.qWait(10)
         for patcher in reversed(self.patchers):
             patcher.stop()
-        self.directory.cleanup()
+        # A deliberately terminated editor can leave its short-lived
+        # thumbnail subprocess reading a private snapshot for a moment.
+        deadline = time.monotonic() + 25
+        while True:
+            try:
+                self.directory.cleanup()
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                QTest.qWait(50)
 
     def wait(self, predicate, timeout=10):
         deadline = time.monotonic() + timeout
