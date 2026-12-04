@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (1.40.3)
+
+### 성능 개선
+
+- Prepare a sharper first-page preview off the reader thread and reuse it from the scratch disk.
+- Check for an existing text layer in the reader only when OCR runs.
+- Render PDF previews and CPU tiles in background workers to keep the interface responsive.
+- Prepare GPU tiles at the target zoom level while complex PDFs are still animating.
+- Keep the PDF viewport size stable during zoom by reserving space for both scrollbars.
+- Display lightweight PDF pages directly on the GPU and use a CPU preview when preparation takes longer.
+
 ## 1.40.2 - 2026-12-03
 
 ### 성능 개선

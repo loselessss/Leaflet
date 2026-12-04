@@ -11,6 +11,7 @@ from PyQt5.QtCore import QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPainter, QPen, QTransform
 from PyQt5.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView
 
+from .reader_raster import ReaderRaster
 from .widgets import qimage_from_render
 from .wheel_pan import pan_wheel_event
 from .zoom_limits import ZoomLimits
@@ -87,6 +88,8 @@ class ArtboardView(ZoomLimits, QGraphicsView):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._render_next)
+        self._raster_worker = ReaderRaster(self)
+        self._raster_worker.ready.connect(self._finish_preview)
         for bar in (self.horizontalScrollBar(), self.verticalScrollBar()):
             bar.valueChanged.connect(lambda _value: self._schedule_render())
 
@@ -233,7 +236,7 @@ class ArtboardView(ZoomLimits, QGraphicsView):
             self._timer.start(delay)
 
     def _render_next(self):
-        if self._document is None or not self.isVisible():
+        if self._document is None or not self.isVisible() or self._raster_worker.request is not None:
             return
         visible = self.visible_pages()
         # Keep only the nearest previews that fit as a working set. Otherwise
@@ -259,30 +262,37 @@ class ArtboardView(ZoomLimits, QGraphicsView):
                 continue
             if (page, tier) in self._failed:
                 continue
-            try:
-                image = qimage_from_render(*self._document.render(page, scale))
-                size = image.bytesPerLine() * image.height()
-                if size > self.cache_limit:
-                    self._failed.add((page, tier))
-                    continue
-                previous = self._previews.pop(page, None)
-                if previous:
-                    self._cache_bytes -= previous[2]
-                while self._previews and self._cache_bytes + size > self.cache_limit:
-                    evicted, entry = self._previews.popitem(last=False)
-                    self._cache_bytes -= entry[2]
-                    self._boards[evicted].update()
-                self._previews[page] = (tier, image, size)
-                self._cache_bytes += size
-                self._boards[page].update()
-            except Exception as error:
-                self._failed.add((page, tier))
-                self.render_failed.emit(str(error))
-            self._schedule_render()
-            return  # Yield between previews; never eagerly render every page.
+            self._raster_worker.submit(self._document, (page, tier), page, scale, None)
+            return
+
+    def _finish_preview(self, request, pixels, error):
+        page, tier = request
+        self._schedule_render()
+        if page not in self.visible_pages():
+            return
+        if error is not None:
+            self._failed.add(request)
+            self.render_failed.emit(error)
+            return
+        image = qimage_from_render(*pixels[2:])
+        size = image.bytesPerLine() * image.height()
+        if size > self.cache_limit:
+            self._failed.add(request)
+            return
+        previous = self._previews.pop(page, None)
+        if previous:
+            self._cache_bytes -= previous[2]
+        while self._previews and self._cache_bytes + size > self.cache_limit:
+            evicted, entry = self._previews.popitem(last=False)
+            self._cache_bytes -= entry[2]
+            self._boards[evicted].update()
+        self._previews[page] = (tier, image, size)
+        self._cache_bytes += size
+        self._boards[page].update()
 
     def stop_rendering(self):
         self._timer.stop()
+        self._raster_worker.reset()
 
     def hideEvent(self, event):
         self.stop_rendering()

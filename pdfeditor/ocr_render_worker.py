@@ -1,5 +1,6 @@
 """Headless PDF raster server; never imports Qt or OCR engines."""
 import json
+import math
 import sys
 
 MAX_PAGE_BYTES = 256 * 1024 * 1024
@@ -16,20 +17,37 @@ def main():
         if document.needs_pass and not document.authenticate(job.get("password") or ""):
             raise ValueError("PDF password is incorrect")
         pixel_budget = min(job.get("max_page_bytes", MAX_PAGE_BYTES), MAX_PAGE_BYTES)
+        displays = {}
         for line in source:
             request = json.loads(line)
-            page = document[request["page"]]
+            index = request["page"]
+            page = document[index]
             longest = max(page.rect.width, page.rect.height)
-            zoom = job.get("zoom") or max(1., min(6., job["target"] / longest))
-            width, height = page.rect.width * zoom, page.rect.height * zoom
-            if width * height * 3 > pixel_budget:
+            zoom = request.get("zoom", job.get("zoom"))
+            if zoom is None:
+                zoom = max(1., min(6., job["target"] / longest))
+            clip = page.rect if "clip" not in request else pymupdf.Rect(request["clip"]) & page.rect
+            if not math.isfinite(zoom) or zoom <= 0 or clip.is_empty or clip.is_infinite:
+                raise ValueError("Invalid raster request")
+            width, height = clip.width * zoom, clip.height * zoom
+            if (math.ceil(width) + 1) * (math.ceil(height) + 1) * 3 > pixel_budget:
                 raise ValueError("Page exceeds the pixel memory limit")
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False,
-                                  colorspace=pymupdf.csRGB)
+            matrix = pymupdf.Matrix(zoom, zoom)
+            if "zoom" in request or "clip" in request:
+                display = displays.get(index)
+                if display is None:
+                    display = page.get_displaylist()
+                    if len(displays) >= 2:
+                        displays.pop(next(iter(displays)))
+                    displays[index] = display
+                pix = display.get_pixmap(matrix=matrix, alpha=False, clip=clip)
+            else:
+                pix = page.get_pixmap(matrix=matrix, alpha=False)
             pixels = pix.samples
             if len(pixels) > pixel_budget:
                 raise ValueError("Page exceeds the pixel memory limit")
-            header = dict(width=pix.width, height=pix.height, zoom=zoom, size=len(pixels))
+            header = dict(x=pix.x, y=pix.y, width=pix.width, height=pix.height,
+                          zoom=zoom, size=len(pixels))
             output.write(json.dumps(header).encode() + b"\n")
             output.write(pixels)
             output.flush()

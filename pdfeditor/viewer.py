@@ -208,15 +208,16 @@ class ViewerMixin(NavigationMixin):
                                 self.doc.page_count))))
         sizes = [self._displayed_page_size(page) for page in pages]
         widths = [size[0] for size in sizes]
-        avail = self.view.viewport().width() - 24  # 여백/스크롤바 몫
+        avail = self.view.viewport().width() - 24  # 페이지 양쪽 여백
         if len(widths) > 1:
             avail -= 16.0
         pw = sum(widths)
         if pw > 0 and avail > 0:
             zoom = max(self.view.ZOOM_MIN,
                        min(self.view.ZOOM_MAX, avail / pw))
-            if reserve_vertical and max(size[1] for size in sizes) * zoom > \
-                    self.view.viewport().height() and not self.view.verticalScrollBar().isVisible():
+            if (reserve_vertical and self.view.verticalScrollBarPolicy() == Qt.ScrollBarAsNeeded
+                    and max(size[1] for size in sizes) * zoom > self.view.viewport().height()
+                    and not self.view.verticalScrollBar().isVisible()):
                 # Predict the scrollbar before the first render so the PDF is
                 # prepared once at the final fit-width zoom.
                 avail -= self.view.verticalScrollBar().sizeHint().width()
@@ -474,17 +475,13 @@ class ViewerMixin(NavigationMixin):
             rotation = getattr(self.view, "page_rotation", lambda _page: 0)(row)
             from .sidebar_thumbnail_worker import submit
             try:
-                job = submit(self.doc, row, zoom)
-            except OSError:
-                job = None
-            if job is not None:
+                job = submit(self.doc, row, zoom, allow_snapshot_export=True)
+            except (OSError, ValueError, RuntimeError):
+                self._thumb_failed.add((generation, row, width, pixel_ratio))
+                self._schedule_thumbs()
+            else:
                 self._thumb_job = (job, self.doc, generation, row, width, pixel_ratio, rotation)
                 self._thumb_job_timer.start()
-            else:
-                # Modified pages and protected documents stay on the live PDF.
-                self._display_thumbnail(row, width, pixel_ratio, rotation,
-                                        self.doc.render(row, zoom, copy_pixels=False))
-                self._schedule_thumbs()
             break
         if visible:
             self.thumbs.evict_thumbnails_outside(

@@ -189,6 +189,44 @@ struct Task {
 fn u32_at(data: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(data[at..at + 4].try_into().unwrap())
 }
+
+pub fn prefer_direct_first_frame(plan: &[u8], metadata: &[u8]) -> bool {
+    if plan.len() / REQUEST > 2_048 {
+        return false;
+    }
+    let mut image_pixels = 0u64;
+    for request in plan.chunks_exact(REQUEST) {
+        let mode = u32_at(request, 0);
+        let offset = u32_at(request, 4) as usize * 48;
+        let kind = u32_at(metadata, offset);
+        let flags = u32_at(metadata, offset + 4);
+        match (mode, kind) {
+            // An ordinary GPU image is inexpensive only while its decoded
+            // resource is small. Masks, tile patterns and fallback work wait.
+            (5, 9) => {
+                image_pixels += u64::from(flags & 65535) * u64::from(flags >> 16);
+                if image_pixels > 2_000_000 {
+                    return false;
+                }
+            }
+            (0, 15) if flags >> 8 != 0 || flags & 18 != 0 => return false,
+            (0, 11 | 13 | 17) => return false,
+            (0, _) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub fn report_first_frame_route(args: &Args, direct: bool) {
+    if args.priority == 0 {
+        // The reader polls alongside the scene result. An absent or empty
+        // hint is harmless with older workers and while the file is written.
+        let hint = if direct { b"g" } else { b"c" };
+        let _ = std::fs::write(args.output.with_extension("preview"), hint);
+    }
+}
+
 fn tasks(plan: &[u8], metadata: &[u8], batch: usize) -> Vec<Task> {
     let mut output = Vec::new();
     let mut first = 0;
@@ -489,6 +527,23 @@ pub fn compile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_frame_estimate_counts_gpu_uploads_and_complex_composition() {
+        let mut metadata = [0u8; 48];
+        let mut plan = [0u8; REQUEST];
+        assert!(prefer_direct_first_frame(&plan, &metadata));
+
+        metadata[..4].copy_from_slice(&13u32.to_le_bytes());
+        assert!(!prefer_direct_first_frame(&plan, &metadata));
+        metadata[..4].copy_from_slice(&9u32.to_le_bytes());
+        plan[..4].copy_from_slice(&5u32.to_le_bytes());
+        metadata[4..8].copy_from_slice(&(800u32 | 600 << 16).to_le_bytes());
+        assert!(prefer_direct_first_frame(&plan, &metadata));
+        metadata[4..8].copy_from_slice(&(2_000u32 | 2_000 << 16).to_le_bytes());
+        assert!(!prefer_direct_first_frame(&plan, &metadata));
+    }
+
     #[test]
     fn budget_remains_reserved_until_result_is_dropped() {
         let shared = Pool::new(1, 16);

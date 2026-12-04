@@ -1,4 +1,5 @@
 import unittest
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -17,17 +18,23 @@ class ThumbnailSchedulingTests(unittest.TestCase):
             doc=Mock(page_count=3), thumbs=thumbs, view=SimpleNamespace(),
             _view_ready=True, _thumb_job=None, _thumb_failed=set(), is_editor_overview=lambda: False,
             _displayed_page_size=lambda row: (500, 700),
-            _schedule_thumbs=Mock(), update_thumbnail_viewport_marker=Mock())
+            _schedule_thumbs=Mock(), _thumb_job_timer=Mock(), update_thumbnail_viewport_marker=Mock())
         host._display_thumbnail = lambda row, width, ratio, rotation, data: thumbs.set_thumb(row, data)
-        host.doc.render.return_value = (1, 1, 3, b"\xff\xff\xff")
-        with patch("pdfeditor.sidebar_thumbnail_worker.submit", return_value=None), \
+        def submit(*args, **kwargs):
+            future = Future()
+            future.set_result((1, 1, 3, b"\xff\xff\xff"))
+            return future
+
+        with patch("pdfeditor.sidebar_thumbnail_worker.submit", side_effect=submit), \
                 patch("pdfeditor.viewer.render_pixel_ratio", return_value=1), \
                 patch("pdfeditor.viewer.qimage_from_render"):
             for count in range(1, 4):
                 ViewerMixin._render_visible_thumbs(host)
+                self.assertEqual(len(rendered), count - 1)
+                ViewerMixin._finish_thumbnail_job(host)
                 self.assertEqual(len(rendered), count)
             ViewerMixin._render_visible_thumbs(host)
-        self.assertEqual(host.doc.render.call_count, 3)
+        host.doc.render.assert_not_called()
         self.assertEqual(host._schedule_thumbs.call_count, 3)
 
     def test_initial_layout_takes_priority(self):

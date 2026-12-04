@@ -270,12 +270,15 @@ class EditorWorkspaceTests(unittest.TestCase):
         self.assertIsNone(tab._inline_text)
 
     def test_binding_guides_are_undoable_and_dialog_previews(self):
+        from PyQt5.QtTest import QSignalSpy
         from pdfeditor.binding_guides import add_guides
         from pdfeditor.binding_guide_dialog import BindingGuideDialog
         tab = self.open_editor()
         before = len(tab.doc._doc[0].get_drawings())
         dialog = BindingGuideDialog(tab.doc, 0, tab)
         self.dialogs.append(dialog)
+        if dialog.image is None:
+            self.assertTrue(QSignalSpy(dialog._raster_worker.ready).wait(8000))
         self.assertFalse(dialog.preview.pixmap().isNull())
         self.assertTrue(tab.apply_document_change(
             lambda: add_guides(tab.doc, [0], offset=30), structural=False))
@@ -792,12 +795,15 @@ class EditorWorkspaceTests(unittest.TestCase):
         self.assertFalse(controller.mouse("mouseMoveEvent", event))
 
     def render_grid(self, grid):
+        from PyQt5.QtTest import QTest
+
         grid.stop_rendering()
-        for _ in range(40):
-            grid._render_visible_thumbnails()
-            grid.stop_rendering()
+        grid._render_visible_thumbnails()
+        for _ in range(400):
             if all(grid.pages.item(row).data(256) for row in grid.pages.visible_rows()):
-                break
+                return
+            QTest.qWait(20)
+        self.fail("Visible organizer thumbnails did not complete")
 
     def test_editor_starts_in_detail_without_inline_mode_header(self):
         from pdfeditor.reader_view import TiledPageView
@@ -840,6 +846,7 @@ class EditorWorkspaceTests(unittest.TestCase):
 
     def test_editor_tiled_view_keeps_zoom_and_edit_interaction_bounded(self):
         from PyQt5.QtCore import QPointF
+        from PyQt5.QtTest import QTest
         tab = self.open_editor()
         with patch.object(tab, "edit_span_at") as edit:
             tab.view.canvas.clicked.emit(QPointF(40, 60))
@@ -849,6 +856,10 @@ class EditorWorkspaceTests(unittest.TestCase):
         self.assertEqual(tab._cache, {})
         self.assertLessEqual(len(tab.view._wanted), 48)
         self.assertTrue(tab.view._pending or tab.view._wanted)
+        for _ in range(400):
+            if tab.page_index in tab.view._previews:
+                break
+            QTest.qWait(20)
         preview = tab.view._previews[tab.page_index]
         self.assertLessEqual(preview.width() * preview.height(), 1_100_000)
 
@@ -914,7 +925,6 @@ class EditorWorkspaceTests(unittest.TestCase):
     def test_separate_organizer_uses_wrapped_grid_without_full_page_raster(self):
         from pdfeditor.core import Document
         tab = self.open_editor()
-        original_render = Document.render
         dialog, grid = self.open_organizer(tab)
         # Opening the dialog pumps editor paint events as well. Observe a fresh
         # thumbnail batch without including those unrelated full-page renders.
@@ -923,12 +933,13 @@ class EditorWorkspaceTests(unittest.TestCase):
                     patch.object(grid, "devicePixelRatioF", return_value=ratio):
                 grid.refresh(tab.page_index)
                 grid.pages.doItemsLayout()
-                with patch.object(Document, "render", autospec=True,
-                                  side_effect=original_render) as render:
+                with patch.object(grid._raster_worker, "submit", wraps=grid._raster_worker.submit) as submit, \
+                        patch.object(Document, "render", autospec=True) as render:
                     self.render_grid(grid)
-                self.assertTrue(render.call_count)
-                for call in render.call_args_list:
-                    document, page, scale = call.args
+                render.assert_not_called()
+                self.assertTrue(submit.call_count)
+                for call in submit.call_args_list:
+                    document, _token, page, scale, _clip = call.args
                     self.assertIs(document, tab.doc)
                     width, height = document.page_size(page)
                     self.assertLess(scale / ratio, 1)

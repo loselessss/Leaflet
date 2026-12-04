@@ -1,5 +1,13 @@
 # Leaflet Release Notes
 
+## Unreleased (1.40.3)
+
+- PDFs reopen with a sharper first-page preview. The reader stays responsive while it prepares a new preview.
+- Keep zooming and panning while PDF previews and CPU-rendered tiles load.
+- Complex PDFs start preparing a sharp view during the zoom animation.
+- Zoom smoothly with fixed space for the PDF scrollbars.
+- Lightweight PDFs can show their first page directly on the GPU.
+
 ## 1.40.2 - 2026-12-03
 
 - The editor checks for unsaved work to recover, reducing reader startup delays.

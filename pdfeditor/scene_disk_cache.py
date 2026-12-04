@@ -296,17 +296,21 @@ def _save_blob(cache_key, data):
 
 
 def load_thumbnail(cache_key):
+    return _load_cached_png(cache_key, "thumbnail-v1:", 524288)
+
+
+def _load_cached_png(cache_key, prefix, max_bytes):
     if not cache_key:
         return None
+    key = prefix + cache_key
     db = None
     try:
         db = _connect()
-        row = db.execute("SELECT data FROM scenes WHERE key=? AND length(data)<=524288",
-                         ("thumbnail-v1:" + cache_key,)).fetchone()
+        row = db.execute("SELECT data FROM scenes WHERE key=? AND length(data)<=?",
+                         (key, max_bytes)).fetchone()
         if row is None or not row[0].startswith(b"\x89PNG\r\n\x1a\n"):
             return None
-        db.execute("UPDATE scenes SET used=julianday('now') WHERE key=?",
-                   ("thumbnail-v1:" + cache_key,))
+        db.execute("UPDATE scenes SET used=julianday('now') WHERE key=?", (key,))
         db.commit()
         return row[0]
     except (OSError, sqlite3.Error):
@@ -325,6 +329,17 @@ def save_thumbnail(cache_key, png):
 def thumbnail_key(path, revision, renderer):
     identity = hashlib.sha256(repr((revision, renderer)).encode()).hexdigest()
     return _thumbnail_path_id(path) + ":" + identity
+
+
+def load_reader_preview(cache_key):
+    if _limit():
+        return _load_cached_png(cache_key, "reader-preview-v1:", 4 * 1024 * 1024)
+    return None
+
+
+def save_reader_preview(cache_key, png):
+    if len(png) <= 4 * 1024 * 1024:
+        _save_blob("reader-preview-v1:" + cache_key, png)
 
 
 def prune_thumbnails(paths):

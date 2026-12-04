@@ -79,6 +79,25 @@ class SceneDiskCacheTests(unittest.TestCase):
         finally:
             doc.close()
 
+    def test_reader_preview_reopens_from_disk_and_respects_cache_off(self):
+        from pdfeditor.sidebar_thumbnail_worker import _render
+
+        pixels = (1, 1, 3, b"\x01\x02\x03")
+        identity = str(self.path), (1, 2, 3, 4)
+        with patch("pdfeditor.settings.disk_cache_mb", return_value=64):
+            with patch("pdfeditor.sidebar_thumbnail_worker._rasterize", return_value=pixels):
+                self.assertEqual(_render(tempfile.TemporaryDirectory(), self.path, 0, 1, identity),
+                                 pixels)
+            with patch("pdfeditor.sidebar_thumbnail_worker._rasterize", side_effect=AssertionError):
+                self.assertEqual(_render(tempfile.TemporaryDirectory(), self.path, 0, 1, identity),
+                                 pixels)
+        with patch("pdfeditor.settings.disk_cache_mb", return_value=0):
+            cache.trim()
+        with patch("pdfeditor.settings.disk_cache_mb", return_value=64):
+            with patch("pdfeditor.sidebar_thumbnail_worker._rasterize", return_value=pixels) as render:
+                _render(tempfile.TemporaryDirectory(), self.path, 0, 1, identity)
+                render.assert_called_once()
+
     def test_worker_loads_disk_scene_without_extraction(self):
         from pdfeditor.gpu_scene_worker import main
         import pickle

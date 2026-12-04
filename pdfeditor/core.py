@@ -514,6 +514,18 @@ class Document:
             snapshot.save(path, garbage=0, deflate=False)
         return 0
 
+    def write_raster_snapshot(self, path):
+        """Keep a renderer's document stable while the UI edits or closes it."""
+        source = getattr(self, "_snapshot", None)
+        if source is not None and self._doc.name == source.path and not self._doc.is_dirty:
+            try:
+                os.link(source.path, path)
+                return self._password
+            except OSError:
+                pass
+        self._doc.save(path, garbage=0, deflate=False, encryption=fitz.PDF_ENCRYPT_KEEP)
+        return self._password
+
     def install_gpu_vector_page(self, index, scene, *, persist=True, background=False,
                                 speculative=False):
         """Install a scene produced from the current page snapshot."""

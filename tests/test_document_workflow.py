@@ -209,12 +209,14 @@ class DocumentWorkflowTests(unittest.TestCase):
 
     def test_crop_preview_selects_normalized_rectangle(self):
         from PyQt5.QtCore import QPoint, Qt
-        from PyQt5.QtTest import QTest
+        from PyQt5.QtTest import QSignalSpy, QTest
         from pdfeditor.crop_dialog import CropDialog
         dialog = CropDialog(self.tab.doc, 0, self.window)
         dialog.show()
         self.events()
         preview = dialog.preview
+        if preview.pixmap.isNull():
+            self.assertTrue(QSignalSpy(dialog._raster_worker.ready).wait(8000))
         r = preview.image_rect()
         p1 = QPoint(round(r.x() + r.width() * 0.1), round(r.y() + r.height() * 0.2))
         p2 = QPoint(round(r.x() + r.width() * 0.9), round(r.y() + r.height() * 0.8))

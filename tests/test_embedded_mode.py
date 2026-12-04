@@ -762,6 +762,16 @@ class EmbeddedModeTests(unittest.TestCase):
                             self.assertNotIn(tab._back_view_act, tab._interaction_toolbar.actions())
                             self.assertNotIn(tab._forward_view_act, tab._interaction_toolbar.actions())
 
+    def test_reader_selection_does_not_probe_for_ocr(self):
+        with self.document_windows() as (module, source):
+            reader = module.new_window(workspace_mode="reader")
+            tab = reader.open_in_tab(str(source))
+            self.settle()
+            with patch.object(tab.doc, "has_text", side_effect=AssertionError("unexpected OCR probe")):
+                tab._clear_selection()
+                tab._show_selection()
+                self.assertFalse(tab.selection_payload().requires_ocr)
+
     def test_reader_rotation_actions_are_view_only_and_thumbnails_follow(self):
         from PyQt5.QtCore import Qt
         from PyQt5.QtTest import QTest

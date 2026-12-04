@@ -156,7 +156,8 @@ class TextSelectMixin:
         n = len(self._selected)
         if n:
             self.statusBar().showMessage("%d개 단어 선택 — Ctrl+C로 복사" % n, 3000)
-        elif self.doc is not None and not self.doc.has_text(self.page_index):
+        elif (self.doc is not None and self._shell.workspace_mode != "reader"
+                and not self.doc.has_text(self.page_index)):
             self.statusBar().showMessage(
                 "이 페이지에는 텍스트 레이어가 없습니다 (스캔본) — OCR 필요", 3000)
         self._emit_selection_changed()
@@ -179,7 +180,8 @@ class TextSelectMixin:
             pdf_page=self.page_index + 1,
             document_id=self._selection_document_id,
             document_path=self.doc.path,
-            requires_ocr=not self.doc.has_text(self.page_index),
+            requires_ocr=(self._shell.workspace_mode != "reader"
+                          and not self.doc.has_text(self.page_index)),
         )
 
     def _emit_selection_changed(self):

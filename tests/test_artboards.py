@@ -70,19 +70,22 @@ class ArtboardTests(unittest.TestCase):
         self.assertAlmostEqual(tab.view.zoom, 1.37)
 
     def test_preview_is_lazy_reused_and_memory_bounded(self):
+        from PyQt5.QtTest import QSignalSpy
+
         tab, view = self.overview()
         view.stop_rendering()
         view._previews.clear()
         view._cache_bytes = 0
-        with patch.object(tab.doc, "render", wraps=tab.doc.render) as render:
+        finished = QSignalSpy(view._raster_worker.ready)
+        with patch.object(view._raster_worker, "submit", wraps=view._raster_worker.submit) as submit:
             view._render_next()
-            view.stop_rendering()
-            self.assertEqual(render.call_count, 1)
+            self.assertTrue(finished.wait(8000))
+            self.assertEqual(submit.call_count, 1)
             page = next(iter(view._previews))
             self.assertIn(page, view.visible_pages())
             with patch.object(view, "visible_pages", return_value=[page]):
                 view._render_next()
-                self.assertEqual(render.call_count, 1)
+                self.assertEqual(submit.call_count, 1)
         image_bytes = view._cache_bytes
         view.cache_limit = image_bytes
         with patch.object(view, "visible_pages", return_value=[(page + 1) % tab.doc.page_count]):
@@ -115,7 +118,12 @@ class ArtboardTests(unittest.TestCase):
         view._cache_bytes = 0
         view.cache_limit = 2 * 1024 * 1024
         view.set_zoom(1.5)
+        def finish_preview(document, token, page, scale, _clip):
+            view._finish_preview(token, (0, 0, *document.render(page, scale)), None)
+            return True
+
         with patch.object(view, "visible_pages", return_value=list(range(45))), \
+                patch.object(view._raster_worker, "submit", side_effect=finish_preview), \
                 patch.object(tab.doc, "render", wraps=tab.doc.render) as render:
             for _ in range(10):
                 view._render_next()

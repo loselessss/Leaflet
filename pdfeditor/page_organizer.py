@@ -259,6 +259,9 @@ class PageOrganizerPanel(QWidget):
         self._thumbnail_timer = QTimer(self)
         self._thumbnail_timer.setSingleShot(True)
         self._thumbnail_timer.timeout.connect(self._render_visible_thumbnails)
+        from .reader_raster import ReaderRaster
+        self._raster_worker = ReaderRaster(self)
+        self._raster_worker.ready.connect(self._finish_thumbnail)
 
         layout = QVBoxLayout(self)
         description = QLabel(localize(
@@ -336,6 +339,7 @@ class PageOrganizerPanel(QWidget):
 
     def stop_rendering(self):
         self._thumbnail_timer.stop()
+        self._raster_worker.reset()
 
     def hideEvent(self, event):
         self.stop_rendering()
@@ -352,7 +356,7 @@ class PageOrganizerPanel(QWidget):
 
     def _render_visible_thumbnails(self):
         if (not self.isVisible() or not self.host.doc or self.pages.count() == 0 or
-                getattr(self.host, "_closing_doc", False)):
+                getattr(self.host, "_closing_doc", False) or self._raster_worker.request is not None):
             return
         visible = set(self.pages.visible_rows())
         for row in self._rendered_rows - visible:
@@ -361,27 +365,32 @@ class PageOrganizerPanel(QWidget):
                 item.setIcon(QIcon())
                 item.setData(Qt.UserRole, False)
         self._rendered_rows.intersection_update(visible)
-        rendered = 0
         for row in sorted(visible):
             item = self.pages.item(row)
             if item is None or item.data(Qt.UserRole):
                 continue
-            if rendered >= 2:
-                self._thumbnail_timer.start(1)
-                break
-            try:
-                width, height = self.host.doc.page_size(row)
-                ratio = min(2.0, max(1.0, self.devicePixelRatioF()))
-                zoom = min(THUMB_WIDTH / max(1.0, width),
-                           self.pages.iconSize().height() / max(1.0, height))
-                image = qimage_from_render(*self.host.doc.render(row, zoom * ratio),
-                                           device_pixel_ratio=ratio)
-                item.setIcon(QIcon(QPixmap.fromImage(image)))
-            except Exception as error:
-                item.setToolTip(str(error))
-            item.setData(Qt.UserRole, True)
-            self._rendered_rows.add(row)
-            rendered += 1
+            width, height = self.host.doc.page_size(row)
+            ratio = min(2.0, max(1.0, self.devicePixelRatioF()))
+            zoom = min(THUMB_WIDTH / max(1.0, width),
+                       self.pages.iconSize().height() / max(1.0, height))
+            self._raster_worker.submit(self.host.doc, (row, ratio), row, zoom * ratio, None)
+            break
+
+    def _finish_thumbnail(self, request, pixels, error):
+        row, ratio = request
+        self._schedule_thumbnails()
+        if row not in self.pages.visible_rows():
+            return
+        item = self.pages.item(row)
+        if item is None:
+            return
+        if error is None:
+            image = qimage_from_render(*pixels[2:], device_pixel_ratio=ratio)
+            item.setIcon(QIcon(QPixmap.fromImage(image)))
+        else:
+            item.setToolTip(error)
+        item.setData(Qt.UserRole, True)
+        self._rendered_rows.add(row)
 
     def move_pages(self, rows, at):
         new_rows = self.host.organizer_move_pages(rows, at)

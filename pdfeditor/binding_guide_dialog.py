@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox,
 from .i18n import localize
 from .page_ranges import parse_page_groups
 from .binding_guides import guide_points
+from .reader_raster import ReaderRaster
 from .widgets import qimage_from_render
 
 PT_PER_MM = 72 / 25.4
@@ -23,7 +24,8 @@ class BindingGuideDialog(QDialog):
         layout.addWidget(self.preview)
         self.page_width, self.page_height = document.page_size(page)
         scale = min(320/self.page_width, 230/self.page_height)
-        self.image = qimage_from_render(*document.render(page, scale))
+        self.image = None
+        self.preview.setMinimumSize(round(self.page_width * scale), round(self.page_height * scale))
         form = QFormLayout()
         self.edge = QComboBox()
         for en, ko, value in [('Left', '왼쪽에서', 'left'), ('Right', '오른쪽에서', 'right'),
@@ -69,6 +71,18 @@ class BindingGuideDialog(QDialog):
             widget.valueChanged.connect(self.update_preview)
         self.mirror.toggled.connect(self.update_preview)
         self.update_preview()
+        self._raster_worker = ReaderRaster(self)
+        self._raster_worker.ready.connect(self._finish_preview)
+        self.finished.connect(self._raster_worker.reset)
+        self._raster_worker.submit(document, page, page, scale, None)
+
+    def _finish_preview(self, _page, pixels, error):
+        self._raster_worker.reset()
+        if error is not None:
+            self.preview.setToolTip(error)
+            return
+        self.image = qimage_from_render(*pixels[2:])
+        self.update_preview()
 
     @staticmethod
     def spin(value, minimum, maximum, suffix):
@@ -89,6 +103,8 @@ class BindingGuideDialog(QDialog):
         values = self.values()
         self.offset.setEnabled('center' not in values['edge'])
         self.mirror.setEnabled(values['edge'] in ('left', 'right'))
+        if self.image is None:
+            return
         pix = QPixmap.fromImage(self.image)
         try:
             points = guide_points(self.page_width, self.page_height, values['edge'],

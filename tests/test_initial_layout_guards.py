@@ -2,6 +2,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from PyQt5.QtCore import Qt
+
 from pdfeditor.viewer import ViewerMixin
 
 
@@ -26,6 +28,7 @@ class InitialLayoutGuardsTests(unittest.TestCase):
         view = SimpleNamespace(
             zoom=1.0, ZOOM_MIN=.1, ZOOM_MAX=8.0,
             viewport=lambda: SimpleNamespace(width=lambda: 934, height=lambda: 677),
+            verticalScrollBarPolicy=lambda: Qt.ScrollBarAsNeeded,
             verticalScrollBar=lambda: bar)
         document = SimpleNamespace(page_count=1)
         viewer = SimpleNamespace(
@@ -39,6 +42,10 @@ class InitialLayoutGuardsTests(unittest.TestCase):
         ViewerMixin.finish_initial_layout(viewer, document)
         self.assertEqual(view.zoom, (934 - 14 - 24) / 200)
         viewer.show_page.assert_called_once_with(0)
+
+        view.verticalScrollBarPolicy = lambda: Qt.ScrollBarAlwaysOn
+        viewer._set_fit_zoom(0, reserve_vertical=True)
+        self.assertEqual(view.zoom, (934 - 24) / 200)
 
     def test_closed_replaced_or_completed_document_is_not_rendered(self):
         document = object()

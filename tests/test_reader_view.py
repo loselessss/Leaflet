@@ -39,10 +39,13 @@ class ReaderViewTests(unittest.TestCase):
             pdf.save(path)
         self.doc = Document(str(path), read_only=True)
         self.view = ReaderPageView(use_opengl=False)
+        self._submit_worker = self.view._raster_worker.submit
+        self.view._raster_worker.submit = self._finish_test_raster
         self.view.resize(720, 560)
         self.view.show()
         self.app.processEvents()
         self.view.render_document(self.doc, [0], 0)
+        self.view._render_next_tile()
         self.view.stop_rendering()
 
     def tearDown(self):
@@ -52,6 +55,18 @@ class ReaderViewTests(unittest.TestCase):
         self.doc.close()
         self.app.processEvents()
         self.directory.cleanup()
+
+    def _finish_test_raster(self, document, token, page, zoom, clip):
+        try:
+            if clip is None:
+                pixels = (0, 0, *document.render(page, zoom))
+            else:
+                pixels = document.render_region(page, zoom, clip)
+        except (RuntimeError, ValueError) as error:
+            self.view._accept_raster_result(token, None, str(error))
+        else:
+            self.view._accept_raster_result(token, pixels, None)
+        return True
 
     def test_live_renderer_switch_preserves_pdf_zoom_rotation_position_and_selection(self):
         from PyQt5.QtCore import QRectF
@@ -278,6 +293,7 @@ class ReaderViewTests(unittest.TestCase):
         from pdfeditor.dpi_refresh import refresh_widget_layout
         self.view.zoom = 1.25
         self.view.render_document(self.doc, [1], 1)
+        self.view._render_next_tile()
         preview = self.view._previews[1]
         self.view.horizontalScrollBar().setValue(30)
         self.view.verticalScrollBar().setValue(70)
@@ -658,6 +674,7 @@ class ReaderViewTests(unittest.TestCase):
         preview = self.view._previews[0]
         self.doc.invalidate_render(0)
         self.view.render_document(self.doc, [0], 0)
+        self.view._render_next_tile()
         retained.close.assert_called_once()
         self.assertIsNot(self.view._previews[0], preview)
 
@@ -878,6 +895,8 @@ class ReaderViewTests(unittest.TestCase):
         from pdfeditor.reader_view import PREVIEW_PIXELS
         with patch.object(self.doc, "render", wraps=self.doc.render) as render:
             self.view.render_document(self.doc, [10, 11], 11)
+            self.view._render_next_tile()
+            self.view._render_next_tile()
         self.assertEqual([call.args[0] for call in render.call_args_list], [10, 11])
         self.assertEqual(set(self.view._previews), {10, 11})
         self.assertEqual(self.view.canvas._active_page, 11)
@@ -1449,6 +1468,68 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_surface = None
         self.view._d2d_vector_paths.clear()
 
+    def test_scrollbar_space_stays_reserved_when_zoom_changes_overflow(self):
+        view = self.view
+        view.preview_zoom(0.5)
+        self.app.processEvents()
+        size = view.viewport().size()
+        bars = (view.horizontalScrollBar(), view.verticalScrollBar())
+        self.assertTrue(all(bar.isVisible() and bar.maximum() == 0 for bar in bars))
+
+        view.preview_zoom(2.0)
+        self.app.processEvents()
+        self.assertTrue(all(bar.isVisible() and bar.maximum() > 0 for bar in bars))
+        self.assertEqual(view.viewport().size(), size)
+
+        view.preview_zoom(0.5)
+        self.app.processEvents()
+        self.assertTrue(all(bar.isVisible() and bar.maximum() == 0 for bar in bars))
+        self.assertEqual(view.viewport().size(), size)
+
+    def test_zoom_prepares_the_latest_target_and_keeps_the_job_at_settle(self):
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        view.preview_zoom(2.0)
+        self.app.processEvents()
+        surface = Mock()
+        surface.request_sharp_scene.return_value = True
+        view._d2d_surface = surface
+        view._d2d_size = (view.viewport().size(), max(1.0, view.viewport().devicePixelRatioF()))
+        retained = Mock(closed=False)
+        view._d2d_vector_paths[0] = (VectorPage(True, features=("gpu-mask",)), range(300), (), retained)
+        try:
+            view._start_zoom_animation(2.5)
+            view._zoom_sharp_after_frame = False
+            view._start_sharp_refine()
+            surface.request_sharp_scene.assert_called_once()
+            self.assertEqual(surface.request_sharp_scene.call_args.args[1][:4], (2.5, 0, 0, 2.5))
+            self.assertFalse(view._sharp_poll_timer.isActive())
+            view._animate_zoom_step()
+            self.assertIsNotNone(view._sharp_pending_key)
+
+            surface.cancel_sharp.reset_mock()
+            view._start_zoom_animation(3.125)
+            surface.cancel_sharp.assert_called_once()
+            view._start_sharp_refine()
+            view._start_zoom_animation(3.125)
+            surface.cancel_sharp.assert_called_once()
+            self.assertEqual(surface.request_sharp_scene.call_count, 2)
+            self.assertEqual(surface.request_sharp_scene.call_args.args[1][:4], (3.125, 0, 0, 3.125))
+            view._zoom_animation_timer.stop()
+            view._apply_preview_zoom(3.125, view._zoom_animation_position,
+                                     view._zoom_animation_anchor, keep_sharp_refine=True)
+
+            expected = (retained, view._retained_page_transform(0), view._d2d_size)
+            self.assertEqual(view._sharp_pending_key, (0, expected))
+            self.assertTrue(view._sharp_poll_timer.isActive())
+            view._start_sharp_refine()
+            self.assertEqual(surface.request_sharp_scene.call_count, 2)
+        finally:
+            view.stop_rendering()
+            view._d2d_surface = None
+            view._d2d_vector_paths.clear()
+
     def test_sharp_refinement_does_not_render_crop_left_behind_by_a_pan(self):
         from pdfeditor.gpu_raster import VectorPage
 
@@ -1624,8 +1705,73 @@ class ReaderViewTests(unittest.TestCase):
             surface.draw_bitmap.assert_not_called()
             view._finish_failed_vector_refine(0, "unsupported test scene")
             view._paint_d2d()
+            render.assert_not_called()
+            view._render_next_tile()
+            view._paint_d2d()
             render.assert_called_once()
             surface.draw_bitmap.assert_called_once()
+
+    def test_initial_gpu_preview_waits_for_background_pixels(self):
+        from concurrent.futures import Future
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        view._previews.clear()
+        view._gpu_cpu_preview = True
+        view._d2d_requested = view._d2d_hardware_requested = True
+        surface = Mock()
+        surface.info.driver = "hardware"
+        view._d2d_surface = surface
+        pending = VectorPage(False, reason="GPU scene awaiting first frame")
+        job = Future()
+        with (
+            patch.object(view, "_gpu_vector_page", return_value=pending),
+            patch("pdfeditor.sidebar_thumbnail_worker.submit", return_value=job) as submit,
+            patch.object(self.doc, "render", wraps=self.doc.render) as render,
+        ):
+            view.render_document(self.doc, [0], 0)
+            view._poll_initial_previews()
+            submit.assert_not_called()
+            with patch.object(view, "_initial_preview_route", return_value=b"c"):
+                view._poll_initial_previews()
+            submit.assert_called_once()
+            view._paint_d2d()
+            surface.draw_bitmap.assert_not_called()
+            job.set_result((1, 1, 3, b"\xff\xff\xff"))
+            view._poll_initial_previews()
+            view._paint_d2d()
+            surface.draw_bitmap.assert_called_once()
+            render.assert_not_called()
+
+    def test_initial_preview_gives_a_direct_gpu_scene_time_to_finish(self):
+        from pdfeditor import reader_view
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        view._previews.clear()
+        view._gpu_cpu_preview = True
+        view._d2d_requested = view._d2d_hardware_requested = True
+        pending = VectorPage(False, reason="GPU scene awaiting first frame")
+        result = Path(self.directory.name) / "scene.pickle"
+        result.with_suffix(".preview").write_bytes(b"g")
+        with (
+            patch.object(view, "_gpu_vector_page", return_value=pending),
+            patch("pdfeditor.sidebar_thumbnail_worker.submit", return_value=None) as submit,
+            patch("pdfeditor.reader_view.time.monotonic", return_value=10.0) as clock,
+        ):
+            view.render_document(self.doc, [0], 0)
+            worker = dict(document=self.doc, generation=self.doc.render_generation,
+                          page=0, result=str(result))
+            with patch.object(view, "_vector_refine_job", worker):
+                clock.return_value += reader_view.GPU_PREVIEW_PROBE_WAIT_SECONDS + 0.01
+                view._poll_initial_previews()
+            submit.assert_not_called()
+            self.assertEqual(view._initial_preview_waiting[0], (10.0, b"g"))
+
+            clock.return_value = 10.0 + reader_view.GPU_PREVIEW_DIRECT_WAIT_SECONDS + 0.01
+            view._poll_initial_previews()
+            submit.assert_called_once()
+            self.assertFalse(view._initial_preview_timer.isActive())
 
     def test_gpu_page_stays_on_gpu_when_zoom_has_no_cached_bitmap(self):
         from pdfeditor.gpu_raster import VectorPage
@@ -2661,6 +2807,19 @@ class ReaderViewTests(unittest.TestCase):
         self.assertFalse(self.view._pending)
         self.assertIn(0, self.view._previews)
 
+    def test_headless_raster_matches_cropped_rotated_tile(self):
+        from PyQt5.QtTest import QSignalSpy
+
+        clip = (7.3, 8.2, 120.4, 151.9)
+        result = QSignalSpy(self.view._raster_worker.ready)
+        request = ("test", -1, 1)
+        self.assertTrue(self._submit_worker(self.doc, request, 1, 2.15, clip))
+        self.assertTrue(result.wait(8000))
+        token, pixels, error = result[0]
+        self.assertEqual(token, request)
+        self.assertIsNone(error)
+        self.assertEqual(pixels, self.doc.render_region(1, 2.15, clip))
+
     def test_region_matches_full_render_including_cropped_rotated_page(self):
         for page in (0, 1):
             for zoom in (0.83, 2.15):
@@ -2687,7 +2846,9 @@ class ReaderViewTests(unittest.TestCase):
             self.assertEqual(self.view.displayed_page_size(self.doc, 0), (840, 600))
             self.assertEqual(self.view.sceneRect().width(), 840)
             self.view.render_document(self.doc, [2], 2)
+            self.view._render_next_tile()
             self.view.render_document(self.doc, [0], 0)
+            self.view._render_next_tile()
         # Switching pages can make new previews; rotating alone does not.
         self.assertEqual(render.call_count, 2)
         self.assertEqual(self.view.page_rotation(0), 90)

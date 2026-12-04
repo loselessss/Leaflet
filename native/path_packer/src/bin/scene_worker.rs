@@ -52,6 +52,10 @@ impl Args{
 fn compile(a:&Args,start:Instant)->Result<(Vec<u8>,Option<[f64;4]>),String>{
     let cache=if a.viewport.is_none()&&a.key.is_some(){a.cache.as_ref().and_then(|p|cache::Cache::open(p,a.budget).ok())}else{None};
     if let (Some(cache),Some(key))=(&cache,&a.key){if let Ok(Some((scene,encoded)))=cache.load(key,a.scale){
+        let direct = scene.commands <= 2_048 && scene.packet.len() <= 4 * 1024 * 1024
+            && !scene.features.iter().any(|name| matches!(name.as_str(),
+                "gpu-mask" | "gpu-backdrop" | "rgb-transparency-approximation" | "cpu-island"));
+        orchestrator::report_first_frame_route(a, direct);
         return if a.workers==0{packet::encode(&scene,0).map(|b|(b,None))}else{Ok((encoded,None))};
     }}
     if start.elapsed().as_secs_f64()>=a.timeout{return Err("GPU scene time budget exceeded".into());}
@@ -63,7 +67,9 @@ fn compile(a:&Args,start:Instant)->Result<(Vec<u8>,Option<[f64;4]>),String>{
         let mut job=native.open(&a.input,a.page,(a.timeout-start.elapsed().as_secs_f64()).max(0.))?;
         viewport=viewport.map(|r|[r[0].max(job.area[0]),r[1].max(job.area[1]),r[2].min(job.area[2]),r[3].min(job.area[3])]);
         if viewport.is_some_and(|r|r[2]<=r[0]||r[3]<=r[1]){return Err("invalid worker viewport".into());}
-        let plan=native_input::plan(job.metadata()?,job.area,a.scale,viewport)?;
+        let metadata = job.metadata()?;
+        let plan = native_input::plan(metadata, job.area, a.scale, viewport)?;
+        orchestrator::report_first_frame_route(a, orchestrator::prefer_direct_first_frame(&plan, metadata));
         if job.can_clone() {
             orchestrator::compile(a,start,job,plan)?
         } else if a.pack_images {

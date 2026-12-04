@@ -1882,8 +1882,8 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         cpu_preview.setCheckable(True)
         cpu_preview.setChecked(settings.gpu_cpu_preview())
         cpu_preview.setToolTip(localize(
-            "Show a CPU preview while waiting for a page's first GPU frame.",
-            "페이지가 GPU로 처음 표시되기 전까지 CPU 미리보기를 보여줍니다."))
+            "Show a CPU preview when the first GPU frame takes longer to prepare.",
+            "첫 GPU 화면 준비가 오래 걸릴 때 CPU 미리보기를 보여줍니다."))
         cpu_preview.triggered.connect(self._set_gpu_cpu_preview)
         renderer.aboutToShow.connect(lambda: cpu_preview.setChecked(settings.gpu_cpu_preview()))
         diagnostic = renderer.addAction(localize(

@@ -1,7 +1,7 @@
 """Single-page drag preview for non-destructive margin cropping."""
 
 from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import QColor, QPainter, QPen, QPixmap
+from PyQt5.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import (
 from .i18n import localize, tr
 from .icons import fluent_icon
 from .page_ranges import parse_page_groups
+from .reader_raster import ReaderRaster
 from .widgets import qimage_from_render
 
 
@@ -23,6 +24,8 @@ class CropPreview(QWidget):
         self.setCursor(Qt.CrossCursor)
 
     def image_rect(self):
+        if self.pixmap.isNull():
+            return QRectF()
         size = self.pixmap.size()
         scale = min((self.width() - 16) / size.width(),
                     (self.height() - 16) / size.height())
@@ -63,6 +66,8 @@ class CropPreview(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor("#e9e9e9"))
+        if self.pixmap.isNull():
+            return
         rect = self.image_rect()
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.drawPixmap(rect, self.pixmap, QRectF(self.pixmap.rect()))
@@ -93,7 +98,8 @@ class CropDialog(QDialog):
         layout.addWidget(label)
         w, h = document.page_size(page)
         zoom = min(1200 / w, 1400 / h, 2)
-        self.preview = CropPreview(qimage_from_render(*document.render(page, zoom)))
+        self.preview = CropPreview(QImage())
+        self.preview.setEnabled(False)
         layout.addWidget(self.preview, 1)
         row = QHBoxLayout()
         self.scope = QComboBox()
@@ -110,10 +116,25 @@ class CropDialog(QDialog):
         row.addWidget(self.range_edit)
         row.addWidget(reset)
         layout.addLayout(row)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(False)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        self._raster_worker = ReaderRaster(self)
+        self._raster_worker.ready.connect(self._finish_preview)
+        self.finished.connect(self._raster_worker.reset)
+        self._raster_worker.submit(document, page, page, zoom, None)
+
+    def _finish_preview(self, _page, pixels, error):
+        self._raster_worker.reset()
+        if error is not None:
+            self.preview.setToolTip(error)
+            return
+        self.preview.pixmap = QPixmap.fromImage(qimage_from_render(*pixels[2:]))
+        self.preview.setEnabled(True)
+        self.preview.update()
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(True)
 
     def accept(self):
         try:
