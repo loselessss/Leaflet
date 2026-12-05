@@ -258,6 +258,10 @@ def _load_library(path):
         function.restype = c_int32
     library.spdf_d2d_sharp_status.argtypes = [c_void_p]
     library.spdf_d2d_sharp_status.restype = c_int32
+    margin_pending = getattr(library, "spdf_d2d_sharp_margin_pending", None)
+    if margin_pending is not None:
+        margin_pending.argtypes = [c_void_p]
+        margin_pending.restype = c_int32
     library.spdf_d2d_cancel_sharp.argtypes = [c_void_p]
     library.spdf_d2d_cancel_sharp.restype = None
     library.spdf_d2d_end_frame.argtypes = [c_void_p]
@@ -666,6 +670,10 @@ class D2DSurface:
         result = self._library.spdf_d2d_sharp_status(self._handle)
         _check_hresult(result, "Direct2D sharp frame preparation")
         return result
+
+    def sharp_margin_pending(self):
+        query = getattr(self._library, "spdf_d2d_sharp_margin_pending", None)
+        return bool(query is not None and not self.closed and query(self._handle))
 
     def cancel_sharp(self):
         if not self.closed:

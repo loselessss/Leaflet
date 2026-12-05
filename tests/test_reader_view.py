@@ -2001,6 +2001,40 @@ class ReaderViewTests(unittest.TestCase):
         reader.take.assert_called_once()
         self.assertIs(self.view._display_vector_scene(0), scene)
 
+    def test_visible_sharp_refinement_can_replace_only_background_work(self):
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        surface = Mock()
+        surface.draw_sharp_scene.return_value = False
+        surface.draw_scene_preview.return_value = False
+        surface.draw_sharp_partial.return_value = True
+        surface.request_sharp_scene.return_value = True
+        retained = Mock(closed=False)
+        scene = VectorPage(True, features=("rgb-transparency-approximation",))
+        view._d2d_surface = surface
+        view._d2d_vector_paths[0] = (scene, range(300), (), retained)
+        view._gpu_presented_pages.add(0)
+        view._sharp_poll_timer.start()
+        try:
+            with patch.object(view, "_native_vector_draws", return_value=range(300)):
+                surface.sharp_margin_pending.return_value = False
+                view._draw_vector_page(0, scene)
+                self.assertFalse(view._sharp_refine_timer.isActive())
+                view._start_sharp_refine()
+                surface.request_sharp_scene.assert_not_called()
+
+                surface.sharp_margin_pending.return_value = True
+                view._draw_vector_page(0, scene)
+                self.assertTrue(view._sharp_refine_timer.isActive())
+                view._start_sharp_refine()
+                surface.request_sharp_scene.assert_called_once()
+                surface.draw_scene.assert_not_called()
+        finally:
+            view._cancel_sharp_refine()
+            view._d2d_surface = None
+            view._d2d_vector_paths.clear()
+
     def test_poster_renders_sharp_once_after_pending_image_replacement(self):
         from dataclasses import replace
         from pdfeditor.gpu_raster import VectorPage

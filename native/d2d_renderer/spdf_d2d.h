@@ -315,6 +315,7 @@ SPDF_D2D_API std::int32_t spdf_d2d_draw_sharp_partial(
 // 0: idle/cancelled, 1: pending, 2: completed, 3: partial update (still pending).
 // Negative values are HRESULT errors.
 SPDF_D2D_API std::int32_t spdf_d2d_sharp_status(void* surface) noexcept;
+SPDF_D2D_API std::int32_t spdf_d2d_sharp_margin_pending(void* surface) noexcept;
 SPDF_D2D_API void spdf_d2d_cancel_sharp(void* surface) noexcept;
 // Optional diagnostics: eight uint64 counters, bytes except the last two counts.
 SPDF_D2D_API std::int32_t spdf_d2d_memory_statistics(

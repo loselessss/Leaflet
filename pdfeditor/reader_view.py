@@ -1495,8 +1495,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                     overlap = (not preview and not image_refining and page in self._gpu_presented_pages and
                                self._d2d_surface.draw_sharp_partial(retained, transform))
                     if overlap:
-                        if fresh and not self._sharp_poll_timer.isActive():
-                            self._sharp_refine_timer.start(0)
+                        if fresh:
+                            self._schedule_visible_sharp_refine()
                         return
                     if not preview and {"gpu-mask", "gpu-backdrop",
                             "rgb-transparency-approximation", "cpu-island"}.intersection(scene.features):
@@ -1509,8 +1509,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                     if preview:
                         if show_partial and frame is not _WAITING_GPU_FRAME:
                             self._d2d_surface.draw_sharp_partial(retained, transform)
-                        if fresh and not image_refining and not self._sharp_poll_timer.isActive():
-                            self._sharp_refine_timer.start(0)
+                        if fresh and not image_refining:
+                            self._schedule_visible_sharp_refine()
                         return frame
             self._d2d_surface.draw_scene(retained, transform, reuse_groups=True)
             if show_partial:
@@ -2177,6 +2177,11 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             if cancel is not None:
                 cancel()
 
+    def _schedule_visible_sharp_refine(self):
+        if (not self._sharp_poll_timer.isActive() or
+                self._d2d_surface.sharp_margin_pending() is True):
+            self._sharp_refine_timer.start(0)
+
     def _start_sharp_refine(self):
         self._sharp_refine_timer.stop()
         if self._d2d_surface is None or self._document is None or \
@@ -2184,6 +2189,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             return
         if self._zoom_animation_timer.isActive():
             self._prepare_zoom_sharp()
+            return
+        if self._sharp_poll_timer.isActive() and self._d2d_surface.sharp_margin_pending() is not True:
             return
         exposed = self._visible_scene_rect()
         visible = {page for page, _preview, rect in self.canvas._pages if rect.intersects(exposed)}
@@ -2201,6 +2208,9 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
             retained = cached[3]
             key = (retained, transform, self._d2d_size)
             if self._sharp_attempted.get(page) == key:
+                continue
+            if (self._sharp_poll_timer.isActive() and
+                    self._d2d_surface.draw_sharp_scene(retained, transform)):
                 continue
             if self._request_sharp(page, key):
                 return

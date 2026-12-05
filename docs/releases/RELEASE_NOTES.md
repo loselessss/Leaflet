@@ -1,5 +1,9 @@
 # Leaflet Release Notes
 
+## Unreleased (1.40.4)
+
+- When you pan across a complex PDF, newly visible areas can sharpen faster.
+
 ## 1.40.3 - 2026-12-05
 
 - Search with Ctrl+F or from the ribbon’s Left Panel menu. Click a red outline on a page preview to jump to the match.

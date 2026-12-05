@@ -2300,6 +2300,7 @@ public:
     HRESULT draw_sharp(Scene* scene, const SpdfD2DTransform& transform) noexcept;
     HRESULT draw_sharp_partial(Scene* scene, const SpdfD2DTransform& transform) noexcept;
     std::int32_t sharp_status() noexcept;
+    bool sharp_margin_pending() const noexcept;
     void cancel_sharp() noexcept;
     bool isolated_clip_active() const noexcept {
         return !composite_captures_.empty() && composite_captures_.back().isolated_clip;
@@ -4125,6 +4126,7 @@ struct SharpJob {
     std::vector<SharpTile> tiles; // Worker publishes immutable completed bitmaps.
     std::vector<D2D1_RECT_U> regions;
     UINT32 margin = 0;
+    bool background = false;
     std::size_t tile_count = 0;
     std::vector<D2D1_RECT_U> coverage; // UI thread only, copied into the atlas.
     HRESULT import_result = S_OK;
@@ -4144,6 +4146,10 @@ struct SharpQueue {
 bool Surface::sharp_pending() const noexcept {
     return sharp_job_ && !sharp_job_->cancelled->load() &&
         !sharp_job_->ready.load(std::memory_order_acquire);
+}
+
+bool Surface::sharp_margin_pending() const noexcept {
+    return sharp_pending() && sharp_job_->background;
 }
 
 std::unique_ptr<Scene> make_worker_scene(Surface* owner, const Scene& source) {
@@ -4463,13 +4469,16 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
     // operations at fractional DPI see their usual surrounding pixels.
     UINT32 margin = target_size.width < SHARP_TILE_SIZE &&
         target_size.height < SHARP_TILE_SIZE ? SHARP_ATLAS_MARGIN : 0;
+    bool background = false;
     for (const auto& raster : scene_rasters_) {
         float dx, dy;
         if (!sharp_offset(scene, t, raster, dx, dy)) continue;
         const auto pixels = raster.bitmap->GetPixelSize();
         const auto x = dx - raster.margin, y = dy - raster.margin;
-        if (x <= 0 && y <= 0 && x + pixels.width >= target_size.width && y + pixels.height >= target_size.height)
+        if (x <= 0 && y <= 0 && x + pixels.width >= target_size.width && y + pixels.height >= target_size.height) {
             margin = SHARP_ATLAS_MARGIN;
+            background = true;
+        }
         if (x <= -guard && y <= -guard && x + pixels.width >= target_size.width + guard &&
                 y + pixels.height >= target_size.height + guard) return S_FALSE;
     }
@@ -4480,9 +4489,13 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
         return S_OK;
     const auto bytes = static_cast<std::uint64_t>(dimensions.width + 2 * margin) * (dimensions.height + 2 * margin) * 4;
     if (bytes > (std::min)(128ULL * 1024 * 1024, scene_cache_budget() / 4)) return S_FALSE;
+    // Drop speculative work before allocating or copying the new viewport.
+    if (!background && sharp_margin_pending()) cancel_sharp();
+    if (background && sharp_pending() && !sharp_margin_pending()) return S_FALSE;
     try {
         auto job = std::make_shared<SharpJob>();
         job->margin = margin;
+        job->background = background;
         job->width = dimensions.width + 2 * margin;
         job->height = dimensions.height + 2 * margin;
         job->dpi = dpi_;
@@ -4506,6 +4519,7 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
         // Cached atlases are contiguous. Copy each overlap before dividing the
         // exposed strips into worker tiles, so tile edges do not split GPU copies.
         std::vector<D2D1_RECT_U> needed{D2D1::RectU(0, 0, job->width, job->height)};
+        bool reusing_panned_view = false;
         for (auto& raster : scene_rasters_) {
             float dx, dy;
             if (!sharp_offset(scene, t, raster, dx, dy)) continue;
@@ -4535,6 +4549,10 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
                     remaining.push_back(part); continue;
                 }
                 job->coverage.push_back(copied);
+                reusing_panned_view = reusing_panned_view ||
+                    (size.width == dimensions.width + 2 * raster.margin &&
+                     size.height == dimensions.height + 2 * raster.margin &&
+                     (raster.transform.dx != t.dx || raster.transform.dy != t.dy));
                 raster.used = ++raster_clock_;
                 if (part.top < copied.top) remaining.push_back(D2D1::RectU(part.left, part.top, part.right, copied.top));
                 if (copied.bottom < part.bottom) remaining.push_back(D2D1::RectU(part.left, copied.bottom, part.right, part.bottom));
@@ -4545,17 +4563,29 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
             if (needed.empty() || needed.size() > 128) break;
         }
         if (!job->coverage.empty()) {
-            std::vector<D2D1_RECT_U> missing;
-            missing.reserve(job->tile_count);
-            for (const auto& tile : job->regions) {
-                for (const auto& part : needed) {
-                    const auto area = D2D1::RectU((std::max)(tile.left, part.left),
-                        (std::max)(tile.top, part.top), (std::min)(tile.right, part.right),
-                        (std::min)(tile.bottom, part.bottom));
-                    if (area.left < area.right && area.top < area.bottom) missing.push_back(area);
+            // A pan can expose one narrow strip. Replay its blend groups once
+            // and bound the target size so large moves still yield per tile.
+            const auto strip = needed.size() == 1 ? needed.front() : D2D1_RECT_U{};
+            const auto width = strip.right - strip.left;
+            const auto height = strip.bottom - strip.top;
+            constexpr auto max_extent = 2 * SHARP_TILE_SIZE;
+            constexpr auto max_pixels = max_extent * SHARP_TILE_SIZE;
+            if (!margin && reusing_panned_view && width && height && width <= max_extent &&
+                    height <= max_extent && width * height <= max_pixels) {
+                job->regions.assign(1, strip);
+            } else {
+                std::vector<D2D1_RECT_U> missing;
+                missing.reserve(job->tile_count);
+                for (const auto& tile : job->regions) {
+                    for (const auto& part : needed) {
+                        const auto area = D2D1::RectU((std::max)(tile.left, part.left),
+                            (std::max)(tile.top, part.top), (std::min)(tile.right, part.right),
+                            (std::min)(tile.bottom, part.bottom));
+                        if (area.left < area.right && area.top < area.bottom) missing.push_back(area);
+                    }
                 }
+                job->regions.swap(missing);
             }
-            job->regions.swap(missing);
         }
         job->tile_count = job->coverage.size() + job->regions.size();
         if (job->regions.empty()) {
@@ -4564,7 +4594,7 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
             sharp_job_ = job;
             return S_OK;
         }
-        auto& queue = margin ? margin_queue_ : sharp_queue_;
+        auto& queue = background ? margin_queue_ : sharp_queue_;
         if (queue) {
             std::lock_guard<std::mutex> lock(queue->mutex);
             if (queue->idle_identity.lock() == scene->identity && queue->idle_dpi == dpi_) {
@@ -4587,7 +4617,7 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
             queue = std::make_shared<SharpQueue>();
             std::thread(run_sharp_queue, queue).detach();
         }
-        (margin ? scene->margin_queue : scene->worker_queue) = queue;
+        (background ? scene->margin_queue : scene->worker_queue) = queue;
         sharp_job_ = job;
         {
             std::lock_guard<std::mutex> lock(queue->mutex);
@@ -5456,6 +5486,10 @@ std::int32_t spdf_d2d_draw_sharp_partial(void* surface, void* scene,
 
 std::int32_t spdf_d2d_sharp_status(void* surface) noexcept {
     return surface ? static_cast<Surface*>(surface)->sharp_status() : static_cast<std::int32_t>(E_INVALIDARG);
+}
+
+std::int32_t spdf_d2d_sharp_margin_pending(void* surface) noexcept {
+    return surface && static_cast<Surface*>(surface)->sharp_margin_pending();
 }
 
 void spdf_d2d_cancel_sharp(void* surface) noexcept {

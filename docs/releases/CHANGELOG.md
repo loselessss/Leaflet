@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (1.40.4)
+
+### 성능 개선
+
+- When panning at the same zoom, render a newly exposed strip in one pass when it fits within the GPU tile budget, reducing repeated blending.
+- Let GPU work for newly visible areas take priority over preparing the area outside the screen.
+
 ## 1.40.3 - 2026-12-05
 
 ### 개선

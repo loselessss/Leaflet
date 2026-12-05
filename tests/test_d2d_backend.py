@@ -412,8 +412,10 @@ class D2DBackendTests(unittest.TestCase):
                 # overlapping pixels before and during a new pan refinement.
                 base = (20, 0, 0, 20, .25, -5.5)
                 def prepare_margin(resource, transform):
-                    self.assertTrue(surface.request_sharp_scene(resource, transform))
+                    pending = surface.request_sharp_scene(resource, transform)
                     self.assertTrue(surface.draw_sharp_scene(resource, transform))
+                    if not pending:  # Small viewports can already have their margin.
+                        return
                     deadline = time.monotonic() + 10
                     while surface.sharp_status() in (1, 3) and time.monotonic() < deadline:
                         time.sleep(.005)
