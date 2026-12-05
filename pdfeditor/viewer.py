@@ -4,19 +4,23 @@
 전 페이지를 들고 있으면 RAM이 터지기 때문.
 """
 
-from PyQt5.QtCore import QPointF, Qt, QTimer, QUrl
+from PyQt5.QtCore import QPointF, QSignalBlocker, QSize, Qt, QTimer, QUrl
 from PyQt5.QtGui import QDesktopServices, QTransform
 from PyQt5.QtWidgets import QApplication, QMessageBox
 
 from . import settings
 from .icons import fluent_icon
 from .i18n import localize, tr
+from .reader_raster import ReaderRaster
 from .widgets import qimage_from_render
 from .navigation import NavigationMixin
 
 CACHE_RADIUS = 2  # 현재 페이지 기준 앞뒤로 유지할 페이지 수
 MIN_RENDER_PIXEL_RATIO = 1.0
 MAX_RENDER_SUPERSAMPLE = 2.0
+THUMB_SCROLL_IDLE_MS = 80
+SEARCH_THUMB_WIDTH = 128
+SEARCH_THUMB_HEIGHT = 192
 
 
 def render_pixel_ratio(widget, zoom=1.0):
@@ -44,13 +48,10 @@ class ViewerMixin(NavigationMixin):
         # 썸네일 스크롤 중 매번 렌더하면 버벅이므로 멈춘 뒤 한 번만 그린다.
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setSingleShot(True)
-        self._thumb_timer.setInterval(80)
         self._thumb_timer.timeout.connect(self._render_visible_thumbs)
-        self._thumb_job = None
+        self._thumb_worker = ReaderRaster(self)
+        self._thumb_worker.ready.connect(self._finish_thumbnail_job)
         self._thumb_failed = set()
-        self._thumb_job_timer = QTimer(self)
-        self._thumb_job_timer.setInterval(20)
-        self._thumb_job_timer.timeout.connect(self._finish_thumbnail_job)
         # Continuous wheel / fine zoom events used to synchronously rasterize
         # the whole page for every step. Keep the old image briefly and render
         # only the final requested scale.
@@ -76,10 +77,9 @@ class ViewerMixin(NavigationMixin):
         self.page_index = index
         self._render_current()
         self._trim_cache()
-        if self.thumbs.currentRow() != index:
-            self.thumbs.blockSignals(True)
-            self.thumbs.setCurrentRow(index)
-            self.thumbs.blockSignals(False)
+        if getattr(self, "_sidebar_mode", None) != "search" and self.thumbs.currentRow() != index:
+            with QSignalBlocker(self.thumbs):
+                self.thumbs.setCurrentRow(index)
         self.thumbs.set_spread_pages(self.visible_document_pages())
         self.bookmarks.select_page(index)
         self._update_page_label()
@@ -186,7 +186,8 @@ class ViewerMixin(NavigationMixin):
         if self.doc is None or self._shell.workspace_mode != "reader":
             return False
         self.view.rotate_page_view(self.page_index, degrees)
-        self.thumbs.invalidate(self.page_index)
+        self.thumbs.invalidate(self.page_index, clear_image=True)
+        self._sync_search_thumbnails()
         self.zoom_fit()
         self._schedule_thumbs()
         self.statusBar().showMessage(localize(
@@ -354,15 +355,26 @@ class ViewerMixin(NavigationMixin):
             self.set_sidebar_mode("thumbnails", persist=False)
 
     def set_sidebar_mode(self, mode, persist=True):
-        if mode not in settings.SIDEBAR_MODES:
+        if mode != "search" and mode not in settings.SIDEBAR_MODES:
             mode = settings.DEFAULT_SIDEBAR_MODE
+        was_searching = getattr(self, "_sidebar_mode", None) == "search"
         self._sidebar_mode = mode
+        if was_searching and mode != "search":
+            self.thumbs.set_search_results(None)
+            self.search_clear()
+            with QSignalBlocker(self.thumbs):
+                self.thumbs.setCurrentRow(self.page_index)
+        self._search_bar.setVisible(mode == "search")
         if mode == "none":
             self._sidebar_stack.hide()
             self._sidebar_container.hide()
         else:
             pages = self._page_list if getattr(self, "_page_list_enabled", False) else self.thumbs
-            self._sidebar_stack.setCurrentWidget(pages if mode == "thumbnails" else self.bookmarks)
+            if mode == "search":
+                self._sidebar_stack.setCurrentWidget(self.thumbs)
+                self._sync_search_thumbnails()
+            else:
+                self._sidebar_stack.setCurrentWidget(pages if mode == "thumbnails" else self.bookmarks)
             if mode == "thumbnails":
                 pages.scrollTo(pages.currentIndex())
             self._sidebar_stack.show()
@@ -376,10 +388,12 @@ class ViewerMixin(NavigationMixin):
             action.setChecked(key == mode)
         labels = {
             "none": tr("없음"), "thumbnails": tr("페이지 미리보기"),
-            "bookmarks": tr("책갈피"),
+            "bookmarks": tr("책갈피"), "search": localize("Find in document", "문서 검색"),
         }
         if mode == "thumbnails" and getattr(self, "_page_list_enabled", False):
             labels[mode] = tr("페이지 목록")
+        self._sidebar_title.setVisible(mode != "search")
+        self._sidebar_search_title.setVisible(mode == "search")
         self._sidebar_title.setEnabled(mode == "thumbnails")
         self._sidebar_title.setToolTip(tr("미리보기와 목록 전환") if mode == "thumbnails" else "")
         self._sidebar_title.setProperty("_spdf_i18n_source_text", labels[mode])
@@ -395,12 +409,15 @@ class ViewerMixin(NavigationMixin):
             self._sidebar_button.setToolTip(localize(
                 "Choose the left panel (current: %s)",
                 "왼쪽 패널 선택 (현재: %s)") % labels[mode])
-        if persist:
+        if persist and mode != "search":
             settings.set_sidebar_mode(mode)
 
     def cycle_sidebar_mode(self):
         modes = settings.SIDEBAR_MODES
         current = getattr(self, "_sidebar_mode", settings.sidebar_mode())
+        if current == "search":
+            self.hide_search()
+            return
         self.set_sidebar_mode(modes[(modes.index(current) + 1) % len(modes)])
 
     # --- PDF 링크 ---------------------------------------------------
@@ -450,38 +467,38 @@ class ViewerMixin(NavigationMixin):
 
     # --- 썸네일 ------------------------------------------------------
 
-    def _schedule_thumbs(self):
-        self._thumb_timer.start()
+    def _schedule_thumbs(self, *, immediate=False):
+        self._thumb_timer.start(0 if immediate else THUMB_SCROLL_IDLE_MS)
 
     def _render_visible_thumbs(self):
         """보이는 항목 중 아직 안 그린 것만 렌더(레이지, 설계 §3.1)."""
-        if self.doc is None or not self.thumbs.isVisible() or self._thumb_job is not None:
+        if self.doc is None or not self.thumbs.isVisible() or self._thumb_worker.request is not None:
             return
         if not getattr(self, "_view_ready", True):
             self._schedule_thumbs()
             return
         width = self.thumbs.thumbnail_width()
         visible = self.thumbs.visible_rows()
-        pixel_ratio = render_pixel_ratio(self.thumbs)
+        rough = getattr(self, "_sidebar_mode", None) == "search"
+        pixel_ratio = 1.0 if rough else render_pixel_ratio(self.thumbs)
         generation = self.doc.render_generation
         self._thumb_failed.intersection_update(
-            (generation, row, width, pixel_ratio) for row in visible)
-        for row in visible:
-            if (self.thumbs.is_rendered(row, width)
-                    or (generation, row, width, pixel_ratio) in self._thumb_failed):
+            (generation, row, width, pixel_ratio, rough) for row in visible)
+        ordered = visible
+        if rough:
+            selected = self.thumbs.currentRow()
+            if selected in visible:
+                ordered = [selected, *(row for row in visible if row != selected)]
+        for row in ordered:
+            key = (generation, row, width, pixel_ratio, rough)
+            if self.thumbs.is_rendered(row, width, allow_rough=rough) or key in self._thumb_failed:
                 continue
-            pw, _ = self._displayed_page_size(row)
+            pw, ph = self._displayed_page_size(row)
             zoom = (width / pw if pw else 0.2) * pixel_ratio
+            if rough:
+                zoom = min(zoom, SEARCH_THUMB_WIDTH / max(1, pw), SEARCH_THUMB_HEIGHT / max(1, ph))
             rotation = getattr(self.view, "page_rotation", lambda _page: 0)(row)
-            from .sidebar_thumbnail_worker import submit
-            try:
-                job = submit(self.doc, row, zoom, allow_snapshot_export=True)
-            except (OSError, ValueError, RuntimeError):
-                self._thumb_failed.add((generation, row, width, pixel_ratio))
-                self._schedule_thumbs()
-            else:
-                self._thumb_job = (job, self.doc, generation, row, width, pixel_ratio, rotation)
-                self._thumb_job_timer.start()
+            self._thumb_worker.submit(self.doc, (self.doc, key, rotation), row, zoom, None)
             break
         if visible:
             self.thumbs.evict_thumbnails_outside(
@@ -489,40 +506,43 @@ class ViewerMixin(NavigationMixin):
                 min(self.doc.page_count - 1, visible[-1] + 4))
         self.update_thumbnail_viewport_marker()
 
-    def _finish_thumbnail_job(self):
-        if self._thumb_job is None:
-            return
-        job, document, generation, row, width, ratio, rotation = self._thumb_job
-        if not job.done():
-            return
-        self._thumb_job_timer.stop()
-        self._thumb_job = None
+    def _finish_thumbnail_job(self, token, pixels, error):
+        document, key, rotation = token
+        generation, row, width, ratio, rough = key
+        searching = getattr(self, "_sidebar_mode", None) == "search"
         if (self.doc is document and document.render_generation == generation
                 and self.thumbs.isVisible() and row in self.thumbs.visible_rows()
                 and width == self.thumbs.thumbnail_width()
-                and ratio == render_pixel_ratio(self.thumbs)
+                and (not rough or searching)
+                and (rough or ratio == render_pixel_ratio(self.thumbs))
                 and rotation == getattr(self.view, "page_rotation", lambda _page: 0)(row)):
-            try:
-                rendered = job.result()
-            except Exception:
-                self._thumb_failed.add((generation, row, width, ratio))
+            if error is not None:
+                self._thumb_failed.add(key)
             else:
-                self._display_thumbnail(row, width, ratio, rotation, rendered)
-        self._schedule_thumbs()
+                self._display_thumbnail(row, width, ratio, rotation, pixels[2:], rough=rough)
+        self._schedule_thumbs(immediate=searching)
 
-    def _display_thumbnail(self, row, width, pixel_ratio, rotation, rendered):
+    def _display_thumbnail(self, row, width, pixel_ratio, rotation, rendered, *, rough):
         image = qimage_from_render(*rendered, device_pixel_ratio=pixel_ratio)
         if rotation:
             image = image.transformed(QTransform().rotate(rotation))
-        self.thumbs.set_thumb(row, image, rendered_width=width)
+        if rough:
+            # Expand only the small image. The red match outlines are painted
+            # separately at the thumbnail's display size.
+            size = QSize(width, self.thumbs.iconSize().height())
+            image = image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.thumbs.set_thumb(row, image, rendered_width=width, rough=rough)
 
     def _stop_thumbnail_jobs(self):
         self._thumb_timer.stop()
-        self._thumb_job_timer.stop()
-        if self._thumb_job is not None:
-            self._thumb_job[0].cancel()
-        self._thumb_job = None
+        self._thumb_worker.reset()
         self._thumb_failed.clear()
+
+    def on_thumbnail_visibility_changed(self, visible):
+        if visible:
+            self._schedule_thumbs()
+        else:
+            self._stop_thumbnail_jobs()
 
     def on_thumbnail_width_changed(self, _width):
         """기존 아이콘은 유지하고 리사이즈가 멈추면 새 폭으로 교체한다."""

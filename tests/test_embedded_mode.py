@@ -83,6 +83,38 @@ class EmbeddedModeTests(unittest.TestCase):
             self.assertTrue(window.close())
             self.assertNotIn(window, module._app_windows)
 
+    def test_embedded_module_keeps_standalone_history_private(self):
+        from pathlib import Path
+        from PyQt5.QtCore import Qt
+        from pdfeditor import settings
+
+        with self.document_windows() as (module, source), \
+                patch.object(settings, "_temporary_file_roots", return_value=()):
+            favorite = str(Path(source).with_name("favorite.pdf"))
+            settings.push_recent(favorite)
+            settings.add_favorite(favorite)
+            window = module.new_window(workspace_mode="reader")
+            tab = window.open_in_tab(str(source))
+            self.settle()
+            self.assertIsNotNone(tab.doc)
+            self.assertTrue(window._start_page.file_scroll.isHidden())
+            self.assertFalse(tab._recent_menu.menuAction().isVisible())
+            self.assertFalse(tab._fav_menu.menuAction().isVisible())
+            self.assertEqual(tab.thumbs.verticalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
+            self.assertEqual(tab.thumbs.horizontalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
+            tab._toggle_favorite()
+            tab.save_reading_position()
+            self.assertEqual(settings.recent_files(), [favorite])
+            self.assertEqual(settings.favorites(), [favorite])
+            self.assertIsNone(settings.reading_position(source))
+            standalone = module.new_window(workspace_mode="reader", standalone=True)
+            self.assertIsNot(standalone, window)
+            self.assertFalse(window.new_window().file_history_enabled)
+            self.assertEqual(settings.recent_files(), [favorite])
+            standalone.open_in_tab(str(source))
+            self.settle()
+            self.assertEqual(settings.recent_files(), [str(source), favorite])
+
     def test_first_open_renders_after_initial_layout_only_once(self):
         with self.document_windows() as (module, source):
             window = module.new_window(read_only=True)
@@ -100,6 +132,88 @@ class EmbeddedModeTests(unittest.TestCase):
             self.assertTrue(tab._view_ready)
             self.assertEqual(len(renders), 1, renders)
             self.assertEqual(renders[0][0], 0)
+
+    def test_find_sidebar_filters_thumbnails_and_marks_rotated_hit_locations(self):
+        import pymupdf
+        from PyQt5.QtCore import QPoint, Qt
+        from PyQt5.QtTest import QTest
+        from pdfeditor import settings
+
+        with self.document_windows() as (module, source):
+            with pymupdf.open() as pdf:
+                first = pdf.new_page(width=400, height=600)
+                first.insert_text((50, 80), "needle", fontsize=18)
+                first.insert_text((150, 480), "needle", fontsize=18)
+                first.set_cropbox(pymupdf.Rect(10, 20, 390, 580))
+                first.set_rotation(90)
+                pdf.new_page()
+                pdf.new_page()
+                pdf.new_page().insert_text((80, 100), "needle", fontsize=18)
+                pdf.save(source)
+
+            window = module.new_window(workspace_mode="reader")
+            tab = window.open_in_tab(str(source))
+            self.settle()
+            tab.set_sidebar_mode("bookmarks")
+            window.activateWindow()
+            tab.view.setFocus()
+            QTest.keyClick(tab.view, Qt.Key_F, Qt.ControlModifier)
+            self.assertEqual(tab._sidebar_mode, "search")
+            self.assertTrue(tab._search_edit.isVisible())
+            self.assertTrue(tab._sidebar_container.isAncestorOf(tab._search_edit))
+            self.assertEqual(settings.sidebar_mode(), "bookmarks")
+            x_positions = [
+                widget.mapTo(tab._sidebar_container, QPoint()).x()
+                for widget in (tab._sidebar_search_title, tab._search_edit, tab._search_count)
+            ]
+            self.assertEqual(len(set(x_positions)), 1)
+            sidebar_search = tab._sidebar_actions["search"]
+            self.assertIn(sidebar_search, tab._sidebar_button.menu().actions())
+            self.assertTrue(sidebar_search.isChecked())
+
+            tab._search_edit.setText("needle")
+            tab._search_edit.returnPressed.emit()
+            self.assertEqual(tab.thumbs._search_rows, [0, 3])
+            self.assertTrue(tab.thumbs.item(1).isHidden())
+            self.assertTrue(tab.thumbs.item(2).isHidden())
+            self.assertEqual(tab.thumbs.visible_rows(), [0, 3])
+            marked = tab.thumbs._search_results[0][1]
+            with pymupdf.open(source) as pdf:
+                page = pdf[0]
+                expected = page.search_for("needle")[1] * page.rotation_matrix
+                self.assertAlmostEqual(marked.x(), expected.x0 / page.rect.width, places=5)
+                self.assertAlmostEqual(marked.y(), expected.y0 / page.rect.height, places=5)
+
+            for _ in range(200):
+                if tab.thumbs.is_rendered(0):
+                    break
+                QTest.qWait(20)
+            self.assertTrue(tab.thumbs.is_rendered(0))
+            image = tab.thumbs._thumbnail_image_rect(0)
+            hit = QPoint(round(image.x() + marked.center().x() * image.width()),
+                         round(image.y() + marked.center().y() * image.height()))
+            screenshot = tab.thumbs.viewport().grab().toImage()
+            ratio = screenshot.devicePixelRatio()
+            left = round((image.x() + marked.left() * image.width()) * ratio)
+            top = round((image.y() + marked.top() * image.height()) * ratio)
+            self.assertTrue(any(
+                (color := screenshot.pixelColor(x, y)).red() > 170
+                and color.green() < 90 and color.blue() < 110
+                for x in range(left - 2, left + 4) for y in range(top - 2, top + 4)))
+            QTest.mouseClick(tab.thumbs.viewport(), Qt.LeftButton, pos=hit)
+            self.assertEqual(tab._search_pos, 1)
+            tab.search_next()
+            self.assertEqual(tab.page_index, 3)
+            self.assertEqual(tab.thumbs.currentRow(), 3)
+
+            tab._search_edit.setFocus()
+            QTest.keyClick(tab._search_edit, Qt.Key_Escape)
+            self.assertEqual(tab._sidebar_mode, "bookmarks")
+            self.assertFalse(tab.thumbs.item(1).isHidden())
+            self.assertEqual(tab._search_hits, [])
+            sidebar_search.trigger()
+            self.assertTrue(tab._search_edit.isVisible())
+            self.assertTrue(sidebar_search.isChecked())
 
     def test_open_dialog_opens_multiple_files_and_reuses_pending_tabs(self):
         with self.document_windows() as (module, source):

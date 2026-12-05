@@ -36,7 +36,7 @@ class FileHistoryTests(unittest.TestCase):
         settings.push_recent(self.path)
         settings.add_favorite(self.path)
         settings.add_favorite(self.other)
-        self.window = AppWindow()
+        self.window = AppWindow(workspace_mode="editor", standalone=True)
 
     def tearDown(self):
         # Failed tabs are disposed on the next event-loop turn, while their

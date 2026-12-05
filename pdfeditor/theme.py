@@ -366,7 +366,7 @@ QWidget#searchBar {
     border-bottom: 1px solid #e5e5e5;
 }
 
-QWidget#searchBar QToolButton {
+QWidget#searchBar QToolButton, QToolButton#sidebarCloseButton {
     min-width: 28px;
     max-width: 28px;
     padding: 0;

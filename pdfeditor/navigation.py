@@ -106,11 +106,11 @@ class NavigationMixin:
             bar.setValue(round(bar.maximum() * fraction))
 
     def schedule_reading_position(self):
-        if self.doc is not None and self._view_ready:
+        if self._shell.file_history_enabled and self.doc is not None and self._view_ready:
             self._position_timer.start()
 
     def save_reading_position(self):
-        if self.doc is None or not self._view_ready:
+        if not self._shell.file_history_enabled or self.doc is None or not self._view_ready:
             return
         try:
             settings.set_reading_position(self.doc.path, self.capture_view_state())

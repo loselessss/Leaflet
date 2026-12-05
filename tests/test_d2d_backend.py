@@ -411,6 +411,15 @@ class D2DBackendTests(unittest.TestCase):
                 # Keep earlier zoom/orientation frames, then reuse their
                 # overlapping pixels before and during a new pan refinement.
                 base = (20, 0, 0, 20, .25, -5.5)
+                def prepare_margin(resource, transform):
+                    self.assertTrue(surface.request_sharp_scene(resource, transform))
+                    self.assertTrue(surface.draw_sharp_scene(resource, transform))
+                    deadline = time.monotonic() + 10
+                    while surface.sharp_status() in (1, 3) and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    self.assertEqual(surface.sharp_status(), 2)
+
+                prepare_margin(scene, base)
                 self.assertFalse(surface.request_sharp_scene(scene, base))
                 ratio = 144 / 96
                 moved = (20, 0, 0, 20, .25 + 200 / ratio, -5.5 - 100 / ratio)
@@ -470,6 +479,7 @@ class D2DBackendTests(unittest.TestCase):
                 while surface.sharp_status() in (1, 3) and time.monotonic() < deadline:
                     time.sleep(.005)
                 shifted = (*original[:4], original[4] + 192 * 96 / 144, original[5])
+                prepare_margin(guarded, original)
                 self.assertTrue(surface.draw_sharp_scene(guarded, shifted))
                 self.assertTrue(surface.request_sharp_scene(guarded, shifted))
                 deadline = time.monotonic() + 10

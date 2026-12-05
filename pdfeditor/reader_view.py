@@ -55,7 +55,7 @@ ZOOM_ADAPTIVE_MAX_COMMANDS = 4096
 ZOOM_ADAPTIVE_MAX_PACKET_BYTES = 4 * 1024 * 1024
 ZOOM_ADAPTIVE_FAST_SECONDS = 0.010
 ZOOM_ADAPTIVE_SLOW_SECONDS = ZOOM_ANIMATION_FRAME_MS / 1000
-GPU_PAN_IDLE_MS = 60
+GPU_PAN_IDLE_MS = 16
 CPU_RASTER_SCENE_FEATURES = frozenset(("raster-shading", "cpu-island", "raster-pattern", "text-raster-fallback"))
 GPU_PENDING_SCENE_REASONS = frozenset(("GPU scene awaiting first frame",
     "GPU scene deferred by complexity probe", "GPU scene time budget exceeded"))
@@ -848,12 +848,6 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         else:
             if not reader.done():
                 return
-            if (not job.get("speculative") and
-                    (self._zoom_animation_timer.isActive() or self._gpu_pan_idle_timer.isActive())):
-                # A completed crop replaces the native GPU scene on paint.
-                # Keep it on the reader thread until input pauses.
-                self._vector_refine_poll_timer.start(30)
-                return
             scene, failure_reason = reader.take()
         if self._prefetch_jobs.get(job.get("page")) is job:
             self._prefetch_jobs.pop(job["page"])
@@ -1496,6 +1490,14 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                     # repeat the poster's expensive transparency composition.
                     preview = self._draw_cached_gpu_preview(page)
                     frame = None
+                    # At the same pixel scale an integer pan can reuse the
+                    # opaque overlap even if no preview covers the new strip.
+                    overlap = (not preview and not image_refining and page in self._gpu_presented_pages and
+                               self._d2d_surface.draw_sharp_partial(retained, transform))
+                    if overlap:
+                        if fresh and not self._sharp_poll_timer.isActive():
+                            self._sharp_refine_timer.start(0)
+                        return
                     if not preview and {"gpu-mask", "gpu-backdrop",
                             "rgb-transparency-approximation", "cpu-island"}.intersection(scene.features):
                         if allow_cpu:
@@ -2233,6 +2235,8 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 self.viewport().update()
             return
         self._sharp_poll_timer.stop()
+        if status == 2 and self._sharp_pending_key is not None:
+            self._sharp_attempted.pop(self._sharp_pending_key[0], None)
         self._sharp_pending_key = None
         self.viewport().update()
         self._sharp_refine_timer.start(0)

@@ -86,6 +86,7 @@ class DocumentWorkflowTests(unittest.TestCase):
         self.assertEqual(tab.page_index, 2)
         self.assertEqual(tab.view.zoom, 2)
 
+    @patch("pdfeditor.app.AppWindow.file_history_enabled", True)
     def test_reopen_restores_reading_position(self):
         tab = self.tab
         tab.show_page(2)

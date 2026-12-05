@@ -76,7 +76,7 @@ class EditorWorkspaceTests(unittest.TestCase):
             self.application.processEvents()
 
     def open_editor(self):
-        self.window = self.module.new_window(str(self.path), workspace_mode="editor")
+        self.window = self.module.new_window(str(self.path), workspace_mode="editor", standalone=True)
         self.window.resize(1080, 800)
         self.settle()
         return self.window._tabs.currentWidget()

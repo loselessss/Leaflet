@@ -1,12 +1,13 @@
 # Leaflet Release Notes
 
-## Unreleased (1.40.3)
+## 1.40.3 - 2026-12-05
 
-- PDFs reopen with a sharper first-page preview. The reader stays responsive while it prepares a new preview.
-- Keep zooming and panning while PDF previews and CPU-rendered tiles load.
-- Complex PDFs start preparing a sharp view during the zoom animation.
-- Zoom smoothly with fixed space for the PDF scrollbars.
-- Lightweight PDFs can show their first page directly on the GPU.
+- Search with Ctrl+F or from the ribbon’s Left Panel menu. Click a red outline on a page preview to jump to the match.
+- When you zoom into a complex PDF, the visible area sharpens first. Panning at the same zoom reuses the part that was already drawn.
+- Leaflet reuses sharper first-page previews when you reopen a PDF. Lightweight PDFs can open directly on the GPU, and you can keep using the reader while previews or CPU-rendered tiles load.
+- Scroll the page thumbnails with the mouse wheel. PDF file previews in Windows now have a red Leaflet badge.
+- Documents opened through Leaflet’s embedded module have separate file history from the standalone app.
+- The reader checks for existing text only when you run OCR.
 
 ## 1.40.2 - 2026-12-03
 

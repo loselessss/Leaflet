@@ -1,9 +1,18 @@
 # Changelog
 
-## Unreleased (1.40.3)
+## 1.40.3 - 2026-12-05
+
+### 개선
+
+- Keep file history and reading positions private to the standalone app. The thumbnail panel scrolls with the mouse wheel and has no visible scrollbar.
+- PDF thumbnails show a red Leaflet badge. GPU zoom prioritizes visible tiles and applies completed work while panning.
+- Open search with Ctrl+F or from the ribbon’s Left Panel menu. Matching page thumbnails show red outlines around the results.
 
 ### 성능 개선
 
+- Panning at the same zoom reuses sharp overlapping GPU pixels while newly exposed areas fill in.
+- Render search thumbnails at a smaller size and reuse the same CPU worker for the document.
+- Reuse GPU scenes from the scratch disk when reopening unchanged PDFs in the reader.
 - Prepare a sharper first-page preview off the reader thread and reuse it from the scratch disk.
 - Check for an existing text layer in the reader only when OCR runs.
 - Render PDF previews and CPU tiles in background workers to keep the interface responsive.

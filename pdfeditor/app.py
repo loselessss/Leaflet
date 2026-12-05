@@ -380,21 +380,29 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         sidebar_header = QWidget()
         sidebar_header.setObjectName("sidebarHeader")
         sidebar_header_layout = QHBoxLayout(sidebar_header)
-        sidebar_header_layout.setContentsMargins(10, 3, 4, 3)
+        sidebar_header_layout.setContentsMargins(8, 4, 8, 4)
+        sidebar_header_layout.setSpacing(4)
         self._sidebar_title = QToolButton()
         self._sidebar_title.setAutoRaise(True)
         self._sidebar_title.setText(tr("페이지 미리보기"))
         self._sidebar_title.clicked.connect(self.toggle_page_list)
         sidebar_header_layout.addWidget(self._sidebar_title, 1)
+        self._sidebar_search_title = QLabel(localize("Find in document", "문서 검색"))
+        self._sidebar_search_title.hide()
+        sidebar_header_layout.addWidget(self._sidebar_search_title, 1)
         self._sidebar_close_button = QToolButton()
         self._sidebar_close_button.setObjectName("sidebarCloseButton")
         self._sidebar_close_button.setIcon(fluent_icon("close", size=16))
+        self._sidebar_close_button.setFixedSize(28, 28)
         self._sidebar_close_button.setAutoRaise(True)
         self._sidebar_close_button.setToolTip(tr("왼쪽 패널 닫기"))
         self._sidebar_close_button.setAccessibleName(tr("왼쪽 패널 닫기"))
-        self._sidebar_close_button.clicked.connect(lambda: self.set_sidebar_mode("none"))
+        self._sidebar_close_button.clicked.connect(
+            lambda: self.hide_search() if self._sidebar_mode == "search"
+            else self.set_sidebar_mode("none"))
         sidebar_header_layout.addWidget(self._sidebar_close_button)
         sidebar_layout.addWidget(sidebar_header)
+        sidebar_layout.addWidget(self._build_search_bar())
         sidebar_layout.addWidget(self._sidebar_stack, 1)
         if self._shell.workspace_mode in ("reader", "editor"):
             from .reader_view import TiledPageView
@@ -411,7 +419,6 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         rlay = QVBoxLayout(right)
         rlay.setContentsMargins(0, 0, 0, 0)
         rlay.setSpacing(0)
-        rlay.addWidget(self._build_search_bar())
         self._editor_canvas_stack = None
         if self._shell.workspace_mode == "editor":
             self._editor_canvas_stack = QStackedWidget()
@@ -436,6 +443,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self.thumbs.page_selected.connect(self.show_page)
         self.thumbs.page_position_requested.connect(
             self.navigate_from_thumbnail)
+        self.thumbs.search_result_requested.connect(self.select_search_thumbnail)
         self.bookmarks.page_selected.connect(self.show_page)
         self.bookmarks.add_requested.connect(self.add_current_bookmark)
         self.bookmarks.rename_requested.connect(self.rename_bookmark)
@@ -445,6 +453,8 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             lambda _v: self._schedule_thumbs())
         self.thumbs.thumbnail_width_changed.connect(
             self.on_thumbnail_width_changed)
+        self.thumbs.thumbnail_visibility_changed.connect(
+            self.on_thumbnail_visibility_changed)
         self.view.zoom_changed.connect(self.on_zoom_changed)
         self.view.viewport_changed.connect(
             self.update_thumbnail_viewport_marker)
@@ -492,41 +502,43 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
     def _build_search_bar(self):
         bar = QWidget()
         bar.setObjectName("searchBar")
-        h = QHBoxLayout(bar)
-        h.setContentsMargins(6, 4, 6, 4)
+        layout = QVBoxLayout(bar)
+        layout.setContentsMargins(8, 4, 8, 6)
+        layout.setSpacing(4)
         self._search_edit = QLineEdit()
+        self._search_edit.setMinimumWidth(0)
+        self._search_edit.setClearButtonEnabled(True)
         self._search_edit.addAction(
             fluent_icon("search", size=16), QLineEdit.LeadingPosition)
-        self._search_edit.setPlaceholderText("검색어 입력 후 Enter (F3 다음 / Shift+F3 이전)")
+        self._search_edit.setPlaceholderText(localize("Search text", "검색어 입력"))
+        self._search_edit.setToolTip(localize("Press Enter to search", "Enter를 눌러 검색"))
+        self._search_edit.setAccessibleName(localize("Search text", "검색어 입력"))
         self._search_edit.returnPressed.connect(
             lambda: self.search_start(self._search_edit.text()))
+        self._search_edit.textEdited.connect(
+            lambda value: self.search_clear() if not value.strip() else None)
+        layout.addWidget(self._search_edit)
+        controls = QHBoxLayout()
+        controls.setSpacing(4)
+        controls.setContentsMargins(0, 0, 0, 0)
         self._search_count = QLabel("")
         prev_btn = QToolButton(); prev_btn.setIcon(fluent_icon("chevron_up", size=16))
         next_btn = QToolButton(); next_btn.setIcon(fluent_icon("chevron_down", size=16))
-        prev_btn.setToolTip("이전 검색 결과 (Shift+F3)")
-        next_btn.setToolTip("다음 검색 결과 (F3)")
+        prev_btn.setToolTip(localize("Previous match (Shift+F3)", "이전 검색 결과 (Shift+F3)"))
+        next_btn.setToolTip(localize("Next match (F3)", "다음 검색 결과 (F3)"))
+        prev_btn.setAccessibleName(prev_btn.toolTip())
+        next_btn.setAccessibleName(next_btn.toolTip())
+        prev_btn.setFixedSize(28, 28)
+        next_btn.setFixedSize(28, 28)
         prev_btn.clicked.connect(lambda _c=False: self.search_prev())
         next_btn.clicked.connect(lambda _c=False: self.search_next())
-        close_btn = QPushButton("닫기")
-        close_btn.setIcon(fluent_icon("close", size=16))
-        close_btn.clicked.connect(lambda _c=False: self.hide_search())
-        for w in (self._search_edit, self._search_count, prev_btn, next_btn, close_btn):
-            h.addWidget(w)
-        h.setStretch(0, 1)
+        controls.addWidget(self._search_count, 1)
+        controls.addWidget(prev_btn)
+        controls.addWidget(next_btn)
+        layout.addLayout(controls)
         bar.hide()
         self._search_bar = bar
         return bar
-
-    def show_search(self):
-        if self.is_editor_overview():
-            self.open_page_editor(edit_text=False)
-        self._search_bar.show()
-        self._search_edit.setFocus()
-        self._search_edit.selectAll()
-
-    def hide_search(self):
-        self._search_bar.hide()
-        self.search_clear()
 
     def _act(self, menu, text, shortcut, slot, icon_name=None):
         a = _make_action(self, text, shortcut, slot, icon_name)
@@ -552,6 +564,8 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._fav_menu.setIcon(fluent_icon("star"))
         self._fav_menu.setToolTipsVisible(True)
         self._fav_menu.aboutToShow.connect(self._rebuild_fav_menu)
+        self._recent_menu.menuAction().setVisible(self._shell.file_history_enabled)
+        self._fav_menu.menuAction().setVisible(self._shell.file_history_enabled)
         m.addSeparator()
         annotation_mode = (self.read_only and self.annotations_enabled
                            and self._shell.workspace_mode != "reader")
@@ -726,6 +740,11 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             action.setCheckable(True)
             self._sidebar_group.addAction(action)
             self._sidebar_actions[mode] = action
+        sidebar_search = self._act(sidebar_menu, localize("Search", "검색"), None,
+                                   self.show_search, "search")
+        sidebar_search.setCheckable(True)
+        self._sidebar_group.addAction(sidebar_search)
+        self._sidebar_actions["search"] = sidebar_search
         self._sidebar_cycle_act = _make_action(
             self, "왼쪽 패널 전환", "Ctrl+Shift+B",
             self.cycle_sidebar_mode, "sidebar_left")
@@ -790,7 +809,8 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             tool_bar.addAction(self._rotate_cw_act)
             tool_bar.addAction(self._search_act)
             tool_bar.addSeparator()
-            tool_bar.addAction(self._favorite_act)
+            if self._shell.file_history_enabled:
+                tool_bar.addAction(self._favorite_act)
             tool_bar.addSeparator()
             self._sidebar_button = QToolButton(tool_bar)
             self._sidebar_button.setObjectName("sidebarRibbonButton")
@@ -1003,7 +1023,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
 
     def _sync_favorite_action(self):
         """현재 문서의 즐겨찾기 여부를 도구 모음에 반영한다."""
-        if self.doc is None or not self.doc.path:
+        if not self._shell.file_history_enabled or self.doc is None or not self.doc.path:
             self._favorite_act.setText(tr("즐겨찾기 추가"))
             self._favorite_act.setIcon(fluent_icon("star"))
             self._favorite_act.setToolTip(tr("PDF를 연 뒤 즐겨찾기에 추가할 수 있습니다"))
@@ -1021,7 +1041,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             "현재 PDF를 즐겨찾기에 추가합니다"))
 
     def _toggle_favorite(self):
-        if self.doc is None:
+        if not self._shell.file_history_enabled or self.doc is None:
             return
         if settings.is_favorite(self.doc.path):
             settings.remove_favorite(self.doc.path)
@@ -1095,18 +1115,22 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._view_ready = False
         self.clear_navigation_history()
         self._restore_initial_view = bool(getattr(self, "_pending_view_state", None))
-        self._initial_reading_state = (getattr(self, "_pending_view_state", None)
-                                       or settings.reading_position(path))
+        self._initial_reading_state = getattr(self, "_pending_view_state", None)
+        if self._initial_reading_state is None and self._shell.file_history_enabled:
+            self._initial_reading_state = settings.reading_position(path)
         self._pending_view_state = None
         self.page_index = 0
         self._sync_favorite_action()
         self.thumbs.reset_pages(doc.page_count)
+        self._sync_search_thumbnails()
+        self._update_search_count()
         self.bookmarks.set_bookmarks(doc.bookmarks())
         self._update_title()
-        try:
-            settings.push_recent(path)
-        except OSError:
-            pass  # Preferences must not invalidate an otherwise usable PDF.
+        if self._shell.file_history_enabled:
+            try:
+                settings.push_recent(path)
+            except OSError:
+                pass  # Preferences must not invalidate an otherwise usable PDF.
         initial = self._initial_reading_state
         target = max(0, min(initial["page"], doc.page_count - 1)) if initial else 0
         if initial:
@@ -1115,6 +1139,8 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         # Rendering before the final layout repeats CPU rasterization / GPU
         # preparation at a provisional width. Render once on the next turn.
         self.page_index = target
+        if getattr(self.view, "_d2d_requested", False):
+            doc.gpu_scene_disk_cache_key(target)  # Start the file digest off the UI thread.
         QTimer.singleShot(0, lambda d=doc: self.finish_initial_layout(d))
         self._schedule_thumbs()
         self._notes_changed()
@@ -1480,12 +1506,17 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
     def access_policy(self):
         return (self.read_only, self.annotations_enabled, self.autosave_annotations)
 
+    @property
+    def file_history_enabled(self):
+        return self._standalone
+
     def __init__(self, updates_enabled=False, *, read_only=False,
                  annotations_enabled=None, autosave_annotations=True,
-                 workspace_mode=None):
+                 workspace_mode=None, standalone=False):
         super().__init__()
         self._window_chrome = None
         self._workspace_mode = workspace_mode
+        self._standalone = bool(standalone or updates_enabled)
         self._read_only, self._annotations_enabled = workspace_policy(
             workspace_mode, read_only, annotations_enabled)
         self._autosave_annotations = (False if workspace_mode == "reader"
@@ -1522,7 +1553,8 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
 
         self._start_page = StartPage(workspace_mode=(
             self.workspace_mode or ("reader" if self.read_only else "editor")),
-            workspace_switching=self.workspace_mode in ('reader', 'editor'))
+            workspace_switching=self.workspace_mode in ('reader', 'editor'),
+            file_history_enabled=self.file_history_enabled)
         self._start_page.open_file.connect(self.open_recent)
         self._start_page.browse.connect(self.open_dialog)
         self._start_page.back_to_doc.connect(self._show_tabs_if_any)
@@ -1752,7 +1784,8 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
                           read_only=self.read_only,
                           annotations_enabled=self.annotations_enabled,
                           autosave_annotations=self.autosave_annotations,
-                          workspace_mode=self.workspace_mode)
+                          workspace_mode=self.workspace_mode,
+                          standalone=self._standalone)
 
     def _build_shell_menu(self):
         mb = QMenuBar(self)
@@ -2289,7 +2322,8 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         """같은 프로세스의 다른 창에서 문서 위젯과 편집 상태를 그대로 받는다."""
         if (source.access_policy != self.access_policy or
                 source.workspace_mode != self.workspace_mode or
-                source.updates_enabled != self.updates_enabled):
+                source.updates_enabled != self.updates_enabled or
+                source.file_history_enabled != self.file_history_enabled):
             return False
         source_index = source._tabs.indexOf(tab)
         if source_index < 0:
@@ -2504,7 +2538,7 @@ _app_windows = []
 
 def new_window(path=None, force_new=False, updates_enabled=None, *,
                read_only=False, annotations_enabled=None, autosave_annotations=True,
-               workspace_mode=None):
+               workspace_mode=None, standalone=False):
     """Open an embedded viewer/editor. ``read_only=True`` disables body edits.
 
     Read-only mode retains viewing, search, selection, copy and printing.
@@ -2512,9 +2546,8 @@ def new_window(path=None, force_new=False, updates_enabled=None, *,
     never reused. Set the policy when opening a window, not on an open document.
     In read-only mode, annotations_enabled=True enables sidecar annotations;
     autosave_annotations=False makes their saving manual (Ctrl+S).
-    Standalone workspaces opt in with workspace_mode="reader" or "editor".
-    The standalone reader saves annotations into the PDF manually with Ctrl+S.
-    Omit it in embedded hosts to preserve their existing policy and menus.
+    The Leaflet launcher enables standalone file history. Embedded viewers
+    leave it disabled regardless of which workspace they use.
     """
     read_only, annotation_flag = workspace_policy(
         workspace_mode, read_only, annotations_enabled)
@@ -2522,6 +2555,7 @@ def new_window(path=None, force_new=False, updates_enabled=None, *,
         autosave_annotations = False
     policy = (bool(read_only), annotation_flag, bool(autosave_annotations))
     updates_enabled = bool(updates_enabled)
+    standalone = bool(standalone or updates_enabled)
     application = QApplication.instance()
     if application is not None:
         # Embedded hosts use the same English UI without enabling Leaflet updates.
@@ -2529,13 +2563,14 @@ def new_window(path=None, force_new=False, updates_enabled=None, *,
     window = next((candidate for candidate in _app_windows
                    if candidate.access_policy == policy
                    and candidate.workspace_mode == workspace_mode
+                   and candidate.file_history_enabled == standalone
                    and candidate.updates_enabled == updates_enabled),
                   None)
     if force_new or window is None:
         window = AppWindow(updates_enabled=updates_enabled, read_only=read_only,
                            annotations_enabled=annotation_flag,
                            autosave_annotations=autosave_annotations,
-                           workspace_mode=workspace_mode)
+                           workspace_mode=workspace_mode, standalone=standalone)
         if _app_windows:
             previous = _app_windows[-1]
             window.move(previous.x() + 30, previous.y() + 30)

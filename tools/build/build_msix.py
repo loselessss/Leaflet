@@ -86,7 +86,7 @@ def manifest(version, name, publisher, display_name):
         supported = ET.SubElement(association,'{'+UAP+'}SupportedFileTypes')
         ET.SubElement(supported,'{'+UAP+'}FileType').text=suffix
         if suffix == '.pdf':
-            association.set('{'+DESKTOP5+'}ThumbnailTypeOverlay', r'Assets\Square44x44Logo.png')
+            association.set('{'+DESKTOP5+'}ThumbnailTypeOverlay', r'Assets\PdfOverlay.png')
             ET.SubElement(association, '{'+DESKTOP2+'}ThumbnailHandler', Clsid=PDF_THUMBNAIL_CLSID)
     com_extension = ET.SubElement(extensions, '{'+COM+'}Extension', Category='windows.comServer')
     com_server = ET.SubElement(com_extension, '{'+COM+'}ComServer')
@@ -142,6 +142,8 @@ def stage_package(source, destination, *, version, name, publisher, display_name
         image=image.convert('RGBA')
         for label,size in [('StoreLogo',50),('Square44x44Logo',44),('Square150x150Logo',150)]:
             image.resize((size,size),Image.Resampling.LANCZOS).save(assets/(label+'.png'))
+    with Image.open(Path(icon).parent / 'pdf_overlay.ico') as overlay:
+        overlay.convert('RGBA').save(assets/'PdfOverlay.png')
     for _, _, label, filename in FILE_ASSOCIATIONS:
         association_icon = Path(icon).parent / filename
         shutil.copyfile(association_icon, assets / (label + '.ico'))

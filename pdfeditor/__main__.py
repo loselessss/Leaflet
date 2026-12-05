@@ -97,7 +97,8 @@ def main(*, allow_residency=True, development=False):
 
     # 공식 실행 진입점에서만 자체 업데이트를 켠다. 다른 프로그램이
     # pdfeditor를 내부 모듈로 불러 new_window/AppWindow를 만들면 기본값은 꺼짐이다.
-    window = new_window(args.path, updates_enabled=not args.no_updates, workspace_mode=workspace)
+    window = new_window(args.path, updates_enabled=not args.no_updates,
+                        workspace_mode=workspace, standalone=True)
     if getattr(args, "profile", False):
         from .dev_function_inspector import FunctionInspector
         inspector = FunctionInspector(window)

@@ -1460,8 +1460,11 @@ class ReaderViewTests(unittest.TestCase):
             self.view._poll_sharp_refine()
             update.assert_called_once()
         self.assertFalse(self.view._sharp_poll_timer.isActive())
+        surface.request_sharp_scene.return_value = False
         self.view._start_sharp_refine()
-        surface.request_sharp_scene.assert_called_once()
+        self.assertEqual(surface.request_sharp_scene.call_count, 2)
+        self.view._start_sharp_refine()
+        self.assertEqual(surface.request_sharp_scene.call_count, 2)
         self.view.stop_rendering()
         surface.cancel_sharp.assert_called()
         self.assertFalse(self.view._sharp_refine_timer.isActive())
@@ -1978,7 +1981,7 @@ class ReaderViewTests(unittest.TestCase):
                 timer.stop()
         self.assertEqual(self.view._d2d_surface.draw_bitmap.call_count, 2)
 
-    def test_completed_gpu_crop_stays_available_until_pan_pauses(self):
+    def test_completed_gpu_crop_is_applied_during_pan(self):
         from pdfeditor.gpu_raster import VectorPage
 
         region = self.view._gpu_visible_region(0, padded=True)
@@ -1994,11 +1997,6 @@ class ReaderViewTests(unittest.TestCase):
         self.view._vector_refine_process = process
         self.view._vector_refine_job = job
         self.view._gpu_pan_idle_timer.start(1000)
-        self.view._poll_vector_refine_job(process, job)
-        reader.take.assert_not_called()
-        self.assertIs(self.view._vector_refine_job, job)
-
-        self.view._gpu_pan_idle_timer.stop()
         self.view._poll_vector_refine_job(process, job)
         reader.take.assert_called_once()
         self.assertIs(self.view._display_vector_scene(0), scene)

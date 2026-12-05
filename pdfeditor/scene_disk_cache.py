@@ -125,7 +125,7 @@ def key(document, page, scale, aggressive, *, on_ready=None, defer_ready=False):
         if not _limit():
             return None
         if (document.render_generation or document._doc.is_dirty or
-                document.password_protected or document._annotation_store or
+                document.password_protected or document._has_annotation_overlay() or
                 not getattr(document, "_disk_cache_source", None)):
             return None
         path, original = document._disk_cache_source

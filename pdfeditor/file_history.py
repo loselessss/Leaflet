@@ -9,6 +9,8 @@ from .i18n import localize, tr
 
 class FileHistoryMixin:
     def open_recent(self, path):
+        if not self.file_history_enabled:
+            return self.open_in_tab(path)
         if not os.path.isfile(path):
             self._offer_remove_file_entry(path, localize(
                 "The file has moved, was deleted, or is unavailable.",

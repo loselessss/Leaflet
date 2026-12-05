@@ -1,6 +1,8 @@
 """재사용 위젯 — PageCanvas/PageView(메인 페이지 뷰), ThumbList(썸네일)."""
 
-from PyQt5.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
+from bisect import bisect_left, bisect_right
+
+from PyQt5.QtCore import QPoint, QPointF, QRectF, QSignalBlocker, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QImage, QIcon, QPainter, QPalette, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QListWidget, QListWidgetItem,
@@ -26,6 +28,7 @@ THUMB_MAX_W = 360
 THUMB_LABEL_H = 22
 THUMB_ITEM_EXTRA_H = 32
 THUMB_SPREAD_ROLE = Qt.UserRole + 2
+THUMB_ROUGH_ROLE = Qt.UserRole + 3
 
 # 오버레이 색 — 선택은 파랑, 검색은 노랑, 현재 검색 항목은 주황
 SEL_COLOR = QColor(0, 120, 215, 70)
@@ -735,7 +738,9 @@ class ThumbList(QListWidget):
 
     page_selected = pyqtSignal(int)
     page_position_requested = pyqtSignal(int, QPointF)
+    search_result_requested = pyqtSignal(int, int)
     thumbnail_width_changed = pyqtSignal(int)
+    thumbnail_visibility_changed = pyqtSignal(bool)
 
     # 뷰포트 크기를 모를 때(레이아웃 전) 렌더할 최대 항목 수 — 여기서
     # count-1까지 그려버리면 대용량 PDF에서 전 페이지를 렌더하게 된다.
@@ -750,6 +755,8 @@ class ThumbList(QListWidget):
         self.setUniformItemSizes(True)
         self.setItemDelegate(ThumbnailDelegate(self))
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setDragDropMode(QAbstractItemView.NoDragDrop)
         self.setDragEnabled(False)
         self.setAcceptDrops(False)
@@ -762,11 +769,13 @@ class ThumbList(QListWidget):
         self._viewport_page = -1
         self._viewport_rect = None
         self._spread_rows = set()
+        self._search_results = None
+        self._search_rows = []
         self._thumb_width = 0
         self._apply_responsive_size()
 
     def _on_row(self, row):
-        if row >= 0:
+        if row >= 0 and self._search_results is None:
             self.page_selected.emit(row)
 
     def mousePressEvent(self, event):
@@ -825,6 +834,19 @@ class ThumbList(QListWidget):
         if event.button() != Qt.LeftButton or navigation_press is None:
             return
         target = self.thumbnail_point_at(event.pos())
+        if self._search_results is not None:
+            item = self.itemAt(event.pos())
+            if item is not None:
+                row = self.row(item)
+                hit = 0
+                if target and target[0] == row:
+                    point = target[1]
+                    rects = self._search_results[row]
+                    hit = min(range(len(rects)), key=lambda i: (
+                        (point.x() - rects[i].center().x()) ** 2
+                        + (point.y() - rects[i].center().y()) ** 2))
+                self.search_result_requested.emit(row, hit)
+            return
         if target is not None:
             row, point = target
             self.page_position_requested.emit(row, point)
@@ -834,11 +856,21 @@ class ThumbList(QListWidget):
             self.setCursor(Qt.ArrowCursor)
         super().leaveEvent(event)
 
+    def keyPressEvent(self, event):
+        if (self._search_results is not None and self.currentRow() in self._search_results
+                and event.key() in (Qt.Key_Return, Qt.Key_Enter)):
+            self.search_result_requested.emit(self.currentRow(), 0)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def reset_pages(self, count):
         """페이지 수만큼 빈 항목 생성 — 아이콘은 나중에 채워진다."""
         self.clear()
         self._rendered_rows.clear()
         self._spread_rows.clear()
+        self._search_results = None
+        self._search_rows = []
         for i in range(count):
             it = QListWidgetItem("%d" % (i + 1))
             it.setTextAlignment(Qt.AlignHCenter | Qt.AlignBottom)
@@ -851,6 +883,23 @@ class ThumbList(QListWidget):
             it.setData(Qt.UserRole + 1, 1.0)  # 페이지 가로/세로 비율
             it.setData(THUMB_SPREAD_ROLE, False)
             self.addItem(it)
+
+    def set_search_results(self, results):
+        """Filter the existing thumbnails and keep their cached page images."""
+        previous = self._search_results
+        if previous is None and results is None:
+            return
+        changed = (range(self.count()) if previous is None or results is None
+                   else previous.keys() ^ results.keys())
+        self._search_results = results
+        self._search_rows = sorted(results) if results is not None else []
+        self._marker_dragging = False
+        self._navigation_press = None
+        self.setCursor(Qt.ArrowCursor)
+        with QSignalBlocker(self):
+            for row in changed:
+                self.item(row).setHidden(results is not None and row not in results)
+        self.viewport().update()
 
     def set_spread_pages(self, pages):
         """Highlight every thumbnail currently visible in the page spread."""
@@ -871,6 +920,11 @@ class ThumbList(QListWidget):
             return []
         top = self._row_near_viewport_edge(from_top=True)
         bot = self._row_near_viewport_edge(from_top=False)
+        if self._search_results is not None:
+            first = bisect_left(self._search_rows, max(0, top))
+            last = (bisect_right(self._search_rows, bot) + 1 if bot >= 0
+                    else first + self.FALLBACK_WINDOW)
+            return self._search_rows[first:last]
         if top < 0:
             top = 0
         if bot < 0:
@@ -897,7 +951,7 @@ class ThumbList(QListWidget):
                 return row
         return -1
 
-    def set_thumb(self, row, img, rendered_width=None):
+    def set_thumb(self, row, img, rendered_width=None, *, rough=False):
         it = self.item(row)
         if it is not None:
             it.setIcon(QIcon(QPixmap.fromImage(img)))
@@ -907,12 +961,14 @@ class ThumbList(QListWidget):
             it.setData(Qt.UserRole, rendered_width or round(logical_w))
             it.setData(Qt.UserRole + 1,
                        logical_w / logical_h if logical_h else 1.0)
+            it.setData(THUMB_ROUGH_ROLE, rough)
             self._rendered_rows.add(row)
 
     def evict_thumbnails_outside(self, first, last):
         """Release rendered pixmaps outside the nearby thumbnail window."""
         for row in list(self._rendered_rows):
-            if first <= row <= last:
+            if (first <= row <= last
+                    and (self._search_results is None or row in self._search_results)):
                 continue
             item = self.item(row)
             if item is not None:
@@ -920,17 +976,21 @@ class ThumbList(QListWidget):
                 item.setData(Qt.UserRole, False)
             self._rendered_rows.discard(row)
 
-    def is_rendered(self, row, width=None):
+    def is_rendered(self, row, width=None, *, allow_rough=False):
         it = self.item(row)
         if not it:
             return False
         rendered_width = it.data(Qt.UserRole)
-        return bool(rendered_width) if width is None else rendered_width == width
+        if width is None:
+            return bool(rendered_width)
+        return rendered_width == width and (allow_rough or not it.data(THUMB_ROUGH_ROLE))
 
-    def invalidate(self, row):
+    def invalidate(self, row, *, clear_image=False):
         """페이지 내용이 바뀌었을 때(주석 추가 등) 다시 그리게 표시."""
         it = self.item(row)
         if it is not None:
+            if clear_image:
+                it.setIcon(QIcon())
             it.setData(Qt.UserRole, False)
             self._rendered_rows.discard(row)
 
@@ -953,6 +1013,14 @@ class ThumbList(QListWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._apply_responsive_size()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.thumbnail_visibility_changed.emit(True)
+
+    def hideEvent(self, event):
+        self.thumbnail_visibility_changed.emit(False)
+        super().hideEvent(event)
 
     def set_viewport_marker(self, page, rect):
         if page == self._viewport_page and rect == self._viewport_rect:
@@ -1004,7 +1072,7 @@ class ThumbList(QListWidget):
 
     def _viewport_marker_rect(self):
         """Return the visible blue viewport marker in thumbnail coordinates."""
-        if self._viewport_rect is None or self._viewport_page < 0:
+        if self._search_results is not None or self._viewport_rect is None or self._viewport_page < 0:
             return QRectF()
         image_rect = self._thumbnail_image_rect(self._viewport_page)
         if image_rect.isEmpty():
@@ -1044,9 +1112,11 @@ class ThumbList(QListWidget):
             label_rect = self._thumbnail_label_rect(row)
             if label_rect.intersects(QRectF(self.viewport().rect())):
                 painter.drawText(label_rect, Qt.AlignCenter, item.text())
+            if self._search_results is not None:
+                self._paint_search_rects(painter, row)
         painter.end()
 
-        if self._viewport_rect is None or self._viewport_page < 0:
+        if self._search_results is not None or self._viewport_rect is None or self._viewport_page < 0:
             return
         item = self.item(self._viewport_page)
         if item is None or item.icon().isNull():
@@ -1062,3 +1132,20 @@ class ThumbList(QListWidget):
         painter.setPen(QPen(QColor(0, 100, 210), 2))
         painter.drawRect(marker)
         painter.end()
+
+    def _paint_search_rects(self, painter, row):
+        image = self._thumbnail_image_rect(row)
+        if image.isEmpty():
+            return
+        painter.save()
+        painter.setClipRect(image)
+        painter.setPen(QPen(QColor("#e22132"), 1.5))
+        painter.setBrush(QColor(226, 33, 50, 28))
+        for rect in self._search_results.get(row, ()):
+            if not rect.isEmpty():
+                painter.drawRect(QRectF(
+                    image.left() + rect.x() * image.width(),
+                    image.top() + rect.y() * image.height(),
+                    max(2.0, rect.width() * image.width()),
+                    max(2.0, rect.height() * image.height())))
+        painter.restore()

@@ -4,7 +4,8 @@
 get_text를 부르면 큰 페이지에서 버벅인다.
 """
 
-from PyQt5.QtCore import QRectF, Qt
+from PyQt5.QtCore import QRectF, QSignalBlocker, Qt
+from PyQt5.QtGui import QTransform
 
 from .i18n import tr, localize
 from PyQt5.QtWidgets import QApplication, QProgressDialog
@@ -95,6 +96,7 @@ class TextSelectMixin:
         self._selected = []      # 현재 선택된 word 튜플들
         self._search_query = ""
         self._search_hits = []   # (page, QRectF) 목록
+        self._search_page_hits = {}
         self._search_pos = -1
         self._selection_document_id = ""
 
@@ -104,6 +106,7 @@ class TextSelectMixin:
         self._selected = []
         self._search_query = ""
         self._search_hits = []
+        self._search_page_hits.clear()
         self._search_pos = -1
 
     # --- 페이지 전환 훅 ------------------------------------------------
@@ -261,20 +264,45 @@ class TextSelectMixin:
 
     # --- 검색 ----------------------------------------------------------
 
+    def show_search(self):
+        if self.doc is None:
+            return
+        if self.is_editor_overview():
+            self.open_page_editor(edit_text=False)
+        if self._sidebar_mode != "search":
+            self._search_previous_sidebar_mode = self._sidebar_mode
+            self.set_sidebar_mode("search", persist=False)
+        self._search_edit.setFocus()
+        self._search_edit.selectAll()
+
+    def hide_search(self):
+        if self._sidebar_mode == "search":
+            self.set_sidebar_mode(self._search_previous_sidebar_mode, persist=False)
+            self.view.setFocus()
+
     def search_start(self, query):
         """새 검색 — 전체 페이지에서 일치 목록을 만들고 현재 페이지
         이후의 첫 결과로 이동. 같은 질의로 다시 부르면 다음 결과로."""
         query = query.strip()
-        if not query or self.doc is None:
+        if self.doc is None:
+            return
+        if not query:
+            self.search_clear()
             return
         if query == self._search_query and self._search_hits:
             self.search_next()
             return
         self._search_query = query
         self._search_hits = []
+        self._search_page_hits.clear()
         for p in range(self.doc.page_count):
-            for x0, y0, x1, y1 in self.doc.search(p, query):
+            found = self.doc.search(p, query)
+            start = len(self._search_hits)
+            for x0, y0, x1, y1 in found:
                 self._search_hits.append((p, QRectF(x0, y0, x1 - x0, y1 - y0)))
+            if found:
+                self._search_page_hits[p] = range(start, len(self._search_hits))
+        self._sync_search_thumbnails()
         if not self._search_hits:
             self._search_pos = -1
             self._apply_search_overlay()
@@ -302,9 +330,41 @@ class TextSelectMixin:
     def search_clear(self):
         self._search_query = ""
         self._search_hits = []
+        self._search_page_hits.clear()
         self._search_pos = -1
+        self._sync_search_thumbnails()
         self._apply_search_overlay()
         self._update_search_count()
+
+    def _sync_search_thumbnails(self):
+        if getattr(self, "_sidebar_mode", None) != "search":
+            return
+        results = {}
+        rotation = getattr(self.view, "page_rotation", lambda _page: 0)
+        if self.doc is not None:
+            for page, indexes in self._search_page_hits.items():
+                if page >= self.doc.page_count:
+                    continue
+                width, height = self.doc.page_size(page)
+                transform = QTransform().rotate(rotation(page))
+                bounds = transform.mapRect(QRectF(0, 0, width, height))
+                rects = []
+                for index in indexes:
+                    rect = transform.mapRect(self._search_hits[index][1]).intersected(bounds)
+                    rects.append(QRectF(
+                        (rect.x() - bounds.x()) / bounds.width(),
+                        (rect.y() - bounds.y()) / bounds.height(),
+                        rect.width() / bounds.width(), rect.height() / bounds.height()
+                    ) if not bounds.isEmpty() else QRectF())
+                results[page] = rects
+        self.thumbs.set_search_results(results)
+        self._schedule_thumbs(immediate=True)
+
+    def select_search_thumbnail(self, page, hit):
+        indexes = self._search_page_hits.get(page, ())
+        if self.doc is not None and page < self.doc.page_count and 0 <= hit < len(indexes):
+            self._search_pos = indexes[hit]
+            self._goto_hit()
 
     def _goto_hit(self):
         page, rect = self._search_hits[self._search_pos]
@@ -313,11 +373,16 @@ class TextSelectMixin:
         else:
             self._apply_search_overlay()
         self.view.ensure_rect_visible(rect)
+        if getattr(self, "_sidebar_mode", None) == "search":
+            with QSignalBlocker(self.thumbs):
+                self.thumbs.setCurrentRow(page)
+                self.thumbs.scrollToItem(self.thumbs.item(page))
+            self._schedule_thumbs(immediate=True)
         self._update_search_count()
 
     def _apply_search_overlay(self):
         """현재 페이지의 검색 일치를 오버레이로 — 현재 항목은 다른 색."""
-        rects = [r for p, r in self._search_hits if p == self.page_index]
+        rects = [self._search_hits[i][1] for i in self._search_page_hits.get(self.page_index, ())]
         cur = None
         if 0 <= self._search_pos < len(self._search_hits):
             p, r = self._search_hits[self._search_pos]
@@ -328,7 +393,7 @@ class TextSelectMixin:
     def _update_search_count(self):
         # 검색바의 "n/N" 라벨 — app.py가 만들어둔다.
         if not self._search_hits:
-            self._search_count.setText(tr("0건"))
+            self._search_count.setText(localize("No results", "검색 결과 없음") if self._search_query else "")
         else:
             self._search_count.setText(
                 "%d / %d" % (self._search_pos + 1, len(self._search_hits)))

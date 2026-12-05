@@ -209,8 +209,10 @@ class StartPage(QWidget):
     back_to_doc = pyqtSignal()    # 열어둔 문서로 돌아가기
     workspace_requested = pyqtSignal(str)
 
-    def __init__(self, parent=None, *, workspace_mode=None, workspace_switching=False):
+    def __init__(self, parent=None, *, workspace_mode=None, workspace_switching=False,
+                 file_history_enabled=True):
         super().__init__(parent)
+        self._file_history_enabled = file_history_enabled
         self.setObjectName("startPage")
         self._previews = HomePreviews(self)
         self._preview_timer = QTimer(self)
@@ -310,6 +312,9 @@ class StartPage(QWidget):
         self._files_layout.setSizeConstraint(QLayout.SetMinimumSize)
         self.file_scroll.setWidget(files)
         root.addWidget(self.file_scroll, 1)
+        self.file_scroll.setVisible(file_history_enabled)
+        if not file_history_enabled:
+            root.addStretch(1)
         self.fav_list = _FileList(localize("No favorites yet — right-click a recent PDF to add one.",
             "즐겨찾기가 없습니다 — 최근 PDF를 우클릭하여 추가하세요."), self._previews)
         self.recent_list = _FileList(localize("No recent PDFs yet.", "최근 연 PDF가 없습니다."), self._previews)
@@ -382,7 +387,7 @@ class StartPage(QWidget):
             self._preview_timer.start(min(80, remaining) if remaining >= 0 else 80)
 
     def _prepare_visible(self):
-        if self.isVisible():
+        if self._file_history_enabled and self.isVisible():
             self._fit_favorites()
             self._previews.request(self.fav_list.visible_paths() + self.recent_list.visible_paths())
 
@@ -401,6 +406,8 @@ class StartPage(QWidget):
         super().hideEvent(event)
 
     def refresh(self):
+        if not self._file_history_enabled:
+            return
         # 즐겨찾기는 최근에 추가한 것을 위로
         try:
             settings.trim_recent_files()

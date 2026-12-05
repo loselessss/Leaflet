@@ -72,6 +72,7 @@ Source: "..\dist\Leaflet\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 ; OCR 워커는 Qt DLL과 격리하기 위해 별도 폴더에 (paths.ocr_command 참고)
 Source: "..\dist\Leaflet-ocr\*"; DestDir: "{app}\ocr"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\assets\spdf_doc.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "..\assets\pdf_overlay.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\leaflet_ai.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\leaflet_eps.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\leaflet_hwpx.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
@@ -126,7 +127,7 @@ Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}"; ValueType: 
 Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}\InprocServer32"; ValueType: string; ValueData: "{app}\_internal\native\leaflet_pdf_thumbnail.dll"; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Free"; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\{#MyProgId}\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#MyPdfThumbnailClsid}"; Flags: uninsdeletekey; Tasks: associate
-Root: HKCU; Subkey: "Software\Classes\{#MyProgId}"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\{#MyAppExeName},0"; Flags: uninsdeletevalue; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyProgId}"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\assets\pdf_overlay.ico,0"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\{#MyAiProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_ai.ico"
 Root: HKA; Subkey: "Software\Classes\{#MyEpsProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_eps.ico"
 Root: HKA; Subkey: "Software\Classes\{#MyHwpxProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_hwpx.ico"; Tasks: associate

@@ -69,6 +69,38 @@ class SceneDiskCacheTests(unittest.TestCase):
         finally:
             doc.close()
 
+    def test_unmodified_pdf_reader_can_reuse_scratch_cache_until_annotations_change(self):
+        def open_reader():
+            return Document(str(self.path), read_only=True, annotations_enabled=True,
+                            annotations_in_pdf=True)
+
+        doc = open_reader()
+        try:
+            self.ready_hash(doc)
+            key = cache.key(doc, 0, 1, False)
+            self.assertIsNotNone(key)
+        finally:
+            doc.close()
+
+        doc = open_reader()
+        try:
+            self.ready_hash(doc)
+            self.assertEqual(cache.key(doc, 0, 1, False), key)
+            doc.add_note(0, 50, 50, "Unsaved note")
+            self.assertIsNone(cache.key(doc, 0, 1, False))
+            doc.save_reader_pdf(self.path)
+        finally:
+            doc.close()
+
+        doc = open_reader()
+        try:
+            self.ready_hash(doc)
+            saved_key = cache.key(doc, 0, 1, False)
+            self.assertIsNotNone(saved_key)
+            self.assertNotEqual(saved_key, key)
+        finally:
+            doc.close()
+
     def test_memory_only_lookup_does_not_restore_disk_scene(self):
         doc = Document(str(self.path))
         self.ready_hash(doc)

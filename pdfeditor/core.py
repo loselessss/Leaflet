@@ -493,14 +493,17 @@ class Document:
                 and not self._doc.is_dirty
                 and not self._password and not self._doc.is_encrypted
                 and not self._doc.metadata.get("encryption")
-                and (self._annotation_store is None or
-                     (self.annotations_in_pdf and self._annotation_store.cursor == 0))):
+                and not self._has_annotation_overlay()):
             try:
                 os.link(source.path, path)
                 return True
             except OSError:
                 pass
         return False
+
+    def _has_annotation_overlay(self):
+        store = self._annotation_store
+        return store is not None and (not self.annotations_in_pdf or store.cursor != 0)
 
     def write_gpu_page_snapshot(self, index, path):
         """Return the page number in a linked snapshot or a single-page worker export."""
@@ -893,9 +896,14 @@ class Document:
         return list(self._doc[index].get_text("words"))
 
     def search(self, index, needle):
-        """페이지 안에서 문자열 검색 — 일치 영역 (x0,y0,x1,y1) 목록."""
+        """Return match rectangles in the same coordinates as the rendered page."""
+        page = self._doc[index]
+        rects = page.search_for(needle)
+        if page.rotation:
+            rotation = page.rotation_matrix
+            rects = [rect * rotation for rect in rects]
         return [(r.x0, r.y0, r.x1, r.y1)
-                for r in self._doc[index].search_for(needle)]
+                for r in rects]
 
     def has_text(self, index):
         """텍스트 레이어 유무 — 스캔본이면 False(→ OCR 필요)."""

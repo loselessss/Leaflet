@@ -84,7 +84,7 @@ def draw_icon(px, label, accent):
 
 
 def build(name, label, accent):
-    frames = [draw_app_icon(s) if label is None else draw_icon(s, label, accent)
+    frames = [draw_app_icon(s, accent) if label is None else draw_icon(s, label, accent)
               for s in SIZES]
     path = os.path.join(OUT, name)
     frames[-1].save(path, format="ICO",
@@ -98,6 +98,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     # Retain internal resource paths for existing packaging integrations.
     build("spdf.ico", None, ACCENT)         # Leaflet 앱 실행 파일
+    build("pdf_overlay.ico", None, DOC_ACCENT)
     build("spdf_doc.ico", "PDF", DOC_ACCENT)
     build("leaflet_ai.ico", "AI", AI_ACCENT)
     build("leaflet_eps.ico", "EPS", EPS_ACCENT)

@@ -41,7 +41,7 @@ def clean_source_status(status):
     # Font/Pillow differences can change their bytes on the build server.
     allowed = {b" M assets/spdf.ico", b" M assets/spdf_doc.ico",
                b" M assets/leaflet_ai.ico", b" M assets/leaflet_eps.ico",
-               b" M assets/leaflet_hwpx.ico",
+               b" M assets/leaflet_hwpx.ico", b" M assets/pdf_overlay.ico",
                b" M native/bin/spdf_d2d_renderer.dll"}
     return all(line in allowed for line in status.splitlines())
 

@@ -2400,7 +2400,7 @@ public:
 private:
     bool sharp_pending() const noexcept;
     bool import_sharp() noexcept;
-    std::shared_ptr<SharpQueue> sharp_queue_;
+    std::shared_ptr<SharpQueue> sharp_queue_, margin_queue_;
     std::shared_ptr<SharpJob> sharp_job_;
     std::shared_ptr<std::atomic<bool>> cancel_token_;
     D2D1_SIZE_F worker_target_size_{};
@@ -2445,6 +2445,7 @@ private:
         bool approximate = false;
         D2D1_RECT_F coverage{};
         bool sharp = false;
+        UINT32 margin = 0;
     };
     bool sharp_offset(Scene* scene, const SpdfD2DTransform& t, const SceneRaster& raster,
         float& dx, float& dy) const noexcept;
@@ -2893,7 +2894,7 @@ struct SceneBinding {
 
 struct Scene {
     Surface* owner = nullptr;
-    std::weak_ptr<SharpQueue> worker_queue;
+    std::weak_ptr<SharpQueue> worker_queue, margin_queue;
     std::shared_ptr<char> identity = std::make_shared<char>();
     std::shared_ptr<const SceneData> data;
     std::vector<SceneBinding> bindings;
@@ -3947,7 +3948,7 @@ HRESULT Surface::draw_scene_preview(Scene* scene, const SpdfD2DTransform& t) noe
     if (!std::isfinite(sx) || !std::isfinite(sy)) return S_FALSE;
     // Scale the cached page origin as well as its pixels, preserving the
     // cursor anchor even when the raster has a fractional-pixel border.
-    const auto margin = best->sharp ? SHARP_ATLAS_MARGIN * 96.0f / best->dpi : 0.0f;
+    const auto margin = best->sharp ? best->margin * 96.0f / best->dpi : 0.0f;
     d2d_context_->SetTransform(D2D1::Matrix3x2F(sx, 0, 0, sy,
         t.dx - (best->transform.dx + margin) * sx, t.dy - (best->transform.dy + margin) * sy));
     d2d_context_->DrawBitmap(best->bitmap.Get(), nullptr, 1.0f,
@@ -4123,6 +4124,7 @@ struct SharpJob {
     std::mutex tiles_mutex;
     std::vector<SharpTile> tiles; // Worker publishes immutable completed bitmaps.
     std::vector<D2D1_RECT_U> regions;
+    UINT32 margin = 0;
     std::size_t tile_count = 0;
     std::vector<D2D1_RECT_U> coverage; // UI thread only, copied into the atlas.
     HRESULT import_result = S_OK;
@@ -4175,8 +4177,8 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
                     width + 2 * SHARP_TILE_BORDER, height + 2 * SHARP_TILE_BORDER);
                 if (FAILED(job->result)) break;
                 auto local = job->transform;
-                local.dx += (float(SHARP_ATLAS_MARGIN) + SHARP_TILE_BORDER - region.left) * 96 / job->dpi;
-                local.dy += (float(SHARP_ATLAS_MARGIN) + SHARP_TILE_BORDER - region.top) * 96 / job->dpi;
+                local.dx += (float(job->margin) + SHARP_TILE_BORDER - region.left) * 96 / job->dpi;
+                local.dy += (float(job->margin) + SHARP_TILE_BORDER - region.top) * 96 / job->dpi;
                 const bool planned = compile_tile_plan(job->renderer.get(), *job->scene, local, plan);
                 if (job->cancelled->load() || job->identity.expired()) break;
                 // Prepare only resources selected by this tile. Bindings live
@@ -4229,39 +4231,43 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
 
 Surface::~Surface() {
     cancel_sharp();
-    if (sharp_queue_) {
+    for (const auto& queue : {sharp_queue_, margin_queue_}) {
+        if (!queue) continue;
         {
-            std::lock_guard<std::mutex> lock(sharp_queue_->mutex);
-            sharp_queue_->stop = true;
-            sharp_queue_->pending.reset();
+            std::lock_guard<std::mutex> lock(queue->mutex);
+            queue->stop = true;
+            queue->pending.reset();
         }
-        sharp_queue_->changed.notify_one();
+        queue->changed.notify_one();
     }
 }
 
 void Surface::cancel_sharp() noexcept {
     if (sharp_job_) sharp_job_->cancelled->store(true);
     sharp_job_.reset();
-    if (sharp_queue_) {
-        std::lock_guard<std::mutex> lock(sharp_queue_->mutex);
-        if (sharp_queue_->active) sharp_queue_->active->cancelled->store(true);
-        if (sharp_queue_->pending) sharp_queue_->pending->cancelled->store(true);
-        sharp_queue_->pending.reset();
+    for (const auto& queue : {sharp_queue_, margin_queue_}) {
+        if (!queue) continue;
+        std::lock_guard<std::mutex> lock(queue->mutex);
+        if (queue->active) queue->active->cancelled->store(true);
+        if (queue->pending) queue->pending->cancelled->store(true);
+        queue->pending.reset();
     }
 }
 
 void forget_worker_scene(const Scene* scene) noexcept {
-    const auto queue = scene->worker_queue.lock();
-    if (!queue) return;
-    std::lock_guard<std::mutex> lock(queue->mutex);
-    if (queue->active && queue->active->identity.lock() == scene->identity)
-        queue->active->cancelled->store(true);
-    if (queue->pending && queue->pending->identity.lock() == scene->identity)
-        queue->pending->cancelled->store(true);
-    if (queue->idle_identity.lock() == scene->identity) {
-        queue->idle_scene.reset();
-        queue->idle_renderer.reset();
-        queue->idle_identity.reset();
+    for (const auto& weak : {scene->worker_queue, scene->margin_queue}) {
+        const auto queue = weak.lock();
+        if (!queue) continue;
+        std::lock_guard<std::mutex> lock(queue->mutex);
+        if (queue->active && queue->active->identity.lock() == scene->identity)
+            queue->active->cancelled->store(true);
+        if (queue->pending && queue->pending->identity.lock() == scene->identity)
+            queue->pending->cancelled->store(true);
+        if (queue->idle_identity.lock() == scene->identity) {
+            queue->idle_scene.reset();
+            queue->idle_renderer.reset();
+            queue->idle_identity.reset();
+        }
     }
 }
 
@@ -4317,9 +4323,10 @@ bool Surface::import_sharp() noexcept {
     raster.bytes = static_cast<std::uint64_t>(sharp_job_->width) * sharp_job_->height * 4;
     raster.used = ++raster_clock_;
     raster.sharp = true;
+    raster.margin = job.margin;
     const auto& t = raster.transform;
     if (t.m12 == 0 && t.m21 == 0 && t.m11 > 0 && t.m22 > 0) {
-        const auto margin = SHARP_ATLAS_MARGIN * 96.0f / raster.dpi;
+        const auto margin = raster.margin * 96.0f / raster.dpi;
         const auto size = raster.bitmap->GetSize();
         raster.coverage = D2D1::RectF((-margin - t.dx) / t.m11, (-margin - t.dy) / t.m22,
             (size.width - margin - t.dx) / t.m11, (size.height - margin - t.dy) / t.m22);
@@ -4373,7 +4380,7 @@ HRESULT Surface::draw_sharp_partial(Scene* scene, const SpdfD2DTransform& t) noe
     for (auto& raster : scene_rasters_) {
         float dx, dy;
         if (!sharp_offset(scene, t, raster, dx, dy)) continue;
-        const auto x = (dx - SHARP_ATLAS_MARGIN) / ratio, y = (dy - SHARP_ATLAS_MARGIN) / ratio;
+        const auto x = (dx - raster.margin) / ratio, y = (dy - raster.margin) / ratio;
         const auto dimensions = raster.bitmap->GetSize();
         const auto width = (std::min)({size.width, interior.right, x + dimensions.width}) -
             (std::max)({0.0f, interior.left, x});
@@ -4402,7 +4409,7 @@ HRESULT Surface::draw_sharp_partial(Scene* scene, const SpdfD2DTransform& t) noe
         float dx = 0, dy = 0;
         if (job.bitmap && !job.cancelled->load() && job.identity.lock() == scene->identity &&
                 sharp_offset(scene, t, partial, dx, dy)) {
-            d2d_context_->SetTransform(D2D1::Matrix3x2F::Translation((dx - SHARP_ATLAS_MARGIN) / ratio, (dy - SHARP_ATLAS_MARGIN) / ratio));
+            d2d_context_->SetTransform(D2D1::Matrix3x2F::Translation((dx - job.margin) / ratio, (dy - job.margin) / ratio));
             for (const auto& r : job.coverage) {
                 const auto rect = D2D1::RectF(r.left / ratio, r.top / ratio, r.right / ratio, r.bottom / ratio);
                 d2d_context_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_ALIASED);
@@ -4426,8 +4433,8 @@ HRESULT Surface::draw_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept {
         if (!sharp_offset(scene, t, raster, dx, dy)) continue;
         // Keep the border separate from large page translations to avoid
         // losing subpixel precision when zoomed pages have large coordinates.
-        const auto x = (std::round(dx) - SHARP_ATLAS_MARGIN) / ratio;
-        const auto y = (std::round(dy) - SHARP_ATLAS_MARGIN) / ratio;
+        const auto x = (std::round(dx) - raster.margin) / ratio;
+        const auto y = (std::round(dy) - raster.margin) / ratio;
         const auto pixels = raster.bitmap->GetSize();
         if (x > 0 || y > 0 || x + pixels.width < size.width || y + pixels.height < size.height) continue;
         if (drawing_) {
@@ -4452,25 +4459,32 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
     // The existing sharp image remains usable during this background work.
     const auto target_size = target_->GetPixelSize();
     const auto guard = float(SHARP_ATLAS_MARGIN / 2);
+    // A sub-tile viewport keeps the original padded replay so blend and clip
+    // operations at fractional DPI see their usual surrounding pixels.
+    UINT32 margin = target_size.width < SHARP_TILE_SIZE &&
+        target_size.height < SHARP_TILE_SIZE ? SHARP_ATLAS_MARGIN : 0;
     for (const auto& raster : scene_rasters_) {
         float dx, dy;
         if (!sharp_offset(scene, t, raster, dx, dy)) continue;
         const auto pixels = raster.bitmap->GetPixelSize();
-        const auto x = dx - SHARP_ATLAS_MARGIN, y = dy - SHARP_ATLAS_MARGIN;
+        const auto x = dx - raster.margin, y = dy - raster.margin;
+        if (x <= 0 && y <= 0 && x + pixels.width >= target_size.width && y + pixels.height >= target_size.height)
+            margin = SHARP_ATLAS_MARGIN;
         if (x <= -guard && y <= -guard && x + pixels.width >= target_size.width + guard &&
                 y + pixels.height >= target_size.height + guard) return S_FALSE;
     }
     const auto dimensions = target_->GetPixelSize();
     if (sharp_job_ && !sharp_job_->imported && !sharp_job_->cancelled->load() && sharp_job_->identity.lock() == scene->identity &&
             std::memcmp(&sharp_job_->transform, &t, sizeof(t)) == 0 && sharp_job_->dpi == dpi_ &&
-            sharp_job_->width == dimensions.width + 2 * SHARP_ATLAS_MARGIN && sharp_job_->height == dimensions.height + 2 * SHARP_ATLAS_MARGIN)
+            sharp_job_->width == dimensions.width + 2 * margin && sharp_job_->height == dimensions.height + 2 * margin)
         return S_OK;
-    const auto bytes = static_cast<std::uint64_t>(dimensions.width + 2 * SHARP_ATLAS_MARGIN) * (dimensions.height + 2 * SHARP_ATLAS_MARGIN) * 4;
+    const auto bytes = static_cast<std::uint64_t>(dimensions.width + 2 * margin) * (dimensions.height + 2 * margin) * 4;
     if (bytes > (std::min)(128ULL * 1024 * 1024, scene_cache_budget() / 4)) return S_FALSE;
     try {
         auto job = std::make_shared<SharpJob>();
-        job->width = dimensions.width + 2 * SHARP_ATLAS_MARGIN;
-        job->height = dimensions.height + 2 * SHARP_ATLAS_MARGIN;
+        job->margin = margin;
+        job->width = dimensions.width + 2 * margin;
+        job->height = dimensions.height + 2 * margin;
         job->dpi = dpi_;
         job->transform = t;
         job->identity = scene->identity;
@@ -4495,6 +4509,8 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
         for (auto& raster : scene_rasters_) {
             float dx, dy;
             if (!sharp_offset(scene, t, raster, dx, dy)) continue;
+            dx += float(margin) - raster.margin;
+            dy += float(margin) - raster.margin;
             const auto size = raster.bitmap->GetPixelSize();
             std::vector<D2D1_RECT_U> remaining;
             for (const auto& part : needed) {
@@ -4548,14 +4564,15 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
             sharp_job_ = job;
             return S_OK;
         }
-        if (sharp_queue_) {
-            std::lock_guard<std::mutex> lock(sharp_queue_->mutex);
-            if (sharp_queue_->idle_identity.lock() == scene->identity && sharp_queue_->idle_dpi == dpi_) {
-                job->renderer = std::move(sharp_queue_->idle_renderer);
-                job->scene = std::move(sharp_queue_->idle_scene);
+        auto& queue = margin ? margin_queue_ : sharp_queue_;
+        if (queue) {
+            std::lock_guard<std::mutex> lock(queue->mutex);
+            if (queue->idle_identity.lock() == scene->identity && queue->idle_dpi == dpi_) {
+                job->renderer = std::move(queue->idle_renderer);
+                job->scene = std::move(queue->idle_scene);
             } else {
-                sharp_queue_->idle_scene.reset();
-                sharp_queue_->idle_renderer.reset();
+                queue->idle_scene.reset();
+                queue->idle_renderer.reset();
             }
         }
         if (!job->renderer) {
@@ -4566,17 +4583,17 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
         }
         if (!job->scene) return E_FAIL;
         cancel_sharp();
-        if (!sharp_queue_) {
-            sharp_queue_ = std::make_shared<SharpQueue>();
-            std::thread(run_sharp_queue, sharp_queue_).detach();
+        if (!queue) {
+            queue = std::make_shared<SharpQueue>();
+            std::thread(run_sharp_queue, queue).detach();
         }
-        scene->worker_queue = sharp_queue_;
+        (margin ? scene->margin_queue : scene->worker_queue) = queue;
         sharp_job_ = job;
         {
-            std::lock_guard<std::mutex> lock(sharp_queue_->mutex);
-            sharp_queue_->pending = job;
+            std::lock_guard<std::mutex> lock(queue->mutex);
+            queue->pending = job;
         }
-        sharp_queue_->changed.notify_one();
+        queue->changed.notify_one();
         return S_OK;
     } catch (...) { return E_OUTOFMEMORY; }
 }

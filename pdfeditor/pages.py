@@ -408,13 +408,12 @@ class PagesMixin:
         self._words_cache.clear()
         if hasattr(self, "_annot_cache"):
             self._annot_cache.clear()
-        # 검색 결과는 페이지 번호가 어긋나므로 버린다(좌표가 안 맞음)
-        self.search_clear()
-
         count = self.doc.page_count
         self.thumbs.blockSignals(True)
         self.thumbs.reset_pages(count)
         self.thumbs.blockSignals(False)
+        # 검색 결과는 페이지 번호가 어긋나므로 새 목록에서 지운다.
+        self.search_clear()
         self.bookmarks.set_bookmarks(self.doc.bookmarks())
         self._restoring_view = True
         try:

@@ -38,7 +38,7 @@ class MsixTests(unittest.TestCase):
             if extension == '.pdf':
                 self.assertEqual(handler.get('Clsid'), PDF_THUMBNAIL_CLSID)
                 self.assertEqual(association.get('{' + DESKTOP5 + '}ThumbnailTypeOverlay'),
-                                 r'Assets\Square44x44Logo.png')
+                                 r'Assets\PdfOverlay.png')
             else:
                 self.assertIsNone(handler)
         thumbnail_class = root.find('.//{' + COM + '}Class')
