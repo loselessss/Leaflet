@@ -1,7 +1,9 @@
 """3200% display input, DPI conversion, bounded preparation and sharp curves."""
 import ctypes
+from functools import partial
 import math
 import os
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +14,7 @@ from pdfeditor.widgets import PageView
 from pdfeditor.artboards import ArtboardView
 from pdfeditor.zoom_limits import actual_size_scale, MAX_RASTER_SCALE, MAX_SAVED_ZOOM
 from tests import test_editor_workspace as fixtures
+from tests import test_reader_view
 
 
 class ZoomLimitTests(unittest.TestCase):
@@ -68,6 +71,12 @@ class WindowZoomLimitTests(unittest.TestCase):
         from pdfeditor.reader_view import MAX_VISIBLE_TILES, TILE_PIXELS
         tab = self.open_editor()
         tab.view._d2d_requested = False  # Exercise the CPU fallback tile consumer too.
+        tab.view._raster_worker.reset()
+        tab.view._raster_previews.clear()
+        self.enterContext(patch.object(
+            tab.view._raster_worker, "submit",
+            partial(test_reader_view.ReaderViewTests._finish_test_raster, SimpleNamespace(view=tab.view))
+        ))
         for dpi in (72, 96, 144, 192):
             with self.subTest(dpi=dpi), \
                     patch.object(tab.view.viewport(), 'physicalDpiX', return_value=dpi), \
@@ -80,9 +89,10 @@ class WindowZoomLimitTests(unittest.TestCase):
                 self.assertAlmostEqual(tab.view.zoom, 32*dpi/72)
                 tab.view._plan_tiles()
                 self.assertLessEqual(len(tab.view._wanted), MAX_VISIBLE_TILES)
-                while tab.view._pending:
+                for _ in range(len(tab.view._pending)):
                     tab.view._render_next_tile()
                     tab.view._tile_timer.stop()
+                self.assertFalse(tab.view._pending)
                 for pixmap, _rect in tab.view._tiles.values():
                     self.assertLessEqual(pixmap.width(), TILE_PIXELS+3)
                     self.assertLessEqual(pixmap.height(), TILE_PIXELS+3)
