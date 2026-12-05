@@ -55,6 +55,7 @@ class ReaderResultHandoffTests(unittest.TestCase):
     setUpClass = classmethod(fixtures.ReaderViewTests.setUpClass.__func__)
     setUp = fixtures.ReaderViewTests.setUp
     tearDown = fixtures.ReaderViewTests.tearDown
+    _finish_test_raster = fixtures.ReaderViewTests._finish_test_raster
     finish_worker_result = fixtures.ReaderViewTests.finish_worker_result
     finish_tiles = fixtures.ReaderViewTests.finish_tiles
 

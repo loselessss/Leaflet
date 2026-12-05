@@ -61,7 +61,7 @@ class ReaderViewTests(unittest.TestCase):
             if clip is None:
                 pixels = (0, 0, *document.render(page, zoom))
             else:
-                pixels = document.render_region(page, zoom, clip)
+                pixels = document.render_region(page, zoom, clip, copy_pixels=False)
         except (RuntimeError, ValueError) as error:
             self.view._accept_raster_result(token, None, str(error))
         else:
