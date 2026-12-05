@@ -45,15 +45,15 @@ def _run_single(test_name):
     os._exit(0 if result.wasSuccessful() else 1)
 
 
-def _document_window_tests():
-    tree = ast.parse(DOCUMENT_WORKFLOW.read_text(encoding="utf-8"))
+def _window_tests(path, case):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == "DocumentWorkflowTests":
+        if isinstance(node, ast.ClassDef) and node.name == case:
             return sorted(
                 child.name for child in node.body
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and child.name.startswith("test_"))
-    raise RuntimeError("DocumentWorkflowTests was not found")
+    raise RuntimeError(f"{case} was not found")
 
 
 def main():
@@ -62,8 +62,12 @@ def main():
         if path == DOCUMENT_WORKFLOW:
             test_names.extend(
                 "test_document_workflow.DocumentWorkflowTests.%s" % method
-                for method in _document_window_tests())
+                for method in _window_tests(path, "DocumentWorkflowTests"))
             test_names.append("test_document_workflow.RecoveryStoreTests")
+        elif path.stem == "test_embedded_mode":
+            test_names.extend(
+                f"{path.stem}.EmbeddedModeTests.{method}"
+                for method in _window_tests(path, "EmbeddedModeTests"))
         else:
             test_names.append(path.stem)
 
