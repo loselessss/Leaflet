@@ -1,11 +1,21 @@
 # Changelog
 
-## Unreleased (1.40.4)
+## 1.40.4 - 2026-12-05
+
+### 개선
+
+- Label the RAM and disk cache settings by storage type in the renderer menu.
+- Turn off the optional CPU preview before the first GPU frame by default.
 
 ### 성능 개선
 
 - When panning at the same zoom, render a newly exposed strip in one pass when it fits within the GPU tile budget, reducing repeated blending.
 - Let GPU work for newly visible areas take priority over preparing the area outside the screen.
+
+### 기타
+
+- The development function inspector shows one-second samples and cumulative timings on separate tabs.
+- The development function inspector shows the current RAM and GPU memory usage of the Leaflet process.
 
 ## 1.40.3 - 2026-12-05
 

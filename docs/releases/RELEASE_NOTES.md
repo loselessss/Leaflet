@@ -1,8 +1,10 @@
 # Leaflet Release Notes
 
-## Unreleased (1.40.4)
+## 1.40.4 - 2026-12-05
 
 - When you pan across a complex PDF, newly visible areas can sharpen faster.
+- The renderer menu clearly labels the RAM and disk cache settings.
+- The first GPU view opens without a CPU preview by default. You can enable the preview in the renderer menu.
 
 ## 1.40.3 - 2026-12-05
 

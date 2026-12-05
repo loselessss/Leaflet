@@ -40,6 +40,13 @@ class _MemoryStatus(ctypes.Structure):
             "virtual_total", "virtual_available", "extended")]
 
 
+class _ProcessMemoryCounters(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_uint32), ("faults", ctypes.c_uint32)] + [
+        (name, ctypes.c_size_t) for name in (
+            "peak", "resident", "peak_paged", "paged", "peak_nonpaged",
+            "nonpaged", "commit", "peak_commit", "private")]
+
+
 _last_sample = 0.0
 _cached = RenderMemory(128 * MIB, 1)
 
@@ -49,27 +56,46 @@ def invalidate_render_memory():
     _last_sample = 0.0
 
 
+def _process_memory_counters(handle):
+    counters = _ProcessMemoryCounters()
+    counters.cb = ctypes.sizeof(counters)
+    try:
+        read = ctypes.windll.psapi.GetProcessMemoryInfo
+        read.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ProcessMemoryCounters), ctypes.c_uint32]
+        if read(handle, ctypes.byref(counters), counters.cb):
+            return counters
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        pass
+    return None
+
+
+def current_process_memory():
+    """Return this process's resident and private committed bytes on Windows."""
+    if os.name != "nt":
+        return None
+    try:
+        handle = ctypes.windll.kernel32.GetCurrentProcess
+        handle.argtypes = []
+        handle.restype = ctypes.c_void_p
+        counters = _process_memory_counters(handle())
+    except (OSError, AttributeError):
+        return None
+    if counters is not None:
+        return counters.resident, counters.private
+    return None
+
+
 def process_memory_bytes(process):
     """Sample an owned Windows worker without opening another process handle."""
     if hasattr(process, "memory_bytes"):
         return process.memory_bytes()
-    if os.name != "nt":
-        return 0
-    try:
-        handle = int(process._handle)
-        class Counters(ctypes.Structure):
-            _fields_ = [("cb", ctypes.c_uint32), ("faults", ctypes.c_uint32)] + [
-                (name, ctypes.c_size_t) for name in (
-                    "peak", "resident", "peak_paged", "paged", "peak_nonpaged",
-                    "nonpaged", "commit", "peak_commit", "private")]
-        counters = Counters()
-        counters.cb = ctypes.sizeof(counters)
-        read = ctypes.WinDLL("psapi").GetProcessMemoryInfo
-        read.argtypes = [ctypes.c_void_p, ctypes.POINTER(Counters), ctypes.c_uint32]
-        if read(handle, ctypes.byref(counters), counters.cb):
-            return max(counters.resident, counters.private)
-    except (OSError, AttributeError, TypeError, ValueError):
-        pass
+    if os.name == "nt":
+        try:
+            counters = _process_memory_counters(int(process._handle))
+            if counters is not None:
+                return max(counters.resident, counters.private)
+        except (AttributeError, TypeError, ValueError):
+            pass
     return 0
 
 

@@ -1780,6 +1780,7 @@ class ReaderViewTests(unittest.TestCase):
         from pdfeditor.gpu_raster import VectorPage
 
         view = self.view
+        view.set_gpu_cpu_preview(True)
         surface = Mock()
         surface.info.driver = "hardware"
         surface.draw_sharp_scene.return_value = False

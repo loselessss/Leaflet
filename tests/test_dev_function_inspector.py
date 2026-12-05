@@ -1,0 +1,97 @@
+import os
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from PyQt5.QtCore import Qt
+from PyQt5.QtTest import QSignalSpy
+from PyQt5.QtWidgets import QApplication, QWidget
+
+from pdfeditor import d2d_backend
+from pdfeditor.dev_function_inspector import FunctionInspector
+from pdfeditor.render_memory import MIB
+
+
+class FunctionInspectorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def test_live_samples_and_cumulative_tab_keep_separate_timings(self):
+        with patch.object(d2d_backend, "_frame_timings", {}):
+            inspector = FunctionInspector(None)
+            self.addCleanup(inspector.close)
+            self.assertEqual(inspector.timer.interval(), 1000)
+            namespace = {}
+            code = compile("def probe():\n    return sum(range(20))",
+                           str(inspector.root / "_inspector_probe.py"), "exec")
+            exec(code, namespace)
+            probe = namespace["probe"]
+
+            def row_for(table, name):
+                model = table.model()
+                return next(row for row in range(model.rowCount())
+                            if model.index(row, 0).data().endswith(name))
+
+            def calls_for(table, name):
+                return table.model().index(row_for(table, name), 1).data(Qt.UserRole)
+
+            live = inspector.live_table
+            total = inspector.total_table
+            probe()
+            probe()
+            d2d_backend._frame_timings["DXGI Present"] = (2, 5.0, 3.0)
+            changed = QSignalSpy(live.timings.modelReset)
+            self.assertTrue(changed.wait(4000))
+            self.assertEqual(calls_for(live, "probe"), 2)
+
+            probe()
+            d2d_backend._frame_timings["DXGI Present"] = (1, 4.0, 4.0)
+            inspector.refresh()
+            self.assertEqual(calls_for(live, "probe"), 1)
+            self.assertEqual(calls_for(live, "DXGI Present"), 1)
+
+            inspector.tabs.setCurrentWidget(total)
+            self.assertEqual(calls_for(total, "probe"), 3)
+            self.assertEqual(calls_for(total, "DXGI Present"), 3)
+            frame_row = row_for(total, "DXGI Present")
+            self.assertEqual(total.model().index(frame_row, 2).data(Qt.UserRole), 9.0)
+            self.assertIn("4.00 ms", total.model().index(frame_row, 0).data(Qt.ToolTipRole))
+            total.sortByColumn(2, Qt.AscendingOrder)
+            self.assertEqual(row_for(total, "DXGI Present"), total.model().rowCount() - 1)
+            total.sortByColumn(2, Qt.DescendingOrder)
+            frame_row = row_for(total, "DXGI Present")
+            self.assertEqual(frame_row, 0)
+            total.selectRow(frame_row)
+            total.copy_selection()
+            self.assertEqual(self.app.clipboard().text().splitlines()[1],
+                             "DXGI Present\t3\t9.00\t9.00")
+
+            inspector.toggle_capture()
+            self.assertFalse(inspector.timer.isActive())
+            inspector.reset_capture()
+            self.assertEqual(total.model().rowCount(), 0)
+            inspector.tabs.setCurrentWidget(live)
+            self.assertEqual(live.model().rowCount(), 0)
+
+    def test_memory_label_refreshes_ram_and_active_gpu_separately(self):
+        parent = QWidget()
+        self.addCleanup(parent.close)
+        parent._tabs = Mock()
+        surface = Mock(info=SimpleNamespace(driver="hardware"))
+        surface.video_memory.side_effect = [(1024 * MIB, 82 * MIB), (1024 * MIB, 98 * MIB)]
+        view = SimpleNamespace(_d2d_surface=surface)
+        parent._tabs.currentWidget.return_value = SimpleNamespace(view=view)
+        samples = [(250 * MIB, 300 * MIB), (260 * MIB, 310 * MIB), None]
+        with patch("pdfeditor.dev_function_inspector.current_process_memory", side_effect=samples):
+            inspector = FunctionInspector(parent)
+            self.addCleanup(inspector.close)
+            self.assertIn("RAM 250.0 MiB · GPU 메모리 82.0 MiB", inspector.memory_label.text())
+            self.assertIn("300.0 MiB", inspector.memory_label.toolTip())
+            inspector.refresh()
+            self.assertIn("RAM 260.0 MiB · GPU 메모리 98.0 MiB", inspector.memory_label.text())
+            view._d2d_surface = None
+            inspector.refresh()
+            self.assertIn("RAM — · GPU 메모리 —", inspector.memory_label.text())

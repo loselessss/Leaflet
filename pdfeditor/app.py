@@ -1932,7 +1932,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         report.triggered.connect(self._report_gpu_fallback)
         renderer.aboutToShow.connect(
             lambda: report.setEnabled(self._gpu_fallback_report_context() is not None))
-        memory_menu = renderer.addMenu(localize("Vector page cache", "벡터 페이지 캐시 메모리"))
+        memory_menu = renderer.addMenu(localize("Vector page cache (RAM)", "벡터 페이지 캐시 (RAM)"))
         memory_menu.setToolTipsVisible(True)
         memory_group = QActionGroup(memory_menu)
         memory_group.setExclusive(True)
@@ -1942,13 +1942,14 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             action.setCheckable(True)
             action.setChecked(settings.render_cache_mb() == size)
             action.setToolTip(localize(
-                "Keep prepared vector pages and GPU drawing resources longer. Actual use adjusts to free memory.",
-                "준비된 벡터 페이지와 GPU 그리기 자원을 더 오래 보관합니다. 실제 사용량은 여유 메모리에 맞춰 조절됩니다."))
+                "Sets the RAM budget for prepared vector pages. Actual use adjusts to available RAM.",
+                "준비된 벡터 페이지를 보관할 RAM 예산입니다. 실제 사용량은 여유 RAM에 맞춰 조절됩니다."))
             memory_group.addAction(action)
             action.triggered.connect(lambda _checked=False, selected=size: self._set_render_cache_size(selected))
             memory_menu.aboutToShow.connect(lambda action=action, selected=size:
                 action.setChecked(settings.render_cache_mb() == selected))
-        cache_menu = renderer.addMenu(localize("Disk cache limit", "디스크 캐시 최대 용량"))
+        cache_menu = renderer.addMenu(localize("Disk cache (pages and previews)", "디스크 캐시 (페이지·미리보기)"))
+        cache_menu.setToolTipsVisible(True)
         cache_group = QActionGroup(cache_menu)
         cache_group.setExclusive(True)
         for size in settings.DISK_CACHE_SIZES:

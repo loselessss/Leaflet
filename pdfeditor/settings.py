@@ -248,7 +248,7 @@ def render_diagnostics():
 
 
 def gpu_cpu_preview():
-    return _load().get("gpu_cpu_preview", True) is not False
+    return _load().get("gpu_cpu_preview") is True
 
 
 def set_gpu_cpu_preview(enabled):

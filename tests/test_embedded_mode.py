@@ -1154,7 +1154,10 @@ class EmbeddedModeTests(unittest.TestCase):
             self.assertIn('GPU (Direct2D)', actions)
             preview = actions['CPU preview before the first GPU frame']
             report = actions['Report GPU fallback…']
-            self.assertTrue(preview.isChecked())
+            self.assertFalse(preview.isChecked())
+            preview.trigger()
+            self.assertTrue(settings.gpu_cpu_preview())
+            self.assertTrue(tab.view._gpu_cpu_preview)
             preview.trigger()
             self.assertFalse(settings.gpu_cpu_preview())
             self.assertFalse(tab.view._gpu_cpu_preview)
@@ -1173,7 +1176,9 @@ class EmbeddedModeTests(unittest.TestCase):
                 self.assertIn('Unsupported PDF scene (shading)', body)
                 self.assertNotIn('sample.pdf', body)
                 self.assertNotIn('Private', body)
-            cache = next(m for m in renderer.findChildren(QMenu) if m.title() == 'Vector page cache')
+            menus = {m.title(): m for m in renderer.findChildren(QMenu)}
+            cache = menus["Vector page cache (RAM)"]
+            self.assertTrue(menus["Disk cache (pages and previews)"].toolTipsVisible())
             with patch.object(tab.view, 'apply_render_cache_settings') as apply:
                 next(action for action in cache.actions() if action.text() == '2048 MB').trigger()
                 self.assertEqual(settings.render_cache_mb(), 2048)
