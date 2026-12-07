@@ -388,8 +388,9 @@ os._exit(0)
             key, = database.execute("SELECT key FROM scenes WHERE key LIKE 'thumbnail-v1:%'").fetchone()
         database.close()
         scene = VectorPage(True, items=(VectorImage(
-            os.urandom(40960), 64, 160, 256, (1, 0, 0, 1, 0, 0)),))
-        with patch.object(disk, "_limit", return_value=70000):
+            os.urandom(49152), 64, 192, 256, (1, 0, 0, 1, 0, 0)),))
+        limit = 96 * 1024
+        with patch.object(disk, "_limit", return_value=limit):
             disk.save("first", scene)
             disk.save("second", scene)
             self.assertIsNone(disk.load_thumbnail(key.removeprefix("thumbnail-v1:")))
@@ -398,7 +399,7 @@ os._exit(0)
             with disk._connect() as database:
                 total, = database.execute("SELECT sum(length(data)) FROM scenes").fetchone()
             database.close()
-            self.assertLessEqual(total, 63000)
+            self.assertLessEqual(total, limit * 9 // 10)
         self.assertEqual(result["status"], "ready")
 
     def test_disabling_scene_cache_keeps_thumbnail_and_deletes_scenes(self):
@@ -418,12 +419,13 @@ os._exit(0)
         settings.set_disk_cache_mb(0)
         png = b"\x89PNG\r\n\x1a\n" + os.urandom(24000)
         first = disk.thumbnail_key(self.path, (1,), "test")
-        second = disk.thumbnail_key(self.path, (2,), "test")
         other = str(self.root / "other.pdf")
         settings.push_recent(other)
         second = disk.thumbnail_key(other, (2,), "test")
-        with patch.object(disk, "THUMBNAIL_ONLY_LIMIT", 40000):
+        # Leave space for the schema and one blob, with a payload budget below two blobs.
+        with patch.object(disk, "THUMBNAIL_ONLY_LIMIT", 48 * 1024):
             disk.save_thumbnail(first, png)
+            self.assertEqual(disk.load_thumbnail(first), png)
             disk.save_thumbnail(second, png)
             self.assertIsNone(disk.load_thumbnail(first))
             self.assertEqual(disk.load_thumbnail(second), png)

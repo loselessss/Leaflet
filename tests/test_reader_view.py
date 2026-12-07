@@ -705,8 +705,11 @@ class ReaderViewTests(unittest.TestCase):
         from pdfeditor.render_memory import RenderMemory, MIB
         self.view._d2d_requested = True
         visible = dict(self.view._vector_pages)
-        with patch("pdfeditor.reader_prefetch.render_memory",
-                   return_value=RenderMemory(1024 * MIB, 4)):
+        memory = RenderMemory(1024 * MIB, 4)
+        with patch("pdfeditor.reader_prefetch.render_memory", return_value=memory), \
+                patch("pdfeditor.render_memory.render_memory", return_value=memory), \
+                patch("pdfeditor.core.render_memory", return_value=memory), \
+                patch("pdfeditor.reader_prefetch.render_worker_limit", return_value=4):
             for _ in range(4):
                 self.view._prefetch_next_page()
             self.assertEqual(len(self.view._prefetch_jobs), 4)
@@ -718,7 +721,9 @@ class ReaderViewTests(unittest.TestCase):
                 time.sleep(.01)
             self.assertFalse(self.view._prefetch_jobs)
             for page in range(1, 5):
-                self.assertTrue(self.doc.cached_gpu_vector_page(page, 1, memory_only=True).supported)
+                cached = self.doc.cached_gpu_vector_page(page, 1, memory_only=True)
+                self.assertIsNotNone(cached, (page, self.view._prefetch_failures))
+                self.assertTrue(cached.supported)
             prepared = self.doc.cached_gpu_vector_page(1, 1, memory_only=True)
             self.assertIsNotNone(prepared)
             self.assertTrue(prepared.supported)
