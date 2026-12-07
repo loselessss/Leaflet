@@ -23,7 +23,7 @@ Optional ABI v26 document-night exports analyze a bounded preview and transform
 CPU display pixels in native code. GPU display uses a native 33³ color table and
 the existing mask-lerp effect, with two reusable tiles limited to 32 MiB total.
 Original scenes and pixels remain unchanged; embedded readers opt in explicitly.
-See [the display-color measurements](../docs/benchmarks/DOCUMENT_NIGHT_MODE_2026-11-06.md).
+
 
 ## Rust compiler and native PDF input
 
@@ -102,9 +102,7 @@ The build uses separate target directories for the Python extension (default
 preventing a Python-free DLL from overwriting the extension. `packaging/spdf.spec` requires
 and bundles the worker under `native/`. Development without the executable keeps
 the Python control worker; `SPDF_GPU_SCENE_WORKER=python` selects that reference
-path for comparisons. See
-[the standalone worker comparison](../docs/benchmarks/NATIVE_READER_WORKER_BENCHMARK_2026-11-01.md).
-
+path for comparisons.
 Packaging also copies the worker/bridge/MuPDF MSVC runtime dependencies beside
 the worker executable. It must start before Python or Qt can configure DLL search
 paths; relying on the GUI's Qt runtime directory or a machine-wide redistributable
@@ -129,9 +127,7 @@ them alive. The SDK pixmap is then released instead of entering a new cache.
 The public default `Document.render()` still returns `(w,h,stride,bytes)`.
 CPU fallback tiles and editing/printing consumers retain their existing paths.
 Development with an older/missing extension uses an owned Qt copy of the borrowed
-view. See the [preview/thumbnail handoff benchmark](../docs/benchmarks/RGB_PREVIEW_HANDOFF_BENCHMARK_2026-11-01.md)
-for timings and memory limits.
-
+view.
 ## Earlier packing helpers (reference extractor only)
 
 `path_packer/` contains a small PyO3 extension, separate from the Direct2D DLL.
@@ -147,30 +143,21 @@ The packer writes one 28-byte little-endian record per command, with float64 to
 float32 rounding matching the existing ctypes path. It does not simplify paths,
 change the renderer ABI, release the GIL while reading Python objects, or retain
 page data. The bytearray is owned through the synchronous Direct2D call.
-The renderer still creates and owns its geometries. See
-`docs/benchmarks/RUST_PATH_PACKER_BENCHMARK_2026-10-31.md` for comparisons.
-
+The renderer still creates and owns its geometries.
 The extension also supplies float64 path bounds, transforms and merged-command
 assembly during extraction. Bounds use a single traversal without point/X/Y
 lists; merged paths assemble directly into the final command sequence. Python
 still selects merge groups and preserves styles/opacity. Non-finite arithmetic
 falls back to Python to retain NaN propagation; missing/older extensions also
 retain the original extraction helpers. These operations do not use float32
-packing or change the scene cache format. See
-`docs/benchmarks/RUST_GEOMETRY_COMPILER_BENCHMARK_2026-10-31.md`.
-
+packing or change the scene cache format.
 Worker transport can retain paths as packed float64 records. `pack_wire_path`
 validates and converts these bytes directly to the unchanged renderer ABI;
 the GUI does not reconstruct path tuples for upload. CPU-side compatibility
-iteration is available for refinement and disk-cache serialization. See
-`docs/benchmarks/PACKED_SCENE_CONSUMER_BENCHMARK_2026-10-31.md` for UI versus total timings.
-
+iteration is available for refinement and disk-cache serialization.
 Background extraction also enables `packed_paths=True`: merged paths are written
 directly as float64 buffers and their bounds are computed without decoding.
-Unmerged MuPDF callbacks still produce Python tuples. See
-`docs/benchmarks/DIRECT_PACKED_EXTRACTION_BENCHMARK_2026-10-31.md` for timing and worker
-scene-budget observations; whole-process memory savings were not measured.
-
+Unmerged MuPDF callbacks still produce Python tuples.
 ## Current ABI
 
 ### Rust scene compiler
@@ -189,9 +176,7 @@ binary envelope around unchanged LFSC v4 bytes. SHA-256 covers metadata and the
 uncompressed packet. Up to four independent 64MiB chunks use the existing Rust
 LZ4 codec; incompressible chunks remain raw. Restoration validates lengths and
 budgets before decoding, without JSON/Base64 or executable-object loading.
-Cache key format 16 invalidates earlier stored scenes once. See
-`docs/benchmarks/BINARY_SCENE_STORAGE_BENCHMARK_2026-11-01.md` for storage and restore timings.
-
+Cache key format 16 invalidates earlier stored scenes once.
 ### Post-extraction parallel buffers
 
 `path_packer/src/parallel_buffers.rs` uses scoped Rust threads on immutable image/packet
@@ -199,8 +184,7 @@ bytes only, with the GIL released. Worker transfer defaults to two execution
 lanes for batches of at least 8MiB, partitions into 1MiB LZ4 blocks, and retains
 raw buffers when compression is poor. MuPDF objects and GPU resources stay on
 their original execution paths. Input/decoded size is bounded by 64MiB.
-See `docs/benchmarks/RUST_PARALLEL_TRANSFER_BENCHMARK_2026-10-31.md` for phase timings,
-small-job bypass, decode cost and worker peak-RSS observations.
+
 
 ### MuPDF path extraction
 
@@ -223,9 +207,7 @@ The bridge now also scans glyph metadata/placement in native code and supplies
 packed outlines for uncached glyphs. Negative glyph-ID recovery and missing
 outlines use the original fallback in the reference extractor. Production input
 resolves glyph recovery and unavailable outlines natively. Rust packs channels into
-BGRA with the original integer premultiplication. See
-`docs/benchmarks/NATIVE_TEXT_PIXEL_BENCHMARK_2026-10-31.md` for isolated comparisons and limits.
-
+BGRA with the original integer premultiplication.
 ABI version 24 can:
 
 - reuse an existing complex-page GPU raster at intermediate zoom scales without
@@ -291,17 +273,17 @@ temporary, limited to 1,048,576 input commands and depth 4096. Limit or allocati
 failures use the complete replay/binding path. No rendered-page cache is added.
 These are the first stages of the [scene compiler project](../docs/plans/GPU_SCENE_COMPILER_PLAN.md);
 compact command encoding and a dedicated compositor remain future work.
-See the [tile plan comparison](../docs/benchmarks/GPU_TILE_PLAN_BENCHMARK_2026-10-21.md)
-for completion timings, resource preparation counts and pixel differences.
-The [mask precision experiment](../docs/benchmarks/GPU_MASK_PRECISION_BENCHMARK_2026-10-22.md)
+
+
+The mask precision experiment
 compares integer fixed point, minimum-precision float and compiler settings.
 The existing strict float shader remains the default after mixed timing results;
 integer conversion did not reduce intermediate bitmap storage.
-The [nested mask experiment](../docs/benchmarks/GPU_NESTED_MASK_BENCHMARK_2026-10-23.md)
+The nested mask experiment
 combined compatible closing operations while preserving both rounding stages.
 It reduced copied pixels on ACB 2015, but completion-time gains did not repeat;
 the experiment was kept outside the default native renderer.
-The [stage profile](../docs/benchmarks/GPU_STAGE_PROFILE_2026-10-23.md) separates CPU
+The stage profile separates CPU
 submission, copy calls, scratch preparation and drawing API recording. On ACB
 2015, explicit Flush and scratch preparation account for roughly 78–80% of the
 instrumented worker elapsed time; copy calls themselves account for roughly
@@ -315,19 +297,17 @@ plan has at most 256 slots per tile and 128 slices per array, sharing the
 existing scratch byte budget. Exact-size/option/free-state checks and the
 original allocator handle missing or unsupported requests. Direct isolated-clip
 sources retain their original allocation path. No image-result cache, size
-approximation or Flush removal is added. See the
-[surface lifetime comparison](../docs/benchmarks/GPU_SURFACE_LIFETIME_BENCHMARK_2026-10-23.md)
-for the selected memory/speed tradeoff, unchanged pixels and fallback checks.
-The [direct D3D11 composition experiment](../docs/benchmarks/GPU_DIRECT_D3D11_BENCHMARK_2026-10-23.md)
+approximation or Flush removal is added.
+The direct D3D11 composition experiment
 replaced final clip/mask effects with explicit draws, including shared device
 objects, protected context-state restoration and two copy strategies. It kept
 the sampled output exact and reduced observed process memory, but completion
 gains did not repeat and some cases slowed substantially. Those prototypes
 remain outside the default renderer; the bounded lifetime plan stays enabled.
-See the [arena/worker preparation comparison](../docs/benchmarks/GPU_SCENE_ARENA_BENCHMARK_2026-10-21.md)
-for request latency, initial construction cost, storage tradeoffs and exact pixel checks.
-See the [scope index comparison](../docs/benchmarks/GPU_SCOPE_INDEX_BENCHMARK_2026-10-20.md)
-and [classification storage comparison](../docs/benchmarks/GPU_CLASSIFICATION_BENCHMARK_2026-10-21.md).
+
+
+
+
 Clip/mask closing can replace the three Composite effect nodes with one custom
 pixel shader. It quantizes the inside and outside terms separately to preserve
 the original UNORM8 intermediate rounding, then adds them. Backdrop copying,
@@ -343,7 +323,7 @@ differ slightly from the old UNORM8 mask route. The opening Flush remains before
 pooled source writes. COPY parents, mask-building ancestors, non-isolated/knockout/
 blended groups, noninvertible transforms and full-target rectangle bypasses retain
 their general routes. The same bitmap budget, final tile grid and ABI 24 remain in
-use. See the [direct clip comparison](../docs/benchmarks/GPU_DIRECT_CLIP_BENCHMARK_2026-10-21.md).
+use.
 Scene creation also removes balanced native path/rectangle clip and opacity layers
 that contain no commands, including recursively empty layers. Captured composite
 and mask scopes remain intact. Invalid layer parameters keep their original error

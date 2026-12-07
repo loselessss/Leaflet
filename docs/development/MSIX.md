@@ -28,7 +28,7 @@ python -m tools.build.build_msix --identity-name "YourCompany.Leaflet" --publish
 Output: `Output/Leaflet_VERSION_x64_unsigned.msix`. Existing packages are never
 overwritten. Staging is retained in a unique `Output/msix-*` directory for review.
 Windows 10 1809 or later, x64 only. The package includes the native renderer,
-OCR worker and dependency notices. PDF/AI Open With entries come from its manifest;
+OCR worker and dependency notices. PDF, AI, EPS and HWPX associations come from its manifest. PDF previews use the package thumbnail handler and red Leaflet overlay badge;
 default associations are still chosen by the user. MSIX uses the Windows package
 identity and disables the EXE updater. Store submission and install/upgrade/
 uninstall verification are separate steps, not claimed by package creation.

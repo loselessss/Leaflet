@@ -12,6 +12,8 @@ import zlib
 MAX_DECODED = 512 * 1024 * 1024
 # Bump when extraction semantics or persisted fields change, not for UI releases.
 SCENE_FORMAT_VERSION = 29
+CACHE_SCHEMA_VERSION = 1
+MAX_MAPPED_BYTES = 256 * 1024 * 1024
 THUMBNAIL_ONLY_LIMIT = 16 * 1024 * 1024
 
 
@@ -101,9 +103,17 @@ def _connect():
     root.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(str(root / "gpu-scenes.sqlite3"), timeout=0.1)
     try:
+        limit = _storage_limit()
         db.execute("PRAGMA auto_vacuum=FULL")
-        db.execute("PRAGMA max_page_count=%d" % max(4, _storage_limit() // 4096))
-        db.execute("CREATE TABLE IF NOT EXISTS scenes (key TEXT PRIMARY KEY, data BLOB, used REAL)")
+        db.execute("PRAGMA max_page_count=%d" % max(4, limit // 4096))
+        db.execute("PRAGMA mmap_size=%d" % min(limit, MAX_MAPPED_BYTES))
+        version, = db.execute("PRAGMA user_version").fetchone()
+        if version == 0:
+            db.execute("CREATE TABLE IF NOT EXISTS scenes (key TEXT PRIMARY KEY, data BLOB, used REAL)")
+            db.execute("CREATE INDEX IF NOT EXISTS scenes_used ON scenes(used)")
+            db.execute(f"PRAGMA user_version={CACHE_SCHEMA_VERSION}")
+        elif version != CACHE_SCHEMA_VERSION:
+            raise sqlite3.DatabaseError("Unsupported GPU cache schema")
     except sqlite3.Error:
         db.close()
         raise
@@ -122,7 +132,7 @@ def key(document, page, scale, aggressive, *, on_ready=None, defer_ready=False):
     # In-memory edits, protected documents and annotation overlays must not
     # share the original file's cache or persist decrypted content.
     try:
-        if not _limit():
+        if not getattr(document, "disk_render_cache", True) or not _limit():
             return None
         if (document.render_generation or document._doc.is_dirty or
                 document.password_protected or document._has_annotation_overlay() or

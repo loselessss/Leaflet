@@ -188,6 +188,21 @@ class ReaderViewTests(unittest.TestCase):
         self.assertEqual(tuple(float(v) for v in args[index+1:index+5]), region)
         self.view._stop_vector_refine_worker()
 
+    def test_native_scene_worker_receives_installed_limit(self):
+        view = self.view
+        process = Mock()
+        command = ['scene-worker.exe', '--bridge', 'adapter.dll']
+        try:
+            with patch('pdfeditor.paths.gpu_scene_worker_command', return_value=command), \
+                    patch('pdfeditor.settings.render_worker_limit', return_value=6), \
+                    patch('pdfeditor.native_scene_service.start_scene_job', return_value=process) as launch, \
+                    patch('pdfeditor.reader_view.subprocess.Popen', new=launch), \
+                    patch.dict('os.environ', {'LEAFLET_PREPARE_WORKERS': 'invalid'}):
+                view._start_vector_refine_worker(0)
+                self.assertEqual(launch.call_args.kwargs['env']['LEAFLET_PREPARE_WORKERS'], '6')
+        finally:
+            view._stop_vector_refine_worker()
+
     def test_high_zoom_viewport_scene_pan_falls_back_and_requeues(self):
         from pdfeditor.gpu_raster import VectorPage
         self.view._apply_preview_zoom(8.0)
@@ -350,6 +365,7 @@ class ReaderViewTests(unittest.TestCase):
         self.enterContext(patch('pdfeditor.reader_prefetch.render_memory',
             return_value=RenderMemory(budget * MIB, 16)))
         self.enterContext(patch('pdfeditor.render_memory.process_memory_bytes', return_value=0))
+        self.enterContext(patch('pdfeditor.reader_prefetch.render_worker_limit', return_value=4))
         self.spawn = Mock(side_effect=lambda *a, **kw: Mock(poll=Mock(return_value=None)))
         self.enterContext(patch('pdfeditor.native_scene_service.start_scene_job',new=self.spawn))
         self.enterContext(patch('pdfeditor.reader_view.subprocess.Popen',new=self.spawn))

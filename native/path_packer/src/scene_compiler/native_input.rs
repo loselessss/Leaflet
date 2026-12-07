@@ -89,6 +89,10 @@ pub fn plan(metadata:&[u8],page:Rect,scale:f64,viewport:Option<Rect>)->CompileRe
             if dependent&&(r.backdrop_depth>=3||r.end-i>50000){local_captures.insert(r.root,raw[r.root].end);}
         }
         let mut jobs=Vec::new();let mut i=0;
+        // The crop can discard paint well outside its bounds before asking
+        // MuPDF to expand paths or glyphs. Retain a two-pixel margin for AA and
+        // device-pixel hairlines, including degenerate stroke bounds.
+        let cull_padding=2./scale;
         while i<raw.len(){
             let r=&raw[i];let mut mode=0;let mut end=i;let mut rect=intersect(intersect(r.area,page),view);
             // An offscreen mask clips away its complete content scope. Do not
@@ -97,6 +101,11 @@ pub fn plan(metadata:&[u8],page:Rect,scale:f64,viewport:Option<Rect>)->CompileRe
             // Empty fills/images/shadings paint no ink. Strokes and stroke
             // clips deliberately stay live: zero-width hairlines are visible.
             if matches!(r.kind,0|8|9|10|21)&&area(rect)<=0.{i+=1;continue;}
+            if viewport.is_some() && matches!(r.kind,1|4|5) && r.flags&0x80000000==0
+                && (r.area[2]<view[0]-cull_padding||r.area[0]>view[2]+cull_padding
+                    ||r.area[3]<view[1]-cull_padding||r.area[1]>view[3]+cull_padding) {
+                i+=1;continue;
+            }
             let mut density=(scale*if matches!(r.kind,9..=11){1.}else{2.}).min(64.).min(r.density.max(0.01));
             if let Some(last)=local_captures.get(&i){mode=7;end=*last;density=scale;}
             else {match r.kind {

@@ -945,8 +945,8 @@ class D2DSurface:
             result = timed_end(self._handle, timings)
             for name, ms in zip(("D2D EndDraw", "DXGI Present"), timings):
                 if ms >= 0:
-                    calls, total, peak = _frame_timings.get(name, (0, 0.0, 0.0))
-                    _frame_timings[name] = calls + 1, total + ms, max(peak, ms)
+                    calls, total, shortest, longest = _frame_timings.get(name, (0, 0.0, ms, ms))
+                    _frame_timings[name] = calls + 1, total + ms, min(shortest, ms), max(longest, ms)
         _check_hresult(result, "Direct2D frame presentation")
 
     def close(self):

@@ -361,7 +361,8 @@ class WorkspaceBridge(QObject):
                 return
             document = Document(old.path, old._password, read_only=True,
                                 annotations_enabled=tab._shell.annotations_enabled,
-                                annotations_in_pdf=True, snapshot=snapshot)
+                                annotations_in_pdf=True, snapshot=snapshot,
+                                disk_render_cache=old.disk_render_cache)
             # Validate what the UI needs while the previous document is intact.
             if document.page_count < 1:
                 raise ValueError("Empty document")

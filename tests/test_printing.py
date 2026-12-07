@@ -173,10 +173,33 @@ class PrintingTests(unittest.TestCase):
         self.assertEqual(dialog.duplex.count(), 3)
         self.assertEqual(dialog.copies.minimum(), 1)
         self.assertEqual(dialog.to_page.maximum(), 5)
+        self.assertFalse(dialog.options()['overprint_preview'])
+        dialog.preview_mode.setCurrentIndex(1)
+        self.assertTrue(dialog.options()['overprint_preview'])
         dialog._preview_timer.stop()
         dialog.close()
         host.close()
         app.processEvents()
+
+    def test_overprint_preview_keeps_underlying_process_ink(self):
+        import pymupdf
+        from pdfeditor.printing import render_overprint_preview
+
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=100, height=100)
+            resources = doc.get_new_xref()
+            doc.update_object(resources, "<< /ExtGState << /GS << /op true /OPM 1 >> >> >>")
+            doc.xref_set_key(page.xref, "Resources", f"{resources} 0 R")
+            contents = doc.get_new_xref()
+            doc.update_object(contents, "<<>>")
+            doc.update_stream(contents, b"1 0 0 0 k 0 0 70 70 re f /GS gs 0 1 0 0 k 30 30 70 70 re f")
+            page.set_contents(contents)
+            page = doc.reload_page(page)
+            width, height, stride, samples = render_overprint_preview(page, 1)
+            self.assertEqual((width, height, stride, len(samples)), (100, 100, 300, 30000))
+            overlap, just_magenta = 60 * stride + 40 * 3, 60 * stride + 80 * 3
+            self.assertEqual(page.get_pixmap().pixel(40, 60), page.get_pixmap().pixel(80, 60))
+            self.assertLess(samples[overlap], samples[just_magenta] - 100)
 
     @unittest.skipUnless(
         importlib.util.find_spec("PyQt5") and importlib.util.find_spec("fitz"),

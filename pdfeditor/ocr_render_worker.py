@@ -16,6 +16,8 @@ def main():
         document = pymupdf.open(job["path"])
         if document.needs_pass and not document.authenticate(job.get("password") or ""):
             raise ValueError("PDF password is incorrect")
+        cmyk = job.get("color_mode") == "cmyk"
+        colorspace = pymupdf.csCMYK if cmyk else pymupdf.csRGB
         pixel_budget = min(job.get("max_page_bytes", MAX_PAGE_BYTES), MAX_PAGE_BYTES)
         displays = {}
         for line in source:
@@ -30,7 +32,9 @@ def main():
             if not math.isfinite(zoom) or zoom <= 0 or clip.is_empty or clip.is_infinite:
                 raise ValueError("Invalid raster request")
             width, height = clip.width * zoom, clip.height * zoom
-            if (math.ceil(width) + 1) * (math.ceil(height) + 1) * 3 > pixel_budget:
+            # CMYK and its RGB display conversion may coexist during allocation.
+            pixels_per_sample = 7 if cmyk else 3
+            if (math.ceil(width) + 1) * (math.ceil(height) + 1) * pixels_per_sample > pixel_budget:
                 raise ValueError("Page exceeds the pixel memory limit")
             matrix = pymupdf.Matrix(zoom, zoom)
             if "zoom" in request or "clip" in request:
@@ -40,9 +44,11 @@ def main():
                     if len(displays) >= 2:
                         displays.pop(next(iter(displays)))
                     displays[index] = display
-                pix = display.get_pixmap(matrix=matrix, alpha=False, clip=clip)
+                pix = display.get_pixmap(matrix=matrix, alpha=False, clip=clip, colorspace=colorspace)
             else:
-                pix = page.get_pixmap(matrix=matrix, alpha=False)
+                pix = page.get_pixmap(matrix=matrix, alpha=False, colorspace=colorspace)
+            if cmyk:
+                pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
             pixels = pix.samples
             if len(pixels) > pixel_budget:
                 raise ValueError("Page exceeds the pixel memory limit")

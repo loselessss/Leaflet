@@ -20,7 +20,7 @@ impl Args{
     fn parse_words(words:Vec<String>)->Result<Self,String>{
         if words.iter().any(|s|s=="--help"){return Err("Leaflet GPU scene worker: INPUT RESULT --bridge DLL --mupdf DLL --expected-mupdf VERSION [--page N --scale S --timeout T --viewport x0 y0 x1 y1 --cache-db DB --cache-limit BYTES --disk-cache-key KEY]".into());}
         let mut a=Self{input:PathBuf::new(),output:PathBuf::new(),bridge:PathBuf::new(),sdk:PathBuf::new(),version:String::new(),
-            page:0,scale:1.,timeout:10.,viewport:None,cache:None,key:None,budget:0,workers:2,prepare_workers:std::env::var("LEAFLET_PREPARE_WORKERS").ok().and_then(|s|s.parse().ok()).filter(|n|matches!(n,4|8)).unwrap_or(4),pack_images:false,priority:0,cancel:None,stream_resources:false};
+            page:0,scale:1.,timeout:10.,viewport:None,cache:None,key:None,budget:0,workers:2,prepare_workers:std::env::var("LEAFLET_PREPARE_WORKERS").ok().and_then(|s|s.parse().ok()).filter(|n|(1..=8).contains(n)).unwrap_or_else(||(std::thread::available_parallelism().map_or(1,|n|n.get())/2).clamp(1,8)),pack_images:false,priority:0,cancel:None,stream_resources:false};
         let mut i=0;let mut positional=0;
         while i<words.len(){let name=&words[i];i+=1;
             if !name.starts_with("--"){match positional{0=>a.input=PathBuf::from(name),1=>a.output=PathBuf::from(name),_=>return Err("too many worker paths".into())}positional+=1;continue;}
@@ -69,11 +69,12 @@ fn compile(a:&Args,start:Instant)->Result<(Vec<u8>,Option<[f64;4]>),String>{
         if viewport.is_some_and(|r|r[2]<=r[0]||r[3]<=r[1]){return Err("invalid worker viewport".into());}
         let metadata = job.metadata()?;
         let plan = native_input::plan(metadata, job.area, a.scale, viewport)?;
-        orchestrator::report_first_frame_route(a, orchestrator::prefer_direct_first_frame(&plan, metadata));
+        let estimate=orchestrator::estimate_scene(&plan, metadata);
+        orchestrator::report_first_frame_route(a,estimate.direct);
         if job.can_clone() {
-            orchestrator::compile(a,start,job,plan)?
+            orchestrator::compile(a,start,job,plan,estimate)?
         } else if a.pack_images {
-            let mut builder=NativeSceneBuilder::new(a.prepare_workers,true);
+            let mut builder=NativeSceneBuilder::new(estimate.bounds_workers(a.prepare_workers),true);
             // A raster request alone may contain a large image. Process it
             // separately so its raw output never accumulates with other images.
             const REQUEST_BYTES:usize=56;
@@ -96,7 +97,7 @@ fn compile(a:&Args,start:Instant)->Result<(Vec<u8>,Option<[f64;4]>),String>{
         } else {
             let data=job.materialize(&plan)?;
             drop(job);
-            native_input::compile_with_workers(data.bytes()?,a.prepare_workers)?
+            native_input::compile_with_workers(data.bytes()?,estimate.bounds_workers(a.prepare_workers))?
         }
     };
     let mut features=compiled.feature_names();

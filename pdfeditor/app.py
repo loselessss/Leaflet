@@ -34,6 +34,7 @@ from .i18n import install as install_i18n, localize, tr, translate_tree
 from .meta import APP_NAME, APP_VERSION
 from .ocr import OcrMixin
 from .pages import PagesMixin
+from .paths import is_frozen
 from .printing import PrintMixin
 from .startpage import StartPage
 from .textsel import TextSelectMixin
@@ -1064,7 +1065,8 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
                 doc = Document(path, password, read_only=self.read_only,
                                annotations_enabled=self._shell.annotations_enabled,
                                isolated=self._shell.workspace_mode is not None,
-                               annotations_in_pdf=self._shell.workspace_mode == "reader")
+                               annotations_in_pdf=self._shell.workspace_mode == "reader",
+                               disk_render_cache=self._shell.disk_render_cache)
                 if self._shell.workspace_mode == "editor":
                     try:
                         doc.ensure_editable()
@@ -1517,6 +1519,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         self._window_chrome = None
         self._workspace_mode = workspace_mode
         self._standalone = bool(standalone or updates_enabled)
+        self.disk_render_cache = is_frozen()
         self._read_only, self._annotations_enabled = workspace_policy(
             workspace_mode, read_only, annotations_enabled)
         self._autosave_annotations = (False if workspace_mode == "reader"
@@ -1566,6 +1569,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             self.setMinimumSize(520, 320)
             self._tabs = DocumentTabs(TransferTabBar())
             self._window_chrome = WindowChrome(self, self._tabs.tabBar())
+            self._window_chrome.home_requested.connect(self._show_start)
             self.setMenuWidget(self._window_chrome)
         else:
             self._tabs = QTabWidget()
@@ -1574,6 +1578,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         self._tabs.setMovable(True)
         self._tabs.setDocumentMode(True)
         self._tabs.currentChanged.connect(self._on_tab_changed)
+        self._tabs.tabBar().tabBarClicked.connect(lambda index: self._show_tabs() if index >= 0 else None)
         self._tabs.tabCloseRequested.connect(
             lambda i: self.close_tab(self._tabs.widget(i)))
 
@@ -1877,9 +1882,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         return menu
 
     def _renderer_settings_enabled(self):
-        # Store builds disable self-updates but retain standalone preferences.
-        return self.updates_enabled or getattr(
-            QApplication.instance(), '_spdf_standalone_reader', None) is not None
+        return self._standalone
 
     def _add_renderer_menu(self, parent_menu):
         renderer = parent_menu.addMenu(tr("화면 렌더러"))
@@ -1950,9 +1953,11 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
                 action.setChecked(settings.render_cache_mb() == selected))
         cache_menu = renderer.addMenu(localize("Disk cache (pages and previews)", "디스크 캐시 (페이지·미리보기)"))
         cache_menu.setToolTipsVisible(True)
+        if not self.disk_render_cache:
+            cache_menu.addAction(localize("Off in source runs", "개발 실행에서는 사용 안 함")).setEnabled(False)
         cache_group = QActionGroup(cache_menu)
         cache_group.setExclusive(True)
-        for size in settings.DISK_CACHE_SIZES:
+        for size in settings.DISK_CACHE_SIZES if self.disk_render_cache else ():
             label = localize("Off", "사용 안 함") if size == 0 else "%d MB" % size
             action = cache_menu.addAction(label)
             action.setCheckable(True)
@@ -1963,6 +1968,30 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             cache_group.addAction(action)
             action.triggered.connect(
                 lambda _checked=False, selected=size: self._set_disk_cache_size(selected))
+
+        color_menu = parent_menu.addMenu(localize("Display color (CPU)", "표시 색상 (CPU)"))
+        color_group = QActionGroup(color_menu)
+        color_group.setExclusive(True)
+        for mode, label in (("rgb", "RGB"), ("cmyk", localize("CMYK proof", "CMYK 교정"))):
+            action = color_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(settings.cpu_display_color() == mode)
+            color_group.addAction(action)
+            action.triggered.connect(
+                lambda _checked=False, selected=mode: self._select_cpu_display_color(selected))
+            color_menu.aboutToShow.connect(
+                lambda item=action, selected=mode: item.setChecked(settings.cpu_display_color() == selected))
+
+    def _select_cpu_display_color(self, mode):
+        try:
+            settings.set_cpu_display_color(mode)
+        except OSError as error:
+            self._show_shell_status(str(error), 8000)
+            return
+        for index in range(self._tabs.count()):
+            view = getattr(self._tabs.widget(index), "view", None)
+            if hasattr(view, "apply_cpu_display_color"):
+                view.apply_cpu_display_color()
 
     def _select_startup_workspace(self, mode):
         try:
@@ -2164,12 +2193,14 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
     def _show_start(self):
         self._switch_menubar(self._shell_menubar)
         self._start_page.refresh()
-        self._start_page.set_current_doc(None)
+        index = self._tabs.currentIndex()
+        self._start_page.set_current_doc(self._tabs.tabText(index) if index >= 0 else None)
         self._stack.setCurrentIndex(0)
         self.setWindowTitle(self.workspace_title())
 
     def _show_tabs(self):
         self._stack.setCurrentIndex(1)
+        self._on_tab_changed(self._tabs.currentIndex())
 
     def _show_tabs_if_any(self):
         if self._tabs.count() > 0:

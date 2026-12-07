@@ -1,3 +1,4 @@
+from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
@@ -12,6 +13,23 @@ from pdfeditor.gpu_raster import VectorPage, VectorImage
 
 
 class SceneDiskCacheTests(unittest.TestCase):
+    def test_legacy_database_gains_version_and_eviction_index(self):
+        from pdfeditor import settings
+
+        self.assertEqual(settings.disk_cache_mb(), 1024)
+        database = self.root / "cache" / "gpu-scenes.sqlite3"
+        database.parent.mkdir()
+        with closing(sqlite3.connect(database)) as legacy, legacy:
+            legacy.execute("CREATE TABLE scenes (key TEXT PRIMARY KEY, data BLOB, used REAL)")
+            legacy.execute("INSERT INTO scenes VALUES ('existing', X'0102', 0)")
+        db = cache._connect()
+        try:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (cache.CACHE_SCHEMA_VERSION,))
+            self.assertIn('scenes_used', {row[1] for row in db.execute("PRAGMA index_list(scenes)")})
+            self.assertEqual(db.execute("SELECT data FROM scenes WHERE key='existing'").fetchone(), (b'\x01\x02',))
+        finally:
+            db.close()
+
     def test_repeated_image_hashes_once_but_validates_each_reference(self):
         import hashlib
         import copy
@@ -110,6 +128,23 @@ class SceneDiskCacheTests(unittest.TestCase):
                 restore.assert_not_called()
         finally:
             doc.close()
+
+    def test_source_document_bypasses_existing_scene_without_changing_the_cache(self):
+        installed = Document(str(self.path))
+        development = Document(str(self.path), disk_render_cache=False)
+        try:
+            self.ready_hash(installed)
+            key = installed.gpu_scene_disk_cache_key(0)
+            scene = installed.gpu_vector_page(0)
+            self.assertEqual(cache.load(key), scene)
+            with patch('pdfeditor.file_digest.FileDigest', side_effect=AssertionError('source hashing')):
+                self.assertIsNone(development.gpu_scene_disk_cache_key(0))
+                self.assertIsNone(development._load_disk_gpu_scene(0, 1.0))
+                development._save_disk_gpu_scene(0, scene)
+            self.assertEqual(cache.load(key), scene)
+        finally:
+            development.close()
+            installed.close()
 
     def test_reader_preview_reopens_from_disk_and_respects_cache_off(self):
         from pdfeditor.sidebar_thumbnail_worker import _render

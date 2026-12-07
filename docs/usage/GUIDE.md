@@ -18,6 +18,10 @@ opens Reader; **Leaflet Editor** opens Editor. View → Display Renderer offers 
 GPU and CPU display plus a vector page cache limit. Both apply immediately. Switching
 renderers preserves the current page, zoom, reading position and unsaved changes.
 
+**Vector page cache (RAM)** controls in-session scene storage. **Disk cache (pages and previews)** controls storage for reopening PDFs. **CPU preview before the first GPU frame** defaults to off.
+
+**Ctrl+F** opens matching page previews in the left panel. Click a red outline to jump to the match. Yellow marks on the thumbnail scrollbar show where matches appear in the full document. If a PDF has no searchable text, you can run OCR for the current search. The matches stay in the current tab.
+
 Nearby vector pages are prepared sequentially based on scene sizes and available memory, without fixed page-count limits. Recent scenes remain ready;
 displaced scenes are compressed in RAM. The packed tier uses at most one quarter of the cache budget,
 charging in-flight source packets too. Edits, close and memory pressure

@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import Mock, patch
 
-from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtCore import QPoint, QSize, Qt
 from PyQt5.QtWidgets import QApplication, QMainWindow, QTabBar, QWidget
 from PyQt5.QtTest import QTest
 
@@ -152,13 +152,8 @@ class WindowChromeTests(unittest.TestCase):
             self.assertIs(reader.menuWidget(), reader._window_chrome)
             self.assertIs(reader._tabs.tabBar().parentWidget(), reader._window_chrome.caption)
             self.assertEqual(reader._window_chrome.brand.text(), "Leaflet")
-            icon = reader._window_chrome.brand_icon
-            self.assertFalse(icon.icon.isNull())
-            self.assertEqual((icon.width(), icon.height()), (16, 16))
-            self.assertTrue(icon.isVisible())
-            self.assertTrue(icon.testAttribute(Qt.WA_TransparentForMouseEvents))
-            self.assertLess(icon.geometry().right(), reader._window_chrome.brand.x())
-            self.assertEqual(reader._window_chrome.brand.contentsMargins().left(), 6)
+            self.assertFalse(reader._window_chrome.brand.icon().isNull())
+            self.assertEqual(reader._window_chrome.brand.iconSize(), QSize(16, 16))
             self.assertTrue(reader._window_chrome.brand.isVisible())
             reader._tabs.currentChanged.disconnect(reader._on_tab_changed)
             placeholder = QWidget()

@@ -2,28 +2,14 @@
 
 import sys
 
-from PyQt5.QtCore import QEvent, QRectF, Qt, pyqtSignal
+from PyQt5.QtCore import QEvent, QRectF, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPalette, QPen
-from PyQt5.QtWidgets import (QApplication, QHBoxLayout, QLabel, QStackedWidget, QStyle,
+from PyQt5.QtWidgets import (QApplication, QHBoxLayout, QStackedWidget, QStyle,
                              QToolButton, QVBoxLayout, QWidget)
 
 from .i18n import localize
 from .meta import APP_NAME
 from .paths import app_icon
-
-
-class CaptionIcon(QWidget):
-    """Small app mark painted at the current screen's pixel density."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.icon = QIcon(app_icon())
-        self.setFixedSize(16, 16)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        self.icon.paint(painter, self.rect())
 
 
 class DocumentTabs(QStackedWidget):
@@ -161,6 +147,7 @@ class ResizeHandle(QWidget):
 
 
 class WindowChrome(QWidget):
+    home_requested = pyqtSignal()
     def __init__(self, window, bar):
         super().__init__(window)
         self.owner = window
@@ -175,12 +162,16 @@ class WindowChrome(QWidget):
         row = QHBoxLayout(self.caption)
         row.setContentsMargins(8, 4, 0, 0)
         row.setSpacing(0)
-        self.brand_icon = CaptionIcon(self.caption)
-        row.addWidget(self.brand_icon, 0, Qt.AlignVCenter)
-        self.brand = QLabel(APP_NAME, self.caption)
+        self.brand = QToolButton(self.caption)
+        self.brand.setText(APP_NAME)
+        self.brand.setIcon(QIcon(app_icon()))
+        self.brand.setIconSize(QSize(16, 16))
+        self.brand.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.brand.setObjectName("captionBrand")
-        self.brand.setContentsMargins(6, 0, 12, 0)
-        self.brand.setAttribute(Qt.WA_TransparentForMouseEvents)
+        home = localize("Home", "홈 화면")
+        self.brand.setToolTip(home)
+        self.brand.setAccessibleName(home)
+        self.brand.clicked.connect(self.home_requested)
         row.addWidget(self.brand)
         bar.setExpanding(False)
         # The full-width caption divider owns the baseline. Qt's tab base
@@ -242,7 +233,7 @@ class WindowChrome(QWidget):
         self.setStyleSheet(f"""
             QWidget#windowCaption {{ background: {background}; }}
             QWidget#captionDivider {{ background: {divider}; }}
-            QLabel#captionBrand {{ color: {text}; font-weight: 600; }}
+            QToolButton#captionBrand {{ color: {text}; font-weight: 600; padding: 4px 10px 4px 6px; }}
             QTabBar#captionTabs {{ background: transparent; }}
             QTabBar#captionTabs::tab {{ min-width: 90px; max-width: 290px;
                 min-height: 30px; font-weight: normal; color: {muted}; }}

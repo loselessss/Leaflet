@@ -8,9 +8,11 @@ Windows 기본 Python과 네이티브 렌더러의 MuPDF 버전이 달라지는 
 `.venv`가 없는 소스 환경에서는 직접 선택한 Python과 같은 SDK로 네이티브 모듈을 빌드해야 합니다.
 설치본과 다른 프로그램의 내부 모듈 실행에는 이 개발 런처 전환이 적용되지 않습니다.
 
-`run.pyw`는 콘솔 없이 새 개발 프로세스를 열고 트레이 연결·상주를 사용하지 않습니다.
-창을 닫으면 종료하며, 저장된 트레이 설정은 바꾸지 않습니다. `run.py`에도
-`--no-resident`를 붙이면 같은 방식으로 실행할 수 있습니다.
+`run.py`는 콘솔과 함께, `run.pyw`는 콘솔 없이 개발본을 엽니다. 마지막 창을 닫으면 종료합니다. 함수 검사기를 함께 열려면 `python run.py --profile` 또는 `python run_profile.pyw`를 사용합니다.
+
+`app.py`를 사용하는 소스 실행에서는 문서의 GPU 장면과 첫 화면 미리보기 디스크 캐시를 건너뜁니다. RAM 장면과 홈 썸네일은 재사용합니다. 설치본의 디스크 캐시 설정은 설치본에서 관리합니다.
+
+Rust 프리페치나 장면 코드를 수정한 뒤 `python native/build_path_packer.py`로 확장 모듈과 장면 워커를 갱신합니다. 페이지 이동 지연의 원인을 좁힐 때는 해당 실행에 `LEAFLET_SCENE_PREFETCH=0`을 지정해 주변 페이지 준비를 끌 수 있습니다.
 
 [소스·빌드 안내](../../SOURCE_CODE.md),
 [리더 API 연동](../architecture/READER_INTEGRATION.md),

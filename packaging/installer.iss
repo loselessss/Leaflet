@@ -5,7 +5,7 @@
 ; 아래 MyAppVersion을 함께 맞출 것(자동 동기화 안 됨).
 
 #define MyAppName "Leaflet"
-#define MyAppVersion "1.40.4"
+#define MyAppVersion "1.41.0"
 #define MyAppPublisher "Leaflet"
 #define MyAppExeName "Leaflet.exe"
 #define MyProgId "sPDF.Document"
@@ -73,6 +73,9 @@ Source: "..\dist\Leaflet\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 Source: "..\dist\Leaflet-ocr\*"; DestDir: "{app}\ocr"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\assets\spdf_doc.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\pdf_overlay.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "..\assets\ai_overlay.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "..\assets\eps_overlay.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "..\assets\hwpx_overlay.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\leaflet_ai.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\leaflet_eps.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\leaflet_hwpx.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
@@ -127,7 +130,11 @@ Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}"; ValueType: 
 Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}\InprocServer32"; ValueType: string; ValueData: "{app}\_internal\native\leaflet_pdf_thumbnail.dll"; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Free"; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\{#MyProgId}\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#MyPdfThumbnailClsid}"; Flags: uninsdeletekey; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyAiProgId}\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#MyPdfThumbnailClsid}"; Flags: uninsdeletekey; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\{#MyProgId}"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\assets\pdf_overlay.ico,0"; Flags: uninsdeletevalue; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyAiProgId}"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\assets\ai_overlay.ico,0"; Flags: uninsdeletevalue; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyEpsProgId}"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\assets\eps_overlay.ico,0"; Flags: uninsdeletevalue; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyHwpxProgId}"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\assets\hwpx_overlay.ico,0"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\{#MyAiProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_ai.ico"
 Root: HKA; Subkey: "Software\Classes\{#MyEpsProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_eps.ico"
 Root: HKA; Subkey: "Software\Classes\{#MyHwpxProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\leaflet_hwpx.ico"; Tasks: associate

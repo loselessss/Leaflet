@@ -500,10 +500,7 @@ class ViewerMixin(NavigationMixin):
             rotation = getattr(self.view, "page_rotation", lambda _page: 0)(row)
             self._thumb_worker.submit(self.doc, (self.doc, key, rotation), row, zoom, None)
             break
-        if visible:
-            self.thumbs.evict_thumbnails_outside(
-                max(0, visible[0] - 4),
-                min(self.doc.page_count - 1, visible[-1] + 4))
+        self.thumbs.trim_thumbnails(visible)
         self.update_thumbnail_viewport_marker()
 
     def _finish_thumbnail_job(self, token, pixels, error):

@@ -1,48 +1,102 @@
-# 성능 실험·검증 / Benchmarks
+# Leaflet 1.41.0 렌더링 벤치마크
 
-날짜가 포함된 과거 실험 기록입니다. 현재 기능은 [첫 화면](../../README.ko.md)을 참고하세요.
-Dated experiments and validation reports; see the [landing page](../../README.md) for current features.
+2026-12-07 · Windows x64 · Python 3.12 · Rust 릴리스 빌드
 
-- [VECTOR_CACHE_AND_GRADIENT_OPACITY_2026-11-05](VECTOR_CACHE_AND_GRADIENT_OPACITY_2026-11-05.md)
-- [POSTER_ZOOM_AND_KNOCKOUT_2026-11-05](POSTER_ZOOM_AND_KNOCKOUT_2026-11-05.md)
-- [GPU_FALLBACK_AND_MEMORY_2026-11-05](GPU_FALLBACK_AND_MEMORY_2026-11-05.md)
-- [GPU_EXTENDED_SUPPORT_2026-11-05](GPU_EXTENDED_SUPPORT_2026-11-05.md)
-- [TYPE3_VECTOR_TEXT_BENCHMARK_2026-11-04](TYPE3_VECTOR_TEXT_BENCHMARK_2026-11-04.md)
-- [ZOOM_3200_VALIDATION_2026-11-02](ZOOM_3200_VALIDATION_2026-11-02.md)
-- [SCENE_TRANSFER_EXPERIMENT_2026-10-31](SCENE_TRANSFER_EXPERIMENT_2026-10-31.md)
-- [RUST_PATH_PACKER_BENCHMARK_2026-10-31](RUST_PATH_PACKER_BENCHMARK_2026-10-31.md)
-- [RUST_PARALLEL_TRANSFER_BENCHMARK_2026-10-31](RUST_PARALLEL_TRANSFER_BENCHMARK_2026-10-31.md)
-- [RUST_GEOMETRY_COMPILER_BENCHMARK_2026-10-31](RUST_GEOMETRY_COMPILER_BENCHMARK_2026-10-31.md)
-- [RGB_PREVIEW_HANDOFF_BENCHMARK_2026-11-01](RGB_PREVIEW_HANDOFF_BENCHMARK_2026-11-01.md)
-- [READER_RESULT_TILE_HANDOFF_BENCHMARK_2026-11-01](READER_RESULT_TILE_HANDOFF_BENCHMARK_2026-11-01.md)
-- [PACKED_SCENE_CONSUMER_BENCHMARK_2026-10-31](PACKED_SCENE_CONSUMER_BENCHMARK_2026-10-31.md)
-- [NATIVE_TEXT_PIXEL_BENCHMARK_2026-10-31](NATIVE_TEXT_PIXEL_BENCHMARK_2026-10-31.md)
-- [NATIVE_READER_WORKER_BENCHMARK_2026-11-01](NATIVE_READER_WORKER_BENCHMARK_2026-11-01.md)
-- [NATIVE_MUPDF_PATH_BENCHMARK_2026-10-31](NATIVE_MUPDF_PATH_BENCHMARK_2026-10-31.md)
-- [GPU_VIEWPORT_IMAGE_BENCHMARK_2026-10-26](GPU_VIEWPORT_IMAGE_BENCHMARK_2026-10-26.md)
-- [GPU_VIEWPORT_CULL_BENCHMARK_2026-10-19](GPU_VIEWPORT_CULL_BENCHMARK_2026-10-19.md)
-- [GPU_TILE_PLAN_BENCHMARK_2026-10-21](GPU_TILE_PLAN_BENCHMARK_2026-10-21.md)
-- [GPU_SURFACE_LIFETIME_BENCHMARK_2026-10-23](GPU_SURFACE_LIFETIME_BENCHMARK_2026-10-23.md)
-- [GPU_SUBPIXEL_EFFECT_BENCHMARK_2026-10-20](GPU_SUBPIXEL_EFFECT_BENCHMARK_2026-10-20.md)
-- [GPU_STAGE_PROFILE_2026-10-23](GPU_STAGE_PROFILE_2026-10-23.md)
-- [GPU_SHARED_INDEX_BENCHMARK_2026-10-21](GPU_SHARED_INDEX_BENCHMARK_2026-10-21.md)
-- [GPU_SCOPE_INDEX_BENCHMARK_2026-10-20](GPU_SCOPE_INDEX_BENCHMARK_2026-10-20.md)
-- [GPU_SCENE_ARENA_BENCHMARK_2026-10-21](GPU_SCENE_ARENA_BENCHMARK_2026-10-21.md)
-- [GPU_PIPELINE_BENCHMARK_2026-10-19](GPU_PIPELINE_BENCHMARK_2026-10-19.md)
-- [GPU_NESTED_MASK_BENCHMARK_2026-10-23](GPU_NESTED_MASK_BENCHMARK_2026-10-23.md)
-- [GPU_MASK_SHADER_BENCHMARK_2026-10-19](GPU_MASK_SHADER_BENCHMARK_2026-10-19.md)
-- [GPU_MASK_PRECISION_BENCHMARK_2026-10-22](GPU_MASK_PRECISION_BENCHMARK_2026-10-22.md)
-- [GPU_ISOLATED_CLIP_BENCHMARK_2026-10-20](GPU_ISOLATED_CLIP_BENCHMARK_2026-10-20.md)
-- [GPU_FIRST_TILE_LATENCY_2026-10-19](GPU_FIRST_TILE_LATENCY_2026-10-19.md)
-- [GPU_DIRECT_D3D11_BENCHMARK_2026-10-23](GPU_DIRECT_D3D11_BENCHMARK_2026-10-23.md)
-- [GPU_DIRECT_CLIP_BENCHMARK_2026-10-21](GPU_DIRECT_CLIP_BENCHMARK_2026-10-21.md)
-- [GPU_COMPLEX_REGION_SIMPLIFICATION_2026-10-23](GPU_COMPLEX_REGION_SIMPLIFICATION_2026-10-23.md)
-- [GPU_COMPLEX_REGION_COMPILER_BENCHMARK_2026-10-23](GPU_COMPLEX_REGION_COMPILER_BENCHMARK_2026-10-23.md)
-- [GPU_CLASSIFICATION_BENCHMARK_2026-10-21](GPU_CLASSIFICATION_BENCHMARK_2026-10-21.md)
-- [GPU_ALPHA_SOURCE_LIFETIME_BENCHMARK_2026-10-23](GPU_ALPHA_SOURCE_LIFETIME_BENCHMARK_2026-10-23.md)
-- [GPU_ALPHA_IMAGE_FUSION_BENCHMARK_2026-10-23](GPU_ALPHA_IMAGE_FUSION_BENCHMARK_2026-10-23.md)
-- [DIRECT_PACKED_EXTRACTION_BENCHMARK_2026-10-31](DIRECT_PACKED_EXTRACTION_BENCHMARK_2026-10-31.md)
-- [DEVELOPMENT_RUNTIME_MISMATCH_2026-11-01](DEVELOPMENT_RUNTIME_MISMATCH_2026-11-01.md)
-- [BINARY_SCENE_STORAGE_BENCHMARK_2026-11-01](BINARY_SCENE_STORAGE_BENCHMARK_2026-11-01.md)
+## 리더 프리페치
 
-- [PDF layout resource experiment](PDF_LAYOUT_RESOURCE_BENCHMARK_2026-11-04.md)
+가상 문서에 동일한 페이지 위치와 메모리 예산을 적용했습니다. 이전 Python 계산과 새 Rust 계산의 후보 순서는 5,000개 입력에서 일치했습니다. 표의 시간은 Python에서 호출하는 비용을 포함한 계산 1회당 시간입니다. 5회 측정의 중앙값을 썼고 각 측정에서 5,000번 호출했습니다. 새 계산의 후보 포함 여부는 이미 만들어진 계획에서 조회했습니다.
+
+| 조건 | 후보 | 계획 Python → Rust | 포함 조회 Python → Rust |
+| --- | ---: | ---: | ---: |
+| 20쪽 문서 중간 | 18 | 5.17 → 0.88 µs | 0.14 → 0.05 µs |
+| 500쪽 문서 중간 | 384 | 97.67 → 11.66 µs | 4.47 → 0.10 µs |
+| 1,000쪽 문서 끝 부근 | 384 | 147.81 → 9.08 µs | 3.72 → 0.11 µs |
+
+GPU 장면 서비스는 이전에도 Rust로 장면을 준비했습니다. 이 비교는 페이지 선정과 포함 여부 조회의 비용이며, 앱에서 페이지를 넘기고 선명해질 때까지의 지연은 측정하지 않았습니다.
+
+## 영역 장면의 컴파일 요청
+
+세 문서에서 MuPDF가 수집한 첫 페이지 메타데이터를 이전과 새 Rust 계획기에 각각 전달했습니다. 계획기에는 배율 300%와 페이지 너비의 50~80%, 높이의 35~70% 영역을 직접 지정했습니다. 앱은 화면 확대와 디스플레이 배율을 반영한 내부 렌더 배율이 4배 이상일 때 영역 전용 장면을 요청할 수 있습니다. 각 계획기는 이미 준비된 동일 메타데이터에서 120회씩 5번 실행했고 중앙값을 기록했습니다.
+
+| 문서 | MuPDF 기록 | 영역 변환 요청 건수 | 계획 시간 |
+| --- | ---: | ---: | ---: |
+| ACB 2015 | 39,127 | 8,884 → 8,690 (−2.2%) | 5.58 → 5.02 ms |
+| ACB 2019 | 786 | 604 → 93 (−84.6%) | 0.059 → 0.058 ms |
+| 더모아젠 | 9,976 | 2,929 → 2,825 (−3.6%) | 0.617 → 0.607 ms |
+
+세 문서의 전체 페이지 요청 목록은 변경 전후 바이트가 일치했습니다. 건수는 세부 경로·글리프·이미지 변환 요청이며 GPU 드로우콜과는 별개입니다.
+
+### 실제 변환과 화면 비교
+
+같은 첫 페이지 영역에서 MuPDF 메타데이터를 재사용하고, 영역 계획부터 자원 변환과 Rust 장면 컴파일까지 시간을 잰 결과입니다. 이전·새 버전의 실행 순서를 교대로 바꿨으며 각 첫 실행을 뺀 7회 중앙값입니다. 픽셀 비교는 각 영역 중앙의 320×240 창을 Direct2D 하드웨어 경로로 그려 BGRA 전체를 비교했습니다.
+
+| 문서 | 영역 계획 + 자원 변환 + 장면 컴파일 | 다른 픽셀 |
+| --- | ---: | ---: |
+| ACB 2015 | 92.44 → 83.22 ms | 0 / 76,800 |
+| ACB 2019 | 102.22 → 89.67 ms | 0 / 76,800 |
+| 더모아젠 | 63.35 → 55.86 ms | 0 / 76,800 |
+
+시간에는 PDF 최초 해석, GPU 업로드, 타일 그리기, 화면 표시가 포함되지 않습니다. 픽셀 일치는 선택한 영역과 배율의 결과입니다.
+
+## 확대 영역 워커 배정
+
+Intel Core i5-1334U에서 같은 PDF와 영역을 사용하고 디스크 장면 캐시를 끈 상태로 비교했습니다. ACB 2015는 7회, ACB 2019와 더모아젠은 5회씩 작업 배정 순서를 번갈아 실행해 중앙값을 기록했습니다. 300% 확대를 기준으로 내부 장면 배율은 4를 사용했습니다. 시간에는 독립 장면 워커 실행과 결과 기록이 포함됩니다. GPU 업로드와 화면 제출은 별도로 측정합니다.
+
+| 문서와 영역 | 워커 1개 | 워커 4개·PDF 순서로 착수 | 워커 4개·무거운 작업 우선 착수 |
+| --- | ---: | ---: | ---: |
+| ACB 2015 오른쪽 넓은 영역 | 525 ms | 482 ms | 468 ms |
+| ACB 2015 오른쪽 뷰포트 | 550 ms | 464 ms | 470 ms |
+| ACB 2019 오른쪽 넓은 영역 | 289 ms | 198 ms | 186 ms |
+| 더모아젠 오른쪽 뷰포트 | 467 ms | 433 ms | 437 ms |
+
+세 문서의 비교 영역에서 완성된 장면 패킷의 SHA-256은 세 방식 모두 일치했습니다. ACB 2015 뷰포트에서 무거운 작업부터 착수하자 결과 조립을 기다린 누적 시간이 4,865 → 2,861 ms로 줄었지만 전체 준비는 464 → 470 ms였습니다. 누적 시간은 여러 작업의 대기를 합산하므로 경과 시간보다 클 수 있습니다. 개발본은 비용이 큰 확대 영역에 최대 4개 워커를 적용하고, 착수 순서를 바꾸는 실험은 기본 설정에서 끕니다.
+
+ACB 2019에서 워커 2·4·6·8개를 비교한 결과, 전체 페이지는 각각 382·302·281·285 ms, 넓은 확대 영역은 203·202·219·213 ms였습니다. ACB 2015는 파일의 명령 수 때문에 6개와 8개를 요청해도 자원 준비에 실제로 쓰는 워커 수는 4개였습니다.
+
+실제 리더에서도 ACB 2015를 열고 1,280×800 창에서 같은 위치를 100%에서 300%로 확대했습니다. 하드웨어 Direct2D와 확대 애니메이션을 사용하고 디스크 캐시를 껐습니다. 빌드별 5회 중앙값은 영역 장면을 설치할 때까지 1,166 → 1,009 ms, 해당 장면의 첫 선명한 프레임 제출까지 1,732 → 1,512 ms였습니다. 첫 선명한 프레임의 개별 측정값은 이전 1,556~2,563 ms, 변경 후 1,358~3,445 ms로 편차가 컸습니다.
+
+## 첫 화면 견적과 CPU 모드 비교
+
+같은 PC와 1,280×800 리더 창에서 각 문서 첫 페이지를 표시한 뒤 같은 위치를 100%에서 300%로 확대했습니다. 표시 모드 순서를 번갈아 각 5회 실행했습니다. 벡터 디스크 캐시와 첫 GPU 화면 전 CPU 미리보기는 끈 상태입니다. 첫 화면은 문서 객체를 연 뒤 CPU 미리보기 또는 첫 GPU 프레임이 그려질 때까지입니다. 확대는 애니메이션을 시작해서 화면 안의 최종 배율 CPU 타일이 모두 그려지거나 해당 배율의 GPU 프레임이 제출될 때까지입니다.
+
+| 문서 | CPU 첫 화면 | GPU 첫 화면 | CPU 300% 선명화 | GPU 300% 선명화 |
+| --- | ---: | ---: | ---: | ---: |
+| ACB 2015 | 1,037 ms | 1,484 ms | 637 ms | 2,133 ms |
+| ACB 2019 | 806 ms | 748 ms | 323 ms | 518 ms |
+| 더모아젠 | 672 ms | 1,305 ms | 605 ms | 1,360 ms |
+| 논문 `jabc-68-22` | 365 ms | 389 ms | 427 ms | 468 ms |
+
+ACB 2015의 직전 GPU 개발본은 같은 비교에서 첫 화면 1,856 ms, 확대 1,587 ms였습니다. 새 견적을 적용한 확대 측정은 1,676~2,922 ms였습니다. 독립 워커로 같은 문서의 확대 영역을 컴파일할 때는 473 → 452 ms였으므로 브리지·GPU 제출을 포함한 UI 측정에서 별도로 지연을 관찰했습니다. 이 측정은 확대 직후 지연을 비교하며 같은 배율로 연속 이동하는 동안의 프레임 속도는 다루지 않습니다.
+
+다른 프로세스에서 전체 장면과 영역 장면을 각각 만들었을 때, ACB 2015는 4개와 4개, ACB 2019는 6개와 4개, 더모아젠은 4개와 2개, 논문은 두 경우 모두 1개를 골랐습니다. 네 문서의 각 장면 패킷은 이전 정책과 바이트 단위로 일치했습니다.
+
+### 확대 애니메이션 중 작업 착수 실험
+
+작업 화면 밖에 둔 하드웨어 Direct2D 창에서 ACB 2015를 300%로 확대했습니다. 워커 상한은 첫 실행에 저장한 6개로 고정하고, 같은 빌드에서 목표 영역을 애니메이션 도중 준비하는 조건과 종료 후 준비하는 조건을 5회씩 교대로 실행했습니다. 애니메이션 시작부터의 중앙값입니다.
+
+| 시점 | 애니메이션 종료 후 착수 | 도중 착수 |
+| --- | ---: | ---: |
+| 장면 워커 시작 | 133 ms | 6 ms |
+| 영역 장면 설치 | 1,028 ms | 1,082 ms |
+| 첫 선명한 GPU 프레임 제출 | 1,549 ms | 1,557 ms |
+
+이 조건에서는 워커 착수를 앞당겨도 첫 선명한 프레임이 빨라지지 않아 적용하지 않았습니다.
+
+## 디스크 캐시와 같은 문서 재확대
+
+ACB 2015를 화면 밖의 하드웨어 Direct2D 창에서 100%로 열고, 한 위치를 300%로 확대했습니다. 같은 탭에서 100%로 돌아온 다음 같은 위치를 다시 확대했습니다. 캐시를 끈 경우와 임시 디스크 캐시에 100% 장면을 미리 넣고 캐시 키가 전달되는 것을 확인한 경우를 각각 3회 교대로 측정했습니다. 시작 시간은 문서를 화면에 표시하도록 요청하기 직전부터이며, 캐시 사용 쪽의 첫 화면 시간에는 파일 해시 계산도 포함했습니다.
+
+| 측정 항목 | 디스크 장면 캐시 끔 | 100% 디스크 장면 적중 |
+| --- | ---: | ---: |
+| 열고 첫 GPU 화면 제출 | 2,301 ms | 1,317 ms |
+| 첫 300% 확대에 화면이 처음 반응 | 40 ms | 38 ms |
+| 첫 300% 선명한 화면 제출 | 2,090 ms | 1,782 ms |
+| 같은 탭에서 재확대한 뒤 선명한 화면 제출 | 938 ms | 707 ms |
+
+양쪽 모두 첫 확대 때 영역 장면 워커가 한 번 실행됐고 재확대 때는 실행이 없었습니다. 숨긴 창에 약 35ms 간격으로 프레임을 요청했으므로 화면이 처음 반응한 시간에는 이 측정 간격이 포함됩니다. 이 값으로 실제 디스플레이의 프레임률을 판단할 수는 없습니다.
+
+### CPU 타일 캐시 적중
+
+ACB 2015의 같은 위치를 1,280×800 CPU 뷰에서 100% → 300%로 확대한 뒤, 같은 탭에서 100%로 돌아와 재확대했습니다. 디스크 캐시는 끄고 Qt 화면 출력 대신 이미지 표면에 그렸습니다. 확대 시작부터 애니메이션이 끝나고 최종 배율의 타일이 모두 그려질 때까지 5회 중앙값은 **첫 확대 655ms, 재확대 232ms**였습니다. 첫 확대에서는 최종 화면에 필요한 타일 12장을 작업자에게 요청했고, 재확대에서는 12장 모두 RAM 캐시에서 가져왔습니다. 이미 준비된 타일을 현재 화면에 다시 그리는 작업만 따로 재면 중앙값은 **2.4ms**였습니다. 이 값에는 확대 애니메이션과 실제 모니터 표시가 포함되지 않습니다.
+
+[아키텍처](../architecture/WINDOWS_RENDERING_BACKEND.md) · [개발과 검증](../development/README.md)

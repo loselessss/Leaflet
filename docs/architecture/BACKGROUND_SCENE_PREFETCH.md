@@ -1,23 +1,16 @@
 # Background scene prefetch
 
-## Implemented policy (1.34.3)
+## Leaflet 1.41.0 development version
 
-- One below-normal-priority subprocess owns an immutable PDF snapshot. No PyMuPDF document is shared across Python threads.
-- Visible-page preparation preempts speculative work. Input pauses prefetch; it resumes after 700 ms idle. Hidden views and closed documents stop workers.
-- Forward navigation prepares next, previous, next+1, previous-1; backward navigation reverses the order. Available memory limits the window to at most four pages. No whole-document preload.
-- Polling cancels speculative work on document revision changes or memory pressure. Results require matching document/revision and nearby-page membership. The process/job pair identifies the current request; stopped jobs cannot install results.
-- Vector geometry is reusable across zoom buckets. A lower-resolution image scene remains visible while the existing image-refinement worker rebuilds resolution-dependent resources, including CPU islands where supported. Unsupported refinement retains the existing full-extraction fallback.
-- Structural unsupported-operation results are retained only for the nearby window, matching revision and scale. Timeouts are not treated as permanent CPU-only results.
-- CPU scene preparation remains separate from device resources. Unvisited pages are uploaded on display; visited nearby native scenes retain the existing bounded cache. No concurrent GPU warm-up or additional worker is introduced.
+- Rust plans nearby pages in navigation order and checks page membership without scanning the candidate list. The Qt reader retains the plan until the visible range, direction, or cache estimates change.
+- Rust allows one speculative page per two available logical CPUs, up to four, while honoring the RAM budget. Each new job reserves 128 MiB. The reader samples worker memory, and Rust selects which jobs to drop when the reservation exceeds the budget.
+- The Rust scene worker reads an immutable document snapshot. Results can be installed only for the matching document and revision. If the user opens a page already being prepared, the reader promotes that work to the foreground. Closing or hiding the view releases speculative work.
+- Ready scenes live in RAM. Eligible evicted scenes can be compressed with LZ4 in a bounded RAM cache. The optional SQLite scratch cache stores eligible compiled packets across launches. It defaults to 1 GiB and allows SQLite to map up to 256 MiB of its file when the SQLite build supports it. The decoded packet and GPU resources have separate lifetimes and budgets.
+- While idle, the reader can upload nearby scenes to the GPU one at a time. The GPU budget is based on available graphics memory and room reserved for the active page.
+- Visible GPU tiles and off-screen margin tiles use separate queues. If a pan exposes uncached content, the margin job yields. At the same zoom, the renderer copies overlapping pixels and draws the new strip in one pass when it fits within the tile budget.
 
-## Measurement
+## Diagnostics
 
-`ReaderPageView.prefetch_diagnostic()` reports `scene_prepare_ms` (parent-observed worker latency, including launch and IPC), `prefetch_hit` (consumed prepared scenes), `page_switch_to_first_frame_ms` (first completed paint, which can be a preview), `cache_bytes` (document CPU scene cache estimate), and `cancelled_jobs`. The `pdfeditor.reader_prefetch` debug logger emits the snapshot at first paint. These are not GPU timing or total process/VRAM measurements.
+`ReaderPageView.prefetch_diagnostic()` reports preparation latency, prefetch hits, first paint after a page switch, cache bytes and worker cancellations. First paint can be a preview. The development function inspector reports GUI-thread timings, Direct2D submission, DXGI presentation, and resident RAM per worker process. Threads in the persistent GPU scene service share one process total. See the [prefetch and clipping benchmark](../benchmarks/README.md).
 
-Set `LEAFLET_SCENE_PREFETCH=0` before launch for the off arm of an A/B comparison; the default is enabled. Use identical page sequences and zoom settings, and measure first preview separately from availability of the complete GPU scene. A prepared scene removes parsing/worker startup from the page transition; preview rasterization and first GPU upload can still dominate the first frame. Do not increase worker count without measurements demonstrating a net benefit.
-
-A local five-run synthetic multi-page comparison with disk scene lookup disabled measured median scene availability after the page switch at about 180 ms without prefetch and 2 ms with a completed prefetch. This used the real subprocess and an offscreen Qt view; it excludes native GPU upload/presentation and is not a first-visible-frame speedup claim. No extra worker is justified by this measurement.
-
-## Deferred work
-
-Adaptive two-worker operation, unvisited-page GPU warm-up, shared cross-page glyph resources and CPU-only page tile prefetch need separate performance and memory measurements. The current RAM-based scene estimate and native GPU budgets are separate bounds, not a hard cap on the application's total resident memory.
+Set `LEAFLET_SCENE_PREFETCH=0` before launching the reader to disable speculative page preparation for a diagnostic run.

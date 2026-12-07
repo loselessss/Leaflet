@@ -35,10 +35,10 @@ class MsixTests(unittest.TestCase):
             self.assertEqual(association.find('{' + DESKTOP7 + '}Logo').text,
                              str(PureWindowsPath(found[extension]).with_suffix('.ico')))
             handler = association.find('{' + DESKTOP2 + '}ThumbnailHandler')
-            if extension == '.pdf':
+            self.assertEqual(association.get('{' + DESKTOP5 + '}ThumbnailTypeOverlay'),
+                             found[extension].replace('Logo', 'Overlay'))
+            if extension in ('.pdf', '.ai'):
                 self.assertEqual(handler.get('Clsid'), PDF_THUMBNAIL_CLSID)
-                self.assertEqual(association.get('{' + DESKTOP5 + '}ThumbnailTypeOverlay'),
-                                 r'Assets\PdfOverlay.png')
             else:
                 self.assertIsNone(handler)
         thumbnail_class = root.find('.//{' + COM + '}Class')
@@ -93,6 +93,11 @@ class MsixTests(unittest.TestCase):
             with Image.open(target/'Assets/PdfLogo.png') as logo:
                 self.assertEqual(logo.size, (96, 96))
             self.assertTrue((target/'Assets/HwpxLogo.png').is_file())
+            colors = set()
+            for suffix in ('Pdf', 'Ai', 'Eps', 'Hwpx'):
+                with Image.open(target/'Assets'/(suffix+'Overlay.png')) as icon:
+                    colors.add(icon.getpixel((128, 28)))
+            self.assertEqual(len(colors), 4)
             with self.assertRaises(FileExistsError):
                 self.stage(source,target)
             inventory=source/'_internal/third-party/build-environment.json'

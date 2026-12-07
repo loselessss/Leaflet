@@ -1,5 +1,13 @@
 # Leaflet Release Notes
 
+## 1.41.0 - 2026-12-07
+
+- Check overprint in print preview and choose RGB or CMYK proof for CPU display.
+- Yellow marks on the search thumbnail scrollbar show where matches occur. For scanned PDFs, Leaflet offers OCR search.
+- Nearby pages prepare more efficiently, and the Microsoft Store build shows renderer and cache settings again.
+- Click Leaflet next to the tabs to return home while keeping documents open.
+- Windows Explorer uses different thumbnail badge colors for supported formats, and Leaflet keeps page previews ready longer.
+
 ## 1.40.4 - 2026-12-05
 
 - When you pan across a complex PDF, newly visible areas can sharpen faster.

@@ -291,6 +291,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
 
     def _configure_render_backend(self, render_mode, enable_opengl):
         self._render_mode = render_mode
+        self.apply_cpu_display_color()
         d2d = probe_d2d_backend() if enable_opengl else None
         self._backend_failure = (d2d.reason if d2d is not None and
                                  not d2d.available else "")
@@ -318,6 +319,19 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         self.viewport().setObjectName("documentViewportSurface")
         self.setMouseTracking(True)
         self.canvas.refresh_cursor()
+
+    def apply_cpu_display_color(self):
+        color = settings.cpu_display_color() if self._render_mode == "cpu" else "rgb"
+        if color == self._raster_worker.color_mode:
+            return
+        self._raster_worker.color_mode = color
+        self._raster_worker.reset()
+        self._previews.clear()
+        self._raster_previews.clear()
+        self._clear_tiles()
+        self._night_display = None
+        self._schedule_refine()
+        self.viewport().update()
 
     def set_render_backend(self, mode):
         """Replace the display surface without reopening or modifying the PDF."""
@@ -635,7 +649,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         try:
             worker_page = self._document.write_gpu_page_snapshot(page, snapshot_path)
             from .paths import gpu_scene_worker_command, is_frozen, resource
-            command = gpu_scene_worker_command()
+            command = gpu_scene_worker_command(disk_cache=self._document.disk_render_cache)
             arguments = [snapshot_path, result_path, "--scale", str(scale),
                          "--page", str(worker_page),
                          "--timeout", str(DEFERRED_GPU_SCENE_TIMEOUT_SECONDS)]
@@ -678,9 +692,16 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 arguments.append("--aggressive-band-merge")
             environment = None
             cwd = None
-            if not is_frozen():
-                cwd = resource()
+            development = not is_frozen()
+            worker_limit = settings.render_worker_limit() if "--bridge" in command else None
+            if development or worker_limit is not None:
                 environment = dict(os.environ)
+            if worker_limit is not None:
+                configured = environment.get("LEAFLET_PREPARE_WORKERS", "")
+                if len(configured) != 1 or configured not in "12345678":
+                    environment["LEAFLET_PREPARE_WORKERS"] = str(worker_limit)
+            if development:
+                cwd = resource()
                 previous = environment.get("PYTHONPATH", "")
                 environment["PYTHONPATH"] = (cwd + os.pathsep + previous
                                                if previous else cwd)
@@ -861,9 +882,10 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
                 time.perf_counter() - job["started"]) * 1000
         if job.get("speculative"):
             from .gpu_raster import VectorPage
+            nearby = self._nearby_prefetch_window()
             if (document is self._document and
                     job["generation"] == document.render_generation and
-                    job["page"] in self._nearby_prefetch_pages() and
+                    nearby is not None and job["page"] in nearby and
                     isinstance(scene, VectorPage)):
                 if scene.supported:
                     from .core import _gpu_scene_cost

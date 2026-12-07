@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.41.0 - 2026-12-07
+
+### 새 기능
+
+- Add an overprint tab to print preview and an RGB or CMYK proof setting for the CPU renderer.
+
+### 개선
+
+- Click Leaflet next to the tabs to go home while keeping documents open.
+- Use distinct thumbnail badge colors for PDF, AI, EPS, and HWPX in Windows Explorer.
+- Keep previously generated thumbnails ready to use when scrolling back.
+- Mark pages containing matches in yellow on the search thumbnail scrollbar. Offer OCR search when a PDF has no searchable text.
+- Start new disk caches at 1 GiB and index the cache schema and eviction order.
+
+### 성능 개선
+
+- Plan nearby page prefetch in Rust and size the background worker pool by CPU availability and RAM.
+- Skip distant strokes and glyphs before compiling the high-zoom region.
+- Pick the number of GPU scene preparation workers from the work estimated for the first view or the zoomed area.
+- Save the worker limit on first launch so subsequent sessions reuse the same ceiling.
+- Bypass the document render disk cache when running Leaflet from source.
+
+### 버그 수정
+
+- Restore the renderer and cache options in the Microsoft Store build.
+
+### 기타
+
+- Show the shortest and longest calls in the development function inspector.
+
 ## 1.40.4 - 2026-12-05
 
 ### 개선

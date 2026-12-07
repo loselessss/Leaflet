@@ -91,7 +91,7 @@ def _dispose_worker(process, resources, *_args):
 
 class HomePreviews(QObject):
     changed = pyqtSignal()
-    MAX_BYTES = 16 * 1024 * 1024
+    MAX_BYTES = 32 * 1024 * 1024
     MAX_ENTRIES = 64
 
     def __init__(self, parent=None):

@@ -103,6 +103,9 @@ def main():
     build("leaflet_ai.ico", "AI", AI_ACCENT)
     build("leaflet_eps.ico", "EPS", EPS_ACCENT)
     build("leaflet_hwpx.ico", "HWPX", HWPX_ACCENT)
+    build("ai_overlay.ico", None, AI_ACCENT)
+    build("eps_overlay.ico", None, EPS_ACCENT)
+    build("hwpx_overlay.ico", None, HWPX_ACCENT)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import math
 import tempfile
 import os
 import time
+from pathlib import Path
 from .zoom_limits import MAX_SAVED_ZOOM
 
 PATH = os.path.expanduser("~/.spdf.json")
@@ -22,6 +23,68 @@ PRINT_DUPLEX_MODES = ("simplex", "long", "short")
 DEFAULT_PRINT_DUPLEX_MODE = "simplex"
 RENDER_BACKENDS = ("auto", "gpu", "cpu")
 DEFAULT_RENDER_BACKEND = "auto"
+_render_worker_limit = None
+
+
+def initialize_render_worker_limit():
+    """Choose the standalone worker ceiling once in this installation's local data."""
+    global _render_worker_limit
+    if _render_worker_limit is not None:
+        return _render_worker_limit
+
+    from .paths import user_data_dir
+
+    def stored_limit(path):
+        try:
+            value = int(path.read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            return None
+        return value if 1 <= value <= 8 else None
+
+    try:
+        path = Path(user_data_dir()) / "render-worker-limit"
+    except OSError:
+        path = None
+    saved = stored_limit(path) if path is not None else None
+    if saved is not None:
+        _render_worker_limit = saved
+        return saved
+
+    limit = max(1, min(8, (os.cpu_count() or 1) // 2))
+    if path is not None:
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=path.parent,
+                                             prefix=".render-workers-", delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(f"{limit}\n")
+            try:
+                # Publish the complete value once even if the reader and editor
+                # are opening in separate processes at the same time.
+                if os.name == "nt":
+                    os.rename(temporary, path)
+                else:
+                    os.link(temporary, path)
+            except FileExistsError:
+                saved = stored_limit(path)
+                if saved is not None:
+                    limit = saved
+                else:
+                    os.replace(temporary, path)
+        except OSError:
+            pass  # Keep the chosen ceiling for this process if local data is read-only.
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    _render_worker_limit = limit
+    return limit
+
+
+def render_worker_limit():
+    return _render_worker_limit
 
 
 def _load():
@@ -243,6 +306,18 @@ def set_render_backend(mode):
     return True
 
 
+def cpu_display_color():
+    return "cmyk" if _load().get("cpu_display_color") == "cmyk" else "rgb"
+
+
+def set_cpu_display_color(mode):
+    if mode not in ("rgb", "cmyk"):
+        raise ValueError("Invalid CPU display color")
+    data = _load()
+    data["cpu_display_color"] = mode
+    _save(data)
+
+
 def render_diagnostics():
     return bool(_load().get("render_diagnostics", False))
 
@@ -257,7 +332,8 @@ def set_gpu_cpu_preview(enabled):
     _save(data)
 
 
-DISK_CACHE_SIZES = (0, 50, 100, 250, 500)
+DISK_CACHE_SIZES = (0, 50, 100, 250, 500, 1024, 2048)
+DEFAULT_DISK_CACHE_MB = 1024
 RENDER_CACHE_SIZES = (0, 256, 512, 1024, 2048)
 
 
@@ -275,8 +351,8 @@ def set_render_cache_mb(value):
 
 
 def disk_cache_mb():
-    value = _load().get("disk_cache_mb", 100)
-    return value if type(value) is int and value in DISK_CACHE_SIZES else 100
+    value = _load().get("disk_cache_mb", DEFAULT_DISK_CACHE_MB)
+    return value if type(value) is int and value in DISK_CACHE_SIZES else DEFAULT_DISK_CACHE_MB
 
 
 def set_disk_cache_mb(value):

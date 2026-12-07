@@ -4,6 +4,8 @@ use std::{ffi::{c_void,c_char,CString},path::Path,ptr};
 use std::os::windows::ffi::OsStrExt;
 type Handle=*mut c_void;
 type Destructor=Option<unsafe extern "C" fn(*mut c_void)>;
+const CACHE_SCHEMA_VERSION:i64=1;
+const MAX_MAPPED_BYTES:usize=256*1024*1024;
 struct Api {
     open:unsafe extern "C" fn(*const c_void,*mut Handle)->i32,
     close:unsafe extern "C" fn(Handle)->i32,
@@ -38,7 +40,17 @@ impl Cache {
         if code!=0{if !handle.is_null(){unsafe{(api.close)(handle);}}return Err("cache open failed".into());}
         let cache=Self{handle,api,budget:limit*9/10};unsafe{(cache.api.timeout)(handle,100);}
         cache.exec("PRAGMA auto_vacuum=FULL")?;cache.exec(&format!("PRAGMA max_page_count={}",(limit/4096).max(4)))?;
-        cache.exec("CREATE TABLE IF NOT EXISTS scenes (key TEXT PRIMARY KEY, data BLOB, used REAL)")?;Ok(cache)
+        cache.exec(&format!("PRAGMA mmap_size={}",limit.min(MAX_MAPPED_BYTES)))?;
+        match cache.scalar("PRAGMA user_version")? {
+            0=>{
+                cache.exec("CREATE TABLE IF NOT EXISTS scenes (key TEXT PRIMARY KEY, data BLOB, used REAL)")?;
+                cache.exec("CREATE INDEX IF NOT EXISTS scenes_used ON scenes(used)")?;
+                cache.exec(&format!("PRAGMA user_version={CACHE_SCHEMA_VERSION}"))?;
+            },
+            CACHE_SCHEMA_VERSION=>{},
+            _=>return Err("unsupported GPU cache schema".into()),
+        }
+        Ok(cache)
     }
     fn prepare(&self,sql:&str)->Result<Statement<'_>,String>{
         let sql=CString::new(sql).map_err(|_|"invalid SQL")?;let mut handle=ptr::null_mut();
@@ -60,7 +72,7 @@ impl Cache {
         if key.len()>256{return Ok(None);}
         let blob={
             let key=CString::new(key).map_err(|_|"invalid cache key")?;
-            let s=self.prepare("SELECT data FROM scenes WHERE key=? AND length(data)<=268452456")?;
+            let s=self.prepare(&format!("SELECT data FROM scenes WHERE key=? AND length(data)<={}",packet::LIMIT+17000))?;
             unsafe{
                 check((self.api.bind_text)(s.handle,1,key.as_ptr(),-1,None))?;
                 if (self.api.step)(s.handle)!=100{return Ok(None);}

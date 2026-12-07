@@ -42,13 +42,13 @@ class FunctionInspectorTests(unittest.TestCase):
             total = inspector.total_table
             probe()
             probe()
-            d2d_backend._frame_timings["DXGI Present"] = (2, 5.0, 3.0)
+            d2d_backend._frame_timings["DXGI Present"] = (2, 5.0, 2.0, 3.0)
             changed = QSignalSpy(live.timings.modelReset)
             self.assertTrue(changed.wait(4000))
             self.assertEqual(calls_for(live, "probe"), 2)
 
             probe()
-            d2d_backend._frame_timings["DXGI Present"] = (1, 4.0, 4.0)
+            d2d_backend._frame_timings["DXGI Present"] = (1, 4.0, 4.0, 4.0)
             inspector.refresh()
             self.assertEqual(calls_for(live, "probe"), 1)
             self.assertEqual(calls_for(live, "DXGI Present"), 1)
@@ -58,6 +58,8 @@ class FunctionInspectorTests(unittest.TestCase):
             self.assertEqual(calls_for(total, "DXGI Present"), 3)
             frame_row = row_for(total, "DXGI Present")
             self.assertEqual(total.model().index(frame_row, 2).data(Qt.UserRole), 9.0)
+            self.assertEqual(total.model().index(frame_row, 4).data(Qt.UserRole), 2.0)
+            self.assertEqual(total.model().index(frame_row, 5).data(Qt.UserRole), 4.0)
             self.assertIn("4.00 ms", total.model().index(frame_row, 0).data(Qt.ToolTipRole))
             total.sortByColumn(2, Qt.AscendingOrder)
             self.assertEqual(row_for(total, "DXGI Present"), total.model().rowCount() - 1)
@@ -67,7 +69,7 @@ class FunctionInspectorTests(unittest.TestCase):
             total.selectRow(frame_row)
             total.copy_selection()
             self.assertEqual(self.app.clipboard().text().splitlines()[1],
-                             "DXGI Present\t3\t9.00\t9.00")
+                             "DXGI Present\t3\t9.00\t9.00\t2.00\t4.00")
 
             inspector.toggle_capture()
             self.assertFalse(inspector.timer.isActive())

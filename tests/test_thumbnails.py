@@ -136,7 +136,7 @@ class ThumbnailTests(unittest.TestCase):
         self.assertTrue(label_rect.intersects(QRectF(thumbs.viewport().rect())))
         thumbs.close()
 
-    def test_thumbnail_pixmaps_outside_nearby_window_are_released(self):
+    def test_thumbnail_pixmaps_are_kept_until_the_memory_limit(self):
         from PyQt5.QtGui import QImage
         from pdfeditor.widgets import ThumbList
 
@@ -146,9 +146,12 @@ class ThumbnailTests(unittest.TestCase):
         for row in (0, 1, 10, 11, 20):
             thumbs.set_thumb(row, image)
 
-        thumbs.evict_thumbnails_outside(8, 13)
+        thumbs.trim_thumbnails([10, 11])
+        self.assertFalse(thumbs.item(0).icon().isNull())
+        thumbs.THUMBNAIL_CACHE_BYTES = 20 * 30 * 4 * 2
+        thumbs.trim_thumbnails([10, 11])
 
-        self.assertEqual(thumbs._rendered_rows, {10, 11})
+        self.assertEqual(set(thumbs._rendered_rows), {10, 11})
         self.assertTrue(thumbs.item(0).icon().isNull())
         self.assertFalse(thumbs.item(10).icon().isNull())
         thumbs.close()

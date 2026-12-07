@@ -8,7 +8,7 @@ from PyQt5.QtCore import QRectF, QSignalBlocker, Qt
 from PyQt5.QtGui import QTransform
 
 from .i18n import tr, localize
-from PyQt5.QtWidgets import QApplication, QProgressDialog
+from PyQt5.QtWidgets import QApplication, QMessageBox, QProgressDialog
 
 from .selection import payload_from_words
 
@@ -98,6 +98,8 @@ class TextSelectMixin:
         self._search_hits = []   # (page, QRectF) 목록
         self._search_page_hits = {}
         self._search_pos = -1
+        self._search_ocr_query = None
+        self._search_ocr_hits = []
         self._selection_document_id = ""
 
     def _reset_textsel(self):
@@ -108,6 +110,8 @@ class TextSelectMixin:
         self._search_hits = []
         self._search_page_hits.clear()
         self._search_pos = -1
+        self._search_ocr_query = None
+        self._search_ocr_hits.clear()
 
     # --- 페이지 전환 훅 ------------------------------------------------
 
@@ -295,19 +299,31 @@ class TextSelectMixin:
         self._search_query = query
         self._search_hits = []
         self._search_page_hits.clear()
+        has_text = False
         for p in range(self.doc.page_count):
-            found = self.doc.search(p, query)
+            if has_text:
+                found = self.doc.search(p, query)
+            else:
+                found, has_text = self.doc.search(p, query, report_text=True)
+            self._add_search_matches(p, found)
+        self._show_search_matches()
+        if not has_text and self.doc is not None and self.doc.page_count:
+            self._offer_search_ocr(query)
+
+    def _add_search_matches(self, page, matches):
+        if matches:
             start = len(self._search_hits)
-            for x0, y0, x1, y1 in found:
-                self._search_hits.append((p, QRectF(x0, y0, x1 - x0, y1 - y0)))
-            if found:
-                self._search_page_hits[p] = range(start, len(self._search_hits))
+            self._search_hits.extend((page, QRectF(x0, y0, x1 - x0, y1 - y0))
+                                     for x0, y0, x1, y1 in matches)
+            self._search_page_hits[page] = range(start, len(self._search_hits))
+
+    def _show_search_matches(self):
         self._sync_search_thumbnails()
         if not self._search_hits:
             self._search_pos = -1
             self._apply_search_overlay()
             self._update_search_count()
-            self.statusBar().showMessage("검색 결과 없음: %s" % query, 3000)
+            self.statusBar().showMessage("검색 결과 없음: %s" % self._search_query, 3000)
             return
         # 현재 페이지 이후의 첫 결과부터 (없으면 처음으로 감기)
         self._search_pos = 0
@@ -316,6 +332,40 @@ class TextSelectMixin:
                 self._search_pos = i
                 break
         self._goto_hit()
+
+    def _offer_search_ocr(self, query):
+        if self._ocr_worker is not None:
+            return
+        title = localize("Search scanned document", "스캔 문서 검색")
+        message = localize(
+            "This PDF has no searchable text. Run OCR to look for the term in this document? Search OCR leaves the PDF file untouched.",
+            "이 PDF에는 검색할 수 있는 텍스트가 없습니다. OCR로 이 문서에서 검색어를 찾을까요? 원본 PDF는 그대로 유지됩니다.")
+        if QMessageBox.question(self, title, message, QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No) != QMessageBox.Yes or not self._ocr_available():
+            return
+        self._search_ocr_query = query
+        self._search_ocr_hits = []
+        self._launch_ocr(list(range(self.doc.page_count)), self._on_search_ocr_page,
+                         self._on_search_ocr_finished)
+
+    def _on_search_ocr_page(self, page, items):
+        if self._closing_doc or self._search_query != self._search_ocr_query:
+            return
+        term = self._search_ocr_query.casefold()
+        matches = [(x0, y0, x1, y1) for x0, y0, x1, y1, text in items
+                   if term in text.casefold()]
+        if matches:
+            self._search_ocr_hits.append((page, matches))
+
+    def _on_search_ocr_finished(self):
+        self._close_ocr_progress()
+        query, self._search_ocr_query = self._search_ocr_query, None
+        hits, self._search_ocr_hits = self._search_ocr_hits, []
+        if self._closing_doc or not query or self._search_query != query:
+            return
+        for page, matches in hits:
+            self._add_search_matches(page, matches)
+        self._show_search_matches()
 
     def search_next(self):
         if self._search_hits:
@@ -389,6 +439,7 @@ class TextSelectMixin:
             if p == self.page_index:
                 cur = r
         self.view.canvas.set_search(rects, cur)
+        self.view.viewport().update()
 
     def _update_search_count(self):
         # 검색바의 "n/N" 라벨 — app.py가 만들어둔다.

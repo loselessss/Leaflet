@@ -87,7 +87,7 @@ class Document:
 
     def __init__(self, path, password=None, *, read_only=False,
                  annotations_enabled=None, isolated=False, snapshot=None,
-                 annotations_in_pdf=False):
+                 annotations_in_pdf=False, disk_render_cache=True):
         self._read_only = bool(read_only)
         self._annotations_enabled = (not read_only if annotations_enabled is None
                                      else bool(annotations_enabled))
@@ -97,6 +97,7 @@ class Document:
         self._annotation_store = None
         self.annotation_error = None
         self.path = path
+        self.disk_render_cache = disk_render_cache
         # 같은 경로로 저장할 때 핸들을 닫았다가 다시 열어야 해서(save_as 참고)
         # 비밀번호를 들고 있어야 한다.
         self._password = password
@@ -895,15 +896,18 @@ class Document:
         """
         return list(self._doc[index].get_text("words"))
 
-    def search(self, index, needle):
+    def search(self, index, needle, *, report_text=False):
         """Return match rectangles in the same coordinates as the rendered page."""
         page = self._doc[index]
-        rects = page.search_for(needle)
+        text_page = page.get_textpage(flags=fitz.TEXTFLAGS_SEARCH) if report_text else None
+        rects = page.search_for(needle, textpage=text_page)
         if page.rotation:
             rotation = page.rotation_matrix
             rects = [rect * rotation for rect in rects]
-        return [(r.x0, r.y0, r.x1, r.y1)
-                for r in rects]
+        matches = [(r.x0, r.y0, r.x1, r.y1) for r in rects]
+        if report_text:
+            return matches, bool(matches or text_page.extractText().strip())
+        return matches
 
     def has_text(self, index):
         """텍스트 레이어 유무 — 스캔본이면 False(→ OCR 필요)."""

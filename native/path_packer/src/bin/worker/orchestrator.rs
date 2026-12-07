@@ -4,6 +4,7 @@ use _path_packer::scene_compiler::{
     RustCompiledScene,
 };
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, VecDeque},
     sync::{mpsc, Arc, Condvar, Mutex, OnceLock},
     time::Duration,
@@ -44,23 +45,6 @@ fn memory_allowance() -> usize {
     }
     (status.available as usize / 8).clamp(64 * MIB, 512 * MIB)
 }
-// Large captured pages can now reuse their records without reopening the PDF.
-// Keep mixed vector/image pages at four lanes to limit raster contention.
-fn suitable<'a>(selected: impl ExactSizeIterator<Item = &'a [u8]>) -> bool {
-    let records = selected.len();
-    let mut images = 0;
-    let mut pixels = 0u64;
-    for record in selected {
-        if matches!(u32_at(record, 0), 9..=11) {
-            let dims = u32_at(record, 4);
-            images += 1;
-            pixels += u64::from(dims & 65535) * u64::from(dims >> 16);
-        }
-    }
-    (records <= 4096 && pixels >= 20_000_000)
-        || ((8192..=65536).contains(&records) && images >= 64 && pixels >= 2_000_000)
-}
-
 type Work = Box<dyn FnOnce() + Send>;
 struct Queued {
     priority: u8,
@@ -153,12 +137,9 @@ fn pool() -> &'static Arc<Pool> {
         let count = std::env::var("LEAFLET_PREPARE_WORKERS")
             .ok()
             .and_then(|s| s.parse().ok())
-            .filter(|n| matches!(n, 4 | 8))
-            .unwrap_or(8);
-        Pool::new(
-            count.min(std::thread::available_parallelism().map_or(1, |n| n.get())),
-            memory_allowance(),
-        )
+            .filter(|n| (1..=8).contains(n))
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(8));
+        Pool::new(count, memory_allowance())
     })
 }
 pub fn prepare_default_color(native: &Arc<windows::Native>, args: &Args) {
@@ -184,38 +165,79 @@ struct Task {
     start: usize,
     end: usize,
     bytes: usize,
+    cost: usize,
     raster: bool,
 }
 fn u32_at(data: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(data[at..at + 4].try_into().unwrap())
 }
 
-pub fn prefer_direct_first_frame(plan: &[u8], metadata: &[u8]) -> bool {
-    if plan.len() / REQUEST > 2_048 {
-        return false;
-    }
-    let mut image_pixels = 0u64;
+fn raster_bytes(request: &[u8], kind: u32, dimensions: u32) -> usize {
+    let image = if matches!(kind, 9..=11) {
+        u64::from(dimensions & 65535) * u64::from(dimensions >> 16) * 8
+    } else {
+        0
+    };
+    let number = |at| f64::from_le_bytes(request[at..at + 8].try_into().unwrap());
+    let pixels = (number(32) - number(16)).max(0.)
+        * (number(40) - number(24)).max(0.) * number(48).powi(2) * 8.;
+    (image as f64).max(pixels).min(512. * MIB as f64) as usize
+}
+
+pub struct SceneEstimate {
+    pub direct: bool,
+    requests: usize,
+    raster_requests: usize,
+    raster_work: usize,
+}
+
+pub fn estimate_scene(plan: &[u8], metadata: &[u8]) -> SceneEstimate {
+    let requests = plan.len() / REQUEST;
+    let mut estimate = SceneEstimate {
+        direct: requests <= 2048,
+        requests,
+        raster_requests: 0,
+        raster_work: 0,
+    };
+    let mut direct_image_pixels = 0u64;
     for request in plan.chunks_exact(REQUEST) {
         let mode = u32_at(request, 0);
         let offset = u32_at(request, 4) as usize * 48;
         let kind = u32_at(metadata, offset);
         let flags = u32_at(metadata, offset + 4);
-        match (mode, kind) {
-            // An ordinary GPU image is inexpensive only while its decoded
-            // resource is small. Masks, tile patterns and fallback work wait.
-            (5, 9) => {
-                image_pixels += u64::from(flags & 65535) * u64::from(flags >> 16);
-                if image_pixels > 2_000_000 {
-                    return false;
+        if mode != 0 || matches!(kind, 9..=11 | 21) {
+            estimate.raster_requests += 1;
+            estimate.raster_work = estimate.raster_work.saturating_add(raster_bytes(request, kind, flags));
+        }
+        if estimate.direct {
+            estimate.direct = match (mode, kind) {
+                (5, 9) => {
+                    direct_image_pixels += u64::from(flags & 65535) * u64::from(flags >> 16);
+                    direct_image_pixels <= 2_000_000
                 }
-            }
-            (0, 15) if flags >> 8 != 0 || flags & 18 != 0 => return false,
-            (0, 11 | 13 | 17) => return false,
-            (0, _) => {}
-            _ => return false,
+                (0, 15) => flags >> 8 == 0 && flags & 18 == 0,
+                (0, 11 | 13 | 17) => false,
+                (0, _) => true,
+                _ => false,
+            };
         }
     }
-    true
+    estimate
+}
+
+impl SceneEstimate {
+    fn materialization_workers(&self, limit: usize) -> usize {
+        if self.raster_requests < 2 || self.raster_work < 8 * MIB {
+            return 1;
+        }
+        let mixed = self.requests >= 8192 && self.raster_requests >= 16;
+        self.raster_work.div_ceil(8 * MIB).max(if mixed { 4 } else { 2 })
+            .min(self.raster_requests).min(limit)
+    }
+
+    pub fn bounds_workers(&self, limit: usize) -> usize {
+        self.requests.div_ceil(2048).clamp(1, 4).min(limit)
+    }
 }
 
 pub fn report_first_frame_route(args: &Args, direct: bool) {
@@ -242,25 +264,17 @@ fn tasks(plan: &[u8], metadata: &[u8], batch: usize) -> Vec<Task> {
                     start: first * REQUEST,
                     end: index * REQUEST,
                     bytes: 2 * MIB,
+                    cost: index - first,
                     raster: false,
                 });
             }
-            let dims = u32_at(metadata, record * 48 + 4);
-            let image = if matches!(kind, 9..=11) {
-                (dims as usize & 65535) * (dims as usize >> 16) * 8
-            } else {
-                0
-            };
-            let number = |at| f64::from_le_bytes(request[at..at + 8].try_into().unwrap());
-            let pixels = ((number(32) - number(16)).max(0.)
-                * (number(40) - number(24)).max(0.)
-                * number(48).powi(2)
-                * 8.)
-                .min(512. * MIB as f64) as usize;
+            let bytes = raster_bytes(request, kind, u32_at(metadata, record * 48 + 4));
+            let captured = u32_at(request, 8) as usize - record + 1;
             output.push(Task {
                 start: index * REQUEST,
                 end: (index + 1) * REQUEST,
-                bytes: image.max(pixels).max(2 * MIB),
+                bytes: bytes.max(2 * MIB),
+                cost: (bytes / 4096).max(captured),
                 raster,
             });
             first = index + 1;
@@ -271,6 +285,7 @@ fn tasks(plan: &[u8], metadata: &[u8], batch: usize) -> Vec<Task> {
             start: first * REQUEST,
             end: plan.len(),
             bytes: 2 * MIB,
+            cost: plan.len() / REQUEST - first,
             raster: false,
         });
     }
@@ -284,6 +299,20 @@ struct Page {
 struct Completed {
     buffer: windows::Buffer,
     _reservation: Reservation,
+    finished: Option<Instant>,
+}
+
+fn next_reserved_task<T>(pending: &VecDeque<(usize, T)>, tasks: &[Task], imported: usize) -> usize {
+    let Some(&(first, _)) = pending.front() else { return 0; };
+    if first == imported {
+        return 0;
+    }
+    let minimum = tasks[first].cost.saturating_mul(4).max(512);
+    pending.iter().enumerate()
+        .skip(1)
+        .filter(|(_, (index, _))| tasks[*index].cost >= minimum)
+        .max_by_key(|(_, (index, _))| (tasks[*index].cost, Reverse(*index)))
+        .map_or(0, |(position, _)| position)
 }
 
 pub fn compile(
@@ -291,33 +320,36 @@ pub fn compile(
     start: Instant,
     job: windows::Job,
     plan: Vec<u8>,
+    estimate: SceneEstimate,
 ) -> Result<RustCompiledScene, String> {
     let metadata = job.metadata()?;
-    let parallel = args.prepare_workers > 1
-        && (if args.viewport.is_some() {
-            // Only the selected records will be materialized for this crop.
-            // Offscreen images must not trigger expensive parallel PDF lanes.
-            suitable(plan.chunks_exact(REQUEST).map(|request| {
-                let offset = u32_at(request, 4) as usize * 48;
-                &metadata[offset..offset + 48]
-            }))
-        } else {
-            suitable(metadata.chunks_exact(48))
-        })
-        && std::env::var("MUPDF_MT").as_deref() != Ok("0");
-    let count = if parallel {
-        let records = job.metadata()?.len() / 48;
-        let record_limit = if records > 4096 { 4 } else { 8 };
-        args.prepare_workers.min(pool().workers).min(record_limit)
+    let parallel = std::env::var("MUPDF_MT").as_deref() != Ok("0");
+    let limit = if parallel { args.prepare_workers } else { 1 };
+    // Leave more CPU time for Qt and GPU submission on smaller machines during
+    // an interaction or a large mixed scene. A larger pool can use more lanes
+    // provided the selected requests warrant them.
+    let limit = if limit < 8 && (args.viewport.is_some() || estimate.requests > 4096) {
+        limit.min(4)
     } else {
-        1
+        limit
     };
+    let mut count = estimate.materialization_workers(limit);
+    let mut bounds_workers = estimate.bounds_workers(limit);
+    if count > 1 || bounds_workers > 1 {
+        let capacity = pool().workers;
+        count = count.min(capacity);
+        bounds_workers = bounds_workers.min(capacity);
+    }
     let tasks = tasks(
         &plan,
         job.metadata()?,
         if count > 1 { 64 } else { usize::MAX },
     );
-    let stream_enabled = args.stream_resources && (parallel || job.metadata()?.len() / 48 >= 8192);
+    let prioritize_layers = count > 1 && args.priority == 0
+        && std::env::var("LEAFLET_SCENE_PREP_ORDER").as_deref() == Ok("layer");
+    let measure = std::env::var_os("LEAFLET_SCENE_PREP_STATS").is_some();
+    let prep_start = Instant::now();
+    let stream_enabled = args.stream_resources && (count > 1 || metadata.len() / 48 >= 8192);
     let mut lanes: Vec<_> = (0..count).map(|_| Mutex::new(None)).collect();
     let source = if count > 1 {
         Some(job.captured())
@@ -363,7 +395,11 @@ pub fn compile(
     let mut imported = 0;
     let mut active = 0;
     let mut free: Vec<_> = (0..count).rev().collect();
+    let mut pending = VecDeque::new();
     let mut ready = BTreeMap::new();
+    let mut import_wait = Duration::ZERO;
+    let mut longest_wait = Duration::ZERO;
+    let mut reordered = 0;
     let mut stream = stream_enabled
         .then(|| std::fs::File::create(args.output.with_extension("resources")))
         .and_then(Result::ok)
@@ -373,7 +409,7 @@ pub fn compile(
     let mut command_cursor = 0;
     let mut seen_paths = std::collections::HashSet::new();
     let mut resource_budget = 32 * MIB;
-    let mut builder = NativeSceneBuilder::new(args.prepare_workers, args.pack_images);
+    let mut builder = NativeSceneBuilder::new(bounds_workers, args.pack_images);
     let result = (|| {
         while imported < tasks.len() {
             if Instant::now() >= deadline {
@@ -389,20 +425,36 @@ pub fn compile(
                 color_ready = None;
             }
             let reserved_lane = usize::from(color_ready.is_some());
-            while next < tasks.len() && free.len() > reserved_lane {
-                if color_ready.is_some() && tasks[next].raster {
-                    break;
+            while free.len() > reserved_lane {
+                // Reserve in PDF order even if execution within the window is
+                // reordered. The next result the importer needs always owns
+                // its reservation before later tasks can claim theirs.
+                let boundary = if prioritize_layers {
+                    pending.front().map_or(next, |&(index, _)| index) + count * 2
+                } else {
+                    next + 1
+                };
+                while next < tasks.len().min(boundary) {
+                    if color_ready.is_some() && tasks[next].raster {
+                        break;
+                    }
+                    let Some(reservation) = pool().try_reserve(tasks[next].bytes) else {
+                        break;
+                    };
+                    pending.push_back((next, reservation));
+                    next += 1;
                 }
-                let Some(reservation) = pool().try_reserve(tasks[next].bytes) else {
+                let position = if prioritize_layers { next_reserved_task(&pending, &tasks, imported) } else { 0 };
+                let Some((index, reservation)) = pending.remove(position) else {
                     break;
                 };
+                reordered += usize::from(position != 0);
                 let lane = free.pop().unwrap();
-                let task = tasks[next].clone();
+                let task = tasks[index].clone();
                 let page = Arc::clone(&page);
                 let plan = Arc::clone(&plan);
                 let sender = sender.clone();
                 let cancel = cancel.clone();
-                let index = next;
                 pool().submit(
                     args.priority,
                     args.cancel
@@ -428,6 +480,7 @@ pub fn compile(
                             Ok(Completed {
                                 buffer,
                                 _reservation: reservation,
+                                finished: measure.then(Instant::now),
                             })
                         }))
                         .unwrap_or_else(|_| Err("GPU preparation lane panicked".into()));
@@ -435,7 +488,6 @@ pub fn compile(
                         let _ = sender.send((index, lane, result));
                     }),
                 );
-                next += 1;
                 active += 1;
             }
             match receiver.recv_timeout(Duration::from_millis(2)) {
@@ -446,6 +498,11 @@ pub fn compile(
                     // Only consecutive completed records can enter the importer.
                     // Import/packing overlaps decoding of the other objects.
                     while let Some(completed) = ready.remove(&imported) {
+                        if let Some(finished) = completed.finished {
+                            let wait = finished.elapsed();
+                            import_wait += wait;
+                            longest_wait = longest_wait.max(wait);
+                        }
                         builder
                             .append(completed.buffer.bytes()?)
                             .map_err(|e| e.to_string())?;
@@ -482,8 +539,11 @@ pub fn compile(
             let _ = builder.stage_groups(&mut groups, true, &mut resource_budget, writer);
         }
         drop(page);
+        if bounds_workers == 1 {
+            return builder.finish().map_err(|e| e.to_string());
+        }
         builder
-            .finish_scheduled(args.prepare_workers.min(pool().workers), |batches| {
+            .finish_scheduled(bounds_workers, |batches| {
                 let (sender, receiver) = mpsc::channel();
                 let expected = batches.len();
                 for batch in batches {
@@ -521,6 +581,11 @@ pub fn compile(
     if let Some(ready) = color_ready {
         let _ = ready.recv();
     }
+    if measure {
+        eprintln!("leaflet-prep lanes={count} bounds_lanes={bounds_workers} requests={} raster_requests={} estimated_bytes={} tasks={} reordered={reordered} import_wait_ms={:.3} max_wait_ms={:.3} prep_ms={:.3}",
+                  estimate.requests, estimate.raster_requests, estimate.raster_work, tasks.len(), import_wait.as_secs_f64() * 1000., longest_wait.as_secs_f64() * 1000.,
+                  prep_start.elapsed().as_secs_f64() * 1000.);
+    }
     result
 }
 
@@ -532,16 +597,16 @@ mod tests {
     fn first_frame_estimate_counts_gpu_uploads_and_complex_composition() {
         let mut metadata = [0u8; 48];
         let mut plan = [0u8; REQUEST];
-        assert!(prefer_direct_first_frame(&plan, &metadata));
+        assert!(estimate_scene(&plan, &metadata).direct);
 
         metadata[..4].copy_from_slice(&13u32.to_le_bytes());
-        assert!(!prefer_direct_first_frame(&plan, &metadata));
+        assert!(!estimate_scene(&plan, &metadata).direct);
         metadata[..4].copy_from_slice(&9u32.to_le_bytes());
         plan[..4].copy_from_slice(&5u32.to_le_bytes());
         metadata[4..8].copy_from_slice(&(800u32 | 600 << 16).to_le_bytes());
-        assert!(prefer_direct_first_frame(&plan, &metadata));
+        assert!(estimate_scene(&plan, &metadata).direct);
         metadata[4..8].copy_from_slice(&(2_000u32 | 2_000 << 16).to_le_bytes());
-        assert!(!prefer_direct_first_frame(&plan, &metadata));
+        assert!(!estimate_scene(&plan, &metadata).direct);
     }
 
     #[test]
@@ -587,24 +652,41 @@ mod tests {
         assert_eq!(results.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
     }
     #[test]
-    fn large_mixed_page_can_prepare_independent_objects() {
-        let mut metadata = vec![0u8; 8192 * 48];
-        for record in metadata.chunks_exact_mut(48).take(64) {
-            record[..4].copy_from_slice(&9u32.to_le_bytes());
-            record[4..8].copy_from_slice(&(256u32 | (256u32 << 16)).to_le_bytes());
-        }
-        assert!(suitable(metadata.chunks_exact(48)));
-        assert!(!suitable(metadata.chunks_exact(48).take(1)));
-        metadata.truncate(4097 * 48);
-        assert!(!suitable(metadata.chunks_exact(48)));
+    fn estimated_work_stays_within_the_machine_and_job_limits() {
+        let estimate = SceneEstimate {
+            direct: false, requests: 9000, raster_requests: 32, raster_work: 64 * MIB,
+        };
+        assert_eq!(estimate.materialization_workers(1), 1);
+        assert_eq!(estimate.materialization_workers(4), 4);
+        assert_eq!(estimate.materialization_workers(8), 8);
+        assert_eq!(estimate.bounds_workers(8), 4);
     }
+
     #[test]
-    fn image_threshold_and_command_limit() {
-        let mut metadata = vec![0u8; 48];
-        metadata[..4].copy_from_slice(&11u32.to_le_bytes());
-        metadata[4..8].copy_from_slice(&(6000u32 | (4000u32 << 16)).to_le_bytes());
-        assert!(suitable(metadata.chunks_exact(48)));
-        metadata.resize(4097 * 48, 0);
-        assert!(!suitable(metadata.chunks_exact(48)));
+    fn viewport_parallelism_requires_multiple_expensive_requests() {
+        let mut metadata = [0u8; 2 * 48];
+        let mut plan = [0u8; 2 * REQUEST];
+        plan[REQUEST + 4..REQUEST + 8].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(estimate_scene(&plan, &metadata).materialization_workers(8), 1);
+        for record in metadata.chunks_exact_mut(48) {
+            record[..4].copy_from_slice(&9u32.to_le_bytes());
+            record[4..8].copy_from_slice(&(1024u32 | 1024 << 16).to_le_bytes());
+        }
+        assert_eq!(estimate_scene(&plan[..REQUEST], &metadata).materialization_workers(8), 1);
+        let estimate = estimate_scene(&plan, &metadata);
+        assert_eq!(estimate.materialization_workers(8), 2);
+        assert_eq!(estimate.bounds_workers(8), 1);
+    }
+
+    #[test]
+    fn layer_order_respects_the_next_import_and_prioritizes_only_heavy_work() {
+        let tasks = [60, 300, 90, 1200].map(|cost| Task {
+            start: 0, end: 0, bytes: MIB, cost, raster: false,
+        });
+        let mut pending = VecDeque::from([(1, ()), (2, ()), (3, ())]);
+        assert_eq!(next_reserved_task(&pending, &tasks, 1), 0);
+        assert_eq!(next_reserved_task(&pending, &tasks, 0), 2);
+        pending.pop_back();
+        assert_eq!(next_reserved_task(&pending, &tasks, 0), 0);
     }
 }

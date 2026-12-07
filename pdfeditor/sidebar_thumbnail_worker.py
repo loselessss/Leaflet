@@ -22,7 +22,8 @@ def submit(document, page, zoom, *, cache_reader_preview=False, allow_snapshot_e
         if immutable or allow_snapshot_export:
             password = None if immutable else document.write_raster_snapshot(path)
             revision = getattr(document, "_source_revision", None) if immutable else None
-            identity = (document.path, tuple(revision)) if cache_reader_preview and revision else None
+            identity = ((document.path, tuple(revision))
+                        if cache_reader_preview and revision and document.disk_render_cache else None)
             future = _executor.submit(_render, directory, path, page, zoom, identity, password)
 
             def clean_cancelled(job):

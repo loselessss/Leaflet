@@ -9,7 +9,7 @@ Start with the [usage guide](usage/GUIDE.md) or the [developer guide](developmen
 | [releases](releases/README.md) | 릴리스 노트·변경 이력·작성 규칙 / Release notes, changelogs, and rules |
 | [development](development/README.md) | 개발 실행·빌드·MSIX / Development, builds, and MSIX |
 | [architecture](architecture/README.md) | 리더 API·렌더링·프로세스 구조 / Reader API, rendering, and process design |
-| [benchmarks](benchmarks/README.md) | 성능 실험과 검증 결과 / Performance experiments and validation |
+| [benchmarks](benchmarks/README.md) | 현재 개발 버전의 렌더링 측정 / Rendering measurements for the current development version |
 | [plans](plans/README.md) | 설계 이력과 향후 계획 / Design history and plans |
 
 [English release notes](releases/RELEASE_NOTES.md) · [한국어 릴리스 노트](releases/RELEASE_NOTES.ko.md)

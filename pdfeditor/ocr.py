@@ -84,13 +84,14 @@ class OcrWorker(QThread):
     def run(self):
         from .paths import is_frozen, ocr_command, resource, user_data_dir
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
-        # 프로즌 EXE만 모델 저장 위치를 사용자 폴더로 돌린다 — 임시 추출
-        # 폴더는 읽기 전용/휘발성이라 거기 받으면 매번 다시 받게 된다.
-        # 개발 환경은 site-packages 기본 경로가 이미 잘 동작하므로 안 건드림.
+        # Installed runs persist models. Development can reuse the same model
+        # if it is already available in the user cache.
         cwd = None
-        if is_frozen():
-            env["RAPIDOCR_MODEL_DIR"] = os.path.join(user_data_dir(), "models")
-        else:
+        frozen = is_frozen()
+        models = os.path.join(user_data_dir(), "models")
+        if frozen or os.path.isfile(os.path.join(models, "korean_PP-OCRv5_rec_mobile.onnx")):
+            env.setdefault("RAPIDOCR_MODEL_DIR", models)
+        if not frozen:
             # 개발 실행: 워커를 `python -m pdfeditor.ocr_subprocess`로 띄운다.
             # -m은 CWD를 sys.path에 얹어 패키지를 찾는데, 앱이 리포 밖에서
             # 실행되면(PDF 더블클릭·바탕화면 등) CWD가 리포가 아니라
@@ -222,8 +223,13 @@ class OcrMixin:
     @editing_command
     def _start_ocr(self, pages):
         if self._ocr_worker is not None:
-            return  # 이미 진행 중
+            return
         self._ocr_added = 0
+        self._launch_ocr(pages, self._on_ocr_page, self._on_ocr_finished)
+
+    def _launch_ocr(self, pages, page_done, finished):
+        if self._ocr_worker is not None:
+            return
 
         from . import settings, vl
         engine = settings.ocr_engine()
@@ -244,12 +250,16 @@ class OcrMixin:
         w = OcrWorker(self.doc.path, self.doc._password, pages,
                       engine=engine, parent=self)
         self._ocr_worker = w
-        w.page_done.connect(self._on_ocr_page)
+        w.page_done.connect(page_done)
         w.progress.connect(lambda done, total: dlg.setValue(done))
         w.failed.connect(self._on_ocr_failed)
-        w.finished.connect(self._on_ocr_finished)
+        w.finished.connect(finished)
         dlg.canceled.connect(w.cancel)
         w.start()
+
+    def _close_ocr_progress(self):
+        self._ocr_worker = None
+        self._ocr_dlg.close()
 
     @editing_command
     def _on_ocr_page(self, page, items):
@@ -269,8 +279,7 @@ class OcrMixin:
         QMessageBox.critical(self, "OCR 실패", "OCR 중 오류가 발생했습니다.\n\n%s" % msg)
 
     def _on_ocr_finished(self):
-        self._ocr_worker = None
-        self._ocr_dlg.close()
+        self._close_ocr_progress()
         if self._closing_doc:
             return
         if self._ocr_added:

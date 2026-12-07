@@ -83,6 +83,29 @@ class EmbeddedModeTests(unittest.TestCase):
             self.assertTrue(window.close())
             self.assertNotIn(window, module._app_windows)
 
+    def test_source_windows_bypass_document_disk_cache_while_frozen_windows_keep_it(self):
+        with self.document_windows() as (module, source):
+            for frozen in (False, True):
+                with self.subTest(frozen=frozen), patch.object(module, 'is_frozen', return_value=frozen):
+                    window = module.new_window(force_new=True, workspace_mode='reader', standalone=True)
+                    tab = window.open_in_tab(str(source))
+                    self.settle()
+                    self.assertEqual(tab.doc.disk_render_cache, frozen)
+                    window.close()
+
+    def test_leaflet_caption_button_returns_home_and_the_active_tab_reopens(self):
+        with self.document_windows() as (module, source):
+            window = module.new_window(workspace_mode='reader')
+            tab = window.open_in_tab(str(source))
+            self.settle()
+            window._window_chrome.brand.click()
+            self.assertIs(window._stack.currentWidget(), window._start_page)
+            self.assertIs(window._tabs.currentWidget(), tab)
+            self.assertFalse(window._start_page._back_btn.isHidden())
+            window._tabs.tabBar().tabBarClicked.emit(window._tabs.currentIndex())
+            self.assertIs(window._stack.currentWidget(), window._tabs)
+            self.assertIs(window._tabs.currentWidget(), tab)
+
     def test_embedded_module_keeps_standalone_history_private(self):
         from pathlib import Path
         from PyQt5.QtCore import Qt
@@ -133,6 +156,35 @@ class EmbeddedModeTests(unittest.TestCase):
             self.assertEqual(len(renders), 1, renders)
             self.assertEqual(renders[0][0], 0)
 
+    def test_scan_search_offers_non_editing_ocr_from_reader(self):
+        import pymupdf
+        from PyQt5.QtWidgets import QMessageBox
+
+        with self.document_windows() as (module, source):
+            with pymupdf.open() as pdf:
+                pdf.new_page()
+                pdf.new_page()
+                pdf.save(source)
+            original = source.read_bytes()
+            window = module.new_window(workspace_mode="reader")
+            tab = window.open_in_tab(str(source))
+            self.settle()
+            tab.show_search()
+            with patch("pdfeditor.textsel.QMessageBox.question", return_value=QMessageBox.Yes) as ask, \
+                    patch.object(tab, "_ocr_available", return_value=True), \
+                    patch.object(tab, "_launch_ocr") as launch, \
+                    patch.object(tab, "_close_ocr_progress"):
+                tab.search_start("needle")
+                ask.assert_called_once()
+                pages, on_page, on_finished = launch.call_args.args
+                self.assertEqual(pages, [0, 1])
+                on_page(1, [(10, 10, 40, 20, "Needle here"), (10, 30, 40, 40, "Other text")])
+                on_finished()
+            self.assertEqual(tab.thumbs._search_rows, [1])
+            self.assertEqual(tab.page_index, 1)
+            self.assertTrue(tab.read_only)
+            self.assertEqual(source.read_bytes(), original)
+
     def test_find_sidebar_filters_thumbnails_and_marks_rotated_hit_locations(self):
         import pymupdf
         from PyQt5.QtCore import QPoint, Qt
@@ -174,6 +226,8 @@ class EmbeddedModeTests(unittest.TestCase):
             tab._search_edit.setText("needle")
             tab._search_edit.returnPressed.emit()
             self.assertEqual(tab.thumbs._search_rows, [0, 3])
+            self.assertEqual(tab.thumbs.verticalScrollBarPolicy(), Qt.ScrollBarAlwaysOn)
+            self.assertEqual(tab.thumbs.verticalScrollBar().marker_positions(10, 102), (10, 110))
             self.assertTrue(tab.thumbs.item(1).isHidden())
             self.assertTrue(tab.thumbs.item(2).isHidden())
             self.assertEqual(tab.thumbs.visible_rows(), [0, 3])
@@ -1187,13 +1241,15 @@ class EmbeddedModeTests(unittest.TestCase):
     def test_start_page_identifies_reader_and_editor_and_store_keeps_renderer_menu(self):
         from PyQt5.QtWidgets import QAction
         from pdfeditor.i18n import localize
-        with self.document_windows() as (module, _source), \
-                patch.object(self.app, '_spdf_standalone_reader', True, create=True):
+        with self.document_windows() as (module, _source):
             for mode, expected in (('reader', localize('Reader mode', '읽기 모드')),
                                    ('editor', localize('Editor mode', '편집 모드'))):
-                window = module.new_window(force_new=True, workspace_mode=mode, updates_enabled=False)
+                window = module.new_window(force_new=True, workspace_mode=mode, updates_enabled=False,
+                                           standalone=True)
                 self.assertEqual(window._start_page.mode_label.text(), expected)
                 self.assertIn('Display Renderer', [a.text() for a in window.findChildren(QAction)])
+                self.assertIn('Vector page cache (RAM)', [a.text() for a in window.findChildren(QAction)])
+                self.assertIn('Disk cache (pages and previews)', [a.text() for a in window.findChildren(QAction)])
                 self.assertIsNone(window._update_service)
 
     def test_cpu_comparison_session_opens_reader_without_gpu_or_saved_setting_changes(self):

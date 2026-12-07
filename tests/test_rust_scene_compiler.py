@@ -55,6 +55,25 @@ class RustSceneCompilerTests(unittest.TestCase):
                                    g.VectorPath(PATH,fill_argb=0xffffffff),g.GroupPop()))
         self.assertEqual(complex_scene.viewport_plan((100.,100.,110.,110.),1.),[0,1,2])
 
+    def test_native_crop_skips_distant_strokes_and_glyphs_before_materialization(self):
+        import struct
+        from pdfeditor._path_packer import plan_native_scene
+
+        records = ((15, 1, (0, 0, 100, 100)),
+                   (1, 0, (10, 10, 10, 35)),
+                   (4, 0, (10, 10, 16, 25)),
+                   (1, 0, (49.75, 50, 49.75, 62)),
+                   (4, 0, (49, 51, 57, 63)),
+                   (16, 0, (0, 0, 0, 0)))
+        metadata = b"".join(struct.pack("<II5d", kind, flags, *bounds, 1.)
+                            for kind, flags, bounds in records)
+        page = (0., 0., 100., 100.)
+        def request_indexes(requests):
+            return [record[1] for record in struct.iter_unpack("<4I5d", requests)]
+        self.assertEqual(request_indexes(plan_native_scene(metadata, page, 4.)), list(range(6)))
+        self.assertEqual(request_indexes(plan_native_scene(metadata, page, 4., (50., 50., 70., 70.))),
+                         [0, 3, 4, 5])
+
     def test_transformed_glyph_runs_are_compiled_into_geometry_groups(self):
         source=self.scene(g.VectorPath(PATH,fill_argb=0xff112233,groupable=True,
                           transform=(1.,0.,0.,1.,0.,0.)),

@@ -22,6 +22,18 @@ class RecentFileSettingsTests(unittest.TestCase):
         self.enterContext(patch.object(settings, "_temporary_file_roots", return_value=(
             os.path.normcase(str(self.temp)), os.path.normcase(str(self.cache)))))
 
+    def test_render_worker_limit_is_set_once_and_reused_across_launches(self):
+        with patch.object(settings, "_render_worker_limit", None), \
+                patch.object(settings.os, "cpu_count", return_value=12) as sample:
+            self.assertEqual(settings.initialize_render_worker_limit(), 6)
+            self.assertEqual(settings.initialize_render_worker_limit(), 6)
+            sample.assert_called_once_with()
+        with patch.object(settings, "_render_worker_limit", None), \
+                patch.object(settings.os, "cpu_count", side_effect=AssertionError("hardware sampled again")):
+            self.assertEqual(settings.initialize_render_worker_limit(), 6)
+            self.assertEqual(settings.render_worker_limit(), 6)
+        self.assertEqual((self.root / "render-worker-limit").read_text().strip(), "6")
+
     def test_temporary_open_does_not_enter_history_or_displace_documents(self):
         for index in range(settings.MAX_RECENT):
             settings.push_recent(str(self.root / f"document{index}.pdf"))

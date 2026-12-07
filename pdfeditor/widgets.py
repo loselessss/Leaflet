@@ -1,12 +1,13 @@
 """재사용 위젯 — PageCanvas/PageView(메인 페이지 뷰), ThumbList(썸네일)."""
 
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 
 from PyQt5.QtCore import QPoint, QPointF, QRectF, QSignalBlocker, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QImage, QIcon, QPainter, QPalette, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QListWidget, QListWidgetItem,
-    QScrollArea, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QScrollArea, QScrollBar, QStyle, QStyledItemDelegate, QStyleOptionSlider, QStyleOptionViewItem,
     QTreeWidget, QTreeWidgetItem, QWidget, QMenu,
 )
 
@@ -729,6 +730,50 @@ class PageView(ZoomLimits, QScrollArea):
         self._flip_accum = 0
 
 
+class SearchThumbnailScrollBar(QScrollBar):
+    def __init__(self, parent):
+        super().__init__(Qt.Vertical, parent)
+        self._matches = ()
+        self._page_count = 0
+        self._marker_geometry = None
+        self._paint_rows = ()
+
+    def set_matches(self, pages, page_count):
+        self._matches = tuple(pages)
+        self._page_count = page_count
+        self._marker_geometry = None
+        self.update()
+
+    def marker_positions(self, top, height):
+        if not self._matches or height < 2:
+            return ()
+        span = height - 2
+        if self._page_count <= 1:
+            return (top + span // 2,)
+        return tuple(sorted({top + round(span * page / (self._page_count - 1))
+                             for page in self._matches}))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._matches:
+            return
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        track = self.style().subControlRect(QStyle.CC_ScrollBar, option, QStyle.SC_ScrollBarGroove, self)
+        if track.isEmpty():
+            track = self.rect()
+        width = min(5, track.width())
+        geometry = track.top(), track.height()
+        if self._marker_geometry != geometry:
+            self._paint_rows = self.marker_positions(*geometry)
+            self._marker_geometry = geometry
+        painter = QPainter(self)
+        marker = QColor("#e8b500")
+        for y in self._paint_rows:
+            painter.fillRect(track.right() - width + 1, y, width, 2, marker)
+        painter.end()
+
+
 class ThumbList(QListWidget):
     """썸네일 사이드바. 렌더는 하지 않고 자리만 잡아둔다 — 실제 그림은
     ViewerMixin이 화면에 보이는 항목만 채운다(레이지 렌더, 설계 §3.1).
@@ -745,16 +790,19 @@ class ThumbList(QListWidget):
     # 뷰포트 크기를 모를 때(레이아웃 전) 렌더할 최대 항목 수 — 여기서
     # count-1까지 그려버리면 대용량 PDF에서 전 페이지를 렌더하게 된다.
     FALLBACK_WINDOW = 20
+    THUMBNAIL_CACHE_BYTES = 48 * 1024 * 1024
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._rendered_rows = set()
+        self._rendered_rows = OrderedDict()
+        self._thumbnail_bytes = 0
         self.setObjectName("thumbnailRail")
         self.setMinimumWidth(96)
         self.setSpacing(4)
         self.setUniformItemSizes(True)
         self.setItemDelegate(ThumbnailDelegate(self))
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setVerticalScrollBar(SearchThumbnailScrollBar(self))
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setDragDropMode(QAbstractItemView.NoDragDrop)
@@ -868,9 +916,12 @@ class ThumbList(QListWidget):
         """페이지 수만큼 빈 항목 생성 — 아이콘은 나중에 채워진다."""
         self.clear()
         self._rendered_rows.clear()
+        self._thumbnail_bytes = 0
         self._spread_rows.clear()
         self._search_results = None
         self._search_rows = []
+        self.verticalScrollBar().set_matches((), count)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for i in range(count):
             it = QListWidgetItem("%d" % (i + 1))
             it.setTextAlignment(Qt.AlignHCenter | Qt.AlignBottom)
@@ -893,6 +944,8 @@ class ThumbList(QListWidget):
                    else previous.keys() ^ results.keys())
         self._search_results = results
         self._search_rows = sorted(results) if results is not None else []
+        self.verticalScrollBar().set_matches(self._search_rows, self.count())
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn if self._search_rows else Qt.ScrollBarAlwaysOff)
         self._marker_dragging = False
         self._navigation_press = None
         self.setCursor(Qt.ArrowCursor)
@@ -962,24 +1015,29 @@ class ThumbList(QListWidget):
             it.setData(Qt.UserRole + 1,
                        logical_w / logical_h if logical_h else 1.0)
             it.setData(THUMB_ROUGH_ROLE, rough)
-            self._rendered_rows.add(row)
+            self._thumbnail_bytes -= self._rendered_rows.pop(row, 0)
+            cost = img.width() * img.height() * 4
+            self._rendered_rows[row] = cost
+            self._thumbnail_bytes += cost
 
-    def evict_thumbnails_outside(self, first, last):
-        """Release rendered pixmaps outside the nearby thumbnail window."""
-        for row in list(self._rendered_rows):
-            if (first <= row <= last
-                    and (self._search_results is None or row in self._search_results)):
+    def trim_thumbnails(self, visible):
+        """Keep previously viewed thumbnails while there is room in the cache."""
+        if self._thumbnail_bytes <= self.THUMBNAIL_CACHE_BYTES:
+            return
+        protected = set(visible)
+        for row in tuple(self._rendered_rows):
+            if self._thumbnail_bytes <= self.THUMBNAIL_CACHE_BYTES:
+                break
+            if row in protected:
                 continue
-            item = self.item(row)
-            if item is not None:
-                item.setIcon(QIcon())
-                item.setData(Qt.UserRole, False)
-            self._rendered_rows.discard(row)
+            self.invalidate(row, clear_image=True)
 
     def is_rendered(self, row, width=None, *, allow_rough=False):
         it = self.item(row)
         if not it:
             return False
+        if row in self._rendered_rows:
+            self._rendered_rows.move_to_end(row)
         rendered_width = it.data(Qt.UserRole)
         if width is None:
             return bool(rendered_width)
@@ -991,8 +1049,8 @@ class ThumbList(QListWidget):
         if it is not None:
             if clear_image:
                 it.setIcon(QIcon())
+                self._thumbnail_bytes -= self._rendered_rows.pop(row, 0)
             it.setData(Qt.UserRole, False)
-            self._rendered_rows.discard(row)
 
     def thumbnail_width(self):
         return self._thumb_width or THUMB_W

@@ -2,7 +2,7 @@
 
 import os
 
-from .i18n import tr
+from .i18n import localize, tr
 
 
 def selected_page_indices(page_count, current_index=0, mode="all",
@@ -52,13 +52,32 @@ def apply_print_options(printer, options):
             else QPrinter.Portrait)
 
 
+def render_overprint_preview(page, zoom):
+    import pymupdf
+    m = pymupdf.mupdf
+    # A non-null separation object enables process-ink overprint even when
+    # the PDF does not declare any spot colors.
+    separations = m.fz_page_separations(page.this)
+    if not separations.m_internal_value():
+        separations = m.fz_new_separations(0)
+    else:
+        for index in range(m.fz_count_separations(separations)):
+            m.fz_set_separation_behavior(separations, index, m.FZ_SEPARATION_COMPOSITE)
+    cmyk = pymupdf.Pixmap(m.fz_new_pixmap_from_page_with_separations(
+        page.this, m.FzMatrix(zoom, 0, 0, zoom, 0, 0), m.fz_device_cmyk(), separations, 0))
+    rgb = pymupdf.Pixmap(pymupdf.csRGB, cmyk)
+    if rgb.alpha:
+        rgb = pymupdf.Pixmap(rgb, 0)
+    return rgb.width, rgb.height, rgb.stride, rgb.samples
+
+
 def create_print_dialog(host):
     """Create one dialog containing preview and all commonly used options."""
     from PyQt5.QtCore import QTimer
     from PyQt5.QtPrintSupport import QPrinterInfo, QPrintPreviewWidget
     from PyQt5.QtWidgets import (
         QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-        QFrame, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout, QWidget,
+        QFrame, QHBoxLayout, QLabel, QSpinBox, QTabBar, QVBoxLayout, QWidget,
     )
 
     from . import settings
@@ -176,6 +195,10 @@ def create_print_dialog(host):
             preview_title = QLabel(tr("인쇄 미리보기"))
             preview_title.setProperty("role", "cardTitle")
             preview_column.addWidget(preview_title)
+            self.preview_mode = QTabBar(preview_card)
+            self.preview_mode.addTab(localize("Standard", "일반"))
+            self.preview_mode.addTab(localize("Overprint", "오버프린트"))
+            preview_column.addWidget(self.preview_mode)
             self.preview = QPrintPreviewWidget(self._preview_printer, self)
             self.preview.setObjectName("printPreviewWidget")
             self.preview.setZoomMode(QPrintPreviewWidget.FitInView)
@@ -195,6 +218,7 @@ def create_print_dialog(host):
                     self.reverse.toggled,
                     self.orientation.currentIndexChanged,
                     self.duplex.currentIndexChanged,
+                    self.preview_mode.currentChanged,
                     self.copies.valueChanged):
                 signal.connect(self._schedule_preview)
             self.mode.currentIndexChanged.connect(self._update_range_state)
@@ -216,6 +240,7 @@ def create_print_dialog(host):
                 "orientation": self.orientation.currentData(),
                 "duplex": self.duplex.currentData(),
                 "copies": self.copies.value(),
+                "overprint_preview": self.preview_mode.currentIndex() == 1,
             }
 
         def _update_range_state(self, _index=None):
@@ -355,6 +380,7 @@ class PrintMixin:
 
         cancelled = False
         error = None
+        overprint = not show_progress and (options or {}).get("overprint_preview", False)
         try:
             for position, page_index in enumerate(pages):
                 if progress is not None and progress.wasCanceled():
@@ -380,8 +406,12 @@ class PrintMixin:
                     printable.width() / page_width,
                     printable.height() / page_height,
                 )
-                image = qimage_from_render(
-                    *self.doc.render(page_index, render_zoom))
+                if overprint:
+                    scale = min(render_zoom, 1.5, 1400 / max(page_width, page_height))
+                    pixels = render_overprint_preview(self.doc._doc[page_index], scale)
+                else:
+                    pixels = self.doc.render(page_index, render_zoom)
+                image = qimage_from_render(*pixels)
                 image_aspect = image.width() / max(1.0, image.height())
                 target_width = printable.width()
                 target_height = target_width / image_aspect

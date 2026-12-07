@@ -49,6 +49,7 @@ def main(*, allow_residency=True, development=False):
     from .paths import is_packaged
     # MSIX updates are installed through the package channel, not Inno Setup.
     args.no_updates = args.no_updates or is_packaged()
+    settings.initialize_render_worker_limit()
     from .windows_integration import packaged_workspace
     workspace = args.workspace or packaged_workspace() or settings.startup_workspace()
     set_current_process_app_id(workspace)

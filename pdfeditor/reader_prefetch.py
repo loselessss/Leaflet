@@ -4,11 +4,18 @@ import logging
 import os
 import time
 
+from .settings import render_worker_limit
 from .render_memory import render_memory, vector_gpu_budget, MIB
 from .zoom_limits import MAX_PREFETCH_RASTER_SCALE
 
+try:
+    from ._path_packer import (
+        ReaderPrefetchWindow, reader_prefetch_excess_workers, reader_prefetch_worker_room,
+    )
+except ImportError:
+    ReaderPrefetchWindow = None
+
 _log = logging.getLogger(__name__)
-MAX_PREFETCH_WORKERS = 4
 PREFETCH_WORKER_RESERVE = 128 * MIB
 
 
@@ -19,6 +26,9 @@ class ReaderPrefetchMixin:
         self._prefetch_ready = {}
         self._prefetch_failures = {}
         self._prefetch_jobs = {}
+        self._prefetch_window_key = None
+        self._prefetch_window = None
+        self._prefetch_candidates = []
         self._page_switch_started = None
         self._prefetch_metrics = {
             "scene_prepare_ms": 0.0, "prefetch_hit": 0,
@@ -40,8 +50,12 @@ class ReaderPrefetchMixin:
                    for job in self._prefetch_jobs.values())
 
     def _prefetch_worker_room(self):
-        return (len(self._prefetch_jobs) < MAX_PREFETCH_WORKERS and
-                self._prefetch_worker_bytes() + PREFETCH_WORKER_RESERVE <= render_memory().scene_bytes)
+        memory = render_memory()
+        return bool(ReaderPrefetchWindow is not None and memory.prefetch_pages and
+                    reader_prefetch_worker_room(
+                        [job.get('reservation', PREFETCH_WORKER_RESERVE)
+                         for job in self._prefetch_jobs.values()],
+                        memory.scene_bytes, render_worker_limit()))
 
     def _stop_prefetch_workers(self):
         for page in tuple(self._prefetch_jobs):
@@ -56,25 +70,25 @@ class ReaderPrefetchMixin:
 
     def _trim_prefetch_workers(self):
         from .render_memory import process_memory_bytes
-        nearby = self._nearby_prefetch_pages()
+        nearby = self._nearby_prefetch_window()
         enabled = self._document is not None and self._prefetch_enabled() and self.isVisible()
+        reservations = []
         for page, job in tuple(self._prefetch_jobs.items()):
-            if (not enabled or job["document"] is not self._document or
+            if (nearby is None or not enabled or job["document"] is not self._document or
                     job["generation"] != self._document.render_generation or page not in nearby):
                 self._cancel_prefetch_worker(page)
                 continue
             job["reservation"] = max(job["reservation"],
                 process_memory_bytes(job["process"]) + 32 * MIB)
+            reservations.append((page, job["reservation"]))
         # The worker allowance is separate from the bounded hot/packed cache.
         # Together these use at most twice the adaptive scene budget.
-        limit = render_memory().scene_bytes if render_memory().prefetch_pages else 0
-        for page in reversed(tuple(self._prefetch_jobs)):
-            if self._prefetch_worker_bytes() <= limit:
-                break
-            self._cancel_prefetch_worker(page)
+        if reservations:
+            for page in reader_prefetch_excess_workers(reservations, render_memory().scene_bytes):
+                self._cancel_prefetch_worker(page)
 
     def _prefetch_enabled(self):
-        return os.environ.get("LEAFLET_SCENE_PREFETCH", "1").lower() not in (
+        return ReaderPrefetchWindow is not None and os.environ.get("LEAFLET_SCENE_PREFETCH", "1").lower() not in (
             "0", "false", "off", "no")
 
     def _begin_page_switch(self, document, active_page):
@@ -134,27 +148,27 @@ class ReaderPrefetchMixin:
                 self._document.stash_gpu_viewport_scene(page, scene)
                 del self._vector_viewport_pages[page]
 
-    def _nearby_prefetch_pages(self):
-        if self._document is None or not self._page_sizes:
-            return []
+    def _nearby_prefetch_window(self):
+        document = self._document
+        if ReaderPrefetchWindow is None or document is None or not self._page_sizes:
+            return None
         memory = render_memory()
-        count = memory.prefetch_pages
-        if not count:
+        key = (tuple(self._page_sizes), document.page_count, self._prefetch_direction > 0,
+               memory.prefetch_pages, memory.scene_bytes, document.gpu_scene_memory_budget(),
+               document._gpu_vector_cache_bytes, len(document._gpu_vector_cache))
+        if key != self._prefetch_window_key:
+            self._prefetch_window = ReaderPrefetchWindow(*key)
+            self._prefetch_window_key = key
+            self._prefetch_candidates = None
+        return self._prefetch_window
+
+    def _nearby_prefetch_pages(self):
+        window = self._nearby_prefetch_window()
+        if window is None:
             return []
-        samples = len(self._document._gpu_vector_cache)
-        if samples:
-            # Small papers can fit many more pages than image-heavy posters.
-            average = max(MIB, self._document._gpu_vector_cache_bytes // samples)
-            budget = min(memory.scene_bytes * 3 // 4, self._document.gpu_scene_memory_budget())
-            count = max(count, budget // average)
-        count = min(count, self._document.page_count)
-        first, last = min(self._page_sizes), max(self._page_sizes)
-        candidates = []
-        for distance in range(1, count + 1):
-            pair = [last + distance, first - distance]
-            candidates.extend(pair if self._prefetch_direction > 0 else reversed(pair))
-        return [page for page in candidates if 0 <= page < self._document.page_count
-                and page not in self._page_sizes][:count]
+        if self._prefetch_candidates is None:
+            self._prefetch_candidates = window.pages()
+        return self._prefetch_candidates
 
     def _schedule_page_prefetch(self, delay=180):
         self._prefetch_timer.stop()
@@ -190,14 +204,16 @@ class ReaderPrefetchMixin:
         # the visible viewport when the user actually turns to them.
         scale = min(self._vector_raster_scale(), MAX_PREFETCH_RASTER_SCALE)
         generation = document.render_generation
-        nearby = self._nearby_prefetch_pages()
+        nearby = self._nearby_prefetch_window()
+        if nearby is None:
+            return
         self._prefetch_ready = {page: value for page, value in self._prefetch_ready.items()
                                 if page in nearby and value[0] == generation}
         self._prefetch_failures = {page: value for page, value in self._prefetch_failures.items()
                                    if page in nearby and value[0] == generation and value[1] == scale}
         self._prefetch_attempted = {key for key in self._prefetch_attempted
                                    if key[0] == generation and key[1] in nearby and key[2] == scale}
-        for page in nearby:
+        for page in self._nearby_prefetch_pages():
             key = generation, page, scale
             if document.has_packed_gpu_scene(page, scale):
                 continue  # Leave the RAM archive packed until the reader actually needs it.

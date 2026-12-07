@@ -22,7 +22,7 @@ def _line(value):
 
 
 class _Session:
-    def __init__(self, document):
+    def __init__(self, document, color_mode):
         self.directory = TemporaryDirectory(prefix="leaflet-reader-raster-", ignore_cleanup_errors=True)
         path = str(Path(self.directory.name) / "document.pdf")
         try:
@@ -30,7 +30,8 @@ class _Session:
         except Exception:
             self.directory.cleanup()
             raise
-        self.initial = dict(path=path, password=password, max_page_bytes=MAX_REPLY_BYTES)
+        self.initial = dict(path=path, password=password, max_page_bytes=MAX_REPLY_BYTES,
+                            color_mode=color_mode)
         self.process = None
         self.cancelled = False
 
@@ -96,6 +97,7 @@ class ReaderRaster(QObject):
     def __init__(self, parent):
         super().__init__(parent)
         self.source = None
+        self.color_mode = "rgb"
         self.session = None
         self.request = None
         self.future = None
@@ -107,10 +109,10 @@ class ReaderRaster(QObject):
         if self.request is not None:
             return False
         try:
-            source = document, document.render_generation
+            source = document, document.render_generation, self.color_mode
             if self.source != source:
                 self.reset()
-                self.session = _Session(document)
+                self.session = _Session(document, self.color_mode)
                 self.source = source
             self.request = token
             self.future = _executor.submit(self.session.render, page, zoom, clip)

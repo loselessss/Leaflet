@@ -223,7 +223,8 @@ class HwpxTab(DocumentTab):
                 raise ValueError(localize("Could not render the HWPX preview.",
                                           "HWPX 미리보기를 만들지 못했습니다."))
             preview = Document(self._source.path, read_only=True, annotations_enabled=False,
-                               snapshot=DocumentSnapshot(path, root=self._folder.name))
+                               snapshot=DocumentSnapshot(path, root=self._folder.name),
+                               disk_render_cache=self._shell.disk_render_cache)
         except HWPX_ERRORS as error:
             self.statusBar().set_document_preparing(False)
             if self._loading_preview:
