@@ -57,7 +57,7 @@ class SystemThemeTests(unittest.TestCase):
                 self.assertFalse(self.app.property('leafletDark'))
         finally:
             dialog.close()
-            self.app.removeEventFilter(controller)
+            self.app._leaflet_application_events.window_shown.disconnect(controller._titlebar)
             self.app.removeNativeEventFilter(controller.native_filter)
             controller.deleteLater()
 
@@ -137,7 +137,7 @@ class AppearanceTests(unittest.TestCase):
             self.assertTrue(controller.dark)
             self.assertTrue(self.app.property('leafletDark'))
         finally:
-            self.app.removeEventFilter(controller)
+            self.app._leaflet_application_events.window_shown.disconnect(controller._titlebar)
             self.app.removeNativeEventFilter(controller.native_filter)
             controller.deleteLater()
 

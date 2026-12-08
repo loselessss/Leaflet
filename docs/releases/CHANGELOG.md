@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased (1.41.1)
+
+### 개선
+
+- Keep Direct2D as the default and use the optional DX12 development renderer for costly supported vector passes in sharp tiles. Diagnostics show the backends that drew the displayed tiles.
+- Probe optional DirectStorage support on startup and restore cached GPU vectors and sharp tiles directly to GPU resources when available.
+- Run reader page layout, pointer mapping, zoom animation, and visible tile planning in Rust.
+- Run the reader view in Rust, including backend selection, worker scheduling, and CPU and Direct2D frame composition. Keep the existing reader import for integrations and show named Rust entry points in the development function inspector.
+- Route eligible sharp-tile passes by visible draw-call count. Prepare DX12 pipelines in the background and keep Direct2D available during warmup and for unsupported compositing passes.
+
+### 버그 수정
+
+- Allow startup when Windows denies access to the reader/editor communication pipe.
+- Show GPU preparation status without reporting a CPU preview while the GPU scene is loading.
+- Honor the development launcher's DX12 preference for supported sharp tiles and experimental paint. Enable it automatically in the profiling QA launcher.
+- Reuse compiled GPU scenes across zoom changes and upload large viewport resources on the background worker to reduce stalls on complex illustrations.
+
+### 성능 개선
+
+- Reuse sharp GPU tiles when returning to the same zoom and location within the reader's retention budget.
+- Use one application-wide Qt event filter for translation, title bars, and reader input across all windows.
+- Skip repeated toolbar translation when Qt creates animations during reader zoom.
+- Schedule visible GPU tiles by estimated replay cost, keep the first visible tile responsive, and reuse gradient resources across tiles.
+- Publish prepared scenes before saving them to the scratch cache, and give costly scenes more time in the disk and GPU caches.
+
 ## 1.41.0 - 2026-12-07
 
 ### 새 기능

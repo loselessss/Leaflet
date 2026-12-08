@@ -1,6 +1,8 @@
 """Cold retained-scene replay, including backdrop-dependent nested groups."""
+from contextlib import closing
 import ctypes
 import os
+from pathlib import Path
 import time
 import unittest
 
@@ -70,6 +72,59 @@ class CompositeIntegrationTests(unittest.TestCase):
         self.assertFalse(hasattr(self.surface, "_luminosity_profile"))
         self.check_retained(blended_mask_pdf_bytes(image=True))
         self.assertTrue(hasattr(self.surface, "_luminosity_profile"))
+
+    def test_sharp_vector_pass_preserves_foreground_and_backdrop_order(self):
+        surface = self.surface
+        path = surface.create_path((("move", 8, 8), ("line", 56, 8), ("line", 56, 56),
+                                    ("line", 8, 56), ("close",)))
+        edge = surface.create_path((("move", 0, 32), ("line", 64, 32)))
+        try:
+            dll = Path(__file__).resolve().parents[1] / "native/bin/leaflet_dx12_experiment.dll"
+            policy = os.environ.get("LEAFLET_DX12_TILES")
+            for isolated, knockout, repeats in ((True, False, 1), (False, False, 24), (True, True, 24)):
+                with self.subTest(isolated=isolated, knockout=knockout):
+                    group = [("composite_push", 0, .5, knockout, isolated),
+                             *([("path", path, 0xff2080e0, None, 0, None, None)] * 3),
+                             ("composite_pop", None)]
+                    draws = [("path", edge, None, 0xffe82010, 12, None, None),
+                             *(group * repeats), ("path", edge, None, 0xff30b020, 2, None, None)]
+                    has_dx12 = dll.is_file() and surface.info.driver == "hardware" and policy != "0"
+                    eligible = has_dx12 and not knockout and (policy == "prefer" or repeats > 1)
+                    expected_backends = (1,)
+                    if eligible:
+                        expected_backends = (3,) if policy in ("1", "prefer") else (1, 3)
+                    self._check_vector_pass_pixels(draws, expected_backends)
+        finally:
+            edge.close()
+            path.close()
+
+    def _check_vector_pass_pixels(self, draws, expected_backends):
+        surface = self.surface
+        transform = (1, 0, 0, 1, 0, 0)
+        with closing(surface.create_scene(64, 64, draws)) as retained:
+            surface.begin_frame(0xffffffff)
+            surface.draw_scene(retained, transform)
+            reference = surface.read_pixels_bgra(64, 64)
+            surface.end_frame()
+            surface.take_drawn_tile_backends()
+            self.assertTrue(surface.request_sharp_scene(retained, transform))
+            deadline = time.monotonic() + 10
+            status = surface.sharp_status()
+            while status in (1, 3) and time.monotonic() < deadline:
+                time.sleep(.005)
+                status = surface.sharp_status()
+            self.assertEqual(status, 2)
+            surface.begin_frame(0xffffffff)
+            self.assertTrue(surface.draw_sharp_scene(retained, transform))
+            backends = surface.take_drawn_tile_backends()
+            actual = surface.read_pixels_bgra(64, 64)
+            surface.end_frame()
+            if hasattr(surface._library, "spdf_d2d_take_drawn_tile_backends"):
+                self.assertIn(backends, expected_backends)
+            for x, y in ((4, 32), (28, 28), (28, 32), (28, 50), (4, 50)):
+                offset = (y * 64 + x) * 4
+                delta = [abs(a - b) for a, b in zip(actual[offset:offset + 4], reference[offset:offset + 4])]
+                self.assertLessEqual(max(delta), 2, (x, y, delta))
 
     def test_compiled_illustration_preserves_alpha_clip_and_foreground(self):
         from itertools import product

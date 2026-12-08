@@ -1,6 +1,7 @@
 """Windows app-theme notifications, without polling or changing OS settings."""
 import sys
-from PyQt5.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QTimer, Qt, pyqtSignal
+from PyQt5.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt, pyqtSignal
+from .application_events import application_events
 
 if sys.platform == 'win32':
     from ctypes.wintypes import MSG
@@ -47,7 +48,7 @@ class SystemThemeController(QObject):
         self.native_filter = _WindowsThemeEvents(self)
         if sys.platform == 'win32':
             app.installNativeEventFilter(self.native_filter)
-        app.installEventFilter(self)
+        application_events(app).window_shown.connect(self._titlebar)
 
     def refresh(self):
         from .theme import apply_theme_colors
@@ -70,8 +71,3 @@ class SystemThemeController(QObject):
         if widget.isWindow() and widget.testAttribute(Qt.WA_WState_Created):
             from .windows_integration import apply_window_dark_mode
             apply_window_dark_mode(widget, self.dark)
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Show and hasattr(watched, 'isWindow') and watched.isWindow():
-            self._titlebar(watched)
-        return False

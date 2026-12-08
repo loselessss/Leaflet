@@ -12,7 +12,7 @@ Windows 기본 Python과 네이티브 렌더러의 MuPDF 버전이 달라지는 
 
 `app.py`를 사용하는 소스 실행에서는 문서의 GPU 장면과 첫 화면 미리보기 디스크 캐시를 건너뜁니다. RAM 장면과 홈 썸네일은 재사용합니다. 설치본의 디스크 캐시 설정은 설치본에서 관리합니다.
 
-Rust 프리페치나 장면 코드를 수정한 뒤 `python native/build_path_packer.py`로 확장 모듈과 장면 워커를 갱신합니다. 페이지 이동 지연의 원인을 좁힐 때는 해당 실행에 `LEAFLET_SCENE_PREFETCH=0`을 지정해 주변 페이지 준비를 끌 수 있습니다.
+소스에서 실행하기 전에 `python native/build_path_packer.py`로 Rust 확장 모듈을 빌드합니다. 리더는 CPU·GPU 모드 모두에서 이 모듈로 화면 좌표를 계산합니다. 리더 뷰, 프리페치, 장면 컴파일러를 수정하면 다시 빌드합니다. 페이지 이동 지연의 원인을 좁힐 때는 해당 실행에 `LEAFLET_SCENE_PREFETCH=0`을 지정해 주변 페이지 준비를 끌 수 있습니다.
 
 [소스·빌드 안내](../../SOURCE_CODE.md),
 [리더 API 연동](../architecture/READER_INTEGRATION.md),

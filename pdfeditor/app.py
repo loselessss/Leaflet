@@ -130,8 +130,7 @@ def _render_diagnostic_summary(info):
         "direct": localize("GPU rendering", "GPU 렌더링"),
         "composite": localize("GPU rendering", "GPU 렌더링"),
         "fallback": localize("CPU rendering", "CPU 렌더링"),
-        "pending": localize(
-            "CPU now · GPU preparing", "현재 CPU · GPU 준비 중"),
+        "pending": localize("GPU preparing", "GPU 준비 중"),
         "cpu": localize("CPU rendering", "CPU 렌더링"),
     }
     reason_labels = (
@@ -155,12 +154,15 @@ def _render_diagnostic_summary(info):
                         "CPU 렌더링 · OpenGL 합성")
     if mode in ("direct", "composite") and {"raster-shading", "cpu-island", "raster-pattern", "text-raster-fallback"}.intersection(features):
         text = localize("CPU+GPU rendering", "CPU+GPU 렌더링")
+    backends = info.get("backends", ())
+    if backends:
+        text += " · " + " + ".join(backends)
     if mode == "fallback" and short_reason:
         text += " · " + short_reason
     # Describe responsibilities of this display path, not instantaneous CPU
     # activity: scene extraction/decoding may already be cached.
     cpu_tasks = [localize("PDF interpretation", "PDF 해석")]
-    raster_path = mode in ("cpu", "fallback", "pending") or reason == "OpenGL CPU tiles"
+    raster_path = mode in ("cpu", "fallback") or reason == "OpenGL CPU tiles"
     if reason == "Direct2D WARP":
         cpu_tasks.append(localize(
             "Direct2D software rendering and composition",
@@ -189,8 +191,6 @@ def _render_diagnostic_summary(info):
         if "cpu-island" in features:
             cpu_tasks.append(localize("blend/transparency region rasterization",
                                       "혼합·투명도 영역 래스터화"))
-    if mode == "pending":
-        cpu_tasks.append(localize("GPU scene preparation", "GPU 장면 준비"))
     if reason == "Direct2D WARP" or mode == "cpu":
         gpu_tasks = [localize("not used", "사용 안 함")]
     elif raster_path:
@@ -406,7 +406,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         sidebar_layout.addWidget(self._build_search_bar())
         sidebar_layout.addWidget(self._sidebar_stack, 1)
         if self._shell.workspace_mode in ("reader", "editor"):
-            from .reader_view import TiledPageView
+            from .reader_widget import TiledPageView
             self.view = TiledPageView(document_colors=True)
             self.view.render_failed.connect(lambda error: self.statusBar().showMessage(
                 localize("Detailed rendering failed: ", "선명한 화면 표시 실패: ") + error, 6000))
@@ -1529,7 +1529,8 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             install_i18n(application)
             # 페이지 뷰와 스크롤 영역이 화살표 키를 먼저 소비하므로, 발표
             # 중에는 셸이 자식 위젯의 키 입력을 선행해서 받는다.
-            application.installEventFilter(self)
+            from .application_events import application_events
+            application_events(application).windows.add(self)
         self.updates_enabled = bool(updates_enabled)
         self._recovery_store = (
             getattr(application, "_spdf_recovery_store", None)
@@ -1732,17 +1733,6 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             return False
         event.accept()
         return True
-
-    def eventFilter(self, watched, event):
-        kind = event.type()
-        if kind in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop, QEvent.KeyPress) and (
-                watched is self or isinstance(watched, QWidget) and self.isAncestorOf(watched)):
-            if kind == QEvent.KeyPress:
-                if self._handle_presentation_key(event):
-                    return True
-            elif self._handle_document_drop(watched, event):
-                return True
-        return super().eventFilter(watched, event)
 
     @staticmethod
     def _document_drop_paths(mime):

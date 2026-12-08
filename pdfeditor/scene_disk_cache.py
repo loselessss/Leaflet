@@ -26,6 +26,13 @@ def _storage_limit():
     return _limit() or THUMBNAIL_ONLY_LIMIT
 
 
+def _oldest_scenes_sql(db):
+    # Rust adds cost information when a compiled page is first persisted.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='scene_eviction'").fetchone():
+        return "SELECT key,size FROM scene_eviction ORDER BY priority,key"
+    return "SELECT key,length(data) FROM scenes ORDER BY used,key"
+
+
 def _thumbnail_path_id(path):
     normalized = os.path.normcase(os.path.abspath(path))
     return hashlib.sha256(normalized.encode()).hexdigest()
@@ -292,10 +299,12 @@ def _save_blob(cache_key, data):
             return
         db.execute("DELETE FROM scenes WHERE key=?", (cache_key,))
         total = db.execute("SELECT coalesce(sum(length(data)),0) FROM scenes").fetchone()[0]
-        while total + len(data) > budget:
-            oldest = db.execute("SELECT key,length(data) FROM scenes ORDER BY used LIMIT 1").fetchone()
-            db.execute("DELETE FROM scenes WHERE key=?", (oldest[0],))
-            total -= oldest[1]
+        if total + len(data) > budget:
+            oldest_sql = _oldest_scenes_sql(db) + " LIMIT 1"
+            while total + len(data) > budget:
+                victim, size = db.execute(oldest_sql).fetchone()
+                db.execute("DELETE FROM scenes WHERE key=?", (victim,))
+                total -= size
         db.execute("INSERT INTO scenes VALUES(?,?,julianday('now'))", (cache_key, data))
         db.commit()
     except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError, RuntimeError, MemoryError):
@@ -382,7 +391,7 @@ def trim():
         if not _limit():
             db.execute("DELETE FROM scenes WHERE key NOT LIKE 'thumbnail-v1:%'")
         budget = _storage_limit() * 9 // 10
-        rows = db.execute("SELECT key,length(data) FROM scenes ORDER BY used").fetchall()
+        rows = db.execute(_oldest_scenes_sql(db)).fetchall()
         total = sum(size for _, size in rows)
         for cache_key, size in rows:
             if total <= budget:

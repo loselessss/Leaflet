@@ -9,6 +9,29 @@ HAS_PYQT5 = importlib.util.find_spec("PyQt5") is not None
 
 @unittest.skipUnless(HAS_PYQT5, "PyQt5가 설치된 환경에서 실행")
 class WindowViewModeTests(unittest.TestCase):
+    def test_child_input_goes_only_to_its_own_window(self):
+        from PyQt5.QtCore import QEvent, Qt
+        from PyQt5.QtGui import QKeyEvent
+        from PyQt5.QtWidgets import QApplication, QWidget
+        from pdfeditor.application_events import application_events
+
+        app = QApplication.instance() or QApplication([])
+        dispatcher = application_events(app)
+        first, second = QWidget(), QWidget()
+        child = QWidget(second)
+        for window in (first, second):
+            dispatcher.windows.add(window)
+            window._handle_presentation_key = Mock(return_value=True)
+            window._handle_document_drop = Mock(return_value=True)
+        key = QKeyEvent(QEvent.KeyPress, Qt.Key_Right, Qt.NoModifier)
+        self.assertTrue(app.sendEvent(child, key))
+        drop = QEvent(QEvent.Drop)
+        self.assertTrue(dispatcher.eventFilter(child, drop))
+        second._handle_presentation_key.assert_called_once_with(key)
+        second._handle_document_drop.assert_called_once_with(child, drop)
+        first._handle_presentation_key.assert_not_called()
+        first._handle_document_drop.assert_not_called()
+
     def test_presentation_arrow_keys_navigate_pages(self):
         from PyQt5.QtCore import QEvent, Qt
         from PyQt5.QtGui import QKeyEvent

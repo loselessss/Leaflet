@@ -9,6 +9,9 @@
 #define SPDF_D2D_API extern "C" __declspec(dllimport)
 #endif
 
+SPDF_D2D_API void spdf_d2d_set_scene_scratch_cache(void* scene, const wchar_t* root, const char* key,
+                                                   std::uint64_t budget) noexcept;
+
 constexpr std::uint32_t SPDF_D2D_ABI_VERSION = 28;
 constexpr std::uint32_t SPDF_D2D_ADAPTER_NAME_LENGTH = 128;
 
@@ -312,6 +315,8 @@ SPDF_D2D_API std::int32_t spdf_d2d_draw_sharp(
     void* surface, void* scene, const SpdfD2DTransform* transform) noexcept;
 SPDF_D2D_API std::int32_t spdf_d2d_draw_sharp_partial(
     void* surface, void* scene, const SpdfD2DTransform* transform) noexcept;
+// Backends contributing pixels since the last query: bit 0 D2D, bit 1 DX12.
+SPDF_D2D_API std::uint32_t spdf_d2d_take_drawn_tile_backends(void* surface) noexcept;
 // 0: idle/cancelled, 1: pending, 2: completed, 3: partial update (still pending).
 // Negative values are HRESULT errors.
 SPDF_D2D_API std::int32_t spdf_d2d_sharp_status(void* surface) noexcept;

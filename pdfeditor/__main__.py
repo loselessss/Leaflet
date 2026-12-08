@@ -45,7 +45,12 @@ def main(*, allow_residency=True, development=False):
                         help="Open a fresh process and exit when its last window closes")
     if development and not getattr(sys, "frozen", False):
         parser.add_argument("--profile", action="store_true", help="Show development function timings")
+        parser.add_argument("--prefer-dx12", action="store_true", help="Prefer DX12 for supported sharp tile passes")
     args = parser.parse_args()
+    if getattr(args, "prefer_dx12", False):
+        import os
+        os.environ["LEAFLET_DX12_TILES"] = "prefer"
+        os.environ.setdefault("LEAFLET_DX12_EXPERIMENTAL_PAINT", "1")
     from .paths import is_packaged
     # MSIX updates are installed through the package channel, not Inno Setup.
     args.no_updates = args.no_updates or is_packaged()
@@ -75,6 +80,8 @@ def main(*, allow_residency=True, development=False):
     # contexts. Embedded hosts retain full control of their own QApplication.
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
+    from .d2d_backend import start_direct_storage_probe
+    start_direct_storage_probe()
     from .app import new_window
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)

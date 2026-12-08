@@ -80,19 +80,15 @@ pub fn serve(directory: PathBuf, parent: u32) -> Result<(), String> {
             std::thread::Builder::new()
                 .name("scene-coordinator".into())
                 .spawn(move || {
-                    let code =
-                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&args)))
-                        {
-                            Ok(Ok(())) => {
-                                if args.cancel.as_ref().unwrap().exists() {
-                                    -15
-                                } else {
-                                    0
-                                }
-                            }
-                            _ => 1,
-                        };
-                    acknowledge(&directory, &id, code);
+                    let mut notified = false;
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run(&args, || {
+                            let code = if args.cancel.as_ref().unwrap().exists() { -15 } else { 0 };
+                            acknowledge(&directory, &id, code);
+                            notified = true;
+                        })
+                    }));
+                    if !notified { acknowledge(&directory, &id, 1); }
                     active.fetch_sub(1, Ordering::Release);
                 })
                 .map_err(|e| {

@@ -76,7 +76,7 @@ class FunctionProfile:
         self.stack.clear()
         self.rows.clear()
 
-    def record(self, frame, event, _argument):
+    def record(self, frame, event, argument):
         if event in ('call', 'c_call'):
             name = None
             if event == 'call':
@@ -87,6 +87,12 @@ class FunctionProfile:
                                         if path.is_relative_to(self.root) and path.name != Path(__file__).name
                                         else None)
                 name = self.names[code]
+            else:
+                module = getattr(argument, '__module__', None)
+                if module is None:
+                    module = type(getattr(argument, '__self__', None)).__module__
+                if module == 'pdfeditor._path_packer':
+                    name = f'Rust  {argument.__qualname__}'
             if name is not None or self.stack:
                 self.stack.append([frame, event == 'c_call', name, perf_counter(), 0.0])
         elif self.stack and event in ('return', 'c_return', 'c_exception'):

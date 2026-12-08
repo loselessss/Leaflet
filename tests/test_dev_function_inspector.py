@@ -8,7 +8,7 @@ from PyQt5.QtTest import QSignalSpy
 from PyQt5.QtWidgets import QApplication, QWidget
 
 from pdfeditor import d2d_backend
-from pdfeditor.dev_function_inspector import FunctionInspector
+from pdfeditor.dev_function_inspector import FunctionInspector, FunctionProfile
 from pdfeditor.render_memory import MIB
 
 
@@ -77,6 +77,23 @@ class FunctionInspectorTests(unittest.TestCase):
             self.assertEqual(total.model().rowCount(), 0)
             inspector.tabs.setCurrentWidget(live)
             self.assertEqual(live.model().rowCount(), 0)
+
+    def test_rust_module_function_and_bound_method_have_named_rows(self):
+        from pathlib import Path
+        from pdfeditor._path_packer import ReaderLayout, reader_vector_scale
+
+        profile = FunctionProfile(Path(__file__).resolve().parent)
+        layout = ReaderLayout([], 1.0)
+        profile.enable()
+        try:
+            reader_vector_scale(2.0, 1.0, 64.0)
+            layout.geometry()
+        finally:
+            profile.disable()
+        for name in ('Rust  reader_vector_scale', 'Rust  ReaderLayout.geometry'):
+            calls, own, total, _, _ = profile.rows[name]
+            self.assertEqual(calls, 1)
+            self.assertGreaterEqual(total, own)
 
     def test_memory_label_refreshes_ram_and_active_gpu_separately(self):
         parent = QWidget()

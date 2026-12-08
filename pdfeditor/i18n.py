@@ -617,7 +617,7 @@ def install(app, language_code=None):
     from functools import lru_cache
     from PyQt5 import sip
     from PyQt5.QtCore import QEvent, QObject, QTimer
-    from PyQt5.QtWidgets import QComboBox, QListWidget, QTabWidget, QLineEdit, QWidget
+    from PyQt5.QtWidgets import QAction, QActionGroup, QComboBox, QListWidget, QTabWidget, QLineEdit, QWidget
 
     accessors = {}
     translated_windows = weakref.WeakKeyDictionary()
@@ -698,6 +698,8 @@ def install(app, language_code=None):
                     continue
                 visited.add(child)
             translate_object(child)
+            if not sip.isdeleted(child):
+                child.setProperty("_spdf_i18n_tree_language", current_language)
         if isinstance(root, QWidget) and root.isWindow():
             translated_windows[root] = current_language
 
@@ -707,16 +709,19 @@ def install(app, language_code=None):
             self.pending = {}
             self.flush_scheduled = False
 
-        def schedule(self, root, *, subtree=True, window_show=False):
+        def schedule(self, root, *, children=False, polish=False, window_show=False):
+            subtree = not (children or polish or window_show)
             key = id(root)
             previous = self.pending.get(key)
             if previous is not None and previous[0]() is root:
-                subtree |= previous[1]
-                window_show |= previous[2]
+                children |= previous[1]
+                polish |= previous[2]
+                window_show |= previous[3]
+                subtree |= previous[4]
                 reference = previous[0]
             else:
                 reference = weakref.ref(root)
-            self.pending[key] = (reference, subtree, window_show)
+            self.pending[key] = (reference, children, polish, window_show, subtree)
             if self.flush_scheduled:
                 return
             self.flush_scheduled = True
@@ -731,16 +736,24 @@ def install(app, language_code=None):
             roots = set()
             objects = []
             current_language = language()
-            for reference, subtree, window_show in pending.values():
+            for reference, children, polish, window_show, subtree in pending.values():
                 root = reference()
                 if root is None or sip.isdeleted(root):
                     continue
                 new_window = (window_show and isinstance(root, QWidget) and root.isWindow()
                               and translated_windows.get(root) != current_language)
-                if subtree or new_window:
+                if new_window or subtree:
                     roots.add(root)
                 else:
-                    objects.append(root)
+                    if children:
+                        # Qt-owned wrappers can be recreated. Keep coverage on
+                        # the QObject so it follows the native object's lifetime.
+                        for child in root.children():
+                            if (isinstance(child, (QWidget, QAction, QActionGroup))
+                                    and child.property("_spdf_i18n_tree_language") != current_language):
+                                roots.add(child)
+                    if polish or window_show:
+                        objects.append(root)
 
             visited = set()
             # Only real child additions and newly shown windows require a walk.
@@ -757,20 +770,19 @@ def install(app, language_code=None):
                 if obj not in visited:
                     translate_object(obj)
 
-        def eventFilter(self, watched, event):
+        def handle_event(self, watched, kind):
             # Qt can emit Polish/ChildAdded from inside a widget constructor.
             # Calling getters on that half-built C++ object can access invalid
             # memory (not a catchable Python exception). Defer every traversal;
             # for ChildAdded inspect the completed parent, not event.child().
-            kind = event.type()
-            if kind == QEvent.ChildAdded:
-                self.schedule(watched)
+            if kind == QEvent.ChildAdded and isinstance(watched, (QWidget, QAction, QActionGroup)):
+                self.schedule(watched, children=True)
             elif kind in (QEvent.Show, QEvent.Polish):
-                self.schedule(watched, subtree=False, window_show=kind == QEvent.Show)
-            return False
+                self.schedule(watched, polish=kind == QEvent.Polish, window_show=kind == QEvent.Show)
 
     event_filter = TranslationFilter(app)
-    app.installEventFilter(event_filter)
+    from .application_events import application_events
+    application_events(app).translator = event_filter
     app._spdf_i18n_filter = event_filter
     app._spdf_translate_tree = event_filter.translate_now
     return event_filter

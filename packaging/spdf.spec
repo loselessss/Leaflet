@@ -55,6 +55,16 @@ worker_runtimes = native_worker_runtime_binaries(
     search_paths=[str(Path(pymupdf.__file__).parent), sys.base_prefix,
                   QLibraryInfo.location(QLibraryInfo.BinariesPath)])
 
+dx12_renderer = spec_root / "native" / "bin" / "leaflet_dx12_experiment.dll"
+dx12_bins = [(str(dx12_renderer), "native")] if dx12_renderer.is_file() else []
+direct_storage_names = ("dstorage.dll", "dstoragecore.dll",
+                        "DirectStorage-LICENSE.txt", "DirectStorage-NOTICES.txt")
+direct_storage_files = [spec_root / "native" / "bin" / name for name in direct_storage_names]
+direct_storage_bins, direct_storage_datas = [], []
+if dx12_bins and all(path.is_file() for path in direct_storage_files):
+    direct_storage_bins = [(str(path), "native") for path in direct_storage_files[:2]]
+    direct_storage_datas = [(str(path), "native") for path in direct_storage_files[2:]]
+
 # --- OCR 워커: onnxruntime/rapidocr/cv2, PyQt5 제외 ---
 ocr_datas, ocr_bins, ocr_hidden = [], [], []
 for pkg in ("rapidocr", "onnxruntime"):
@@ -116,16 +126,20 @@ a_gui = Analysis(
     runtime_hooks=[str(spec_root / "tools/build/rth_headless_workers.py")],
     binaries=[(str(d2d_renderer), "native"), (str(mupdf_path_bridge), "native"),
               (str(spec_root / "native/bin/leaflet_pdf_thumbnail.dll"), "native"),
-              (str(scene_worker), "native")] + worker_runtimes,
+              (str(scene_worker), "native")] + worker_runtimes + dx12_bins + direct_storage_bins,
     datas=[(str(rhwp), "native"),
            (str(spec_root / "assets/spdf.ico"), "assets"),
            (str(spec_root / "assets/spdf_doc.ico"), "assets"),
            (str(spec_root / "assets/leaflet_ai.ico"), "assets"),
            (str(spec_root / "assets/leaflet_eps.ico"), "assets"),
-           (str(spec_root / "assets/leaflet_hwpx.ico"), "assets")] + legal_datas
+           (str(spec_root / "assets/leaflet_hwpx.ico"), "assets")] + legal_datas + direct_storage_datas
           + collect_data_files("pymupdf", include_py_files=True, includes=["layout/**"]),
     hiddenimports=["pdfeditor", "fitz", "pdfeditor.gpu_scene_worker", "pdfeditor.ocr_render_worker",
                    "pdfeditor.layout_worker", "pdfeditor._path_packer", "pymupdf.features",
+                   # The Rust reader imports these adapters at runtime.
+                   "pdfeditor.reader_view", "pdfeditor.reader_raster", "pdfeditor.document_night",
+                   "pdfeditor.gpu_scene_stage", "pdfeditor.native_scene_service",
+                   "pdfeditor.sidebar_thumbnail_worker",
                    "packaging.version", "yaml"],
     excludes=["pymupdf.layout", "rapidocr", "onnxruntime", "cv2", "onnx", "tensorrt", "paddle",
               "tkinter", "matplotlib", "PIL.AvifImagePlugin", "pdfeditor.dev_function_inspector"],

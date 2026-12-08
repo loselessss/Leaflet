@@ -5,6 +5,7 @@ from PyQt5 import sip
 from PyQt5.QtCore import QEvent
 from PyQt5.QtWidgets import QApplication, QPushButton, QWidget, QSpinBox
 
+from pdfeditor.application_events import application_events
 from pdfeditor.i18n import install, set_language
 
 
@@ -15,13 +16,14 @@ class TranslationLifecycleTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setQuitOnLastWindowClosed(False)
         cls.translator = install(cls.app, "en")
+        cls.events = application_events(cls.app)
 
     def setUp(self):
         set_language("en")
 
     def test_polish_translation_waits_for_completed_construction(self):
         button = QPushButton("저장")
-        self.translator.eventFilter(button, QEvent(QEvent.Polish))
+        self.events.eventFilter(button, QEvent(QEvent.Polish))
         self.assertEqual(button.text(), "저장")
         self.app.processEvents()
         self.assertEqual(button.text(), "Save")
@@ -36,7 +38,7 @@ class TranslationLifecycleTests(unittest.TestCase):
                 raise AssertionError("Never retain an incomplete child wrapper")
 
         parent = QWidget()
-        self.translator.eventFilter(parent, ConstructionEvent())
+        self.events.eventFilter(parent, ConstructionEvent())
         child = QPushButton("저장", parent)
         self.app.processEvents()
         self.assertEqual(child.text(), "Save")
@@ -129,13 +131,13 @@ class TranslationLifecycleTests(unittest.TestCase):
         self.app._spdf_translate_tree(window)
         window.walks = 0
         for kind in (QEvent.Show, QEvent.Polish):
-            self.translator.eventFilter(window, QEvent(kind))
-            self.translator.eventFilter(button, QEvent(kind))
+            self.events.eventFilter(window, QEvent(kind))
+            self.events.eventFilter(button, QEvent(kind))
         self.translator.flush_pending()
         self.assertEqual(window.walks, 0)
         self.assertEqual(button.text(), "Save")
         set_language("ko")
-        self.translator.eventFilter(window, QEvent(QEvent.Show))
+        self.events.eventFilter(window, QEvent(QEvent.Show))
         self.translator.flush_pending()
         self.assertEqual(window.walks, 1)
         self.assertEqual(button.text(), "저장")

@@ -49,13 +49,14 @@ def render_sample(surface, retained, transform, width, height, mode, poll_second
             if not surface.request_sharp_scene(retained, transform):
                 raise RuntimeError("fresh sharp job was not queued")
             elapsed = (time.perf_counter() - started) * 1000
-            return elapsed, elapsed, None, None
+            return elapsed, elapsed, None, None, 0
         finally:
             surface.cancel_sharp()
             time.sleep(.025)  # Drain cancellation outside the timer.
     started = time.perf_counter()
     first_tile = None
     try:
+        surface.take_drawn_tile_backends()
         queued = mode in ("sharp", "completed") and surface.request_sharp_scene(retained, transform)
         if mode == "sharp" and not queued:
             raise RuntimeError("fresh sharp job was not queued")
@@ -84,7 +85,8 @@ def render_sample(surface, retained, transform, width, height, mode, poll_second
         surface.end_frame()
         if mode == "completed":
             finished = time.perf_counter()
-        return ((finished - started) * 1000, (submitted - started) * 1000, first_tile, pixels)
+        return ((finished - started) * 1000, (submitted - started) * 1000, first_tile, pixels,
+                surface.take_drawn_tile_backends())
     except Exception:
         try:
             surface.end_frame()
@@ -115,6 +117,9 @@ def main():
                         help="Source image density bucket, independent of viewport zoom.")
     parser.add_argument("--poll-ms", type=float, default=30,
                         help="Sharp completion polling interval, matching the reader by default.")
+    parser.add_argument("--viewport", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"), default=(1200, 900),
+                        help="Physical viewport dimensions in pixels.")
+    parser.add_argument("--dpi", type=float, default=96, help="Display DPI, with 96 representing 100%%.")
     args = parser.parse_args()
     libraries = []
     for spec in args.library:
@@ -134,6 +139,8 @@ def main():
         parser.error("--raster-scale must be finite and at least 1")
     if not 0 < args.poll_ms <= 1000:
         parser.error("--poll-ms must be greater than 0 and at most 1000")
+    if min(args.viewport) <= 0 or not math.isfinite(args.dpi) or args.dpi <= 0:
+        parser.error("--viewport and --dpi must be positive")
     args.output.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
@@ -144,8 +151,9 @@ def main():
         *([ctypes.c_void_p] * 4)]
     user32.CreateWindowExW.restype = ctypes.c_void_p
     user32.DestroyWindow.argtypes = [ctypes.c_void_p]
-    width, height = 1200, 900
-    results = {"viewport": [width, height], "dpi": 96, "repeats": args.repeats,
+    width, height = args.viewport
+    dip_width, dip_height = width * 96 / args.dpi, height * 96 / args.dpi
+    results = {"viewport": [width, height], "dpi": args.dpi, "repeats": args.repeats,
                "poll_ms": args.poll_ms if args.mode in ("sharp", "completed") else None,
                "raster_scale": args.raster_scale,
                "alpha_fusion": not args.no_alpha_fusion,
@@ -190,7 +198,7 @@ def main():
                 view = ReaderPageView(use_opengl=False)
                 lane = {"name": name, "view": view, "hwnd": hwnd}
                 lanes.append(lane)
-                surface = D2DSurface(hwnd, width, height, path=library)
+                surface = D2DSurface(hwnd, width, height, args.dpi, path=library)
                 lane["surface"] = surface
                 view._d2d_surface = surface
                 view._page_sizes = {0: (page_width, page_height)}
@@ -206,14 +214,14 @@ def main():
                     lane["result"]["library_sha256"] = hashlib.sha256(library.read_bytes()).hexdigest()
                 record["runs"].append(lane["result"])
                 (args.output / name).mkdir(exist_ok=True)
-            fit = min(width / page_width, height / page_height)
+            fit = min(dip_width / page_width, dip_height / page_height)
             cases = (("scene", 1.0),) if args.mode == "scene" else (
                 ("fit", fit), ("100pct", 1.0), ("200pct", 2.0))
             for name, scale in cases:
-                dx, dy = (width - page_width * scale) / 2, (height - page_height * scale) / 2
+                dx, dy = (dip_width - page_width * scale) / 2, (dip_height - page_height * scale) / 2
                 for lane in lanes:
                     lane["case"] = {"name": name, "scale": scale, "samples_ms": [],
-                                    "submission_ms": [], "first_tile_ms": []}
+                                    "submission_ms": [], "first_tile_ms": [], "tile_backend_masks": []}
                     lane["result"]["cases"].append(lane["case"])
                     if args.repeated_zoom:
                         lane["retained"] = lane["make_scene"]()
@@ -235,13 +243,14 @@ def main():
                         transform = (scale, 0, 0, scale, dx, dy)
                         if args.repeated_zoom:
                             zoom = scale * (1 + index * .013)
-                            transform = (zoom, 0, 0, zoom, (width-page_width*zoom)/2, (height-page_height*zoom)/2)
+                            transform = (zoom, 0, 0, zoom, (dip_width - page_width * zoom) / 2,
+                                         (dip_height - page_height * zoom) / 2)
                         time.sleep(.025)  # Drain Present outside the timer.
                         try:
                             if args.mode == "scene":
-                                elapsed, submitted, first_tile, pixels = scene_ms, scene_ms, None, None
+                                elapsed, submitted, first_tile, pixels, backends = scene_ms, scene_ms, None, None, 0
                             else:
-                                elapsed, submitted, first_tile, pixels = render_sample(
+                                elapsed, submitted, first_tile, pixels, backends = render_sample(
                                     surface, retained, transform, width, height, args.mode, args.poll_ms / 1000)
                             if index in (0, args.repeats + 2) and pixels is not None:
                                 image = args.output / lane["name"] / f"{filename.stem}-{name}.bgra"
@@ -252,6 +261,7 @@ def main():
                                 case["submission_ms"].append(submitted)
                                 if first_tile is not None:
                                     case["first_tile_ms"].append(first_tile)
+                                case["tile_backend_masks"].append(backends)
                         except (OSError, RuntimeError, TimeoutError) as error:
                             case["error"] = str(error)
                         finally:

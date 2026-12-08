@@ -12,12 +12,42 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import sys
+from threading import Thread
 
 
 ABI_VERSION = 28
 DRIVER_NAMES = {0: "none", 1: "hardware", 2: "warp"}
 _collect_frame_timings = False
 _frame_timings = {}
+
+
+@lru_cache(maxsize=1)
+def start_direct_storage_probe():
+    """Probe the optional runtime at standalone startup, before opening any file."""
+    if sys.platform != "win32" or os.environ.get("LEAFLET_DIRECT_STORAGE") == "0":
+        return
+    from .paths import is_frozen, resource
+    directory = ("native",) if is_frozen() else ("native", "bin")
+    path = resource(*directory, "leaflet_dx12_experiment.dll")
+    if not os.path.isfile(path):
+        return
+
+    def probe():
+        try:
+            library = CDLL(path, winmode=0x1100)  # DLL directory and System32.
+            check = library.leaflet_dx12_probe_direct_storage
+            check.argtypes = []
+            check.restype = c_int32
+            supported = bool(check())
+            if os.environ.get("LEAFLET_DIRECT_STORAGE_TRACE") == "1":
+                print(f"Leaflet DirectStorage: {'available' if supported else 'unavailable'}", file=sys.stderr)
+        except (OSError, AttributeError):
+            pass
+
+    try:
+        Thread(target=probe, name="Leaflet DirectStorage probe", daemon=True).start()
+    except RuntimeError:
+        pass
 
 
 def set_frame_timing_enabled(enabled):
@@ -256,6 +286,10 @@ def _load_library(path):
         function = getattr(library, name)
         function.argtypes = [c_void_p, c_void_p, POINTER(_Transform)]
         function.restype = c_int32
+    tile_backends = getattr(library, "spdf_d2d_take_drawn_tile_backends", None)
+    if tile_backends is not None:
+        tile_backends.argtypes = [c_void_p]
+        tile_backends.restype = c_uint32
     library.spdf_d2d_sharp_status.argtypes = [c_void_p]
     library.spdf_d2d_sharp_status.restype = c_int32
     margin_pending = getattr(library, "spdf_d2d_sharp_margin_pending", None)
@@ -664,6 +698,10 @@ class D2DSurface:
         """Overlay completed sharp tiles on the fast page frame."""
         return self._sharp_scene_call("spdf_d2d_draw_sharp_partial", scene, transform)
 
+    def take_drawn_tile_backends(self):
+        query = getattr(self._library, "spdf_d2d_take_drawn_tile_backends", None)
+        return query(self._handle) if query is not None and not self.closed else 0
+
     def sharp_status(self):
         if self.closed:
             return 0
@@ -1007,6 +1045,24 @@ class D2DScene:
     @property
     def closed(self):
         return not bool(self._handle)
+
+    def configure_scratch_cache(self, document, page, raster_scale):
+        configure = getattr(self._surface._library, "spdf_d2d_set_scene_scratch_cache", None)
+        if self.closed or configure is None or document is None:
+            return
+        from .paths import user_data_dir
+        from .settings import disk_cache_mb
+        try:
+            key = document.gpu_scene_disk_cache_key(page, raster_scale)
+            if not key:
+                return
+            root = os.path.join(user_data_dir(), "cache", "direct-storage")
+            budget = min(disk_cache_mb() * 1024 * 1024 // 8, 128 * 1024 * 1024)
+            configure.argtypes = [c_void_p, ctypes.c_wchar_p, ctypes.c_char_p, c_uint64]
+            configure.restype = None
+            configure(self._handle, root, key.encode("ascii"), budget)
+        except (OSError, ValueError):
+            pass
 
     def close(self):
         if not self.closed:

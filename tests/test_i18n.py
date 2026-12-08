@@ -55,6 +55,29 @@ class InternationalEditionTests(unittest.TestCase):
         for guide in (HELP_HTML, HELP_HTML_EN):
             self.assertIn("Ctrl+Shift+A", guide)
 
+    def test_late_children_and_language_switch(self):
+        from PyQt5.QtWidgets import QApplication, QMenu, QPushButton, QWidget
+        from pdfeditor.i18n import install, translate_tree
+
+        app = QApplication.instance() or QApplication([])
+        install(app, "en")
+        window = QWidget()
+        translate_tree(window)
+        button = QPushButton("저장", window)
+        button.setToolTip("저장")
+        menu = QMenu("저장", window)
+        action = menu.addAction("저장")
+        app.processEvents()
+
+        def labels():
+            return button.text(), button.toolTip(), menu.title(), action.text()
+
+        self.assertEqual(labels(), ("Save",) * 4)
+        for code, expected in (("ko", "저장"), ("en", "Save")):
+            set_language(code)
+            translate_tree(window)
+            self.assertEqual(labels(), (expected,) * 4)
+
     def test_unknown_language_falls_back_to_english(self):
         self.assertEqual(set_language("fr-FR"), "en")
         self.assertEqual(tr("저장"), "Save")

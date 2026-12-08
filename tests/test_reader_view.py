@@ -133,6 +133,31 @@ class ReaderViewTests(unittest.TestCase):
             time.sleep(.001)
         self.assertIsNone(self.view._vector_refine_process, 'background result did not finish')
 
+    def test_native_rotated_viewport_preserves_fractional_coordinates(self):
+        import math
+        from PyQt5.QtCore import QPointF, QRectF
+        from PyQt5.QtGui import QTransform
+        from pdfeditor._path_packer import ReaderLayout
+
+        zoom = 27.182134159160995
+        width, height = 448.0703125, 985.296875
+        native = ReaderLayout([(0, width, height, 180)], zoom)
+        matrix = QTransform().translate(width * zoom, height * zoom).rotate(180).scale(zoom, zoom)
+        inverse, valid = matrix.inverted()
+        self.assertTrue(valid)
+        point = QPointF(4866.060172005628, 24788.574379545444)
+        local = inverse.map(point)
+        self.assertEqual(native.page_point((point.x(), point.y())), (0, (local.x(), local.y())))
+
+        exposed = (4200., 13300., 3515., 314.)
+        visible = inverse.mapRect(QRectF(*exposed))
+        pixels = visible.width() * visible.height() * 64.0 ** 2
+        margin = min(1., (math.sqrt(12_000_000 / pixels) - 1) / 2) * .4
+        dx, dy = visible.width() * margin, visible.height() * margin
+        region = visible.adjusted(-dx, -dy, dx, dy).intersected(QRectF(0., 0., width, height))
+        self.assertEqual(native.vector_region(0, exposed, 64., False, True),
+                         (region.left(), region.top(), region.right(), region.bottom()))
+
     def test_pan_guard_prepares_before_detail_becomes_blurry(self):
         from pdfeditor.gpu_raster import VectorPage
         self.view._apply_preview_zoom(8.0)
@@ -1213,7 +1238,19 @@ class ReaderViewTests(unittest.TestCase):
         self.assertEqual(self.view.render_diagnostic(3)["mode"], "pending")
         self.view._d2d_requested = False
 
-    def test_pending_diagnostic_names_current_cpu_and_future_gpu(self):
+    def test_diagnostic_lists_backends_from_the_displayed_frame(self):
+        from pdfeditor.app import _render_diagnostic_summary
+        from pdfeditor.gpu_raster import VectorPage
+
+        self.view._d2d_requested = True
+        self.view._vector_pages[0] = VectorPage(True, features=("vector",))
+        for backends in (("D2D",), ("DX12",), ("D2D", "DX12")):
+            self.view._tile_backends[0] = backends
+            info = self.view.render_diagnostic(0)
+            self.assertEqual(info["backends"], backends)
+            self.assertTrue(_render_diagnostic_summary(info)[0].endswith(" + ".join(backends)))
+
+    def test_pending_diagnostic_reports_gpu_preparation(self):
         from pdfeditor.app import _render_diagnostic_summary
 
         text, tooltip = _render_diagnostic_summary({
@@ -1221,8 +1258,7 @@ class ReaderViewTests(unittest.TestCase):
             "reason": "GPU scene deferred by complexity probe",
             "features": ("deferred-scene",),
         })
-        self.assertIn("CPU", text)
-        self.assertIn("GPU", text)
+        self.assertEqual(text, "GPU preparing")
         self.assertIn("CPU", tooltip)
         self.assertIn("GPU", tooltip)
 
@@ -1236,13 +1272,15 @@ class ReaderViewTests(unittest.TestCase):
         tab = SimpleNamespace(
             doc=self.doc, view=self.view, page_index=0, _render_diagnostic_label=label,
             is_editor_overview=lambda: False)
+        from pdfeditor.application_events import application_events
         with (
+            patch.object(application_events(self.app), "translator", None),
             patch.object(self.app, "_spdf_i18n_filter", None, create=True),
             patch.object(self.app, "_spdf_translate_tree", None, create=True),
             patch("pdfeditor.app.settings.render_diagnostics", return_value=True),
         ):
             previous_language = i18n.language()
-            translation = i18n.install(self.app, "en")
+            i18n.install(self.app, "en")
             try:
                 for language in ("en", "ko"):
                     i18n.set_language(language)
@@ -1256,7 +1294,6 @@ class ReaderViewTests(unittest.TestCase):
                         i18n.translate_tree(label)
                         self.assertEqual((label.text(), label.toolTip()), _render_diagnostic_summary(info))
             finally:
-                self.app.removeEventFilter(translation)
                 i18n.set_language(previous_language)
                 label.deleteLater()
 
@@ -1957,6 +1994,23 @@ class ReaderViewTests(unittest.TestCase):
         self.assertIs(view._d2d_vector_paths[0], old_native)
         self.assertFalse(view._vector_refine_pages)
         old_native[3].close.assert_not_called()
+
+    def test_return_zoom_reuses_native_crop_identity(self):
+        from pdfeditor.gpu_raster import VectorPage
+        base = VectorPage(True, compiled_packet=b"base", command_count=1)
+        crop = VectorPage(True, compiled_packet=b"crop", command_count=1,
+                          viewport=(50, 50, 300, 400))
+        surface = Mock()
+        retained_crop, retained_base = Mock(closed=False), Mock(closed=False)
+        surface.create_rust_scene.side_effect = [retained_crop, retained_base]
+        with patch.object(self.view, "_d2d_surface", surface):
+            self.view._vector_viewport_pages[0] = crop
+            for scene in (crop, base, crop):
+                self.view._native_vector_draws(0, scene)
+            self.assertIs(self.view._d2d_vector_paths[0][3], retained_crop)
+            self.assertIsNone(self.view._standby_gpu_scene)
+            retained_crop.close.assert_not_called()
+            retained_base.close.assert_called_once()
 
     def test_reduced_native_memory_budget_drops_standby_crop(self):
         from pdfeditor.gpu_raster import VectorPage

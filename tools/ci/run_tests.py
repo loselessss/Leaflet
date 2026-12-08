@@ -1,10 +1,12 @@
 """Run the test suite with Windows Qt GUI cases isolated by process."""
 
+import argparse
 import ast
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -23,23 +25,43 @@ TESTS = ROOT / "tests"
 DOCUMENT_WORKFLOW = TESTS / "test_document_workflow.py"
 
 
-def _run(test_name):
+def _run(test_name, failure_report):
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(
         filter(None, (str(TESTS), env.get("PYTHONPATH", ""))))
+    failure_report.unlink(missing_ok=True)
     print("\n=== %s ===" % test_name, flush=True)
-    return subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--single", test_name],
+    result = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--single", test_name,
+         str(failure_report)],
         cwd=ROOT,
         env=env,
         check=False,
-    ).returncode
+    )
+    if result.returncode == 0:
+        return []
+    if failure_report.is_file():
+        return failure_report.read_text(encoding="utf-8").splitlines()
+    # A native crash cannot write a unittest result. Retry its isolated group.
+    return [test_name]
 
 
-def _run_single(test_name):
+def _run_single(test_name, failure_report=None):
     """Return the unittest result without running unstable Qt DLL teardown."""
     suite = unittest.defaultTestLoader.loadTestsFromName(test_name)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if failure_report is not None and not result.wasSuccessful():
+        failed = result.failures + result.errors
+        cases = [test for test, _ in failed] + result.unexpectedSuccesses
+        names = []
+        for case in cases:
+            name = getattr(case, "test_case", case).id()
+            if name.startswith("unittest.loader._FailedTest.") or not all(
+                    part.isidentifier() for part in name.split(".")):
+                names = [test_name]  # Import errors and class/module fixtures.
+                break
+            names.append(name)
+        failure_report.write_text("\n".join(names or [test_name]), encoding="utf-8")
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0 if result.wasSuccessful() else 1)
@@ -56,7 +78,7 @@ def _window_tests(path, case):
     raise RuntimeError(f"{case} was not found")
 
 
-def main():
+def _discover():
     test_names = []
     for path in sorted(TESTS.glob("test_*.py")):
         if path == DOCUMENT_WORKFLOW:
@@ -71,13 +93,28 @@ def main():
         else:
             test_names.append(path.stem)
 
-    for test_name in test_names:
-        if _run(test_name):
-            return 1
+    return test_names
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", nargs="+", metavar="TEST",
+                        help="Run only the named unittest modules, classes, or methods")
+    args = parser.parse_args()
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="leaflet-test-results-") as directory:
+        report = Path(directory) / "failures.txt"
+        for test_name in args.only or _discover():
+            failures.extend(_run(test_name, report))
+    if failures:
+        failed_tests = " ".join(dict.fromkeys(failures))
+        print(f"\nRerun failed tests:\npython -m tools.ci.run_tests --only {failed_tests}",
+              flush=True)
+        return 1
     return 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--single":
-        _run_single(sys.argv[2])
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--single":
+        _run_single(sys.argv[2], Path(sys.argv[3]) if len(sys.argv) == 4 else None)
     raise SystemExit(main())

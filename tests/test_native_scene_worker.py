@@ -8,6 +8,7 @@ import struct
 import subprocess
 import shutil
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import pymupdf
@@ -75,6 +76,30 @@ class NativeSceneWorkerTests(unittest.TestCase):
         with recovered.service.lock:
             recovered.service.idle_since -= 31
         self.assertIsNotNone(recovered.service.process.wait(timeout=3))
+
+    def test_service_publishes_before_contended_scratch_write(self):
+        from pdfeditor.native_scene_service import close_scene_services, start_scene_job
+        self.addCleanup(close_scene_services)
+        self.input.write_bytes(fixtures.soft_mask_pdf_bytes())
+        database = cache._connect()
+        key = "scratch-contention"
+        database.execute("BEGIN IMMEDIATE")
+        try:
+            job = start_scene_job([*native_command(), str(self.input), str(self.output),
+                "--cache-db", str(self.root / "cache/gpu-scenes.sqlite3"),
+                "--cache-limit", str(8 * 1024 * 1024), "--disk-cache-key", key])
+            self.assertEqual(job.wait(timeout=5), 0)
+            with self.output.open("rb") as stream:
+                scene = result.load(stream)
+            self.assertTrue(scene.supported, scene.reason)
+            self.assertIsNone(database.execute("SELECT key FROM scenes WHERE key=?", (key,)).fetchone())
+        finally:
+            database.rollback()
+            database.close()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and cache.load(key) is None:
+            time.sleep(.01)
+        self.assertEqual(cache.load(key), scene)
 
     def test_large_mixed_page_matches_serial_preparation(self):
         with pymupdf.open() as doc:

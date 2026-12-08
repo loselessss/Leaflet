@@ -55,6 +55,8 @@
 
 ## Windows builds
 
+- The user runs `run.py` for local QA. For native renderer changes, build and install the updated DLLs into native/bin before handing off. Verify that the app launched by `run.py` loads those DLLs without a path override. Before replacing an existing renderer build, keep the previous matching DLLs available together for local rollback.
+
 - Run `tools/build/build_exe.bat` first. It generates icons and builds the application with PyInstaller.
 - Run `tools/build/build_installer.bat` only after the executable and OCR worker outputs exist.
 - Installer generation requires Inno Setup 6 at `C:\Program Files (x86)\Inno Setup 6\ISCC.exe`.

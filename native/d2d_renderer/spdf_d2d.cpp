@@ -5,10 +5,13 @@
 #include <array>
 #include <cmath>
 #include <cfloat>
+#include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <iterator>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -58,6 +61,21 @@ struct ScratchStorageNeed {
 struct Scene;
 struct SharpJob;
 struct SharpQueue;
+
+enum class TileBackendPolicy { d2d, automatic, draw_calls, prefer_dx12 };
+
+TileBackendPolicy tile_backend_policy() noexcept {
+    static const auto policy = [] {
+        wchar_t value[12]{};
+        const auto length = GetEnvironmentVariableW(L"LEAFLET_DX12_TILES", value, std::size(value));
+        if (length == 1 && value[0] == L'0') return TileBackendPolicy::d2d;
+        if (length == 6 && std::wcscmp(value, L"prefer") == 0) return TileBackendPolicy::prefer_dx12;
+        if (length == 4 && std::wcscmp(value, L"auto") == 0) return TileBackendPolicy::automatic;
+        return TileBackendPolicy::draw_calls;
+    }();
+    return policy;
+}
+bool dx12_backend_available() noexcept;
 
 // Display-only quality policy. Normal vectors still use the display's density.
 constexpr float GROUP_RASTER_DENSITY = 0.75f;
@@ -295,6 +313,8 @@ public:
         ComPtr<ID2D1Geometry> resource;
         ComPtr<ID2D1GeometryRealization> fill_realization;
         bool rectangle = false;
+        std::shared_ptr<const std::vector<SpdfD2DPathCommand>> tile_path;
+        bool even_odd = false;
     };
 
     struct StrokeStyle {
@@ -809,6 +829,13 @@ public:
             return result;
         }
         result_path->resource = geometry;
+        if (dx12_backend_available()) {
+            try {
+                result_path->tile_path = std::make_shared<const std::vector<SpdfD2DPathCommand>>(
+                    commands, commands + command_count);
+                result_path->even_odd = even_odd;
+            } catch (const std::bad_alloc&) { /* D2D can still draw this geometry. */ }
+        }
         if ((command_count == 5 || command_count == 6) &&
                 commands[0].type == SPDF_D2D_PATH_MOVE &&
                 commands[1].type == SPDF_D2D_PATH_LINE &&
@@ -2350,8 +2377,10 @@ public:
         return refining() && static_cast<uint64_t>(region.width) * region.height <= 65536;
     }
     bool cancelled() const noexcept { return cancel_token_ && cancel_token_->load(); }
+    bool hardware_accelerated() const noexcept { return driver_ == SPDF_D2D_DRIVER_HARDWARE; }
     HRESULT initialize_worker(const Surface& parent, UINT32 width, UINT32 height) noexcept {
         worker_context_ = true;
+        driver_ = parent.driver_;
         d3d_device_ = parent.d3d_device_;
         dxgi_device_ = parent.dxgi_device_;
         d2d_factory_ = parent.d2d_factory_;
@@ -2386,6 +2415,66 @@ public:
         if (SUCCEEDED(result)) target_.CopyTo(bitmap);
         return result;
     }
+    HRESULT map_worker_bitmap(ID2D1Bitmap1* source, ID2D1Bitmap1** readable,
+                              D2D1_MAPPED_RECT* mapped) noexcept {
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            source->GetPixelFormat(), dpi_, dpi_);
+        auto result = d2d_context_->CreateBitmap(source->GetPixelSize(), nullptr, 0, props, readable);
+        if (SUCCEEDED(result)) result = (*readable)->CopyFromBitmap(nullptr, source, nullptr);
+        if (SUCCEEDED(result)) result = (*readable)->Map(D2D1_MAP_OPTIONS_READ, mapped);
+        return result;
+    }
+    void composite_worker_tile(ID2D1Bitmap1* bitmap) noexcept {
+        D2D1_MATRIX_3X2_F transform;
+        d2d_context_->GetTransform(&transform);
+        const auto blend = d2d_context_->GetPrimitiveBlend();
+        d2d_context_->SetTransform(D2D1::Matrix3x2F::Identity());
+        d2d_context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        d2d_context_->DrawBitmap(bitmap, nullptr, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        d2d_context_->SetPrimitiveBlend(blend);
+        d2d_context_->SetTransform(transform);
+    }
+    bool adapter_luid(LUID& luid) const noexcept {
+        ComPtr<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC desc{};
+        if (!dxgi_device_ || FAILED(dxgi_device_->GetAdapter(&adapter)) ||
+                FAILED(adapter->GetDesc(&desc))) return false;
+        luid = desc.AdapterLuid;
+        return true;
+    }
+    bool adapter_driver_version(LARGE_INTEGER& version) const noexcept {
+        ComPtr<IDXGIAdapter> adapter;
+        return dxgi_device_ && SUCCEEDED(dxgi_device_->GetAdapter(&adapter)) &&
+            SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version));
+    }
+    HRESULT create_shared_worker_bitmap(UINT32 width, UINT32 height, HANDLE* handle,
+                                        ID2D1Bitmap1** bitmap) noexcept {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
+        ComPtr<ID3D11Texture2D> resource;
+        auto hr = d3d_device_->CreateTexture2D(&desc, nullptr, &resource);
+        if (FAILED(hr)) return hr;
+        ComPtr<IDXGISurface> texture;
+        ComPtr<IDXGIResource1> share;
+        hr = resource.As(&texture);
+        if (SUCCEEDED(hr)) hr = resource.As(&share);
+        if (FAILED(hr)) return hr;
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi_, dpi_);
+        hr = d2d_context_->CreateBitmapFromDxgiSurface(texture.Get(), &props, bitmap);
+        if (SUCCEEDED(hr)) hr = share->CreateSharedHandle(nullptr,
+            DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, handle);
+        return hr;
+    }
+    unsigned take_drawn_tile_backends() noexcept {
+        return std::exchange(drawn_tile_backends_, 0u);
+    }
+    void record_d2d_draw() noexcept { drawn_tile_backends_ |= 1u; }
     void set_cancel_token(std::shared_ptr<std::atomic<bool>> token) { cancel_token_ = std::move(token); }
     void memory_statistics(std::uint64_t* values) noexcept;
     void park_worker() noexcept {
@@ -2399,6 +2488,7 @@ public:
     }
 
 private:
+    unsigned drawn_tile_backends_ = 0;
     bool sharp_pending() const noexcept;
     bool import_sharp() noexcept;
     std::shared_ptr<SharpQueue> sharp_queue_, margin_queue_;
@@ -2442,11 +2532,19 @@ private:
         float dpi = 96.0f;
         std::uint64_t bytes = 0;
         std::uint64_t used = 0;
+        std::uint64_t replay_ms = 0;
         std::size_t command_index = SIZE_MAX;
         bool approximate = false;
         D2D1_RECT_F coverage{};
         bool sharp = false;
         UINT32 margin = 0;
+        unsigned tile_backends = 0;
+
+        std::uint64_t retention_priority() const noexcept {
+            constexpr std::uint64_t mib = 1024 * 1024;
+            const auto bonus = (std::min)(16ULL, replay_ms * mib / (20 * (std::max)(bytes, mib)));
+            return used + bonus;
+        }
     };
     bool sharp_offset(Scene* scene, const SpdfD2DTransform& t, const SceneRaster& raster,
         float& dx, float& dy) const noexcept;
@@ -2461,7 +2559,9 @@ private:
         for (const auto& entry : scene_rasters_) used += entry.bytes;
         while (used > budget && !scene_rasters_.empty()) {
             const auto oldest = std::min_element(scene_rasters_.begin(), scene_rasters_.end(),
-                [](const SceneRaster& a, const SceneRaster& b) { return a.used < b.used; });
+                [](const SceneRaster& a, const SceneRaster& b) {
+                    return a.retention_priority() < b.retention_priority();
+                });
             used -= oldest->bytes;
             scene_rasters_.erase(oldest);
         }
@@ -2874,12 +2974,15 @@ struct SceneCommand {
     std::vector<float> mesh_vertices;
     std::uint32_t binding_index = UINT32_MAX;
     bool rectangle = false;
+    std::shared_ptr<const std::vector<SpdfD2DPathCommand>> tile_path;
+    bool even_odd = false;
 };
 
 struct SceneData {
     std::vector<SceneCommand> commands;
     // Only commands requiring a context binding participate in worker setup.
     std::vector<std::uint32_t> binding_commands;
+    std::size_t dx12_path_fills = 0;
 };
 
 struct SceneBinding {
@@ -2893,12 +2996,21 @@ struct SceneBinding {
     bool ready() const noexcept { return bitmap || path || stroke_style || mesh || pattern; }
 };
 
+constexpr std::size_t LARGE_SCENE_COMMANDS = 24 * 1024;
+
 struct Scene {
+    struct ScratchCache {
+        std::wstring root;
+        std::array<char, 64> key;
+        std::uint64_t budget = 0;
+    };
     Surface* owner = nullptr;
     std::weak_ptr<SharpQueue> worker_queue, margin_queue;
     std::shared_ptr<char> identity = std::make_shared<char>();
     std::shared_ptr<const SceneData> data;
+    std::shared_ptr<const ScratchCache> scratch_cache;
     std::vector<SceneBinding> bindings;
+    std::unordered_map<std::string, std::uint32_t> gradient_bindings;
     ComPtr<ID2D1CommandList> display_list;
     bool recordable = true;
     bool needs_backdrop_recovery = false;
@@ -2933,7 +3045,9 @@ HRESULT bind_scene(Scene* scene, const std::vector<std::uint32_t>* selected = nu
     if (scene->bindings.empty()) scene->bindings.resize(scene->data->binding_commands.size());
     const auto& indices = selected ? *selected : scene->data->binding_commands;
     // Bindings belong to one context. Brushes are immutable during replay.
-    std::unordered_map<std::string, const SceneBinding*> gradients;
+    std::unordered_map<std::string, std::uint32_t> batch_gradients;
+    auto& gradients = scene->data->commands.size() >= LARGE_SCENE_COMMANDS
+        ? batch_gradients : scene->gradient_bindings;
     std::size_t visited = 0;
     for (const auto index : indices) {
         if ((visited++ & 63) == 0 && scene->owner->cancelled())
@@ -2960,8 +3074,9 @@ HRESULT bind_scene(Scene* scene, const std::vector<std::uint32_t>* selected = nu
                        stored.stops.size() * sizeof(SpdfD2DGradientStop));
             auto found = gradients.find(key);
             if (found != gradients.end()) {
-                binding.linear_brush = found->second->linear_brush;
-                binding.radial_brush = found->second->radial_brush;
+                const auto& existing = scene->bindings[found->second];
+                binding.linear_brush = existing.linear_brush;
+                binding.radial_brush = existing.radial_brush;
             } else {
                 if (linear)
                     result = scene->owner->create_linear_gradient_brush(
@@ -2971,8 +3086,10 @@ HRESULT bind_scene(Scene* scene, const std::vector<std::uint32_t>* selected = nu
                     result = scene->owner->create_radial_gradient_brush(
                         c.values[0], c.values[1], c.values[2], c.values[3], c.values[4], c.values[5],
                         stored.stops.data(), static_cast<UINT32>(stored.stops.size()), &binding.radial_brush);
-                if (gradients.size() >= 256) gradients.clear();
-                gradients.emplace(std::move(key), &scene->bindings[stored.binding_index]);
+                if (SUCCEEDED(result)) {
+                    if (gradients.size() >= 256) gradients.clear();
+                    gradients.emplace(std::move(key), stored.binding_index);
+                }
             }
         }
         if (FAILED(result)) return result;
@@ -3269,6 +3386,32 @@ struct TilePlan {
     std::vector<std::uint32_t> commands;
 };
 
+std::uint32_t tile_scope_close(std::uint32_t type) noexcept {
+    switch (type) {
+    case SPDF_D2D_SCENE_COVERAGE_BEGIN: return SPDF_D2D_SCENE_COVERAGE_END;
+    case SPDF_D2D_SCENE_COMPOSITE_PUSH: return SPDF_D2D_SCENE_COMPOSITE_POP;
+    case SPDF_D2D_SCENE_CLIP_GROUP_PUSH:
+    case SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN: return SPDF_D2D_SCENE_CLIP_GROUP_POP;
+    case SPDF_D2D_SCENE_CLIP_PUSH:
+    case SPDF_D2D_SCENE_MASK_BEGIN: return SPDF_D2D_SCENE_CLIP_POP;
+    case SPDF_D2D_SCENE_RECT_CLIP_PUSH: return SPDF_D2D_SCENE_RECT_CLIP_POP;
+    case SPDF_D2D_SCENE_OPACITY_PUSH: return SPDF_D2D_SCENE_LAYER_POP;
+    default: return 0;
+    }
+}
+
+bool tile_scope_end(std::uint32_t type) noexcept {
+    switch (type) {
+    case SPDF_D2D_SCENE_COMPOSITE_POP:
+    case SPDF_D2D_SCENE_COVERAGE_END:
+    case SPDF_D2D_SCENE_CLIP_GROUP_POP:
+    case SPDF_D2D_SCENE_CLIP_POP:
+    case SPDF_D2D_SCENE_RECT_CLIP_POP:
+    case SPDF_D2D_SCENE_LAYER_POP: return true;
+    default: return false;
+    }
+}
+
 void prepare_spatial_ranges(const Scene* scene, Scene::ReplayIndex& replay) {
     if (scene->needs_backdrop_recovery) return;
     const auto count = scene->data->commands.size();
@@ -3354,17 +3497,7 @@ bool compile_tile_plan(Surface* surface, const Scene& scene,
         for (const auto index : plan.commands) {
             if ((output & 63) == 0 && surface->cancelled()) return false;
             const auto& c = commands[index].command;
-            std::uint32_t close = 0;
-            switch (c.type) {
-            case SPDF_D2D_SCENE_COVERAGE_BEGIN: close = SPDF_D2D_SCENE_COVERAGE_END; break;
-            case SPDF_D2D_SCENE_COMPOSITE_PUSH: close = SPDF_D2D_SCENE_COMPOSITE_POP; break;
-            case SPDF_D2D_SCENE_CLIP_GROUP_PUSH:
-            case SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN: close = SPDF_D2D_SCENE_CLIP_GROUP_POP; break;
-            case SPDF_D2D_SCENE_CLIP_PUSH:
-            case SPDF_D2D_SCENE_MASK_BEGIN: close = SPDF_D2D_SCENE_CLIP_POP; break;
-            case SPDF_D2D_SCENE_RECT_CLIP_PUSH: close = SPDF_D2D_SCENE_RECT_CLIP_POP; break;
-            case SPDF_D2D_SCENE_OPACITY_PUSH: close = SPDF_D2D_SCENE_LAYER_POP; break;
-            }
+            const auto close = tile_scope_close(c.type);
             if (close) {
                 if (stack.size() == max_depth) return false;
                 const auto role = replay->replay_roles[index];
@@ -3381,11 +3514,7 @@ bool compile_tile_plan(Surface* surface, const Scene& scene,
                 plan.commands[output++] = index;
                 continue;
             }
-            const bool closing = c.type == SPDF_D2D_SCENE_COMPOSITE_POP ||
-                c.type == SPDF_D2D_SCENE_COVERAGE_END ||
-                c.type == SPDF_D2D_SCENE_CLIP_GROUP_POP || c.type == SPDF_D2D_SCENE_CLIP_POP ||
-                c.type == SPDF_D2D_SCENE_RECT_CLIP_POP || c.type == SPDF_D2D_SCENE_LAYER_POP;
-            if (closing) {
+            if (tile_scope_end(c.type)) {
                 if (stack.empty() || stack.back().close != c.type) return false;
                 const auto frame = stack.back();
                 stack.pop_back();
@@ -3432,12 +3561,11 @@ HRESULT replay_scene(
         return surface->set_transform(
             matrix._11, matrix._12, matrix._21, matrix._22, matrix._31, matrix._32);
     };
-    last = (std::min)(last, scene->data->commands.size());
+    last = (std::min)(last, plan ? plan->commands.size() : scene->data->commands.size());
     const auto* replay = scene->replay.get();
     const bool refining = surface->refining();
     const bool vector_scopes = reuse_groups || refining;
-    const auto command_count = plan ? plan->commands.size() : last;
-    for (auto position = plan ? std::size_t{0} : first; position < command_count; ++position) {
+    for (auto position = first; position < last; ++position) {
         auto index = plan ? static_cast<std::size_t>(plan->commands[position]) : position;
         if ((index & 63) == 0 && surface->cancelled()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         if (!plan && refining && replay && index < replay->cull_block_at.size()) {
@@ -3818,7 +3946,7 @@ void Surface::cache_group_raster(Scene* scene, std::size_t index,
     for (const auto& entry : scene_rasters_) used += entry.bytes;
     while (used > budget && !scene_rasters_.empty()) {
         auto oldest = std::min_element(scene_rasters_.begin(), scene_rasters_.end(),
-            [](const SceneRaster& a, const SceneRaster& b) { return a.used < b.used; });
+            [](const SceneRaster& a, const SceneRaster& b) { return a.retention_priority() < b.retention_priority(); });
         used -= oldest->bytes;
         scene_rasters_.erase(oldest);
     }
@@ -3955,6 +4083,7 @@ HRESULT Surface::draw_scene_preview(Scene* scene, const SpdfD2DTransform& t) noe
     d2d_context_->DrawBitmap(best->bitmap.Get(), nullptr, 1.0f,
         D2D1_INTERPOLATION_MODE_LINEAR);
     best->used = ++raster_clock_;
+    drawn_tile_backends_ |= best->tile_backends ? best->tile_backends : 1u;
     return set_transform(t.m11, t.m12, t.m21, t.m22, t.dx, t.dy);
 }
 
@@ -3970,7 +4099,7 @@ HRESULT Surface::draw_cached_scene(Scene* scene, const SpdfD2DTransform& t,
     for (const auto& entry : scene_rasters_) used += entry.bytes;
     while (used > budget && !scene_rasters_.empty()) {
         auto oldest = std::min_element(scene_rasters_.begin(), scene_rasters_.end(),
-            [](const SceneRaster& a, const SceneRaster& b) { return a.used < b.used; });
+            [](const SceneRaster& a, const SceneRaster& b) { return a.retention_priority() < b.retention_priority(); });
         used -= oldest->bytes;
         scene_rasters_.erase(oldest);
     }
@@ -4042,7 +4171,7 @@ HRESULT Surface::draw_cached_scene(Scene* scene, const SpdfD2DTransform& t,
     for (const auto& entry : scene_rasters_) total += entry.bytes;
     while (total > budget && !scene_rasters_.empty()) {
         auto oldest = std::min_element(scene_rasters_.begin(), scene_rasters_.end(),
-            [](const SceneRaster& a, const SceneRaster& b) { return a.used < b.used; });
+            [](const SceneRaster& a, const SceneRaster& b) { return a.retention_priority() < b.retention_priority(); });
         total -= oldest->bytes;
         scene_rasters_.erase(oldest);
     }
@@ -4083,7 +4212,7 @@ HRESULT Surface::draw_cached_scene(Scene* scene, const SpdfD2DTransform& t,
     for (const auto& entry : scene_rasters_) total += entry.bytes;
     while (total > budget && !scene_rasters_.empty()) {
         auto oldest = std::min_element(scene_rasters_.begin(), scene_rasters_.end(),
-            [](const SceneRaster& a, const SceneRaster& b) { return a.used < b.used; });
+            [](const SceneRaster& a, const SceneRaster& b) { return a.retention_priority() < b.retention_priority(); });
         total -= oldest->bytes;
         scene_rasters_.erase(oldest);
     }
@@ -4109,6 +4238,7 @@ std::vector<UINT32> sharp_tile_edges(UINT32 size) {
 struct SharpTile {
     D2D1_RECT_U bounds{};
     ComPtr<ID2D1Bitmap1> bitmap;
+    unsigned backend = 0;
 };
 struct SharpJob {
     std::unique_ptr<Surface> renderer;
@@ -4128,9 +4258,13 @@ struct SharpJob {
     UINT32 margin = 0;
     bool background = false;
     std::size_t tile_count = 0;
+    std::uint64_t replay_ms = 0;
+    unsigned tile_backends = 0; // UI thread, including copied atlas regions.
     std::vector<D2D1_RECT_U> coverage; // UI thread only, copied into the atlas.
     HRESULT import_result = S_OK;
 };
+
+#include "dx12_tiles.h"
 
 struct SharpQueue {
     std::mutex mutex;
@@ -4138,6 +4272,8 @@ struct SharpQueue {
     std::shared_ptr<SharpJob> pending, active;
     std::unique_ptr<Surface> idle_renderer;
     std::unique_ptr<Scene> idle_scene;
+    std::unique_ptr<Dx12TileRenderer> dx12;
+    std::weak_ptr<char> dx12_identity;
     std::weak_ptr<char> idle_identity;
     float idle_dpi = 0;
     bool stop = false;
@@ -4157,8 +4293,148 @@ std::unique_ptr<Scene> make_worker_scene(Surface* owner, const Scene& source) {
     result->owner = owner;
     result->data = source.data;
     result->replay = source.replay;
+    result->scratch_cache = source.scratch_cache;
     result->needs_backdrop_recovery=source.needs_backdrop_recovery;
     return result;
+}
+
+// Estimate replay cost from a bounded sample of the retained scene. This plan
+// changes only target boundaries; the ordered replay still owns all clipping,
+// antialiasing borders, and transparency decisions.
+struct GpuTileOrchestrator {
+    static void plan_regions(const Scene& scene, SharpJob& job,
+                             const std::vector<D2D1_RECT_U>& uncovered);
+    static Dx12Pass select_dx12_pass(const Scene& scene, const TilePlan& plan,
+        const SpdfD2DTransform& transform, float dpi, UINT32 width, UINT32 height) noexcept;
+};
+
+void GpuTileOrchestrator::plan_regions(const Scene& scene, SharpJob& job,
+        const std::vector<D2D1_RECT_U>& uncovered) {
+    if (uncovered.empty() || !scene.replay || job.regions.size() <= 1) return;
+    const auto& commands = scene.data->commands;
+    // Very long streams with nested composition keep their established
+    // progressive grid and its raster boundaries.
+    if (commands.size() >= LARGE_SCENE_COMMANDS) return;
+    // Bound working surfaces for pages which can hold several live captures
+    // per tile. A wider strip can still fit in the same pixel budget.
+    const auto max_pixels = commands.size() >= 8 * 1024 ? 512u * 512u : 768u * 768u;
+    const auto& replay = *scene.replay;
+    constexpr std::size_t samples = 192;
+    const auto step = (std::max)(std::size_t{1}, (commands.size() + samples - 1) / samples);
+    struct CostSample { D2D1_RECT_F bounds; unsigned weight; };
+    std::array<CostSample, samples> costs;
+    std::size_t count = 0;
+    const auto to_pixels = job.dpi / 96.f;
+    const auto& t = job.transform;
+    const auto matrix = D2D1::Matrix3x2F(t.m11 * to_pixels, t.m12 * to_pixels,
+        t.m21 * to_pixels, t.m22 * to_pixels, t.dx * to_pixels + float(job.margin),
+        t.dy * to_pixels + float(job.margin));
+    for (std::size_t i = step / 2; i < commands.size(); i += step) {
+        auto bounds = replay.command_bounds[i];
+        const auto scope = replay.scope_at[i];
+        const auto type = commands[i].command.type;
+        unsigned weight = 1;
+        if (scope != UINT32_MAX) {
+            bounds = replay.scopes[scope].bounds;
+            weight = (type == SPDF_D2D_SCENE_COMPOSITE_PUSH ||
+                      type == SPDF_D2D_SCENE_CLIP_GROUP_PUSH ||
+                      type == SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN) ? 6u : 2u;
+        } else if (type == SPDF_D2D_SCENE_MESH || type == SPDF_D2D_SCENE_PATTERN ||
+                   type == SPDF_D2D_SCENE_LINEAR_GRADIENT || type == SPDF_D2D_SCENE_RADIAL_GRADIENT) {
+            weight = 3;
+        }
+        if (!(bounds.left <= bounds.right && bounds.top <= bounds.bottom)) continue;
+        costs[count++] = {transformed_rect(bounds, matrix), weight};
+    }
+    if (count == 0) return;
+
+    const auto cost = [&](const D2D1_RECT_U& rect) {
+        unsigned total = 0;
+        constexpr auto guard = float(2 * SHARP_TILE_BORDER);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& item = costs[i];
+            if (item.bounds.left <= float(rect.right) + guard && item.bounds.right >= float(rect.left) - guard &&
+                    item.bounds.top <= float(rect.bottom) + guard && item.bounds.bottom >= float(rect.top) - guard)
+                total += item.weight;
+        }
+        return total;
+    };
+    std::vector<D2D1_RECT_U> planned;
+    planned.reserve(job.regions.size());
+    // Preserve the fast first visible tile even when a larger target would
+    // reduce total replay. Adapt the remaining work after this tile.
+    const auto first_tile = job.regions.front();
+    planned.push_back(first_tile);
+    const auto split = [&](auto&& visit, const D2D1_RECT_U& region, unsigned weight) -> void {
+        const auto width = region.right - region.left, height = region.bottom - region.top;
+        const bool too_large = width > 1024 || height > 1024 || std::uint64_t(width) * height > max_pixels;
+        if (!too_large && (weight < 40 || (width < 384 && height < 384))) {
+            planned.push_back(region);
+            return;
+        }
+        unsigned best = UINT_MAX, first_cost = 0, second_cost = 0;
+        D2D1_RECT_U first{}, second{};
+        for (const auto horizontal : {true, false}) {
+            const auto extent = horizontal ? width : height;
+            if (extent < 384 || (too_large && extent < (std::max)(width, height) / 2)) continue;
+            auto a = region, b = region;
+            if (horizontal) a.right = b.left = region.left + width / 2;
+            else a.bottom = b.top = region.top + height / 2;
+            const auto a_cost = cost(a), b_cost = cost(b);
+            const auto slowest = (std::max)(a_cost, b_cost);
+            // Split dense local detail when both children get cheaper. When
+            // both would replay the same wide group, keep the larger target.
+            if (!too_large && (slowest * 5 > weight * 4 || (a_cost + b_cost) * 5 > weight * 6)) continue;
+            const auto score = 2 * slowest + a_cost + b_cost;
+            if (score >= best) continue;
+            best = score;
+            first = a; second = b;
+            first_cost = a_cost; second_cost = b_cost;
+        }
+        if (best == UINT_MAX) { planned.push_back(region); return; }
+        visit(visit, first, first_cost);
+        visit(visit, second, second_cost);
+    };
+    const auto split_region = [&](const D2D1_RECT_U& region) {
+        if (region.left < region.right && region.top < region.bottom) split(split, region, cost(region));
+    };
+    for (const auto& region : uncovered) {
+        const auto left = (std::max)(region.left, first_tile.left);
+        const auto top = (std::max)(region.top, first_tile.top);
+        const auto right = (std::min)(region.right, first_tile.right);
+        const auto bottom = (std::min)(region.bottom, first_tile.bottom);
+        if (left >= right || top >= bottom) { split_region(region); continue; }
+        split_region(D2D1::RectU(region.left, region.top, region.right, top));
+        split_region(D2D1::RectU(region.left, bottom, region.right, region.bottom));
+        split_region(D2D1::RectU(region.left, top, left, bottom));
+        split_region(D2D1::RectU(right, top, region.right, bottom));
+    }
+    if (planned.size() > job.regions.size()) {
+        const auto replay_cost = [&](const std::vector<D2D1_RECT_U>& regions) {
+            std::uint64_t total = 0;
+            for (const auto& region : regions) total += cost(region);
+            return total;
+        };
+        // More submissions only pay off when they save enough repeated work.
+        if (replay_cost(planned) * 10 > replay_cost(job.regions) * 9) return;
+    }
+    const auto distance = [&](const D2D1_RECT_U& rect) {
+        const auto x = (rect.left + rect.right) * .5f - job.width * .5f;
+        const auto y = (rect.top + rect.bottom) * .5f - job.height * .5f;
+        return x * x + y * y;
+    };
+    std::stable_sort(planned.begin() + 1, planned.end(), [&](const auto& a, const auto& b) {
+        return distance(a) < distance(b);
+    });
+    job.regions.swap(planned);
+}
+
+Dx12Pass GpuTileOrchestrator::select_dx12_pass(const Scene& scene, const TilePlan& plan,
+        const SpdfD2DTransform& transform, float dpi, UINT32 width, UINT32 height) noexcept {
+    const auto policy = tile_backend_policy();
+    if (policy == TileBackendPolicy::d2d || width > 1028 || height > 1028 ||
+            !dx12_transform_supported(transform, dpi, policy) || !dx12_backend_available()) return {};
+    return plan_dx12_pass(scene, plan, policy);
 }
 
 void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
@@ -4173,8 +4449,22 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
             queue->active = job;
         }
         if (!job->cancelled->load() && !job->identity.expired()) {
+            const auto began = std::chrono::steady_clock::now();
             job->renderer->set_cancel_token(job->cancelled);
-            TilePlan plan;
+            if (queue->dx12_identity.lock() != job->identity.lock()) {
+                queue->dx12.reset();
+                queue->dx12_identity = job->identity;
+            }
+            const auto& cache = job->scene->scratch_cache;
+            LUID adapter{};
+            LARGE_INTEGER driver{};
+            const bool hardware_cache = cache && job->renderer->hardware_accelerated() &&
+                job->renderer->adapter_luid(adapter);
+            const auto probe = hardware_cache ? dx12_tile_api().probe : nullptr;
+            const bool raster_cache = probe && probe(adapter.LowPart, adapter.HighPart) &&
+                job->renderer->adapter_driver_version(driver);
+            bool saved_raster = false;
+            TilePlan plan, remaining;
             for (const auto& region : job->regions) {
                 if (FAILED(job->result) || job->cancelled->load() || job->identity.expired()) break;
                 const auto width = region.right - region.left;
@@ -4187,33 +4477,93 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
                 local.dy += (float(job->margin) + SHARP_TILE_BORDER - region.top) * 96 / job->dpi;
                 const bool planned = compile_tile_plan(job->renderer.get(), *job->scene, local, plan);
                 if (job->cancelled->load() || job->identity.expired()) break;
-                // Prepare only resources selected by this tile. Bindings live
-                // until this job ends; another tile initializes its own missing
-                // entries, while a failed plan uses the complete binding path.
-                try {
-                    job->result = bind_scene(job->scene.get(), planned ? &plan.commands : nullptr);
-                } catch (const std::bad_alloc&) {
-                    job->result = E_OUTOFMEMORY;
-                } catch (...) {
-                    job->result = E_FAIL;
-                }
-                if (FAILED(job->result) || job->cancelled->load() || job->identity.expired()) break;
-                job->renderer->prepare_storage({});
-                if (planned) prepare_storage_plan(job->renderer.get(),job->scene.get(),local,plan);
-                job->result = job->renderer->begin_frame(0x00000000);
-                if (FAILED(job->result)) break;
-                job->result = replay_scene(job->renderer.get(), job->scene.get(), local,
-                    false, 0, SIZE_MAX, planned ? &plan : nullptr);
                 SharpTile tile;
                 tile.bounds = region;
-                const auto ended = job->renderer->finish_worker(&tile.bitmap);
-                if (SUCCEEDED(job->result)) job->result = ended;
+                auto pass = planned && job->renderer->hardware_accelerated()
+                    ? GpuTileOrchestrator::select_dx12_pass(*job->scene, plan, local,
+                    job->dpi, width + 2 * SHARP_TILE_BORDER, height + 2 * SHARP_TILE_BORDER) : Dx12Pass{};
+                if (GetEnvironmentVariableW(L"LEAFLET_DX12_TRACE", nullptr, 0)) {
+                    std::fprintf(stderr, "DX12 tile: plan=%d commands=%zu pass=%zu..%zu driver=%d runtime=%d\n",
+                        planned, plan.commands.size(), pass.first, pass.end, job->renderer->hardware_accelerated(), dx12_backend_available());
+                }
+                // A cold DX12 device compiles its pipelines in the background.
+                // Draw this tile immediately through D2D until it is ready.
+                if (!pass.empty() && tile_backend_policy() == TileBackendPolicy::draw_calls &&
+                        !prepare_dx12_device(*job->renderer)) pass = {};
+                const auto pixel_width = width + 2 * SHARP_TILE_BORDER;
+                const auto pixel_height = height + 2 * SHARP_TILE_BORDER;
+                std::optional<RasterScratchKey> raster_key;
+                if (raster_cache && planned && pass.empty() && plan.commands.size() >= 64) {
+                    raster_key.emplace(*cache, adapter, driver, local, job->dpi, pixel_width, pixel_height);
+                }
+                const bool raster_hit = raster_key && load_scratch_raster(*job->renderer, *cache, *raster_key,
+                    adapter, pixel_width, pixel_height, &tile.bitmap);
+                const auto tile_began = std::chrono::steady_clock::now();
+                ComPtr<ID2D1Bitmap1> dx12_bitmap;
+                if (!pass.empty()) {
+                    if (!queue->dx12) queue->dx12.reset(new (std::nothrow) Dx12TileRenderer);
+                    if (queue->dx12) queue->dx12->draw(*job->renderer, *job->scene, plan, pass, local,
+                        job->dpi, width + 2 * SHARP_TILE_BORDER, height + 2 * SHARP_TILE_BORDER, &dx12_bitmap);
+                }
+                if (raster_hit) {
+                    tile.backend = TILE_D2D;
+                } else if (dx12_bitmap && pass.first == 0 && pass.end == plan.commands.size()) {
+                    tile.bitmap = std::move(dx12_bitmap);
+                    tile.backend = TILE_DX12;
+                } else {
+                    const auto* d2d_plan = planned ? &plan : nullptr;
+                    if (dx12_bitmap) {
+                        try {
+                            remaining.commands.assign(plan.commands.begin(), plan.commands.begin() + pass.first);
+                            remaining.commands.insert(remaining.commands.end(), plan.commands.begin() + pass.end,
+                                plan.commands.end());
+                            d2d_plan = &remaining;
+                        } catch (const std::bad_alloc&) {
+                            dx12_bitmap.Reset();
+                        }
+                    }
+                    // Bind only commands selected for this tile, or the complete
+                    // scene when a balanced tile plan could not be built.
+                    try {
+                        job->result = bind_scene(job->scene.get(), d2d_plan ? &d2d_plan->commands : nullptr);
+                    } catch (const std::bad_alloc&) {
+                        job->result = E_OUTOFMEMORY;
+                    } catch (...) {
+                        job->result = E_FAIL;
+                    }
+                    if (FAILED(job->result) || job->cancelled->load() || job->identity.expired()) break;
+                    job->renderer->prepare_storage({});
+                    if (d2d_plan) prepare_storage_plan(job->renderer.get(), job->scene.get(), local, *d2d_plan);
+                    job->result = job->renderer->begin_frame(0x00000000);
+                    if (FAILED(job->result)) break;
+                    tile.backend = TILE_D2D;
+                    job->result = replay_scene(job->renderer.get(), job->scene.get(), local,
+                        false, 0, dx12_bitmap ? pass.first : SIZE_MAX, d2d_plan);
+                    if (dx12_bitmap && SUCCEEDED(job->result)) {
+                        job->renderer->composite_worker_tile(dx12_bitmap.Get());
+                        tile.backend |= TILE_DX12;
+                        job->result = replay_scene(job->renderer.get(), job->scene.get(), local,
+                            false, pass.first, SIZE_MAX, d2d_plan);
+                    }
+                    const auto ended = job->renderer->finish_worker(&tile.bitmap);
+                    if (SUCCEEDED(job->result)) job->result = ended;
+                }
                 if (FAILED(job->result) || job->cancelled->load()) break;
+                ComPtr<ID2D1Bitmap1> to_save;
+                if (raster_key && !raster_hit && !saved_raster &&
+                        std::chrono::steady_clock::now() - tile_began >= std::chrono::milliseconds(16)) {
+                    to_save = tile.bitmap;
+                    saved_raster = true;
+                }
                 try {
                     std::lock_guard<std::mutex> lock(job->tiles_mutex);
                     job->tiles.push_back(std::move(tile));
                 } catch (...) { job->result = E_OUTOFMEMORY; break; }
+                if (to_save && !job->cancelled->load())
+                    store_scratch_raster(*job->renderer, *cache, *raster_key, to_save.Get());
             }
+            job->replay_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - began).count();
         }
         {
             std::lock_guard<std::mutex> lock(queue->mutex);
@@ -4314,7 +4664,11 @@ bool Surface::import_sharp() noexcept {
                 SHARP_TILE_BORDER + tile.bounds.right - tile.bounds.left,
                 SHARP_TILE_BORDER + tile.bounds.bottom - tile.bounds.top);
             job.import_result = job.bitmap->CopyFromBitmap(&destination, tile.bitmap.Get(), &source);
-            if (SUCCEEDED(job.import_result)) { job.coverage.push_back(tile.bounds); changed = true; }
+            if (SUCCEEDED(job.import_result)) {
+                job.coverage.push_back(tile.bounds);
+                job.tile_backends |= tile.backend;
+                changed = true;
+            }
         }
     } catch (...) { job.import_result = E_OUTOFMEMORY; }
     if (!job.ready.load(std::memory_order_acquire) || FAILED(job.result) ||
@@ -4328,8 +4682,10 @@ bool Surface::import_sharp() noexcept {
     raster.dpi = sharp_job_->dpi;
     raster.bytes = static_cast<std::uint64_t>(sharp_job_->width) * sharp_job_->height * 4;
     raster.used = ++raster_clock_;
+    raster.replay_ms = job.replay_ms;
     raster.sharp = true;
     raster.margin = job.margin;
+    raster.tile_backends = job.tile_backends;
     const auto& t = raster.transform;
     if (t.m12 == 0 && t.m21 == 0 && t.m11 > 0 && t.m22 > 0) {
         const auto margin = raster.margin * 96.0f / raster.dpi;
@@ -4344,7 +4700,7 @@ bool Surface::import_sharp() noexcept {
     for (const auto& entry : scene_rasters_) used += entry.bytes;
     while (used > budget && !scene_rasters_.empty()) {
         auto oldest = std::min_element(scene_rasters_.begin(), scene_rasters_.end(),
-            [](const SceneRaster& a, const SceneRaster& b) { return a.used < b.used; });
+            [](const SceneRaster& a, const SceneRaster& b) { return a.retention_priority() < b.retention_priority(); });
         used -= oldest->bytes;
         scene_rasters_.erase(oldest);
     }
@@ -4403,6 +4759,7 @@ HRESULT Surface::draw_sharp_partial(Scene* scene, const SpdfD2DTransform& t) noe
         d2d_context_->SetTransform(D2D1::Matrix3x2F::Translation(best_x, best_y));
         d2d_context_->DrawBitmap(best->bitmap.Get(), nullptr, 1, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
         best->used = ++raster_clock_;
+        drawn_tile_backends_ |= best->tile_backends;
         drawn = true;
     }
     if (sharp_job_) {
@@ -4421,6 +4778,7 @@ HRESULT Surface::draw_sharp_partial(Scene* scene, const SpdfD2DTransform& t) noe
                 d2d_context_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_ALIASED);
                 d2d_context_->DrawBitmap(job.bitmap.Get(), nullptr, 1, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
                 d2d_context_->PopAxisAlignedClip();
+                drawn_tile_backends_ |= job.tile_backends;
                 drawn = true;
             }
         }
@@ -4448,6 +4806,7 @@ HRESULT Surface::draw_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept {
             d2d_context_->DrawBitmap(raster.bitmap.Get(), nullptr, 1,
                 D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
             raster.used = ++raster_clock_;
+            drawn_tile_backends_ |= raster.tile_backends;
             return set_transform(t.m11, t.m12, t.m21, t.m22, t.dx, t.dy);
         }
         return S_OK;
@@ -4459,7 +4818,12 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
     if (drawing_ || !target_ || scene->owner != this) return E_INVALIDARG;
     if (!std::isfinite(t.m11) || !std::isfinite(t.m12) || !std::isfinite(t.m21) ||
             !std::isfinite(t.m22) || !std::isfinite(t.dx) || !std::isfinite(t.dy)) return E_INVALIDARG;
-    if (scene->recordable) return S_FALSE;
+    const auto policy = tile_backend_policy();
+    if (scene->recordable && !(hardware_accelerated() && policy != TileBackendPolicy::d2d &&
+            dx12_transform_supported(t, dpi_, policy) && dx12_backend_available() &&
+            (policy == TileBackendPolicy::prefer_dx12 || scene->data->dx12_path_fills >=
+                (policy == TileBackendPolicy::draw_calls ? DX12_MIN_FILLS : DX12_FLAT_PATH_FILLS))))
+        return S_FALSE;
     import_sharp();
     // Start replacing the atlas while half its margin is still available.
     // The existing sharp image remains usable during this background work.
@@ -4549,6 +4913,7 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
                     remaining.push_back(part); continue;
                 }
                 job->coverage.push_back(copied);
+                job->tile_backends |= raster.tile_backends;
                 reusing_panned_view = reusing_panned_view ||
                     (size.width == dimensions.width + 2 * raster.margin &&
                      size.height == dimensions.height + 2 * raster.margin &&
@@ -4587,6 +4952,8 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
                 job->regions.swap(missing);
             }
         }
+        try { GpuTileOrchestrator::plan_regions(*scene, *job, needed); }
+        catch (const std::bad_alloc&) { /* Keep the original partition under memory pressure. */ }
         job->tile_count = job->coverage.size() + job->regions.size();
         if (job->regions.empty()) {
             cancel_sharp();
@@ -4762,6 +5129,7 @@ std::int32_t spdf_d2d_create_surface(
         delete context;
         return static_cast<std::int32_t>(result);
     }
+    if (tile_backend_policy() == TileBackendPolicy::draw_calls) prepare_dx12_device(*context);
     *surface = context;
     return static_cast<std::int32_t>(S_OK);
 }
@@ -5313,6 +5681,9 @@ std::int32_t spdf_d2d_create_scene(
                 stored.geometry = source->resource;
                 stored.fill_realization = source->fill_realization;
                 stored.rectangle = source->rectangle;
+                stored.tile_path = source->tile_path;
+                stored.even_odd = source->even_odd;
+                if (type == SPDF_D2D_SCENE_PATH_FILL && stored.tile_path) ++data->dx12_path_fills;
             }
             if (type == SPDF_D2D_SCENE_PATH_STROKE && commands[index].stroke_style != nullptr) {
                 const auto* source = static_cast<Surface::StrokeStyle*>(commands[index].stroke_style);
@@ -5364,7 +5735,14 @@ std::int32_t spdf_d2d_create_scene(
         created->data = std::move(data);
         const auto bound = bind_scene(created.get());
         if (FAILED(bound)) return static_cast<std::int32_t>(bound);
-        if (!created->recordable) {
+        const auto policy = tile_backend_policy();
+        // Recordable vector pages also need a tile plan when their draw calls
+        // can be split between GPU backends. Keep command-list display intact.
+        const bool index_for_dx12 = created->recordable && created->owner->hardware_accelerated()
+            && dx12_backend_available() && (policy == TileBackendPolicy::prefer_dx12 ||
+                created->data->dx12_path_fills >=
+                    (policy == TileBackendPolicy::draw_calls ? DX12_MIN_FILLS : DX12_FLAT_PATH_FILLS));
+        if (!created->recordable || index_for_dx12) {
             auto replay = std::make_shared<Scene::ReplayIndex>();
             prepare_raster_groups(created.get(), *replay);
             if(created->needs_backdrop_recovery)created->raster_groups.clear();
@@ -5407,6 +5785,7 @@ std::int32_t spdf_d2d_draw_scene_cached(
     auto* retained = static_cast<Scene*>(scene);
     if (retained->owner != context) return static_cast<std::int32_t>(E_INVALIDARG);
     if (retained->recordable) return spdf_d2d_draw_scene(surface, scene, transform);
+    context->record_d2d_draw();
     return static_cast<std::int32_t>(context->draw_cached_scene(retained, *transform, true));
 }
 
@@ -5439,6 +5818,7 @@ std::int32_t spdf_d2d_draw_scene(
     auto* context = static_cast<Surface*>(surface);
     auto* retained = static_cast<Scene*>(scene);
     if (retained->owner != context) return static_cast<std::int32_t>(E_INVALIDARG);
+    context->record_d2d_draw();
     if (!retained->recordable) {
         return static_cast<std::int32_t>(context->draw_cached_scene(retained, *transform));
     }
@@ -5482,6 +5862,22 @@ std::int32_t spdf_d2d_draw_sharp_partial(void* surface, void* scene,
     if (!surface || !scene || !transform || static_cast<Scene*>(scene)->owner != surface)
         return static_cast<std::int32_t>(E_INVALIDARG);
     return static_cast<std::int32_t>(static_cast<Surface*>(surface)->draw_sharp_partial(static_cast<Scene*>(scene), *transform));
+}
+
+std::uint32_t spdf_d2d_take_drawn_tile_backends(void* surface) noexcept {
+    return surface ? static_cast<Surface*>(surface)->take_drawn_tile_backends() : 0;
+}
+
+void spdf_d2d_set_scene_scratch_cache(void* scene, const wchar_t* root, const char* key,
+                                      std::uint64_t budget) noexcept {
+    if (!scene || !root || !key || std::strlen(key) != 64 || !budget) return;
+    try {
+        auto cache = std::make_shared<Scene::ScratchCache>();
+        cache->root = root;
+        std::copy_n(key, cache->key.size(), cache->key.begin());
+        cache->budget = budget;
+        static_cast<Scene*>(scene)->scratch_cache = std::move(cache);
+    } catch (const std::bad_alloc&) { /* A scene remains usable without the scratch cache. */ }
 }
 
 std::int32_t spdf_d2d_sharp_status(void* surface) noexcept {

@@ -1,5 +1,11 @@
 # Leaflet Release Notes
 
+## Unreleased (1.41.1)
+
+- GPU rendering adjusts how it splits the visible area, helping some complex PDFs sharpen sooner when you zoom or pan.
+- On supported systems, DirectStorage can restore cached GPU vectors and sharp tiles when the optional runtime is included.
+- Prepared pages can display while the disk cache saves them, and costly pages are kept ready for longer.
+
 ## 1.41.0 - 2026-12-07
 
 - Check overprint in print preview and choose RGB or CMYK proof for CPU display.

@@ -49,15 +49,32 @@ impl Args{
     }
 }
 #[cfg(windows)]
-fn compile(a:&Args,start:Instant)->Result<(Vec<u8>,Option<[f64;4]>),String>{
-    let cache=if a.viewport.is_none()&&a.key.is_some(){a.cache.as_ref().and_then(|p|cache::Cache::open(p,a.budget).ok())}else{None};
-    if let (Some(cache),Some(key))=(&cache,&a.key){if let Ok(Some((scene,encoded)))=cache.load(key,a.scale){
+struct SceneOutput {
+    payload: Vec<u8>,
+    viewport: Option<[f64; 4]>,
+    scratch: Option<ScratchWrite>,
+}
+
+#[cfg(windows)]
+struct ScratchWrite {
+    raw_scene: Option<packet::Scene>,
+    rebuild_ms: u64,
+}
+
+#[cfg(windows)]
+fn compile(a:&Args,start:Instant)->Result<SceneOutput,String>{
+    let use_scratch = a.viewport.is_none() && a.key.is_some() && a.cache.is_some() && a.budget > 0;
+    let cache = a.cache.as_ref().filter(|_| use_scratch)
+        .and_then(|path| cache::Cache::open(path, a.budget, false).ok());
+    if let (Some(cache),Some(key))=(&cache,&a.key){if let Ok(Some((scene,encoded)))=cache.load(key,a.scale,a.workers!=0){
         let direct = scene.commands <= 2_048 && scene.packet.len() <= 4 * 1024 * 1024
             && !scene.features.iter().any(|name| matches!(name.as_str(),
                 "gpu-mask" | "gpu-backdrop" | "rgb-transparency-approximation" | "cpu-island"));
         orchestrator::report_first_frame_route(a, direct);
-        return if a.workers==0{packet::encode(&scene,0).map(|b|(b,None))}else{Ok((encoded,None))};
+        let payload = if a.workers == 0 { packet::encode(&scene, 0)? } else { encoded };
+        return Ok(SceneOutput { payload, viewport: None, scratch: None });
     }}
+    let compile_started = Instant::now();
     if start.elapsed().as_secs_f64()>=a.timeout{return Err("GPU scene time budget exceeded".into());}
     let native=windows::Native::load(&a.bridge,&a.sdk,&a.version)?;
     orchestrator::prepare_default_color(&native,a);
@@ -104,27 +121,45 @@ fn compile(a:&Args,start:Instant)->Result<(Vec<u8>,Option<[f64;4]>),String>{
     if a.viewport.is_some(){features.push("viewport-images".into());}
     let scene=packet::Scene{scale:a.scale,commands:compiled.commands_len() as u32,features,packet:compiled.packet()?};drop(compiled);
     if start.elapsed().as_secs_f64()>=a.timeout{return Err("GPU scene time budget exceeded".into());}
-    let encoded=packet::encode(&scene,a.workers)?;
-    if let (Some(cache),Some(key))=(&cache,&a.key){
-        if a.workers==0{if let Ok(compressed)=packet::encode(&scene,2){let _=cache.save(key,&compressed);}}
-        else{let _=cache.save(key,&encoded);}
-    }Ok((encoded,viewport))
+    let rebuild_ms = compile_started.elapsed().as_millis() as u64;
+    let payload = packet::encode(&scene, a.workers)?;
+    let scratch = use_scratch.then(|| ScratchWrite {
+        raw_scene: (a.workers == 0).then_some(scene), rebuild_ms });
+    Ok(SceneOutput { payload, viewport, scratch })
 }
 #[cfg(windows)]
-fn run(a:&Args)->Result<(),String>{
+fn run(a:&Args,ready:impl FnOnce())->Result<(),String>{
     let started=Instant::now();
-    let (payload,error,viewport)=match compile(a,started){Ok((bytes,viewport))=>(bytes,false,viewport),Err(message)=>{
+    let (output,error)=match compile(a,started){Ok(output)=>(output,false),Err(message)=>{
         let reason=if started.elapsed().as_secs_f64()>=a.timeout||message.contains("GPU scene time budget exceeded"){"GPU scene time budget exceeded".to_string()}
             else{format!("unsupported Rust GPU scene: {message}")};
-        let bytes:Vec<_>=reason.chars().take(1024).collect::<String>().into_bytes();(bytes,true,a.viewport)
+        let payload=reason.chars().take(1024).collect::<String>().into_bytes();
+        (SceneOutput { payload, viewport: a.viewport, scratch: None },true)
     }};
     let mut temporary=a.output.as_os_str().to_os_string();temporary.push(".tmp");let temporary=PathBuf::from(temporary);
     let result=(||{
         let mut file=std::fs::File::create(&temporary).map_err(|e|e.to_string())?;
-        file.write_all(&packet::result_header(a.scale,viewport,error,payload.len())).map_err(|e|e.to_string())?;
-        file.write_all(&payload).map_err(|e|e.to_string())?;file.flush().map_err(|e|e.to_string())?;drop(file);
+        file.write_all(&packet::result_header(a.scale,output.viewport,error,output.payload.len())).map_err(|e|e.to_string())?;
+        file.write_all(&output.payload).map_err(|e|e.to_string())?;file.flush().map_err(|e|e.to_string())?;drop(file);
         std::fs::rename(&temporary,&a.output).map_err(|e|e.to_string())
-    })();if result.is_err(){let _=std::fs::remove_file(temporary);}result
+    })();
+    if result.is_err(){let _=std::fs::remove_file(temporary);}
+    result?;
+    // The render can consume the atomic result before scratch compression
+    // and SQLite eviction. The worker still holds its existing capacity slot.
+    ready();
+    if let (Some(write), Some(key), Some(path)) = (output.scratch, &a.key, &a.cache) {
+        let data = match write.raw_scene {
+            Some(scene) => packet::encode(&scene, 2),
+            None => Ok(output.payload),
+        };
+        if let Ok(data) = data {
+            if let Ok(cache) = cache::Cache::open(path, a.budget, true) {
+                let _ = cache.save(key, &data, write.rebuild_ms);
+            }
+        }
+    }
+    Ok(())
 }
 fn main(){
     #[cfg(windows)]{
@@ -138,6 +173,6 @@ fn main(){
             if let Err(error)=result{eprintln!("{error}");std::process::exit(1);}
             return;
         }
-        match Args::parse().and_then(|a|run(&a)){Ok(())=>{},Err(e)=>{eprintln!("{e}");std::process::exit(1);}}}
+        match Args::parse().and_then(|a|run(&a,||{})){Ok(())=>{},Err(e)=>{eprintln!("{e}");std::process::exit(1);}}}
     #[cfg(not(windows))]{eprintln!("Windows native worker required");std::process::exit(1);}
 }

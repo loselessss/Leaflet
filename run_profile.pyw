@@ -8,5 +8,5 @@ if __name__ == "__main__":
 
     from pdfeditor.__main__ import main
 
-    sys.argv.insert(1, "--profile")
+    sys.argv[1:1] = ["--profile", "--prefer-dx12"]
     main(allow_residency=False, development=True)

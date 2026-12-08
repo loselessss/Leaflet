@@ -150,8 +150,8 @@ class WorkspaceBridge(QObject):
         self.endpoint = "spdf-" + uuid.uuid4().hex
         self.server = QLocalServer(self)
         self.server.setSocketOptions(QLocalServer.UserAccessOption)
-        if not self.server.listen(self.endpoint):
-            raise OSError(self.server.errorString())
+        # Opening a local document also works when Windows denies the IPC pipe.
+        self.server.listen(self.endpoint)
         self.server.newConnection.connect(self.accept)
         self.channels = []
         self.children = []
@@ -195,6 +195,8 @@ class WorkspaceBridge(QObject):
 
     def launch(self, shell, source=None, mode="editor", recovery=False,
                handoff_source=False):
+        if not self.server.isListening() and not self.server.listen(self.endpoint):
+            raise OSError(self.server.errorString())
         if source is None:
             source = shell._tabs.currentWidget()
         path = os.path.abspath(source.doc.path) if source is not None and source.doc else None
