@@ -1,7 +1,7 @@
 """Function timings for the GUI thread, available from the source launcher."""
 from pathlib import Path
 import sys
-from time import monotonic, perf_counter
+from time import monotonic, perf_counter_ns, thread_time_ns
 
 try:
     import psutil
@@ -11,10 +11,12 @@ except ImportError:
 from PyQt5.QtCore import QAbstractTableModel, QItemSelectionModel, QSortFilterProxyModel, Qt, QTimer
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
-    QApplication, QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton,
-    QShortcut, QTabWidget, QTableView, QVBoxLayout,
+    QApplication, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton,
+    QShortcut, QStackedWidget, QTabWidget, QTableView, QVBoxLayout,
 )
 from .d2d_backend import frame_timing_stats, reset_frame_timings, set_frame_timing_enabled
+from . import dev_trace
+from .dev_trace_view import Call, TraceTree, attach_rust, summarize, timeline_events
 from .render_memory import MIB, current_process_memory
 
 
@@ -57,6 +59,7 @@ class FunctionProfile:
     def __init__(self, root):
         self.root = root
         self.names = {}
+        self.calls = []
         self.rows = {}
         self.stack = []
         self.previous = None
@@ -75,37 +78,61 @@ class FunctionProfile:
     def clear(self):
         self.stack.clear()
         self.rows.clear()
+        self.calls.clear()
 
     def record(self, frame, event, argument):
         if event in ('call', 'c_call'):
-            name = None
-            if event == 'call':
+            name = module = None
+            if event == "call":
                 code = frame.f_code
                 if code not in self.names:
                     path = Path(code.co_filename)
-                    self.names[code] = (f'{path.name}:{code.co_firstlineno}  {code.co_name}'
-                                        if path.is_relative_to(self.root) and path.name != Path(__file__).name
-                                        else None)
-                name = self.names[code]
+                    identity = (None, None)
+                    if path.is_relative_to(self.root) and not path.name.startswith(
+                            ("dev_function_inspector", "dev_trace")):
+                        package = path.relative_to(self.root).parts[0].split(".")[0]
+                        if package in ("reader_view", "reader_widget", "viewer", "navigation"):
+                            package = "Reader"
+                        identity = f"{path.name}:{code.co_firstlineno}  {code.co_name}", package
+                    self.names[code] = identity
+                name, module = self.names[code]
             else:
-                module = getattr(argument, '__module__', None)
-                if module is None:
-                    module = type(getattr(argument, '__self__', None)).__module__
-                if module == 'pdfeditor._path_packer':
-                    name = f'Rust  {argument.__qualname__}'
+                owner = getattr(argument, "__module__", None)
+                if owner is None:
+                    owner = type(getattr(argument, "__self__", None)).__module__
+                if owner == "pdfeditor._path_packer":
+                    name = f"Rust  {argument.__qualname__}"
+                    module = ("Reader" if argument.__qualname__.startswith(("Reader", "reader_"))
+                              else "Native PDF")
             if name is not None or self.stack:
-                self.stack.append([frame, event == 'c_call', name, perf_counter(), 0.0])
-        elif self.stack and event in ('return', 'c_return', 'c_exception'):
-            current, native, name, started, children = self.stack[-1]
-            if current is not frame or native != (event != 'return'):
+                parent = next((item[6] for item in reversed(self.stack) if item[6]), ())
+                path = ()
+                if name is not None:
+                    label = ("PyO3 " + argument.__qualname__ if event == "c_call"
+                             else "Python " + name)
+                    path = parent + (label,)
+                self.stack.append([frame, event == "c_call", name, perf_counter_ns(),
+                                   0, thread_time_ns(), path, module, 0])
+        elif self.stack and event in ("return", "c_return", "c_exception"):
+            current, native, name, start, children, cpu_start, path, module, child_cpu = self.stack[-1]
+            if current is not frame or native != (event != "return"):
                 return
             self.stack.pop()
-            elapsed = (perf_counter() - started) * 1000
+            end = perf_counter_ns()
+            elapsed = end - start
+            cpu = thread_time_ns() - cpu_start
             if self.stack:
                 self.stack[-1][4] += elapsed
+                self.stack[-1][8] += cpu
             if name is not None:
-                entry = (1, max(0., elapsed - children), elapsed, elapsed, elapsed)
+                own_wall = max(0, elapsed - children)
+                own_cpu = max(0, cpu - child_cpu)
+                wall_ms = elapsed / 1e6
+                entry = (1, own_wall / 1e6, wall_ms, wall_ms, wall_ms)
                 self.rows[name] = _merge_timings(self.rows.get(name), entry)
+                if len(self.calls) < 16384:
+                    self.calls.append(Call(module, path, start, end, cpu, own_cpu, own_wall))
+
 
 
 class FunctionTimings(QAbstractTableModel):
@@ -211,7 +238,7 @@ class FunctionInspector(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Leaflet · 개발용 함수 검사기")
         self.setAttribute(Qt.WA_QuitOnClose, False)
-        self.resize(590, 410)
+        self.resize(800, 470)
         self.root = Path(__file__).resolve().parent
         self.profile = FunctionProfile(self.root)
         self.running = False
@@ -221,24 +248,45 @@ class FunctionInspector(QDialog):
         self._total_seconds = 0.0
         self._sample_started = None
         self.tabs = QTabWidget(self)
-        self.live_table = FunctionTable(self.tabs)
-        self.total_table = FunctionTable(self.tabs)
-        self.tabs.addTab(self.live_table, "실시간 (1초)")
-        self.tabs.addTab(self.total_table, "실행 후 누적")
+        self._modules = {}
+        self._module_totals = {}
+        self._timeline = []
+        self._live_events = []
+        self._pending_events = []
+        self._trace_origin = 0
+        self._rust_trace = None
+        self.live_tab = QStackedWidget(self.tabs)
+        self.total_tab = QStackedWidget(self.tabs)
+        for tab in (self.live_tab, self.total_tab):
+            modules = TraceTree(tab, TraceTree.module_headers, Qt.DescendingOrder)
+            modules.sortByColumn(3, Qt.DescendingOrder)
+            tab.addWidget(modules)
+            tab.addWidget(FunctionTable(tab))
+            tab.addWidget(TraceTree(tab, TraceTree.timeline_headers, Qt.AscendingOrder))
+        self.live_table = self.live_tab.widget(1)
+        self.total_table = self.total_tab.widget(1)
+        self.tabs.addTab(self.live_tab, "실시간 (1초)")
+        self.tabs.addTab(self.total_tab, "실행 후 누적")
+        self.display = QComboBox(self)
+        self.display.addItems(["모듈별", "함수별", "타임라인"])
+        self.display.setAccessibleName("검사기 표시 방식")
+        self.display.currentIndexChanged.connect(self._show_active_tab)
 
         self.toggle = QPushButton()
         self.toggle.clicked.connect(self.toggle_capture)
         reset = QPushButton("초기화")
         reset.clicked.connect(self.reset_capture)
         copy = QPushButton("표 복사")
-        copy.clicked.connect(lambda: self.tabs.currentWidget().copy_rows())
+        copy.clicked.connect(lambda: self.tabs.currentWidget().currentWidget().copy_rows())
         buttons = QHBoxLayout()
         buttons.addWidget(self.toggle)
         buttons.addWidget(reset)
         buttons.addWidget(copy)
+        buttons.addWidget(self.display)
         buttons.addStretch()
         layout = QVBoxLayout(self)
-        note = QLabel("GUI 스레드 측정 · D2D EndDraw와 DXGI Present는 별도 표시")
+        note = QLabel("선명화는 요청부터 결과 확인까지의 경과 시간입니다. "
+                      "함수별 보기에는 D2D/DXGI 호스트 시간도 표시됩니다.")
         note.setWordWrap(True)
         layout.addWidget(note)
         self.memory_label = QLabel()
@@ -265,9 +313,13 @@ class FunctionInspector(QDialog):
             self.running = False
             self.toggle.setText("측정 재개")
             self.refresh()
+            dev_trace.set_capture(False)
             return
         self.running = True
         self.toggle.setText("일시 정지")
+        if not self._trace_origin:
+            self._trace_origin = perf_counter_ns()
+        dev_trace.set_capture(True)
         self._show_active_tab()
         self._update_memory()
         self._start_sample()
@@ -275,6 +327,13 @@ class FunctionInspector(QDialog):
     def _start_sample(self):
         self._sample_started = monotonic()
         set_frame_timing_enabled(True)
+        try:
+            from . import _path_packer
+            self._rust_trace = getattr(_path_packer, "reader_trace_end", None)
+            if self._rust_trace is not None:
+                _path_packer.reader_trace_begin()
+        except ImportError:
+            pass
         self.profile.enable()
         self.timer.start()
 
@@ -293,6 +352,9 @@ class FunctionInspector(QDialog):
     def stop_capture(self):
         self.running = False
         self._end_sample()
+        if self._rust_trace is not None:
+            self._rust_trace()
+        dev_trace.set_capture(False)
         self._clear_sample()
         self.toggle.setText("측정 재개")
 
@@ -301,6 +363,16 @@ class FunctionInspector(QDialog):
         self._clear_sample()
         self._latest.clear()
         self._totals.clear()
+        self._modules.clear()
+        self._module_totals.clear()
+        self._timeline.clear()
+        self._live_events.clear()
+        self._pending_events.clear()
+        self._trace_origin = perf_counter_ns()
+        dev_trace.set_capture(False)
+        dev_trace.drain()
+        if self.running:
+            dev_trace.set_capture(True)
         self._latest_seconds = 0.0
         self._total_seconds = 0.0
         self._show_active_tab()
@@ -308,9 +380,23 @@ class FunctionInspector(QDialog):
             self._start_sample()
 
     def _show_active_tab(self):
-        live = self.tabs.currentWidget() is self.live_table
-        measurements = self._latest if live else self._totals
-        self.tabs.currentWidget().show_timings(measurements)
+        tab = self.tabs.currentWidget()
+        live = tab is self.live_tab
+        view = self.display.currentIndex()
+        tab.setCurrentIndex(view)
+        pending = self._pending_events
+        if view == 0:
+            measurements = (self._modules if live else self._module_totals).copy()
+            if pending:
+                measurements["백그라운드 선명화", ("선명화 · 진행 중",)] = [
+                    len(pending), 0, sum(end - start for _, _, start, end, _ in pending)]
+            tab.currentWidget().show_modules(measurements)
+        elif view == 1:
+            tab.currentWidget().show_timings(self._latest if live else self._totals)
+        else:
+            events = (self._live_events if live else self._timeline) + timeline_events([], pending)
+            events = sorted(events, key=lambda event: event[2])[-2000:]
+            tab.currentWidget().show_events(events, self._trace_origin)
         text = (f"최근 측정 구간 {self._latest_seconds:.2f}초" if live else
                 f"검사기 시작 또는 초기화 후 측정 {self._total_seconds:.2f}초")
         if not self.running:
@@ -352,6 +438,24 @@ class FunctionInspector(QDialog):
         elapsed = self._end_sample()
         try:
             self._update_memory()
+            calls = self.profile.calls
+            if self._rust_trace is not None:
+                attach_rust(calls, self._rust_trace())
+            self._modules = summarize(calls)
+            other = dev_trace.drain()
+            self._pending_events = dev_trace.sharp_pending()
+            for lane, label, start, end, _ in other:
+                if lane != "Sharp":
+                    continue
+                row = self._modules["백그라운드 선명화", (label,)]
+                row[0] += 1
+                row[2] += end - start
+            for key, sample in self._modules.items():
+                previous = self._module_totals.get(key, (0, 0, 0))
+                self._module_totals[key] = [old + new for old, new in zip(previous, sample)]
+            self._live_events = timeline_events(calls, other)[-2000:]
+            self._timeline = sorted(self._timeline + self._live_events,
+                                    key=lambda event: event[2])[-2000:]
             latest = self.profile.rows.copy()
             for name, (calls, total, shortest, longest) in frame_timing_stats().items():
                 latest[name] = (calls, total, total, shortest, longest)

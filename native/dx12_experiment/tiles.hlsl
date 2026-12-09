@@ -1,4 +1,4 @@
-#define Signature "RootConstants(num32BitConstants=11,b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), UAV(u2), UAV(u3), SRV(t2)"
+#define Signature "RootConstants(num32BitConstants=13,b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), UAV(u2), UAV(u3), SRV(t2), UAV(u4)"
 
 struct Command {
     uint kind;
@@ -13,7 +13,8 @@ struct Command {
 cbuffer Frame : register(b0) {
     uint width;
     uint height;
-    uint commandCount;
+    uint cmdStart;
+    uint cmdEnd;
     uint tilesAcross;
     float zoom;
     float pageLeft;
@@ -22,6 +23,7 @@ cbuffer Frame : register(b0) {
     uint sampleCompositing;
     uint indirect;
     uint outputStride;
+    uint listCapacity;
 };
 
 StructuredBuffer<Command> commands : register(t0);
@@ -31,6 +33,7 @@ RWStructuredBuffer<uint> tileLists : register(u0);
 RWStructuredBuffer<uint> outputPixels : register(u1);
 RWStructuredBuffer<uint> dispatchArgs : register(u2);
 RWStructuredBuffer<uint> activeTiles : register(u3);
+RWStructuredBuffer<uint2> tileMeta : register(u4);
 
 static const uint Fill = 0;
 static const uint ClipBegin = 1;
@@ -56,11 +59,28 @@ void InitDispatch() {
     dispatchArgs[0] = 0;
     dispatchArgs[1] = 1;
     dispatchArgs[2] = 1;
+    dispatchArgs[3] = 0;
+    dispatchArgs[4] = 0;
+}
+
+uint packPaper(uint argb) {
+    uint a = argb >> 24;
+    uint b = ((argb & 255) * a + 127) / 255;
+    uint g = (((argb >> 8) & 255) * a + 127) / 255;
+    uint r = (((argb >> 16) & 255) * a + 127) / 255;
+    return b | (g << 8) | (r << 16) | (a << 24);
+}
+
+void clearEmptyTile(uint2 corner) {
+    uint paper = packPaper(background);
+    for (uint y = corner.y; y < min(corner.y + TileSize, height); ++y)
+        for (uint x = corner.x; x < min(corner.x + TileSize, width); ++x)
+            outputPixels[y * outputStride + x] = paper;
 }
 
 [RootSignature(Signature)]
 [numthreads(8, 8, 1)]
-void BinTiles(uint3 tile : SV_DispatchThreadID) {
+void BinCountTiles(uint3 tile : SV_DispatchThreadID) {
     uint2 corner = tile.xy * TileSize;
     if (corner.x >= width || corner.y >= height) {
         return;
@@ -68,11 +88,11 @@ void BinTiles(uint3 tile : SV_DispatchThreadID) {
     float2 origin = float2(pageLeft, pageTop);
     float2 lo = float2(corner) / zoom + origin;
     float2 hi = float2(corner + TileSize) / zoom + origin;
-    uint start = (tile.y * tilesAcross + tile.x) * (commandCount + 1);
+    uint tileId = tile.y * tilesAcross + tile.x;
     uint count = 0;
-    uint index = 0;
-    while (index < commandCount) {
-        if (index % CullBlock == 0) {
+    uint index = cmdStart;
+    while (index < cmdEnd) {
+        if (index % CullBlock == 0 && index + CullBlock <= cmdEnd) {
             float4 bounds = fillBlockBounds[index / CullBlock];
             if (bounds.x <= bounds.z && (any(bounds.xy >= hi) || any(bounds.zw <= lo))) {
                 index += CullBlock;
@@ -85,26 +105,71 @@ void BinTiles(uint3 tile : SV_DispatchThreadID) {
             (any(item.bounds.xy >= hi) || any(item.bounds.zw <= lo))) {
             index = isFill(item.kind) ? index + 1 : item.peer + 1;
         } else {
-            tileLists[start + 1 + count] = index;
             ++count;
             ++index;
         }
     }
-    tileLists[start] = count;
-    if (indirect) {
-        if (count > 0) {
-            uint slot;
-            InterlockedAdd(dispatchArgs[0], 1, slot);
-            activeTiles[slot] = tile.y * tilesAcross + tile.x;
+    if (count > 0) {
+        uint offset;
+        InterlockedAdd(dispatchArgs[3], count, offset);
+        if (offset + count <= listCapacity) {
+            tileMeta[tileId] = uint2(offset, count);
+            if (indirect) {
+                uint slot;
+                InterlockedAdd(dispatchArgs[0], 1, slot);
+                activeTiles[slot] = tileId;
+            }
         } else {
-            uint a = background >> 24;
-            uint b = ((background & 255) * a + 127) / 255;
-            uint g = (((background >> 8) & 255) * a + 127) / 255;
-            uint r = (((background >> 16) & 255) * a + 127) / 255;
-            uint paper = b | (g << 8) | (r << 16) | (a << 24);
-            for (uint y = corner.y; y < min(corner.y + TileSize, height); ++y)
-                for (uint x = corner.x; x < min(corner.x + TileSize, width); ++x)
-                    outputPixels[y * outputStride + x] = paper;
+            InterlockedOr(dispatchArgs[4], 1);
+            tileMeta[tileId] = uint2(0, 0);
+            if (indirect) {
+                clearEmptyTile(corner);
+            }
+        }
+    } else {
+        tileMeta[tileId] = uint2(0, 0);
+        if (indirect) {
+            clearEmptyTile(corner);
+        }
+    }
+}
+
+[RootSignature(Signature)]
+[numthreads(8, 8, 1)]
+void BinFillTiles(uint3 tile : SV_DispatchThreadID) {
+    uint2 corner = tile.xy * TileSize;
+    if (corner.x >= width || corner.y >= height) {
+        return;
+    }
+    uint tileId = tile.y * tilesAcross + tile.x;
+    uint2 meta = tileMeta[tileId];
+    if (meta.y == 0) {
+        return;
+    }
+    float2 origin = float2(pageLeft, pageTop);
+    float2 lo = float2(corner) / zoom + origin;
+    float2 hi = float2(corner + TileSize) / zoom + origin;
+    uint written = 0;
+    uint index = cmdStart;
+    while (index < cmdEnd) {
+        if (index % CullBlock == 0 && index + CullBlock <= cmdEnd) {
+            float4 bounds = fillBlockBounds[index / CullBlock];
+            if (bounds.x <= bounds.z && (any(bounds.xy >= hi) || any(bounds.zw <= lo))) {
+                index += CullBlock;
+                continue;
+            }
+        }
+        Command item = commands[index];
+        if (item.kind != ClipEnd && item.kind != GroupEnd &&
+            item.kind != MaskReady && item.kind != MaskEnd &&
+            (any(item.bounds.xy >= hi) || any(item.bounds.zw <= lo))) {
+            index = isFill(item.kind) ? index + 1 : item.peer + 1;
+        } else {
+            if (written < meta.y) {
+                tileLists[meta.x + written] = index;
+            }
+            ++written;
+            ++index;
         }
     }
 }
@@ -130,7 +195,7 @@ bool4 coverageRow(Command item, float4 x, float y) {
             winding += int4(x < cut) * direction;
         }
     }
-    return item.evenOdd ? (winding & 1) != 0 : winding != 0;
+    return (item.evenOdd & 1u) != 0 ? (winding & 1) != 0 : winding != 0;
 }
 
 float pixelCoverage(Command item, float4 x, float top, float step, bool scanline) {
@@ -173,7 +238,7 @@ float4 drawWithAveragedCoverage(uint start, uint count, float4 x, float top, flo
     float4 backdrop[16];
     uint depth = 0;
     for (uint i = 0; i < count; ++i) {
-        Command item = commands[tileLists[start + 1 + i]];
+        Command item = commands[tileLists[start + i]];
         if (item.kind == Fill) {
             float4 ink = color(item.value) * pixelCoverage(item, x, top, step, scanline);
             result = ink + result * (1.0 - ink.a);
@@ -282,12 +347,19 @@ float4 drawAdvanced(uint start, uint count, float4 x, float top, float step, flo
     float4 backdrop[16];
     float masks[16];
     uint depth = 0;
+    uint copyStack = 0;
+    bool copyActive = false;
     float2 center = float2((x.y + x.z) * 0.5, top + step * 0.5);
     for (uint i = 0; i < count; ++i) {
-        Command item = commands[tileLists[start + 1 + i]];
+        Command item = commands[tileLists[start + i]];
         if (isFill(item.kind)) {
             float4 ink = item.kind == Fill ? color(item.value) : gradientColor(item, center);
-            result = composite(result, ink * pixelCoverage(item, x, top, step, false), 0);
+            float cov = pixelCoverage(item, x, top, step, false);
+            if (copyActive) {
+                result = lerp(result, ink, cov);
+            } else {
+                result = composite(result, ink * cov, 0);
+            }
         } else if (item.kind == MaskReady) {
             Command open = commands[item.peer];
             // The experimental luminosity mask uses RGB luminance.
@@ -296,20 +368,36 @@ float4 drawAdvanced(uint start, uint count, float4 x, float top, float step, flo
             result = backdrop[depth - 1];
         } else if (item.kind == ClipEnd || item.kind == GroupEnd || item.kind == MaskEnd) {
             Command open = commands[item.peer];
-            float4 previous = backdrop[--depth];
+            --depth;
+            float4 previous = backdrop[depth];
+            copyActive = (copyStack & (1u << depth)) != 0;
             if (item.kind == MaskEnd) {
                 result = lerp(previous, result, masks[depth]);
             } else if (item.kind == ClipEnd) {
                 result = lerp(previous, result, pixelCoverage(open, x, top, step, false));
             } else if (open.kind == IsolatedBegin) {
-                result = composite(previous, result * asfloat(open.value), open.evenOdd);
+                uint mode = open.evenOdd & 0xFFu;
+                float4 scaled = result * asfloat(open.value);
+                result = (mode == 0 && copyActive) ? scaled : composite(previous, scaled, mode);
             } else {
                 result = lerp(previous, result, asfloat(open.value));
             }
         } else {
-            backdrop[depth++] = result;
-            if (item.kind == IsolatedBegin) result = 0;
-            if (item.kind == MaskBegin) result = color(item.value);
+            backdrop[depth] = result;
+            if (copyActive) copyStack |= (1u << depth);
+            else copyStack &= ~(1u << depth);
+            ++depth;
+            if (item.kind == IsolatedBegin) {
+                result = 0;
+                copyActive = (item.evenOdd & 0x100u) != 0;
+            } else if (item.kind == NonisolatedBegin) {
+                copyActive = false;
+            } else if (item.kind == MaskBegin) {
+                result = color(item.value);
+                copyActive = false;
+            } else if (item.kind == ClipBegin && (item.evenOdd & 2u) != 0) {
+                copyActive = false;
+            }
         }
     }
     return result;
@@ -342,7 +430,7 @@ float4 drawRow(uint start, uint count, float4 x, float y, float4 paper) {
     uint groupDepth = 0;
     uint clipDepth = 0;
     for (uint i = 0; i < count; ++i) {
-        Command item = commands[tileLists[start + 1 + i]];
+        Command item = commands[tileLists[start + i]];
         if (item.kind == Fill) {
             if (any(active)) {
                 float4 mask = float4(active & coverageRow(item, x, y));
@@ -389,8 +477,9 @@ void drawTilePixel(uint3 pixel, uint3 tile, bool scanline) {
     if (pixel.x >= width || pixel.y >= height) {
         return;
     }
-    uint start = (tile.y * tilesAcross + tile.x) * (commandCount + 1);
-    uint count = tileLists[start];
+    uint2 meta = tileMeta[tile.y * tilesAcross + tile.x];
+    uint start = meta.x;
+    uint count = meta.y;
     float step = rcp(zoom);
     float2 pixelOrigin = float2(pixel.xy) * step + float2(pageLeft, pageTop);
     float4 x = pixelOrigin.x + float4(0.125, 0.375, 0.625, 0.875) * step;
@@ -443,11 +532,11 @@ void DrawAdvancedTiles(uint3 pixel : SV_DispatchThreadID, uint3 tile : SV_GroupI
         pixel.xy = tile.xy * TileSize + pixel.xy % TileSize;
     }
     if (pixel.x >= width || pixel.y >= height) return;
-    uint start = (tile.y * tilesAcross + tile.x) * (commandCount + 1);
+    uint2 meta = tileMeta[tile.y * tilesAcross + tile.x];
     float step = rcp(zoom);
     float2 origin = float2(pixel.xy) * step + float2(pageLeft, pageTop);
     float4 x = origin.x + float4(0.125, 0.375, 0.625, 0.875) * step;
-    float4 result = drawAdvanced(start, tileLists[start], x, origin.y, step, color(background));
+    float4 result = drawAdvanced(meta.x, meta.y, x, origin.y, step, color(background));
     uint4 bytes = uint4(round(saturate(result) * 255.0));
     outputPixels[pixel.y * outputStride + pixel.x] =
         bytes.b | (bytes.g << 8) | (bytes.r << 16) | (bytes.a << 24);

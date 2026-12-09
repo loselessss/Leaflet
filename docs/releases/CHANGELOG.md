@@ -9,9 +9,14 @@
 - Run reader page layout, pointer mapping, zoom animation, and visible tile planning in Rust.
 - Run the reader view in Rust, including backend selection, worker scheduling, and CPU and Direct2D frame composition. Keep the existing reader import for integrations and show named Rust entry points in the development function inspector.
 - Route eligible sharp-tile passes by visible draw-call count. Prepare DX12 pipelines in the background and keep Direct2D available during warmup and for unsupported compositing passes.
+- Unify Direct2D (`D3D11On12` + `IDXGISwapChain3`) and the DX12 tile worker onto a shared D3D12 device with dedicated Graphics, Compute, and Copy queues, unified VRAM budgeting, and a GPU-fence-synchronized zero-copy tile pool.
+- Expand the optional DX12 tile renderer with two-pass compact atomic binning, page-resident GPU scene reuse, scope-penetrating multi-pass routing (`CLIP_PUSH`/`CLIP_POP`, isolated knockout, and per-path segment caps), concurrent `Dx12Worker` and Direct2D worker execution, and safe GPU timestamp draining on ring teardown.
 
 ### 버그 수정
 
+- Show module, function and timeline views inside the existing live and cumulative profiler tabs, including elapsed time for pending and completed sharp rendering.
+- Keep the selected profiler sort column and direction when new measurements arrive.
+- Group development profiler timings by module and show Python, PyO3 and instrumented Rust calls in a tree. Add a timeline for CPU, FFI, scene-service IPC and DX12 GPU timestamps.
 - Allow startup when Windows denies access to the reader/editor communication pipe.
 - Show GPU preparation status without reporting a CPU preview while the GPU scene is loading.
 - Honor the development launcher's DX12 preference for supported sharp tiles and experimental paint. Enable it automatically in the profiling QA launcher.

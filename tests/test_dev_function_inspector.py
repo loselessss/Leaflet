@@ -95,6 +95,23 @@ class FunctionInspectorTests(unittest.TestCase):
             self.assertEqual(calls, 1)
             self.assertGreaterEqual(total, own)
 
+    def test_trace_attributes_nested_rust_cpu_to_one_owner(self):
+        from pdfeditor.dev_trace_view import Call, attach_rust, summarize, timeline_events
+
+        path = ("Python paint", "PyO3 reader_draw")
+        calls = [Call("Reader", path[:-1], 0, 120, 90, 20, 20),
+                 Call("Reader", path, 10, 110, 70, 70, 100)]
+        attach_rust(calls, [("Plan", 20, 90, 60), ("Bounds", 40, 60, 15)])
+        totals = summarize(calls)
+        self.assertEqual(totals["Reader", path], [1, 10, 30])
+        self.assertEqual(totals["Reader", path + ("Rust Plan",)], [1, 45, 50])
+        self.assertEqual(totals["Reader", path + ("Rust Plan", "Rust Bounds")], [1, 15, 20])
+        self.assertEqual(sum(row[1] for row in totals.values()), 90)
+        events = timeline_events(calls, [("GPU", "DX12 draw", 50, 80, None)])
+        self.assertEqual([event[0] for event in events],
+                         ["Python CPU", "FFI", "Rust CPU", "Rust CPU", "GPU"])
+        self.assertIsNone(events[-1][4])
+
     def test_memory_label_refreshes_ram_and_active_gpu_separately(self):
         parent = QWidget()
         self.addCleanup(parent.close)

@@ -2,11 +2,25 @@ mod gpu;
 mod interop;
 mod scene;
 mod scratch;
+mod profile;
 
-use std::{ffi::c_char, ptr, slice};
-use gpu::{Renderer, Timings};
+use std::{ffi::{c_char, c_void}, ptr, slice};
+use gpu::{PageRenderer, Renderer, Timings};
 use scene::Scene;
+use windows::core::Interface;
 use windows::Win32::Foundation::{HANDLE, LUID};
+use windows::Win32::Graphics::Direct3D12::{ID3D12CommandQueue, ID3D12Device, ID3D12Fence, ID3D12Resource};
+
+#[repr(C)]
+pub struct SharedD3D12Handles {
+    pub device: *mut c_void,
+    pub graphics_queue: *mut c_void,
+    pub compute_queue: *mut c_void,
+    pub copy_queue: *mut c_void,
+    pub compute_fence: *mut c_void,
+    pub copy_fence: *mut c_void,
+    pub dx12_vram_bytes: *mut u64,
+}
 
 pub struct Experiment {
     renderer: Renderer,
@@ -75,12 +89,90 @@ pub extern "C" fn leaflet_dx12_prepare_tile_device(low: u32, high: i32) -> i32 {
     i32::from(gpu::prepare_tile_device(LUID { LowPart: low, HighPart: high }))
 }
 
+pub struct PageExperiment {
+    renderer: PageRenderer,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn leaflet_dx12_page_open(
+    input: *const u8,
+    size: usize,
+    low: u32,
+    high: i32,
+    root: *const u16,
+    root_len: usize,
+    budget: u64,
+) -> *mut PageExperiment {
+    if input.is_null() || size == 0 || size > 64 * 1024 * 1024 {
+        return ptr::null_mut();
+    }
+    let adapter = LUID { LowPart: low, HighPart: high };
+    let cache = scratch::Cache::from_ffi(root, root_len, budget);
+    match PageRenderer::open(slice::from_raw_parts(input, size), cache.as_ref(), adapter) {
+        Ok(renderer) => Box::into_raw(Box::new(PageExperiment { renderer })),
+        Err(error) => {
+            if std::env::var_os("LEAFLET_DX12_TRACE").is_some() {
+                eprintln!("DX12 page open: {error}");
+            }
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn leaflet_dx12_page_render_direct(
+    page: *mut PageExperiment,
+    cmd_start: u32,
+    cmd_end: u32,
+    sample_mode: u32,
+    width: u32,
+    height: u32,
+    zoom: f32,
+    left: f32,
+    top: f32,
+    background: u32,
+    target_resource: *mut c_void,
+    wait_graphics_fence: *mut c_void,
+    wait_graphics_value: u64,
+    out_copy_fence_value: *mut u64,
+) -> i32 {
+    let Some(page) = page.as_mut() else { return -1; };
+    if !(0.01..=64.0).contains(&zoom) || !left.is_finite() || !top.is_finite() || out_copy_fence_value.is_null() {
+        return -1;
+    }
+    *out_copy_fence_value = 0;
+    let Some(texture) = ID3D12Resource::from_raw_borrowed(&target_resource) else { return -1; };
+    let wait_fence = ID3D12Fence::from_raw_borrowed(&wait_graphics_fence);
+    match page.renderer.render_direct(
+        cmd_start, cmd_end, sample_mode, width, height,
+        zoom, [left, top], background, texture, wait_fence, wait_graphics_value,
+    ) {
+        Ok(copy_serial) => {
+            *out_copy_fence_value = copy_serial;
+            0
+        }
+        Err(error) => {
+            if std::env::var_os("LEAFLET_DX12_TRACE").is_some() {
+                eprintln!("DX12 page direct tile: {error}");
+            }
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn leaflet_dx12_page_close(page: *mut PageExperiment) {
+    if !page.is_null() {
+        drop(Box::from_raw(page));
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn leaflet_dx12_tile_open_cached(
     input: *const u8, size: usize, width: u32, height: u32, low: u32, high: i32,
     root: *const u16, root_len: usize, budget: u64,
 ) -> *mut Experiment {
-    if input.is_null() || size == 0 || size > 16 * 1024 * 1024 { return ptr::null_mut(); }
+    if input.is_null() || size == 0 || size > 64 * 1024 * 1024 { return ptr::null_mut(); }
     let adapter = LUID { LowPart: low, HighPart: high };
     let cache = scratch::Cache::from_ffi(root, root_len, budget);
     let (renderer, planned_mode) = match Renderer::open(slice::from_raw_parts(input, size),
@@ -142,6 +234,89 @@ pub unsafe extern "C" fn leaflet_dx12_store_raster(root: *const u16, root_len: u
         dest[..row_size].copy_from_slice(slice::from_raw_parts(pixels.add(row * stride as usize), row_size));
     }
     cache.store(key, gpu::raster_metadata(width, height), bytes);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn leaflet_dx12_attach_shared_device(handles: *const SharedD3D12Handles) -> i32 {
+    let Some(handles) = handles.as_ref() else { return 0; };
+    let Some(device) = ID3D12Device::from_raw_borrowed(&handles.device).cloned() else { return 0; };
+    let Some(graphics_queue) = ID3D12CommandQueue::from_raw_borrowed(&handles.graphics_queue).cloned() else { return 0; };
+    let Some(compute_queue) = ID3D12CommandQueue::from_raw_borrowed(&handles.compute_queue).cloned() else { return 0; };
+    let Some(copy_queue) = ID3D12CommandQueue::from_raw_borrowed(&handles.copy_queue).cloned() else { return 0; };
+    let Some(compute_fence) = ID3D12Fence::from_raw_borrowed(&handles.compute_fence).cloned() else { return 0; };
+    let Some(copy_fence) = ID3D12Fence::from_raw_borrowed(&handles.copy_fence).cloned() else { return 0; };
+    i32::from(gpu::attach_shared_device(
+        device, graphics_queue, compute_queue, copy_queue, compute_fence, copy_fence,
+    ).is_ok())
+}
+
+#[no_mangle]
+pub extern "C" fn leaflet_dx12_vram_bytes() -> u64 {
+    gpu::vram_bytes()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn leaflet_dx12_load_raster_direct(
+    root: *const u16, root_len: usize, budget: u64,
+    identity: *const u8, identity_len: usize, low: u32, high: i32,
+    width: u32, height: u32,
+    target_resource: *mut c_void,
+    wait_graphics_fence: *mut c_void,
+    wait_graphics_value: u64,
+    out_copy_fence_value: *mut u64,
+) -> i32 {
+    if !(1..=2048).contains(&width) || !(1..=2048).contains(&height) || out_copy_fence_value.is_null() {
+        return 0;
+    }
+    *out_copy_fence_value = 0;
+    let Some(texture) = ID3D12Resource::from_raw_borrowed(&target_resource) else { return 0; };
+    let wait_fence = ID3D12Fence::from_raw_borrowed(&wait_graphics_fence);
+    let Some((cache, key)) = raster_cache_args(root, root_len, budget, identity, identity_len) else { return 0; };
+    match gpu::load_raster_direct(
+        &cache, key, LUID { LowPart: low, HighPart: high }, width, height,
+        texture, wait_fence, wait_graphics_value,
+    ) {
+        Ok(Some(copy_serial)) => {
+            *out_copy_fence_value = copy_serial;
+            1
+        }
+        _ => 0,
+    }
+}
+
+/// Render directly into a caller-owned D3D12 texture on the Compute + Copy queues.
+#[no_mangle]
+pub unsafe extern "C" fn leaflet_dx12_tile_render_direct(
+    experiment: *mut Experiment,
+    zoom: f32,
+    left: f32,
+    top: f32,
+    background: u32,
+    target_resource: *mut c_void,
+    wait_graphics_fence: *mut c_void,
+    wait_graphics_value: u64,
+    out_copy_fence_value: *mut u64,
+) -> i32 {
+    let Some(experiment) = experiment.as_mut() else { return -1; };
+    if !(0.01..=64.0).contains(&zoom) || !left.is_finite() || !top.is_finite() || out_copy_fence_value.is_null() {
+        return -1;
+    }
+    *out_copy_fence_value = 0;
+    let Some(texture) = ID3D12Resource::from_raw_borrowed(&target_resource) else { return -1; };
+    let wait_fence = ID3D12Fence::from_raw_borrowed(&wait_graphics_fence);
+    match experiment.renderer.render_direct(
+        zoom, [left, top], background, experiment.planned_mode,
+        texture, wait_fence, wait_graphics_value,
+    ) {
+        Ok(copy_serial) => {
+            *out_copy_fence_value = copy_serial;
+            0
+        }
+        Err(error) => {
+            if std::env::var_os("LEAFLET_DX12_TRACE").is_some() { eprintln!("DX12 direct tile: {error}"); }
+            -1
+        }
+    }
 }
 
 /// Fill the caller's shared BGRA texture and wait for the GPU copy.

@@ -1,5 +1,5 @@
 use std::{ffi::c_void, mem::ManuallyDrop, ptr, slice, time::Instant};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc, LazyLock, Mutex, OnceLock};
 use windows::core::{Error, Interface, Result, PCWSTR};
 use windows::Win32::{
     Foundation::{CloseHandle, E_FAIL, HANDLE, LUID, WAIT_OBJECT_0},
@@ -19,7 +19,8 @@ use crate::{interop::SharedTarget, scene::{DrawCommand, Scene}, scratch::{self, 
 
 const TILE: u32 = 8;
 const SIGNATURE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/Signature.bin"));
-const BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/BinTiles.bin"));
+const BIN_COUNT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/BinCountTiles.bin"));
+const BIN_FILL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/BinFillTiles.bin"));
 const DRAW: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/DrawTiles.bin"));
 
 #[repr(C)]
@@ -35,6 +36,230 @@ struct Event(HANDLE);
 impl Drop for Event {
     fn drop(&mut self) {
         unsafe { let _ = CloseHandle(self.0); }
+    }
+}
+
+struct SharedDeviceContext {
+    adapter: LUID,
+    device: ID3D12Device,
+    _graphics_queue: ID3D12CommandQueue,
+    compute_queue: ID3D12CommandQueue,
+    copy_queue: ID3D12CommandQueue,
+    compute_fence: ID3D12Fence,
+    copy_fence: ID3D12Fence,
+    compute_frequency: f64,
+    compute_serial: AtomicU64,
+    copy_serial: AtomicU64,
+    compute_submit_lock: Mutex<()>,
+    copy_submit_lock: Mutex<()>,
+}
+
+// SharedD3D12Handles fields are COM interface pointers owned by C++.
+unsafe impl Send for SharedDeviceContext {}
+unsafe impl Sync for SharedDeviceContext {}
+
+static SHARED_DEVICE: Mutex<Option<Arc<SharedDeviceContext>>> = Mutex::new(None);
+static DX12_VRAM_BYTES: AtomicU64 = AtomicU64::new(0);
+static PENDING_RASTER_PAYLOADS: LazyLock<Mutex<Vec<(u64, ID3D12Resource, ID3D12CommandAllocator)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+pub fn vram_bytes() -> u64 {
+    DX12_VRAM_BYTES.load(Ordering::Relaxed)
+}
+
+pub unsafe fn attach_shared_device(
+    device: ID3D12Device,
+    graphics_queue: ID3D12CommandQueue,
+    compute_queue: ID3D12CommandQueue,
+    copy_queue: ID3D12CommandQueue,
+    compute_fence: ID3D12Fence,
+    copy_fence: ID3D12Fence,
+) -> Result<()> {
+    let adapter = device.GetAdapterLuid();
+    let compute_frequency = compute_queue.GetTimestampFrequency().unwrap_or(1) as f64;
+    let compute_serial = AtomicU64::new(compute_fence.GetCompletedValue().min(u64::MAX - 1));
+    let copy_serial = AtomicU64::new(copy_fence.GetCompletedValue().min(u64::MAX - 1));
+    let context = Arc::new(SharedDeviceContext {
+        adapter,
+        device,
+        _graphics_queue: graphics_queue,
+        compute_queue,
+        copy_queue,
+        compute_fence,
+        copy_fence,
+        compute_frequency,
+        compute_serial,
+        copy_serial,
+        compute_submit_lock: Mutex::new(()),
+        copy_submit_lock: Mutex::new(()),
+    });
+    let mut slot = SHARED_DEVICE.lock().map_err(|_| Error::from(E_FAIL))?;
+    *slot = Some(Arc::clone(&context));
+    drop(slot);
+    if !storage_ready(adapter) {
+        let _ = prepare_storage_with_device(adapter, context.device.clone());
+    }
+    Ok(())
+}
+
+fn shared_device_for(adapter: LUID) -> Option<Arc<SharedDeviceContext>> {
+    let guard = SHARED_DEVICE.lock().ok()?;
+    let shared = guard.as_ref()?;
+    if shared.adapter == adapter && unsafe { shared.device.GetDeviceRemovedReason().is_ok() } {
+        Some(Arc::clone(shared))
+    } else {
+        None
+    }
+}
+
+unsafe fn wait_fence_value(fence: &ID3D12Fence, value: u64, event: HANDLE) -> Result<()> {
+    if value == 0 {
+        return Ok(());
+    }
+    let completed = fence.GetCompletedValue();
+    if completed == u64::MAX {
+        return Err(Error::from(E_FAIL));
+    }
+    if completed < value {
+        fence.SetEventOnCompletion(value, event)?;
+        if WaitForSingleObject(event, INFINITE) != WAIT_OBJECT_0 {
+            return Err(Error::from_win32());
+        }
+        if fence.GetCompletedValue() == u64::MAX {
+            return Err(Error::from(E_FAIL));
+        }
+    }
+    Ok(())
+}
+
+const RING_SLOTS: usize = 3;
+
+struct ComputeSlot {
+    allocator: ID3D12CommandAllocator,
+    list: ID3D12GraphicsCommandList,
+    command: ID3D12CommandList,
+    output: ID3D12Resource,
+    query_readback: ID3D12Resource,
+    compute_serial: u64,
+    copy_serial: u64,
+    capture_token: u64,
+}
+
+struct CopySlot {
+    allocator: ID3D12CommandAllocator,
+    list: ID3D12GraphicsCommandList,
+    command: ID3D12CommandList,
+    copy_serial: u64,
+    pending_staging: Vec<ID3D12Resource>,
+}
+
+unsafe fn harvest_slot(shared: &SharedDeviceContext, slot: &mut ComputeSlot) {
+    if slot.capture_token & 1 != 0 {
+        let mut mapped = ptr::null_mut();
+        if slot.query_readback.Map(
+            0, Some(&D3D12_RANGE { Begin: 0, End: 24 }), Some(&mut mapped),
+        ).is_ok() {
+            let ticks = mapped.cast::<[u64; 3]>().read();
+            slot.query_readback.Unmap(0, Some(&D3D12_RANGE::default()));
+            crate::profile::record(
+                slot.capture_token,
+                &shared.compute_queue,
+                shared.compute_frequency,
+                ticks,
+            );
+        }
+        slot.capture_token = 0;
+    }
+}
+
+struct AsyncRing {
+    shared: Arc<SharedDeviceContext>,
+    compute_slots: Vec<ComputeSlot>,
+    copy_slots: Vec<CopySlot>,
+    fence_event: Event,
+    ring_index: usize,
+    upload_copy_serial: u64,
+}
+
+impl AsyncRing {
+    unsafe fn new(
+        shared: Arc<SharedDeviceContext>,
+        pixel_bytes: u64,
+    ) -> Result<Self> {
+        let device = &shared.device;
+        let mut compute_slots = Vec::with_capacity(RING_SLOTS);
+        let mut copy_slots = Vec::with_capacity(RING_SLOTS);
+        for _ in 0..RING_SLOTS {
+            let c_alloc = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE)?;
+            let c_list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, &c_alloc, None)?;
+            c_list.Close()?;
+            let c_cmd: ID3D12CommandList = c_list.cast()?;
+            let output = buffer(
+                device,
+                pixel_bytes,
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            )?;
+            let query_readback = buffer(
+                device,
+                24,
+                D3D12_HEAP_TYPE_READBACK,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_FLAG_NONE,
+            )?;
+            compute_slots.push(ComputeSlot {
+                allocator: c_alloc,
+                list: c_list,
+                command: c_cmd,
+                output,
+                query_readback,
+                compute_serial: 0,
+                copy_serial: 0,
+                capture_token: 0,
+            });
+
+            let k_alloc = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)?;
+            let k_list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &k_alloc, None)?;
+            k_list.Close()?;
+            let k_cmd: ID3D12CommandList = k_list.cast()?;
+            copy_slots.push(CopySlot {
+                allocator: k_alloc,
+                list: k_list,
+                command: k_cmd,
+                copy_serial: 0,
+                pending_staging: Vec::new(),
+            });
+        }
+        let fence_event = Event(CreateEventW(None, false, false, PCWSTR::null())?);
+        Ok(Self {
+            shared,
+            compute_slots,
+            copy_slots,
+            fence_event,
+            ring_index: 0,
+            upload_copy_serial: 0,
+        })
+    }
+
+    unsafe fn wait_all(&mut self) {
+        for slot in &mut self.compute_slots {
+            let _ = wait_fence_value(&self.shared.compute_fence, slot.compute_serial, self.fence_event.0);
+            let _ = wait_fence_value(&self.shared.copy_fence, slot.copy_serial, self.fence_event.0);
+            harvest_slot(&self.shared, slot);
+        }
+        for slot in &mut self.copy_slots {
+            let _ = wait_fence_value(&self.shared.copy_fence, slot.copy_serial, self.fence_event.0);
+            slot.pending_staging.clear();
+        }
+    }
+}
+
+impl Drop for AsyncRing {
+    fn drop(&mut self) {
+        unsafe { self.wait_all(); }
     }
 }
 
@@ -172,6 +397,26 @@ unsafe fn transition(
     }]);
 }
 
+unsafe fn upload_copy_common<T>(
+    device: &ID3D12Device,
+    list: &ID3D12GraphicsCommandList,
+    values: &[T],
+) -> Result<(ID3D12Resource, ID3D12Resource)> {
+    let size = std::mem::size_of_val(values);
+    let staging = buffer(device, size as u64, D3D12_HEAP_TYPE_UPLOAD,
+                         D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE)?;
+    let default = buffer(device, size as u64, D3D12_HEAP_TYPE_DEFAULT,
+                         D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_NONE)?;
+    let no_read = D3D12_RANGE::default();
+    let written = D3D12_RANGE { Begin: 0, End: size };
+    let mut address: *mut c_void = ptr::null_mut();
+    staging.Map(0, Some(&no_read), Some(&mut address))?;
+    ptr::copy_nonoverlapping(values.as_ptr().cast::<u8>(), address.cast(), size);
+    staging.Unmap(0, Some(&written));
+    list.CopyBufferRegion(&default, 0, &staging, 0, size as u64);
+    Ok((default, staging))
+}
+
 unsafe fn upload<T>(
     device: &ID3D12Device,
     list: &ID3D12GraphicsCommandList,
@@ -215,7 +460,8 @@ unsafe fn pipeline(
 struct DevicePipelines {
     device: ID3D12Device,
     signature: ID3D12RootSignature,
-    bin: ID3D12PipelineState,
+    bin_count: ID3D12PipelineState,
+    bin_fill: ID3D12PipelineState,
     draw: ID3D12PipelineState,
     scanline: ID3D12PipelineState,
     advanced: OnceLock<Result<ID3D12PipelineState>>,
@@ -226,9 +472,18 @@ struct DevicePipelines {
 
 impl DevicePipelines {
     unsafe fn new(adapter_luid: Option<LUID>) -> Result<Self> {
-        let (device, adapter) = create_device(adapter_luid)?;
+        let (device, adapter) = if let Some(shared) = adapter_luid.and_then(shared_device_for) {
+            (shared.device.clone(), String::new())
+        } else {
+            create_device(adapter_luid)?
+        };
+        Self::from_device(device, adapter)
+    }
+
+    unsafe fn from_device(device: ID3D12Device, adapter: String) -> Result<Self> {
         let signature = device.CreateRootSignature(0, SIGNATURE)?;
-        let bin = pipeline(&device, &signature, BIN)?;
+        let bin_count = pipeline(&device, &signature, BIN_COUNT)?;
+        let bin_fill = pipeline(&device, &signature, BIN_FILL)?;
         let draw = pipeline(&device, &signature, DRAW)?;
         let scanline = pipeline(&device, &signature, include_bytes!(concat!(env!("OUT_DIR"), "/DrawScanlines.bin")))?;
         let init_dispatch = pipeline(&device, &signature, include_bytes!(concat!(env!("OUT_DIR"), "/InitDispatch.bin")))?;
@@ -240,7 +495,7 @@ impl DevicePipelines {
             ByteStride: 12, NumArgumentDescs: 1, pArgumentDescs: &argument, NodeMask: 0,
         }, None, &mut dispatch_signature)?;
         let dispatch_signature = dispatch_signature.ok_or_else(|| Error::from(E_FAIL))?;
-        Ok(Self { device, signature, bin, draw, scanline, advanced: OnceLock::new(),
+        Ok(Self { device, signature, bin_count, bin_fill, draw, scanline, advanced: OnceLock::new(),
                   init_dispatch, dispatch_signature, adapter })
     }
 }
@@ -264,12 +519,25 @@ pub fn storage_ready(luid: LUID) -> bool {
 }
 
 unsafe fn prepare_storage(adapter: LUID) -> Result<()> {
-    let (device, _) = create_device(Some(adapter))?;
+    let device = if let Some(shared) = shared_device_for(adapter) {
+        shared.device.clone()
+    } else {
+        create_device(Some(adapter))?.0
+    };
+    prepare_storage_with_device(adapter, device)
+}
+
+unsafe fn prepare_storage_with_device(adapter: LUID, device: ID3D12Device) -> Result<()> {
+    if storage_ready(adapter) {
+        return Ok(());
+    }
     if !scratch::probe(&device) { return Err(Error::from(E_FAIL)); }
     let signature = device.CreateRootSignature(0, include_bytes!(concat!(env!("OUT_DIR"), "/ScratchSignature.bin")))?;
     let checksum = pipeline(&device, &signature, include_bytes!(concat!(env!("OUT_DIR"), "/ScratchChecksum.bin")))?;
     let mut ready = SCRATCH_DEVICES.lock().map_err(|_| Error::from(E_FAIL))?;
-    ready.push(Arc::new(ScratchDevice { device, signature, checksum }));
+    if !ready.iter().any(|entry| entry.device.GetAdapterLuid() == adapter) {
+        ready.push(Arc::new(ScratchDevice { device, signature, checksum }));
+    }
     Ok(())
 }
 
@@ -350,6 +618,65 @@ pub unsafe fn load_raster(cache: &Cache, key: scratch::Key, adapter: LUID,
     Ok(true)
 }
 
+pub unsafe fn load_raster_direct(
+    cache: &Cache,
+    key: scratch::Key,
+    adapter: LUID,
+    width: u32,
+    height: u32,
+    texture: &ID3D12Resource,
+    wait_graphics_fence: Option<&ID3D12Fence>,
+    wait_graphics_value: u64,
+) -> Result<Option<u64>> {
+    let Some(shared) = shared_device_for(adapter) else { return Ok(None); };
+    let Some(scratch) = scratch_device(adapter) else { return Ok(None); };
+    if scratch.device.as_raw() != shared.device.as_raw() { return Ok(None); }
+    let Some(entry) = cache.read(key) else { return Ok(None); };
+    let pitch = (width * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+    if entry.metadata != raster_metadata(width, height) || entry.size != pitch * height {
+        return Ok(None);
+    }
+    let desc = texture.GetDesc();
+    if desc.Width != width.into() || desc.Height != height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+        return Ok(None);
+    }
+    let mut queue = Queue::new(&scratch.device)?;
+    let Some(payload) = load_scratch(&scratch, &mut queue, entry)? else { return Ok(None); };
+    transition(&queue.list, &payload, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    queue.submit()?;
+    queue.wait()?;
+    drop(queue);
+
+    // Copy payload -> target texture asynchronously on the shared Copy Queue.
+    let copy_allocator = shared.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)?;
+    let copy_list: ID3D12GraphicsCommandList =
+        shared.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &copy_allocator, None)?;
+    copy_to_shared(&copy_list, texture, &payload, width, height, pitch);
+    copy_list.Close()?;
+    let cmd: ID3D12CommandList = copy_list.cast()?;
+
+    let copy_serial = {
+        let _guard = shared.copy_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+        if let Some(gf) = wait_graphics_fence {
+            if wait_graphics_value > 0 {
+                shared.copy_queue.Wait(gf, wait_graphics_value)?;
+            }
+        }
+        shared.copy_queue.ExecuteCommandLists(&[Some(cmd)]);
+        let serial = shared.copy_serial.fetch_add(1, Ordering::SeqCst) + 1;
+        shared.copy_queue.Signal(&shared.copy_fence, serial)?;
+        serial
+    };
+
+    if let Ok(mut pending) = PENDING_RASTER_PAYLOADS.lock() {
+        let completed = shared.copy_fence.GetCompletedValue();
+        pending.retain(|(serial, _, _)| completed != u64::MAX && completed < *serial);
+        pending.push((copy_serial, payload, copy_allocator));
+    }
+    scratch::record_hit(true);
+    Ok(Some(copy_serial))
+}
+
 pub fn raster_metadata(width: u32, height: u32) -> Metadata {
     let mut metadata = [0; 32];
     metadata[..8].copy_from_slice(b"BGRA8D2D");
@@ -421,7 +748,10 @@ unsafe fn renderer_pipelines(adapter: Option<LUID>) -> Result<Arc<DevicePipeline
     let Some(adapter) = adapter else { return Ok(Arc::new(DevicePipelines::new(None)?)); };
     let mut cache = TILE_DEVICE.lock().map_err(|_| Error::from(E_FAIL))?;
     if let Some(cached) = cache.as_ref() {
-        if cached.adapter == adapter && cached.pipelines.device.GetDeviceRemovedReason().is_ok() {
+        let shared_matches = shared_device_for(adapter)
+            .map_or(true, |shared| shared.device.as_raw() == cached.pipelines.device.as_raw());
+        if cached.adapter == adapter && shared_matches &&
+                cached.pipelines.device.GetDeviceRemovedReason().is_ok() {
             return Ok(Arc::clone(&cached.pipelines));
         }
     }
@@ -430,21 +760,33 @@ unsafe fn renderer_pipelines(adapter: Option<LUID>) -> Result<Arc<DevicePipeline
     Ok(pipelines)
 }
 
+fn compact_list_capacity(tiles: u64, command_count: u32) -> u32 {
+    let exact = tiles.saturating_mul(u64::from(command_count));
+    if exact <= 16_777_216 {
+        exact.max(1) as u32
+    } else {
+        16_777_216
+    }
+}
+
 pub struct Renderer {
     pipelines: Arc<DevicePipelines>,
-    queue: Queue,
+    queue: Option<Queue>,
+    async_ring: Option<AsyncRing>,
     shared_target: Option<SharedTarget>,
     dispatch_args: ID3D12Resource,
     active_tiles: ID3D12Resource,
+    tile_meta: ID3D12Resource,
     commands: ID3D12Resource,
     edges: ID3D12Resource,
     fill_blocks: ID3D12Resource,
     vector_offsets: [u64; 3],
     lists: ID3D12Resource,
-    output: ID3D12Resource,
-    pixels: ID3D12Resource,
+    list_capacity: u32,
+    output: Option<ID3D12Resource>,
+    pixels: Option<ID3D12Resource>,
     timestamps: ID3D12QueryHeap,
-    query_readback: ID3D12Resource,
+    query_readback: Option<ID3D12Resource>,
     width: u32,
     height: u32,
     row_pitch: u32,
@@ -452,6 +794,20 @@ pub struct Renderer {
     fill_bounds: [f32; 4],
     indirect_override: Option<bool>,
     last_binning: Option<[u32; 5]>,
+    allocated_bytes: u64,
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        if let Some(ring) = &mut self.async_ring {
+            unsafe { ring.wait_all(); }
+        } else if let Some(queue) = &self.queue {
+            unsafe { let _ = queue.wait(); }
+        }
+        if self.allocated_bytes > 0 {
+            DX12_VRAM_BYTES.fetch_sub(self.allocated_bytes, Ordering::Relaxed);
+        }
+    }
 }
 
 struct VectorLayout {
@@ -475,7 +831,7 @@ impl VectorLayout {
         let planned_mode = words.next().unwrap();
         let layout = Self { lengths, fill_bounds, planned_mode };
         let count = layout.command_count();
-        (count > 0 && count <= 65_536 && lengths[0] % 40 == 0 && lengths[1] > 0 &&
+        (count > 0 && count <= 262_144 && lengths[0] % 40 == 0 && lengths[1] > 0 &&
          lengths[1] % 16 == 0 && lengths[2] == count.div_ceil(32) * 16 &&
          fill_bounds.iter().all(|v| v.is_finite()) && (planned_mode <= 1 || planned_mode == 4) &&
          layout.offsets()[2] + u64::from(lengths[2]) == u64::from(entry.size)).then_some(layout)
@@ -509,26 +865,45 @@ impl Renderer {
         let tiles = u64::from(width.div_ceil(TILE)) * u64::from(height.div_ceil(TILE));
         let pipelines = renderer_pipelines(adapter_luid)?;
         let device = &pipelines.device;
-        let mut queue = Queue::new(device)?;
-        let cache = cache.and_then(|cache| scratch_device(device.GetAdapterLuid()).map(|scratch| (cache, scratch)))
+        let shared = adapter_luid.and_then(shared_device_for)
+            .filter(|ctx| ctx.device.as_raw() == device.as_raw());
+        let row_pitch = (width * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        let pixel_bytes = u64::from(row_pitch) * u64::from(height);
+        let mut queue = if shared.is_none() { Some(Queue::new(device)?) } else { None };
+        let cache = cache.and_then(|cache| scratch_device(device.GetAdapterLuid())
+            .filter(|scratch| scratch.device.as_raw() == device.as_raw())
+            .map(|scratch| (cache, scratch)))
             .and_then(|(cache, scratch)| scratch::digest(input).map(|key| (cache, key, scratch)));
         let mut from_disk = None;
         if let Some((cache, key, scratch)) = &cache {
             if let Some(entry) = cache.read(*key) {
                 if let Some(layout) = VectorLayout::from_entry(&entry) {
-                    match load_scratch(scratch, &mut queue, entry) {
+                    let mut scratch_queue = match queue.take() {
+                        Some(q) => q,
+                        None => Queue::new(device)?,
+                    };
+                    match load_scratch(scratch, &mut scratch_queue, entry) {
                         Ok(Some(resource)) => {
                             scratch::record_hit(false);
                             from_disk = Some((resource, layout));
                         }
                         Ok(None) => (),
-                        Err(_) => queue = Queue::new(device)?,
+                        Err(_) => scratch_queue = Queue::new(device)?,
+                    }
+                    if shared.is_some() {
+                        let _ = scratch_queue.list.Close();
+                    } else {
+                        queue = Some(scratch_queue);
                     }
                 }
             }
         }
         let mut staging = None;
+        let mut async_ring = None;
         let (commands, edges, fill_blocks, vector_offsets, layout) = if let Some((resource, layout)) = from_disk {
+            if let Some(ctx) = &shared {
+                async_ring = Some(AsyncRing::new(Arc::clone(ctx), pixel_bytes)?);
+            }
             let offsets = layout.offsets();
             (resource.clone(), resource.clone(), resource, offsets, layout)
         } else {
@@ -560,49 +935,293 @@ impl Renderer {
                     cache.store(key, layout.metadata(), bytes);
                 }
             }
-            let (commands, commands_staging) = upload(device, &queue.list, &scene.commands)?;
-            let (edges, edges_staging) = upload(device, &queue.list, &scene.edges)?;
-            let (fill_blocks, blocks_staging) = upload(device, &queue.list, &bounds)?;
-            staging = Some((commands_staging, edges_staging, blocks_staging));
-            (commands, edges, fill_blocks, [0; 3], layout)
+            if let Some(ctx) = &shared {
+                let mut ring = AsyncRing::new(Arc::clone(ctx), pixel_bytes)?;
+                let copy_slot = &mut ring.copy_slots[0];
+                copy_slot.allocator.Reset()?;
+                copy_slot.list.Reset(&copy_slot.allocator, None)?;
+                let (commands, commands_staging) = upload_copy_common(device, &copy_slot.list, &scene.commands)?;
+                let (edges, edges_staging) = upload_copy_common(device, &copy_slot.list, &scene.edges)?;
+                let (fill_blocks, blocks_staging) = upload_copy_common(device, &copy_slot.list, &bounds)?;
+                copy_slot.pending_staging.extend([commands_staging, edges_staging, blocks_staging]);
+                copy_slot.list.Close()?;
+                let upload_serial = {
+                    let _guard = ring.shared.copy_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+                    ring.shared.copy_queue.ExecuteCommandLists(&[Some(copy_slot.command.clone())]);
+                    let serial = ring.shared.copy_serial.fetch_add(1, Ordering::SeqCst) + 1;
+                    ring.shared.copy_queue.Signal(&ring.shared.copy_fence, serial)?;
+                    serial
+                };
+                copy_slot.copy_serial = upload_serial;
+                ring.upload_copy_serial = upload_serial;
+                async_ring = Some(ring);
+                (commands, edges, fill_blocks, [0; 3], layout)
+            } else {
+                let q = queue.as_ref().unwrap();
+                let (commands, commands_staging) = upload(device, &q.list, &scene.commands)?;
+                let (edges, edges_staging) = upload(device, &q.list, &scene.edges)?;
+                let (fill_blocks, blocks_staging) = upload(device, &q.list, &bounds)?;
+                staging = Some((commands_staging, edges_staging, blocks_staging));
+                (commands, edges, fill_blocks, [0; 3], layout)
+            }
         };
-        let list_bytes = tiles * (u64::from(layout.command_count()) + 1) * 4;
-        if list_bytes > 128 * 1024 * 1024 { return Err(Error::new(E_FAIL, "Invalid experiment dimensions")); }
-        let row_pitch = (width * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-        let pixel_bytes = u64::from(row_pitch) * u64::from(height);
+        let list_capacity = compact_list_capacity(tiles, layout.command_count());
+        let list_bytes = u64::from(list_capacity) * 4;
+        let meta_bytes = tiles * 8;
         let uav = |bytes| buffer(device, bytes, D3D12_HEAP_TYPE_DEFAULT,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         let readback = |bytes| buffer(device, bytes, D3D12_HEAP_TYPE_READBACK,
             D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
         let lists = uav(list_bytes)?;
-        let output = uav(pixel_bytes)?;
-        let dispatch_args = uav(12)?;
+        let tile_meta = uav(meta_bytes)?;
+        let dispatch_args = uav(20)?;
         let active_tiles = uav(tiles * 4)?;
-        let pixels = readback(pixel_bytes)?;
-        let query_readback = readback(24)?;
+        let (output, pixels, query_readback) = if async_ring.is_some() {
+            (None, None, None)
+        } else {
+            (Some(uav(pixel_bytes)?), Some(readback(pixel_bytes)?), Some(readback(24)?))
+        };
         let mut timestamps = None;
         device.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC {
             Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 3, NodeMask: 0,
         }, &mut timestamps)?;
         let timestamps = timestamps.ok_or_else(|| Error::from(E_FAIL))?;
-        if staging.is_some() {
-            queue.submit()?;
-            queue.wait()?;
-        } else {
-            queue.list.Close()?;
+        if let Some(q) = queue.as_mut() {
+            if staging.is_some() {
+                q.submit()?;
+                q.wait()?;
+            } else {
+                q.list.Close()?;
+            }
         }
         drop(staging);
+        let output_slots = if async_ring.is_some() { RING_SLOTS as u64 } else { 1 };
+        let allocated_bytes = u64::from(layout.lengths[0])
+            + u64::from(layout.lengths[1])
+            + u64::from(layout.lengths[2])
+            + list_bytes + meta_bytes + 20 + tiles * 4 + output_slots * pixel_bytes;
+        DX12_VRAM_BYTES.fetch_add(allocated_bytes, Ordering::Relaxed);
         Ok((Self {
-            pipelines, queue, shared_target: None,
-            dispatch_args, active_tiles, commands, edges, fill_blocks, vector_offsets, lists, output, pixels, timestamps,
+            pipelines, queue, async_ring, shared_target: None,
+            dispatch_args, active_tiles, tile_meta, commands, edges, fill_blocks, vector_offsets, lists,
+            list_capacity, output, pixels, timestamps,
             query_readback, width, height, row_pitch, command_count: layout.command_count(),
             fill_bounds: layout.fill_bounds,
             indirect_override: std::env::var("LEAFLET_BENCH_INDIRECT").ok().map(|value| value == "1"),
             last_binning: None,
+            allocated_bytes,
         }, layout.planned_mode))
     }
 
     pub fn adapter_name(&self) -> &str { &self.pipelines.adapter }
+
+    fn plan_frame(&self, zoom: f32, origin: [f32; 2], background: u32,
+                  sample_compositing: u32) -> (u32, u32, bool, [u32; 5], bool, [u32; 13]) {
+        let tiles_x = self.width.div_ceil(TILE);
+        let tiles_y = self.height.div_ceil(TILE);
+        let [left, top, right, bottom] = self.fill_bounds;
+        let visible = |lo: f32, hi: f32, offset: f32, size: u32| {
+            let project = |x: f32| ((x - offset) * zoom).clamp(0., size as f32);
+            (project(hi) - project(lo)).max(0.)
+        };
+        let coverage = visible(left, right, origin[0], self.width)
+            * visible(top, bottom, origin[1], self.height);
+        let _ = coverage;
+        let indirect = tiles_x * tiles_y < 65536 && self.indirect_override.unwrap_or(true);
+        // The scene and extent are immutable for this renderer. Indirect bins
+        // also paint the empty tiles, so their cached state includes the paper color.
+        let binning = [zoom.to_bits(), origin[0].to_bits(), origin[1].to_bits(),
+                       u32::from(indirect), if indirect { background } else { 0 }];
+        let rebuild = self.last_binning != Some(binning);
+        let constants = [
+            self.width, self.height, 0, self.command_count, tiles_x,
+            zoom.to_bits(), origin[0].to_bits(), origin[1].to_bits(), background,
+            sample_compositing,
+            u32::from(indirect),
+            self.row_pitch / 4,
+            self.list_capacity,
+        ];
+        (tiles_x, tiles_y, indirect, binning, rebuild, constants)
+    }
+
+    unsafe fn record_compute_dispatch(
+        pipelines: &DevicePipelines,
+        commands: &ID3D12Resource,
+        edges: &ID3D12Resource,
+        fill_blocks: &ID3D12Resource,
+        vector_offsets: [u64; 3],
+        lists: &ID3D12Resource,
+        dispatch_args: &ID3D12Resource,
+        active_tiles: &ID3D12Resource,
+        tile_meta: &ID3D12Resource,
+        timestamps: &ID3D12QueryHeap,
+        list: &ID3D12GraphicsCommandList,
+        output_uav: u64,
+        constants: &[u32; 13],
+        tiles_x: u32,
+        tiles_y: u32,
+        indirect: bool,
+        rebuild: bool,
+        sample_compositing: u32,
+    ) -> Result<()> {
+        list.SetComputeRootSignature(&pipelines.signature);
+        list.SetComputeRoot32BitConstants(0, constants.len() as u32, constants.as_ptr().cast(), 0);
+        list.SetComputeRootShaderResourceView(1, commands.GetGPUVirtualAddress() + vector_offsets[0]);
+        list.SetComputeRootShaderResourceView(2, edges.GetGPUVirtualAddress() + vector_offsets[1]);
+        list.SetComputeRootUnorderedAccessView(3, lists.GetGPUVirtualAddress());
+        list.SetComputeRootUnorderedAccessView(4, output_uav);
+        list.SetComputeRootUnorderedAccessView(5, dispatch_args.GetGPUVirtualAddress());
+        list.SetComputeRootUnorderedAccessView(6, active_tiles.GetGPUVirtualAddress());
+        list.SetComputeRootShaderResourceView(7, fill_blocks.GetGPUVirtualAddress() + vector_offsets[2]);
+        list.SetComputeRootUnorderedAccessView(8, tile_meta.GetGPUVirtualAddress());
+        let barrier = D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+            },
+        };
+        list.ResourceBarrier(std::slice::from_ref(&barrier));
+        list.EndQuery(timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        if rebuild {
+            list.SetPipelineState(&pipelines.init_dispatch);
+            list.Dispatch(1, 1, 1);
+            list.ResourceBarrier(std::slice::from_ref(&barrier));
+            list.SetPipelineState(&pipelines.bin_count);
+            list.Dispatch(tiles_x.div_ceil(8), tiles_y.div_ceil(8), 1);
+            list.ResourceBarrier(std::slice::from_ref(&barrier));
+            list.SetPipelineState(&pipelines.bin_fill);
+            list.Dispatch(tiles_x.div_ceil(8), tiles_y.div_ceil(8), 1);
+            list.ResourceBarrier(std::slice::from_ref(&barrier));
+        }
+        if indirect {
+            transition(list, dispatch_args, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                       D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        }
+        list.EndQuery(timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        let draw = match sample_compositing {
+            2 => &pipelines.scanline,
+            4 => pipelines.advanced.get_or_init(|| pipeline(
+                &pipelines.device, &pipelines.signature,
+                include_bytes!(concat!(env!("OUT_DIR"), "/DrawAdvancedTiles.bin")),
+            )).as_ref().map_err(|error| Error::from(error.code()))?,
+            _ => &pipelines.draw,
+        };
+        list.SetPipelineState(draw);
+        if indirect {
+            list.ExecuteIndirect(&pipelines.dispatch_signature, 1, dispatch_args, 0, None, 0);
+            transition(list, dispatch_args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        } else {
+            list.Dispatch(tiles_x, tiles_y, 1);
+        }
+        list.EndQuery(timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 2);
+        Ok(())
+    }
+
+    pub unsafe fn render_direct(
+        &mut self,
+        zoom: f32,
+        origin: [f32; 2],
+        background: u32,
+        sample_compositing: u32,
+        texture: &ID3D12Resource,
+        wait_graphics_fence: Option<&ID3D12Fence>,
+        wait_graphics_value: u64,
+    ) -> Result<u64> {
+        let desc = texture.GetDesc();
+        if desc.Width != self.width.into() || desc.Height != self.height ||
+                desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+            return Err(Error::from(E_FAIL));
+        }
+        let (tiles_x, tiles_y, indirect, binning, _rebuild, constants) =
+            self.plan_frame(zoom, origin, background, sample_compositing);
+        let capture = crate::profile::capture();
+        let ring = self.async_ring.as_mut().ok_or_else(|| Error::from(E_FAIL))?;
+        let slot_idx = ring.ring_index % RING_SLOTS;
+        ring.ring_index = ring.ring_index.wrapping_add(1);
+
+        let compute_slot = &mut ring.compute_slots[slot_idx];
+        wait_fence_value(&ring.shared.compute_fence, compute_slot.compute_serial, ring.fence_event.0)?;
+        wait_fence_value(&ring.shared.copy_fence, compute_slot.copy_serial, ring.fence_event.0)?;
+        harvest_slot(&ring.shared, compute_slot);
+
+        let copy_slot = &mut ring.copy_slots[slot_idx];
+        wait_fence_value(&ring.shared.copy_fence, copy_slot.copy_serial, ring.fence_event.0)?;
+        copy_slot.pending_staging.clear();
+
+        // Record compute pass onto Compute Queue command list.
+        compute_slot.allocator.Reset()?;
+        compute_slot.list.Reset(&compute_slot.allocator, None)?;
+        transition(&compute_slot.list, &compute_slot.output,
+                   D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Self::record_compute_dispatch(
+            &self.pipelines,
+            &self.commands,
+            &self.edges,
+            &self.fill_blocks,
+            self.vector_offsets,
+            &self.lists,
+            &self.dispatch_args,
+            &self.active_tiles,
+            &self.tile_meta,
+            &self.timestamps,
+            &compute_slot.list,
+            compute_slot.output.GetGPUVirtualAddress(),
+            &constants,
+            tiles_x,
+            tiles_y,
+            indirect,
+            true,
+            sample_compositing,
+        )?;
+        transition(&compute_slot.list, &compute_slot.output,
+                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        if capture & 1 != 0 {
+            compute_slot.list.ResolveQueryData(
+                &self.timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, &compute_slot.query_readback, 0);
+        }
+        compute_slot.list.Close()?;
+
+        let compute_serial = {
+            let _guard = ring.shared.compute_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+            if ring.upload_copy_serial > 0 {
+                ring.shared.compute_queue.Wait(&ring.shared.copy_fence, ring.upload_copy_serial)?;
+                ring.upload_copy_serial = 0;
+            }
+            ring.shared.compute_queue.ExecuteCommandLists(&[Some(compute_slot.command.clone())]);
+            let serial = ring.shared.compute_serial.fetch_add(1, Ordering::SeqCst) + 1;
+            ring.shared.compute_queue.Signal(&ring.shared.compute_fence, serial)?;
+            serial
+        };
+
+        // Record CopyQueue copy from output UAV buffer -> pooled wrapped ID3D12Resource texture.
+        copy_slot.allocator.Reset()?;
+        copy_slot.list.Reset(&copy_slot.allocator, None)?;
+        copy_to_shared(&copy_slot.list, texture, &compute_slot.output, self.width, self.height, self.row_pitch);
+        copy_slot.list.Close()?;
+
+        let copy_serial = {
+            let _guard = ring.shared.copy_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+            ring.shared.copy_queue.Wait(&ring.shared.compute_fence, compute_serial)?;
+            if let Some(gf) = wait_graphics_fence {
+                if wait_graphics_value > 0 {
+                    ring.shared.copy_queue.Wait(gf, wait_graphics_value)?;
+                }
+            }
+            ring.shared.copy_queue.ExecuteCommandLists(&[Some(copy_slot.command.clone())]);
+            let serial = ring.shared.copy_serial.fetch_add(1, Ordering::SeqCst) + 1;
+            ring.shared.copy_queue.Signal(&ring.shared.copy_fence, serial)?;
+            serial
+        };
+
+        compute_slot.compute_serial = compute_serial;
+        compute_slot.copy_serial = copy_serial;
+        compute_slot.capture_token = capture;
+        copy_slot.copy_serial = copy_serial;
+        self.last_binning = Some(binning);
+        Ok(copy_serial)
+    }
 
     pub unsafe fn render(
         &mut self,
@@ -640,140 +1259,447 @@ impl Renderer {
         hybrid: bool,
         shared: Option<&ID3D12Resource>,
     ) -> Result<Timings> {
+        let capture = crate::profile::capture();
         let began = Instant::now();
+        let (tiles_x, tiles_y, indirect, binning, rebuild, constants) =
+            self.plan_frame(zoom, origin, background, sample_compositing);
+        let queue_ref = self.queue.as_ref().ok_or_else(|| Error::from(E_FAIL))?;
+        let output_res = self.output.as_ref().ok_or_else(|| Error::from(E_FAIL))?;
+        let pixels_res = self.pixels.as_ref().ok_or_else(|| Error::from(E_FAIL))?;
+        let query_res = self.query_readback.as_ref().ok_or_else(|| Error::from(E_FAIL))?;
         if hybrid && self.shared_target.is_none() {
-            self.shared_target = Some(SharedTarget::new(&self.pipelines.device, &self.queue.direct,
+            self.shared_target = Some(SharedTarget::new(&self.pipelines.device, &queue_ref.direct,
                 self.width, self.height, self.row_pitch)?);
         }
         let target = self.shared_target.as_ref().filter(|_| hybrid);
-        self.queue.reset()?;
-        let list = &self.queue.list;
-        let tiles_x = self.width.div_ceil(TILE);
-        let tiles_y = self.height.div_ceil(TILE);
-        let [left, top, right, bottom] = self.fill_bounds;
-        let visible = |lo: f32, hi: f32, offset: f32, size: u32| {
-            let project = |x: f32| ((x - offset) * zoom).clamp(0., size as f32);
-            (project(hi) - project(lo)).max(0.)
-        };
-        let coverage = visible(left, right, origin[0], self.width)
-            * visible(top, bottom, origin[1], self.height);
-        let pixels = self.width * self.height;
-        let indirect = tiles_x * tiles_y < 65536 && self.indirect_override.unwrap_or(
-            pixels >= 128 * 1024 && coverage <= 0.75 * pixels as f32);
-        // The scene and extent are immutable for this renderer. Indirect bins
-        // also paint the empty tiles, so their cached state includes the paper color.
-        let binning = [zoom.to_bits(), origin[0].to_bits(), origin[1].to_bits(),
-                       u32::from(indirect), if indirect { background } else { 0 }];
-        let rebuild = self.last_binning != Some(binning);
-        let constants = [
-            self.width, self.height, self.command_count, tiles_x,
-            zoom.to_bits(), origin[0].to_bits(), origin[1].to_bits(), background,
+        queue_ref.reset()?;
+        Self::record_compute_dispatch(
+            &self.pipelines,
+            &self.commands,
+            &self.edges,
+            &self.fill_blocks,
+            self.vector_offsets,
+            &self.lists,
+            &self.dispatch_args,
+            &self.active_tiles,
+            &self.tile_meta,
+            &self.timestamps,
+            &queue_ref.list,
+            output_res.GetGPUVirtualAddress(),
+            &constants,
+            tiles_x,
+            tiles_y,
+            indirect,
+            rebuild,
             sample_compositing,
-            u32::from(indirect),
-            self.row_pitch / 4,
-        ];
-        list.SetComputeRootSignature(&self.pipelines.signature);
-        list.SetComputeRoot32BitConstants(0, constants.len() as u32, constants.as_ptr().cast(), 0);
-        list.SetComputeRootShaderResourceView(1, self.commands.GetGPUVirtualAddress() + self.vector_offsets[0]);
-        list.SetComputeRootShaderResourceView(2, self.edges.GetGPUVirtualAddress() + self.vector_offsets[1]);
-        list.SetComputeRootUnorderedAccessView(3, self.lists.GetGPUVirtualAddress());
-        list.SetComputeRootUnorderedAccessView(4, self.output.GetGPUVirtualAddress());
-        list.SetComputeRootUnorderedAccessView(5, self.dispatch_args.GetGPUVirtualAddress());
-        list.SetComputeRootUnorderedAccessView(6, self.active_tiles.GetGPUVirtualAddress());
-        list.SetComputeRootShaderResourceView(7, self.fill_blocks.GetGPUVirtualAddress() + self.vector_offsets[2]);
-        let barrier = D3D12_RESOURCE_BARRIER {
-            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-            Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
-            },
-        };
-        list.EndQuery(&self.timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-        if rebuild {
-            if indirect {
-                list.SetPipelineState(&self.pipelines.init_dispatch);
-                list.Dispatch(1, 1, 1);
-                list.ResourceBarrier(std::slice::from_ref(&barrier));
-            }
-            list.SetPipelineState(&self.pipelines.bin);
-            list.Dispatch(tiles_x.div_ceil(8), tiles_y.div_ceil(8), 1);
-            list.ResourceBarrier(std::slice::from_ref(&barrier));
-        }
-        if indirect {
-            transition(list, &self.dispatch_args, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                       D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-        }
-        list.EndQuery(&self.timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-        let draw = match sample_compositing {
-            2 => &self.pipelines.scanline,
-            4 => self.pipelines.advanced.get_or_init(|| pipeline(
-                &self.pipelines.device, &self.pipelines.signature,
-                include_bytes!(concat!(env!("OUT_DIR"), "/DrawAdvancedTiles.bin")),
-            )).as_ref().map_err(|error| Error::from(error.code()))?,
-            _ => &self.pipelines.draw,
-        };
-        list.SetPipelineState(draw);
-        if indirect {
-            list.ExecuteIndirect(&self.pipelines.dispatch_signature, 1, &self.dispatch_args, 0, None, 0);
-            transition(list, &self.dispatch_args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
-                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        } else {
-            list.Dispatch(tiles_x, tiles_y, 1);
-        }
-        list.EndQuery(&self.timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 2);
-        transition(list, &self.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        )?;
+        let list = &queue_ref.list;
+        transition(list, output_res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                    D3D12_RESOURCE_STATE_COPY_SOURCE);
         let pixel_bytes = u64::from(self.row_pitch) * u64::from(self.height);
         if let Some(texture) = shared {
-            copy_to_shared(list, texture, &self.output, self.width, self.height, self.row_pitch);
+            copy_to_shared(list, texture, output_res, self.width, self.height, self.row_pitch);
         } else if let Some(target) = target {
-            target.upload_pixels(list, &self.output);
+            target.upload_pixels(list, output_res);
             transition(list, target.texture(), D3D12_RESOURCE_STATE_COPY_DEST,
                        D3D12_RESOURCE_STATE_RENDER_TARGET);
         } else {
-            list.CopyBufferRegion(&self.pixels, 0, &self.output, 0, pixel_bytes);
+            list.CopyBufferRegion(pixels_res, 0, output_res, 0, pixel_bytes);
         }
-        transition(list, &self.output, D3D12_RESOURCE_STATE_COPY_SOURCE,
+        transition(list, output_res, D3D12_RESOURCE_STATE_COPY_SOURCE,
                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list.ResolveQueryData(&self.timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 0, 3,
-                              &self.query_readback, 0);
-        self.queue.submit()?;
+                              query_res, 0);
+        let queue_mut = self.queue.as_mut().unwrap();
+        queue_mut.submit()?;
         if let Some(target) = target {
             // Flush D2D to the same direct queue, ordered behind compute.
             // Read back only the final texture so the benchmark can check pixels.
             let overlay = target.draw_marker();
-            self.queue.list.Reset(&self.queue.allocator, None)?;
-            target.read_pixels(&self.queue.list, &self.pixels);
-            transition(&self.queue.list, target.texture(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+            queue_mut.list.Reset(&queue_mut.allocator, None)?;
+            target.read_pixels(&queue_mut.list, pixels_res);
+            transition(&queue_mut.list, target.texture(), D3D12_RESOURCE_STATE_COPY_SOURCE,
                        D3D12_RESOURCE_STATE_COPY_DEST);
-            self.queue.submit()?;
+            queue_mut.submit()?;
             if let Err(error) = overlay {
-                self.queue.wait()?;
+                queue_mut.wait()?;
                 return Err(error);
             }
         }
         let submit_ms = began.elapsed().as_secs_f64() * 1000.;
-        self.queue.wait()?;
+        queue_mut.wait()?;
         self.last_binning = Some(binning);
         let completed_ms = began.elapsed().as_secs_f64() * 1000.;
         if shared.is_some() {
+            if capture & 1 != 0 {
+                let mut mapped = ptr::null_mut();
+                if query_res.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 24 }), Some(&mut mapped)).is_ok() {
+                    let ticks = mapped.cast::<[u64; 3]>().read();
+                    query_res.Unmap(0, Some(&D3D12_RANGE::default()));
+                    crate::profile::record(capture, &queue_mut.direct, queue_mut.frequency, ticks);
+                }
+            }
             return Ok(Timings { submit_ms, completed_ms, bin_gpu_ms: 0., draw_gpu_ms: 0. });
         }
 
         let writes = D3D12_RANGE::default();
         let mut mapped = ptr::null_mut();
-        self.pixels.Map(0, Some(&D3D12_RANGE { Begin: 0, End: pixel_bytes as usize }), Some(&mut mapped))?;
+        pixels_res.Map(0, Some(&D3D12_RANGE { Begin: 0, End: pixel_bytes as usize }), Some(&mut mapped))?;
         let bytes = slice::from_raw_parts(mapped.cast(), pixel_bytes as usize);
         let row_bytes = self.width as usize * 4;
         for (dst, src) in output.chunks_exact_mut(row_bytes).zip(bytes.chunks_exact(self.row_pitch as usize)) {
             dst.copy_from_slice(&src[..row_bytes]);
         }
-        self.pixels.Unmap(0, Some(&writes));
-        self.query_readback.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 24 }), Some(&mut mapped))?;
+        pixels_res.Unmap(0, Some(&writes));
+        query_res.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 24 }), Some(&mut mapped))?;
         let times = slice::from_raw_parts(mapped.cast::<u64>(), 3);
-        let bin_gpu_ms = times[1].saturating_sub(times[0]) as f64 * 1000. / self.queue.frequency;
-        let draw_gpu_ms = times[2].saturating_sub(times[1]) as f64 * 1000. / self.queue.frequency;
-        self.query_readback.Unmap(0, Some(&writes));
+        let bin_gpu_ms = times[1].saturating_sub(times[0]) as f64 * 1000. / queue_mut.frequency;
+        let draw_gpu_ms = times[2].saturating_sub(times[1]) as f64 * 1000. / queue_mut.frequency;
+        query_res.Unmap(0, Some(&writes));
         Ok(Timings { submit_ms, completed_ms, bin_gpu_ms, draw_gpu_ms })
+    }
+}
+
+struct PageScratch {
+    max_tiles: u64,
+    max_pixel_bytes: u64,
+    list_capacity: u32,
+    tile_meta: ID3D12Resource,
+    lists: ID3D12Resource,
+    dispatch_args: ID3D12Resource,
+    active_tiles: ID3D12Resource,
+    async_ring: AsyncRing,
+    scratch_bytes: u64,
+}
+
+pub struct PageRenderer {
+    pipelines: Arc<DevicePipelines>,
+    shared: Arc<SharedDeviceContext>,
+    commands: ID3D12Resource,
+    edges: ID3D12Resource,
+    fill_blocks: ID3D12Resource,
+    vector_offsets: [u64; 3],
+    command_count: u32,
+    default_sample_mode: u32,
+    cpu_scene: Option<Scene>,
+    scene_bytes: u64,
+    upload_copy_serial: u64,
+    pending_upload_wait: u64,
+    pending_upload: Option<(ID3D12CommandAllocator, Vec<ID3D12Resource>)>,
+    timestamps: ID3D12QueryHeap,
+    indirect_override: Option<bool>,
+    scratch: Option<PageScratch>,
+}
+
+impl Drop for PageRenderer {
+    fn drop(&mut self) {
+        if self.pending_upload.is_some() && self.upload_copy_serial > 0 {
+            if let Ok(evt) = unsafe { CreateEventW(None, false, false, PCWSTR::null()) } {
+                let evt = Event(evt);
+                unsafe { let _ = wait_fence_value(&self.shared.copy_fence, self.upload_copy_serial, evt.0); }
+            }
+            self.pending_upload = None;
+        }
+        if let Some(mut scratch) = self.scratch.take() {
+            unsafe { scratch.async_ring.wait_all(); }
+            if scratch.scratch_bytes > 0 {
+                DX12_VRAM_BYTES.fetch_sub(scratch.scratch_bytes, Ordering::Relaxed);
+            }
+        }
+        if self.scene_bytes > 0 {
+            DX12_VRAM_BYTES.fetch_sub(self.scene_bytes, Ordering::Relaxed);
+        }
+    }
+}
+
+impl PageRenderer {
+    pub unsafe fn open(input: &[u8], cache: Option<&Cache>, adapter: LUID) -> Result<Self> {
+        let shared = shared_device_for(adapter).ok_or_else(|| Error::from(E_FAIL))?;
+        let pipelines = renderer_pipelines(Some(adapter))?;
+        if pipelines.device.as_raw() != shared.device.as_raw() {
+            return Err(Error::from(E_FAIL));
+        }
+        let device = &pipelines.device;
+        let cache = cache.and_then(|cache| scratch_device(adapter)
+            .filter(|scratch| scratch.device.as_raw() == device.as_raw())
+            .map(|scratch| (cache, scratch)))
+            .and_then(|(cache, scratch)| scratch::digest(input).map(|key| (cache, key, scratch)));
+
+        let mut from_disk = None;
+        if let Some((cache, key, scratch)) = &cache {
+            if let Some(entry) = cache.read(*key) {
+                if let Some(layout) = VectorLayout::from_entry(&entry) {
+                    if let Ok(mut scratch_queue) = Queue::new(device) {
+                        if let Ok(Some(resource)) = load_scratch(scratch, &mut scratch_queue, entry) {
+                            scratch::record_hit(false);
+                            from_disk = Some((resource, layout));
+                        }
+                        let _ = scratch_queue.list.Close();
+                    }
+                }
+            }
+        }
+
+        let (commands, edges, fill_blocks, vector_offsets, layout, cpu_scene, upload_copy_serial, pending_upload) =
+            if let Some((resource, layout)) = from_disk {
+                let offsets = layout.offsets();
+                (resource.clone(), resource.clone(), resource, offsets, layout, None, 0, None)
+            } else {
+                let mut scene = Scene::decode(input).map_err(|message| Error::new(E_FAIL, message))?;
+                let bounds = scene.fill_block_bounds();
+                let layout = VectorLayout {
+                    lengths: [std::mem::size_of_val(scene.commands.as_slice()) as u32,
+                              std::mem::size_of_val(scene.edges.as_slice()) as u32,
+                              std::mem::size_of_val(bounds.as_slice()) as u32],
+                    fill_bounds: scene.fill_bounds(),
+                    planned_mode: scene.sample_mode(),
+                };
+                if let Some((cache, key, _)) = cache {
+                    let offsets = layout.offsets();
+                    let size = offsets[2] as usize + layout.lengths[2] as usize;
+                    if size <= scratch::MAX_ENTRY {
+                        let mut bytes = vec![0; size];
+                        for (source, offset, length) in [
+                            scene.commands.as_ptr().cast(),
+                            scene.edges.as_ptr().cast(),
+                            bounds.as_ptr().cast(),
+                        ].into_iter().zip(offsets).zip(layout.lengths)
+                            .map(|((source, offset), length)| (source, offset as usize, length as usize)) {
+                            bytes[offset..offset + length].copy_from_slice(slice::from_raw_parts(source, length));
+                        }
+                        cache.store(key, layout.metadata(), bytes);
+                    }
+                }
+                let k_alloc = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)?;
+                let k_list: ID3D12GraphicsCommandList =
+                    device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &k_alloc, None)?;
+                let (commands, commands_staging) = upload_copy_common(device, &k_list, &scene.commands)?;
+                let (edges, edges_staging) = upload_copy_common(device, &k_list, &scene.edges)?;
+                let (fill_blocks, blocks_staging) = upload_copy_common(device, &k_list, &bounds)?;
+                k_list.Close()?;
+                let k_cmd: ID3D12CommandList = k_list.cast()?;
+                let serial = {
+                    let _guard = shared.copy_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+                    shared.copy_queue.ExecuteCommandLists(&[Some(k_cmd)]);
+                    let serial = shared.copy_serial.fetch_add(1, Ordering::SeqCst) + 1;
+                    shared.copy_queue.Signal(&shared.copy_fence, serial)?;
+                    serial
+                };
+                scene.edges.clear();
+                scene.edges.shrink_to_fit();
+                (commands, edges, fill_blocks, [0; 3], layout, Some(scene), serial,
+                 Some((k_alloc, vec![commands_staging, edges_staging, blocks_staging])))
+            };
+
+        let mut timestamps = None;
+        device.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC {
+            Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 3, NodeMask: 0,
+        }, &mut timestamps)?;
+        let timestamps = timestamps.ok_or_else(|| Error::from(E_FAIL))?;
+        let scene_bytes = u64::from(layout.lengths[0])
+            + u64::from(layout.lengths[1])
+            + u64::from(layout.lengths[2]);
+        DX12_VRAM_BYTES.fetch_add(scene_bytes, Ordering::Relaxed);
+        Ok(Self {
+            pipelines,
+            shared,
+            commands,
+            edges,
+            fill_blocks,
+            vector_offsets,
+            command_count: layout.command_count(),
+            default_sample_mode: layout.planned_mode,
+            cpu_scene,
+            scene_bytes,
+            upload_copy_serial,
+            pending_upload_wait: upload_copy_serial,
+            pending_upload,
+            timestamps,
+            indirect_override: std::env::var("LEAFLET_BENCH_INDIRECT").ok().map(|value| value == "1"),
+            scratch: None,
+        })
+    }
+
+    unsafe fn ensure_scratch(&mut self, width: u32, height: u32) -> Result<()> {
+        let needed_tiles = u64::from(width.div_ceil(TILE)) * u64::from(height.div_ceil(TILE));
+        let needed_row_pitch = (width * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        let needed_pixel_bytes = u64::from(needed_row_pitch) * u64::from(height);
+        let needed_list_cap = compact_list_capacity(needed_tiles, self.command_count);
+        if let Some(scratch) = &self.scratch {
+            if scratch.max_tiles >= needed_tiles
+                && scratch.max_pixel_bytes >= needed_pixel_bytes
+                && scratch.list_capacity >= needed_list_cap
+            {
+                return Ok(());
+            }
+        }
+        if let Some(mut old) = self.scratch.take() {
+            old.async_ring.wait_all();
+            if old.scratch_bytes > 0 {
+                DX12_VRAM_BYTES.fetch_sub(old.scratch_bytes, Ordering::Relaxed);
+            }
+        }
+        let max_tiles = needed_tiles.max(65 * 65);
+        let max_pixel_bytes = needed_pixel_bytes.max(2304 * 520);
+        let list_capacity = compact_list_capacity(max_tiles, self.command_count).max(needed_list_cap);
+        let list_bytes = u64::from(list_capacity) * 4;
+        let meta_bytes = max_tiles * 8;
+        let active_bytes = max_tiles * 4;
+        let device = &self.shared.device;
+        let uav = |bytes| buffer(device, bytes, D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        let tile_meta = uav(meta_bytes)?;
+        let lists = uav(list_bytes)?;
+        let dispatch_args = uav(20)?;
+        let active_tiles = uav(active_bytes)?;
+        let async_ring = AsyncRing::new(Arc::clone(&self.shared), max_pixel_bytes)?;
+        let scratch_bytes = list_bytes + meta_bytes + 20 + active_bytes
+            + (RING_SLOTS as u64) * max_pixel_bytes;
+        DX12_VRAM_BYTES.fetch_add(scratch_bytes, Ordering::Relaxed);
+        self.scratch = Some(PageScratch {
+            max_tiles,
+            max_pixel_bytes,
+            list_capacity,
+            tile_meta,
+            lists,
+            dispatch_args,
+            active_tiles,
+            async_ring,
+            scratch_bytes,
+        });
+        Ok(())
+    }
+
+    pub unsafe fn render_direct(
+        &mut self,
+        cmd_start: u32,
+        cmd_end: u32,
+        sample_compositing: u32,
+        width: u32,
+        height: u32,
+        zoom: f32,
+        origin: [f32; 2],
+        background: u32,
+        texture: &ID3D12Resource,
+        wait_graphics_fence: Option<&ID3D12Fence>,
+        wait_graphics_value: u64,
+    ) -> Result<u64> {
+        if width == 0 || height == 0 || width > 2048 || height > 2048
+            || cmd_start >= cmd_end || cmd_end > self.command_count
+        {
+            return Err(Error::from(E_FAIL));
+        }
+        let desc = texture.GetDesc();
+        if desc.Width != width.into() || desc.Height != height
+            || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+        {
+            return Err(Error::from(E_FAIL));
+        }
+        if self.pending_upload.is_some() {
+            let completed = self.shared.copy_fence.GetCompletedValue();
+            if completed != u64::MAX && completed >= self.upload_copy_serial {
+                self.pending_upload = None;
+            }
+        }
+        self.ensure_scratch(width, height)?;
+        let row_pitch = (width * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        let tiles_x = width.div_ceil(TILE);
+        let tiles_y = height.div_ceil(TILE);
+        let indirect = tiles_x * tiles_y < 65536 && self.indirect_override.unwrap_or(true);
+        let sample_mode = match sample_compositing {
+            0..=2 | 4 => sample_compositing,
+            3 => self.cpu_scene.as_ref().map_or(self.default_sample_mode, |s| {
+                s.span_sample_mode(cmd_start as usize, cmd_end as usize)
+            }),
+            _ => self.default_sample_mode,
+        };
+        let capture = crate::profile::capture();
+        let scratch = self.scratch.as_mut().unwrap();
+        let constants = [
+            width, height, cmd_start, cmd_end, tiles_x,
+            zoom.to_bits(), origin[0].to_bits(), origin[1].to_bits(), background,
+            sample_mode, u32::from(indirect), row_pitch / 4, scratch.list_capacity,
+        ];
+        let ring = &mut scratch.async_ring;
+        let slot_idx = ring.ring_index % RING_SLOTS;
+        ring.ring_index = ring.ring_index.wrapping_add(1);
+
+        let compute_slot = &mut ring.compute_slots[slot_idx];
+        wait_fence_value(&ring.shared.compute_fence, compute_slot.compute_serial, ring.fence_event.0)?;
+        wait_fence_value(&ring.shared.copy_fence, compute_slot.copy_serial, ring.fence_event.0)?;
+        harvest_slot(&ring.shared, compute_slot);
+
+        let copy_slot = &mut ring.copy_slots[slot_idx];
+        wait_fence_value(&ring.shared.copy_fence, copy_slot.copy_serial, ring.fence_event.0)?;
+        copy_slot.pending_staging.clear();
+
+        compute_slot.allocator.Reset()?;
+        compute_slot.list.Reset(&compute_slot.allocator, None)?;
+        transition(&compute_slot.list, &compute_slot.output,
+                   D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Renderer::record_compute_dispatch(
+            &self.pipelines,
+            &self.commands,
+            &self.edges,
+            &self.fill_blocks,
+            self.vector_offsets,
+            &scratch.lists,
+            &scratch.dispatch_args,
+            &scratch.active_tiles,
+            &scratch.tile_meta,
+            &self.timestamps,
+            &compute_slot.list,
+            compute_slot.output.GetGPUVirtualAddress(),
+            &constants,
+            tiles_x,
+            tiles_y,
+            indirect,
+            true,
+            sample_mode,
+        )?;
+        transition(&compute_slot.list, &compute_slot.output,
+                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        if capture & 1 != 0 {
+            compute_slot.list.ResolveQueryData(
+                &self.timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, &compute_slot.query_readback, 0);
+        }
+        compute_slot.list.Close()?;
+
+        let compute_serial = {
+            let _guard = ring.shared.compute_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+            if self.pending_upload_wait > 0 {
+                ring.shared.compute_queue.Wait(&ring.shared.copy_fence, self.pending_upload_wait)?;
+                self.pending_upload_wait = 0;
+            }
+            ring.shared.compute_queue.ExecuteCommandLists(&[Some(compute_slot.command.clone())]);
+            let serial = ring.shared.compute_serial.fetch_add(1, Ordering::SeqCst) + 1;
+            ring.shared.compute_queue.Signal(&ring.shared.compute_fence, serial)?;
+            serial
+        };
+
+        copy_slot.allocator.Reset()?;
+        copy_slot.list.Reset(&copy_slot.allocator, None)?;
+        copy_to_shared(&copy_slot.list, texture, &compute_slot.output, width, height, row_pitch);
+        copy_slot.list.Close()?;
+
+        let copy_serial = {
+            let _guard = ring.shared.copy_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+            ring.shared.copy_queue.Wait(&ring.shared.compute_fence, compute_serial)?;
+            if let Some(gf) = wait_graphics_fence {
+                if wait_graphics_value > 0 {
+                    ring.shared.copy_queue.Wait(gf, wait_graphics_value)?;
+                }
+            }
+            ring.shared.copy_queue.ExecuteCommandLists(&[Some(copy_slot.command.clone())]);
+            let serial = ring.shared.copy_serial.fetch_add(1, Ordering::SeqCst) + 1;
+            ring.shared.copy_queue.Signal(&ring.shared.copy_fence, serial)?;
+            serial
+        };
+
+        compute_slot.compute_serial = compute_serial;
+        compute_slot.copy_serial = copy_serial;
+        compute_slot.capture_token = capture;
+        copy_slot.copy_serial = copy_serial;
+        Ok(copy_serial)
     }
 }

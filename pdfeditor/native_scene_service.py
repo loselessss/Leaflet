@@ -9,6 +9,8 @@ import threading
 import time
 import uuid
 
+from .dev_trace import ipc_finish, ipc_start
+
 _services = {}
 _services_lock = threading.Lock()
 
@@ -23,6 +25,7 @@ class SceneServiceJob:
         self.cancelled_at = None
         self.hard_cancel_at = None
         self.finished = threading.Event()
+        self.trace_request = None
 
     def poll(self):
         self.service.collect(self)
@@ -93,6 +96,7 @@ class SceneService:
             temporary = path.with_suffix(".tmp")
             try:
                 temporary.write_text("\0".join(command[1:]), encoding="utf-8")
+                job.trace_request = ipc_start()
                 temporary.replace(path)
             except Exception:
                 self.jobs.pop(identifier)
@@ -101,6 +105,7 @@ class SceneService:
         return job
 
     def _complete(self, job, code):
+        ipc_finish(job.trace_request, "Scene service request to result")
         job.returncode = -15 if job.cancelled_at is not None and code == 0 else code
         self.jobs.pop(job.identifier, None)
         if job.cancelled_at is not None and job.cleanup_directory:

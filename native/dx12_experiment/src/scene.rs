@@ -32,10 +32,15 @@ fn is_fill(kind: u32) -> bool {
 
 impl Scene {
     pub fn sample_mode(&self) -> u32 {
-        if self.commands.iter().any(|c| c.kind >= 6 || (c.kind == 3 && c.even_odd != 0)) {
+        self.span_sample_mode(0, self.commands.len())
+    }
+
+    pub fn span_sample_mode(&self, start: usize, end: usize) -> u32 {
+        let slice = &self.commands[start.min(self.commands.len())..end.min(self.commands.len())];
+        if slice.iter().any(|c| c.kind >= 6 || (c.kind == 3 && c.even_odd != 0)) {
             4
         } else {
-            u32::from(self.needs_sample_compositing())
+            u32::from(self.needs_sample_compositing_in(start, end))
         }
     }
 
@@ -174,7 +179,7 @@ fn path(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>) -> Result<(), &'
             };
             subpath = Some((start, next));
         }
-        if edges.len() > 2_000_000 {
+        if edges.len() > 4_000_000 {
             return Err("too many flattened edges");
         }
     }
@@ -196,8 +201,16 @@ impl Scene {
     // Experimental rule for sampled vector spans. Dense opaque strips inside
     // a fractional-opacity group benefit from resolving coverage together.
     pub fn needs_sample_compositing(&self) -> bool {
-        self.commands.iter().enumerate().any(|(index, group)| {
+        self.needs_sample_compositing_in(0, self.commands.len())
+    }
+
+    pub fn needs_sample_compositing_in(&self, start: usize, end: usize) -> bool {
+        let end = end.min(self.commands.len());
+        let start = start.min(end);
+        self.commands[start..end].iter().enumerate().any(|(rel, group)| {
+            let index = start + rel;
             matches!(group.kind, 3 | 4) && f32::from_bits(group.color_or_opacity) < 1.0 &&
+                group.peer as usize > index && (group.peer as usize) < end &&
                 self.commands[index + 1..group.peer as usize].iter().filter(|draw| {
                     let b = draw.bounds;
                     let short_side = (b[2] - b[0]).min(b[3] - b[1]);
@@ -210,7 +223,7 @@ impl Scene {
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
         let mut input = Input(bytes);
         let count = input.u32()? as usize;
-        if !(1..=65_536).contains(&count) {
+        if !(1..=262_144).contains(&count) {
             return Err("invalid command count");
         }
         let mut scene = Self { commands: Vec::with_capacity(count), edges: Vec::new() };
@@ -296,7 +309,8 @@ impl Scene {
                     if scopes.len() == MAX_DEPTH { return Err("too many nested scopes"); }
                     if matches!(kind, 3 | 4) &&
                         (!(0. ..=1.).contains(&f32::from_bits(color_or_opacity)) ||
-                         even_odd > if kind == 3 { 11 } else { 0 }) {
+                         (kind == 3 && ((even_odd & 0xFF) > 11 || (even_odd & !0x1FF) != 0)) ||
+                         (kind == 4 && even_odd != 0)) {
                         return Err("invalid opacity or blend mode");
                     }
                     if kind == 8 && even_odd > 1 { return Err("invalid mask kind"); }

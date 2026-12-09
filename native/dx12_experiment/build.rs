@@ -35,7 +35,8 @@ fn main() {
     for (source, entry, profile) in [
         ("tiles.hlsl", "Signature", "rootsig_1_0"),
         ("tiles.hlsl", "InitDispatch", "cs_6_0"),
-        ("tiles.hlsl", "BinTiles", "cs_6_0"),
+        ("tiles.hlsl", "BinCountTiles", "cs_6_0"),
+        ("tiles.hlsl", "BinFillTiles", "cs_6_0"),
         ("tiles.hlsl", "DrawTiles", "cs_6_0"),
         ("tiles.hlsl", "DrawScanlines", "cs_6_0"),
         ("tiles.hlsl", "DrawAdvancedTiles", "cs_6_0"),

@@ -14,6 +14,8 @@ from pathlib import Path
 import sys
 from threading import Thread
 
+from . import dev_trace
+
 
 ABI_VERSION = 28
 DRIVER_NAMES = {0: "none", 1: "hardware", 2: "warp"}
@@ -689,7 +691,11 @@ class D2DSurface:
 
     def request_sharp_scene(self, scene, transform):
         """Queue exact GPU composition on a separate context; never wait here."""
-        return self._sharp_scene_call("spdf_d2d_request_sharp", scene, transform)
+        started = dev_trace.sharp_start()
+        pending = self._sharp_scene_call("spdf_d2d_request_sharp", scene, transform)
+        if pending and started is not None:
+            dev_trace.sharp_requested(self, (scene._handle.value, tuple(transform)), started)
+        return pending
 
     def draw_sharp_scene(self, scene, transform):
         return self._sharp_scene_call("spdf_d2d_draw_sharp", scene, transform)
@@ -706,6 +712,9 @@ class D2DSurface:
         if self.closed:
             return 0
         result = self._library.spdf_d2d_sharp_status(self._handle)
+        if result not in (1, 3):
+            outcome = "완료" if result == 2 else "실패" if result < 0 else "취소"
+            dev_trace.sharp_finish(self, outcome)
         _check_hresult(result, "Direct2D sharp frame preparation")
         return result
 
@@ -716,6 +725,7 @@ class D2DSurface:
     def cancel_sharp(self):
         if not self.closed:
             self._library.spdf_d2d_cancel_sharp(self._handle)
+            dev_trace.sharp_finish(self, "취소")
 
     def release_document_night(self):
         setter = getattr(self._library, 'spdf_d2d_set_document_night_lut', None)
@@ -998,6 +1008,7 @@ class D2DSurface:
             for style in tuple(self._stroke_styles):
                 style.close()
             self._library.spdf_d2d_destroy_surface(self._handle)
+            dev_trace.sharp_finish(self, "취소")
             self._handle = c_void_p()
 
     def __enter__(self):

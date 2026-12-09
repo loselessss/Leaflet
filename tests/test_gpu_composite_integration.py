@@ -89,7 +89,7 @@ class CompositeIntegrationTests(unittest.TestCase):
                     draws = [("path", edge, None, 0xffe82010, 12, None, None),
                              *(group * repeats), ("path", edge, None, 0xff30b020, 2, None, None)]
                     has_dx12 = dll.is_file() and surface.info.driver == "hardware" and policy != "0"
-                    eligible = has_dx12 and not knockout and (policy == "prefer" or repeats > 1)
+                    eligible = has_dx12 and (policy == "prefer" or repeats > 1)
                     expected_backends = (1,)
                     if eligible:
                         expected_backends = (3,) if policy in ("1", "prefer") else (1, 3)
@@ -427,6 +427,8 @@ class CompositeIntegrationTests(unittest.TestCase):
         for dpi in (96, 120, 144):
             self.surface.resize(64, 64, dpi)
             with self.subTest(dpi=dpi):
+                # Warm D3D11On12 blend pipelines before comparing fenced vs batched passes.
+                draw(True)
                 expected = draw(True)
                 self.assertEqual(draw(False), expected)
                 self.assertEqual(draw(False), expected)
@@ -999,3 +1001,104 @@ class CompositeIntegrationTests(unittest.TestCase):
         finally:
             for path in (fast, general, hole):
                 path.close()
+
+    def test_dx12_root_scope_penetration_clip_push_gradients_and_multipass(self):
+        surface = self.surface
+        dll = Path(__file__).resolve().parents[1] / "native/bin/leaflet_dx12_experiment.dll"
+        if not dll.is_file() or surface.info.driver != "hardware":
+            self.skipTest("DX12 hardware experiment DLL required")
+        policy = os.environ.get("LEAFLET_DX12_TILES")
+        if policy == "0":
+            self.skipTest("DX12 tiles disabled")
+        box = surface.create_path((("move", 6, 6), ("line", 58, 6), ("line", 58, 58),
+                                   ("line", 6, 58), ("close",)))
+        clip = surface.create_path((("move", 10, 10), ("line", 54, 10), ("line", 54, 54),
+                                    ("line", 10, 54), ("close",)))
+        sep = surface.create_path((("move", 0, 32), ("line", 64, 32)))
+        try:
+            clip_block = [
+                ("clip_push", clip, None),
+                ("path", box, 0x802060c0, None, 0, None, None),
+                ("clip_pop", None),
+            ] * 40
+            # Wrapped inside root composite_push + separated by unsupported stroke => 2 DX12 passes + D2D separator.
+            draws = [
+                ("composite_push", 0, 1.0, False, True),
+                *clip_block,
+                ("path", sep, None, 0xffd02020, 4, None, None),
+                *clip_block,
+                ("composite_pop", None),
+            ]
+            self._check_vector_pass_pixels(draws, (1, 3) if policy not in ("1", "prefer") else (3,))
+        finally:
+            sep.close()
+            clip.close()
+            box.close()
+
+    def test_dx12_compact_binning_handles_over_8000_fills_and_frees_vram(self):
+        from tests.test_d2d_backend import D2DSurface
+        library = Path(__file__).resolve().parents[1] / "native/bin/spdf_d2d_renderer.dll"
+        dll = Path(__file__).resolve().parents[1] / "native/bin/leaflet_dx12_experiment.dll"
+        if not dll.is_file() or self.surface.info.driver != "hardware":
+            self.skipTest("DX12 hardware experiment DLL required")
+        if os.environ.get("LEAFLET_DX12_TILES") == "0":
+            self.skipTest("DX12 tiles disabled")
+        dx12 = ctypes.CDLL(str(dll))
+        dx12.leaflet_dx12_vram_bytes.restype = ctypes.c_uint64
+        baseline_vram = dx12.leaflet_dx12_vram_bytes()
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.CreateWindowExW.argtypes = [
+            ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        user32.CreateWindowExW.restype = ctypes.c_void_p
+        user32.DestroyWindow.argtypes = [ctypes.c_void_p]
+        user32.DestroyWindow.restype = ctypes.c_int
+        hwnd = user32.CreateWindowExW(
+            0, "STATIC", "sPDF DX12 VRAM Test", 0, 0, 0, 256, 256, None, None, None, None)
+        self.assertTrue(hwnd)
+        try:
+            with D2DSurface(hwnd, 256, 256, path=library) as surface:
+                path = surface.create_path((("move", 8, 8), ("line", 248, 8), ("line", 248, 248),
+                                            ("line", 8, 248), ("close",)))
+                try:
+                    draws = [("path", path, 0x402080e0, None, 0, None, None)] * 8500
+                    transform = (1, 0, 0, 1, 0, 0)
+                    with closing(surface.create_scene(256, 256, draws)) as retained:
+                        surface.begin_frame(0xffffffff)
+                        surface.draw_scene(retained, transform)
+                        reference = surface.read_pixels_bgra(256, 256)
+                        surface.end_frame()
+                        surface.take_drawn_tile_backends()
+                        self.assertTrue(surface.request_sharp_scene(retained, transform))
+                        deadline = time.monotonic() + 20
+                        status = surface.sharp_status()
+                        while status in (1, 3) and time.monotonic() < deadline:
+                            time.sleep(.005)
+                            status = surface.sharp_status()
+                        self.assertEqual(status, 2)
+                        surface.begin_frame(0xffffffff)
+                        self.assertTrue(surface.draw_sharp_scene(retained, transform))
+                        backends = surface.take_drawn_tile_backends()
+                        actual = surface.read_pixels_bgra(256, 256)
+                        surface.end_frame()
+                        if backends & 2:
+                            self.assertGreater(dx12.leaflet_dx12_vram_bytes(), baseline_vram)
+                        if os.environ.get("LEAFLET_DX12_TILES") in ("1", "prefer"):
+                            self.assertIn(backends, (2, 3))
+                        else:
+                            self.assertIn(backends, (1, 2, 3))
+                        sample = (128 * 256 + 128) * 4
+                        self.assertLessEqual(
+                            max(abs(a - b) for a, b in zip(actual[sample:sample + 4], reference[sample:sample + 4])),
+                            2,
+                        )
+                finally:
+                    path.close()
+            deadline = time.monotonic() + 2
+            while dx12.leaflet_dx12_vram_bytes() != baseline_vram and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertEqual(dx12.leaflet_dx12_vram_bytes(), baseline_vram)
+        finally:
+            user32.DestroyWindow(hwnd)

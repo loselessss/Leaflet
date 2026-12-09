@@ -23,6 +23,8 @@ mod worker;
 mod widget;
 #[path = "reader_view/surface.rs"]
 mod surface;
+#[path = "reader_view/profile.rs"]
+mod profile;
 
 const PAGE_GAP: f64 = 16.0;
 const TILE_PIXELS: i32 = 512;
@@ -117,6 +119,7 @@ impl Transform {
     }
 
     fn map_rect(self, rect: Rect) -> Rect {
+        let _span = profile::Span::new("Map page rectangle");
         if self.xy == 0.0 && self.yx == 0.0 {
             let mut x = self.xx * rect.x + self.dx;
             let mut y = self.yy * rect.y + self.dy;
@@ -167,6 +170,7 @@ pub struct ReaderLayout {
 impl ReaderLayout {
     #[new]
     fn new(specs: Vec<PageSpec>, zoom: f64) -> PyResult<Self> {
+        let _span = profile::Span::new("Layout construction");
         if !zoom.is_finite() || zoom <= 0.0 {
             return Err(PyValueError::new_err("reader zoom must be positive and finite"));
         }
@@ -192,6 +196,7 @@ impl ReaderLayout {
     }
 
     fn geometry(&self) -> (Vec<LayoutRow>, RectValues) {
+        let _span = profile::Span::new("Page geometry");
         let rows = self.pages.iter().map(|page| {
             (page.number, page.transform.values(), page.bounds.values())
         }).collect();
@@ -204,6 +209,7 @@ impl ReaderLayout {
     }
 
     fn visible_pages(&self, exposed: RectValues) -> Vec<usize> {
+        let _span = profile::Span::new("Visible pages");
         let exposed = Rect::from(exposed);
         self.pages.iter().filter(|page| page.bounds.intersection(exposed).is_some())
             .map(|page| page.number).collect()
@@ -211,6 +217,7 @@ impl ReaderLayout {
 
     fn vector_region(&self, number: usize, exposed: RectValues, scale: f64,
                      padded: bool, guard: bool) -> Option<RectValues> {
+        let _span = profile::Span::new("Vector region");
         let page = self.pages.iter().find(|page| page.number == number)?;
         let visible = page.inverse.map_rect(exposed.into());
         let region = visible.intersection(page.paper)?;
@@ -231,6 +238,7 @@ impl ReaderLayout {
 
     fn tiles(&self, exposed: RectValues, pages: Vec<usize>, zoom: f64,
              device_ratio: f64) -> Vec<TileKey> {
+        let _span = profile::Span::new("Tile planning");
         let exposed = Rect::from(exposed);
         // Supersample small text at fit-page zoom, with a viewport pixel cap
         // to keep high-DPI and oversized windows within the raster budget.
@@ -272,6 +280,7 @@ impl ReaderLayout {
 
     fn sharp_geometry(&self, number: usize, point: Point, cursor: Point,
                       size: (i32, i32)) -> Option<(Matrix, (i64, i64))> {
+        let _span = profile::Span::new("Sharp tile geometry");
         let transform = self.pages.iter().find(|page| page.number == number)?.transform;
         let target = transform.map(point);
         let origin = |extent: f64, viewport: i32, position: f64| {
@@ -305,6 +314,7 @@ fn reader_visible_fraction(page: RectValues, exposed: RectValues) -> Option<Rect
 
 #[pyfunction]
 fn reader_vector_scale(zoom: f64, device_ratio: f64, maximum: f64) -> f64 {
+    let _span = profile::Span::new("Vector scale");
     let scale = (zoom * device_ratio).max(1.0);
     let mut bucket = 1.0;
     while bucket < scale && bucket < maximum {
@@ -316,6 +326,7 @@ fn reader_vector_scale(zoom: f64, device_ratio: f64, maximum: f64) -> f64 {
 #[pyfunction]
 fn reader_zoom_frame(start: f64, target: f64, elapsed: f64,
                      duration: f64, frame_ms: i32) -> (f64, Option<i32>) {
+    let _span = profile::Span::new("Zoom interpolation");
     let elapsed = elapsed.max(0.0);
     let progress = elapsed / duration;
     if progress >= 1.0 {
@@ -384,6 +395,8 @@ fn reader_draw_d2d_tiles(view: &Bound<'_, PyAny>, page: usize,
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ReaderLayout>()?;
+    module.add_function(wrap_pyfunction!(profile::reader_trace_begin, module)?)?;
+    module.add_function(wrap_pyfunction!(profile::reader_trace_end, module)?)?;
     module.add("READER_TILE_PIXELS", TILE_PIXELS)?;
     module.add("READER_MAX_VISIBLE_TILES", MAX_VISIBLE_TILES)?;
     module.add_function(wrap_pyfunction!(reader_visible_fraction, module)?)?;
