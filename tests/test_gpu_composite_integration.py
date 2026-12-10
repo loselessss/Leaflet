@@ -1405,3 +1405,60 @@ class CompositeIntegrationTests(unittest.TestCase):
             hairline.close()
             curve.close()
             tri.close()
+
+    def test_dx12_stage5b_luminosity_lut_dashed_hairline_and_coverage_recovery(self):
+        import subprocess
+        import sys
+        surface = self.surface
+        dll = Path(__file__).resolve().parents[1] / "native/bin/leaflet_dx12_experiment.dll"
+        if not dll.is_file() or surface.info.driver != "hardware":
+            self.skipTest("DX12 hardware experiment DLL required")
+        if os.environ.get("LEAFLET_DX12_TILES") == "0":
+            self.skipTest("DX12 tiles disabled")
+        script = (
+            "import ctypes, pymupdf, time\n"
+            "from contextlib import closing\n"
+            "from PyQt5.QtWidgets import QApplication\n"
+            "from pdfeditor.d2d_backend import D2DSurface\n"
+            "from pdfeditor.rust_scene_compiler import compile_vector_page\n"
+            "from tests.gpu_support_fixtures import cases\n"
+            "app = QApplication([])\n"
+            "u = ctypes.WinDLL('user32')\n"
+            "u.CreateWindowExW.restype = ctypes.c_void_p\n"
+            "u.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p,"
+            " ctypes.c_uint32, *([ctypes.c_int] * 4), *([ctypes.c_void_p] * 4)]\n"
+            "h = u.CreateWindowExW(0, 'STATIC', 'dx12-s5b', 0, 0, 0, 240, 180, None, None, None, None)\n"
+            "s = D2DSurface(h, 240, 180)\n"
+            "try:\n"
+            "    c = cases()\n"
+            "    for name in ('Soft mask', 'Hairline dash', 'Backdrop blend'):\n"
+            "        with pymupdf.open(stream=c[name], filetype='pdf') as doc:\n"
+            "            pg = doc[0]\n"
+            "            comp = compile_vector_page(pg)\n"
+            "            assert comp.supported, f'{name}: {comp.reason}'\n"
+            "            xf = (min(240.0 / pg.rect.width, 180.0 / pg.rect.height), 0.0, 0.0, min(240.0 / pg.rect.width, 180.0 / pg.rect.height), 0.0, 0.0)\n"
+            "            ref = None; bk = 0; act = None; dl = time.monotonic() + 3.0\n"
+            "            while True:\n"
+            "                with closing(s.create_rust_scene(comp, pg.rect.width, pg.rect.height)) as ret:\n"
+            "                    if ref is None:\n"
+            "                        s.begin_frame(0xffffffff); s.draw_scene(ret, xf)\n"
+            "                        ref = s.read_pixels_bgra(240, 180); s.end_frame()\n"
+            "                    s.take_drawn_tile_backends(); assert s.request_sharp_scene(ret, xf)\n"
+            "                    end = time.monotonic() + 15\n"
+            "                    while s.sharp_status() in (1, 3) and time.monotonic() < end: time.sleep(0.005)\n"
+            "                    assert s.sharp_status() == 2\n"
+            "                    s.begin_frame(0xffffffff); assert s.draw_sharp_scene(ret, xf)\n"
+            "                    bk = s.take_drawn_tile_backends(); act = s.read_pixels_bgra(240, 180); s.end_frame()\n"
+            "                if bk == 1 and time.monotonic() < dl: time.sleep(0.15); continue\n"
+            "                break\n"
+            "            diff = sum(abs(a - b) for a, b in zip(act, ref)) / max(1, len(act))\n"
+            "            assert bk == 2, f'{name}: bk={bk}'\n"
+            "            assert diff < 2.5, f'{name}: diff={diff}'\n"
+            "finally:\n"
+            "    s.close(); u.DestroyWindow(h)\n"
+        )
+        env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "LEAFLET_DX12_TILES": "prefer"}
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

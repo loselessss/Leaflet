@@ -12,7 +12,7 @@
 - Unify Direct2D (`D3D11On12` + `IDXGISwapChain3`) and the DX12 tile worker onto a shared D3D12 device with dedicated Graphics, Compute, and Copy queues, unified VRAM budgeting, and a GPU-fence-synchronized zero-copy tile pool.
 - Expand the optional DX12 tile renderer with two-pass compact atomic binning, page-resident GPU scene reuse, scope-penetrating multi-pass routing (`CLIP_PUSH`/`CLIP_POP`, isolated knockout, and per-path segment caps), concurrent `Dx12Worker` and Direct2D worker execution, and safe GPU timestamp draining on ring teardown.
 - Add page-space spatial cell grids and analytic antialiasing to lift per-path segment caps in the DX12 tile renderer, and support native DX12 strokes, premultiplied bitmaps, non-separable blend modes (12..15), opacity groups, alpha masks, and full-page pure DX12 routing.
-- Complete DX12 compute support for hairlines, general affine and rotated views, gradient meshes, tiling patterns, and backdrop bitmaps, and skip redundant CPU path tessellation and tile spatial indexing on pure DX12 pages.
+- Complete DX12 compute support for hairlines (including dashed hairlines), general affine and rotated views, gradient meshes, tiling patterns, backdrop bitmaps, Luminosity 3D LUT soft masks, and non-isolated backdrop-recovery blend groups (`COVERAGE`). Skip upfront D2D geometry/bitmap/binding COM creation and batch D3D11On12 tile import flushes on DX12 hardware surfaces while preserving the existing Direct2D path for non-DX12 environments.
 
 ### 버그 수정
 

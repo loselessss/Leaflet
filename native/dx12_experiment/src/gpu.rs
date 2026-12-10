@@ -769,7 +769,7 @@ fn compact_list_capacity(tiles: u64, command_count: u32) -> u32 {
     }
 }
 
-const VECTOR_CACHE_VERSION: u32 = 3;
+const VECTOR_CACHE_VERSION: u32 = 4;
 
 pub struct Renderer {
     pipelines: Arc<DevicePipelines>,

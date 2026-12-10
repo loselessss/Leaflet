@@ -44,7 +44,7 @@ impl Scene {
     pub fn span_sample_mode(&self, start: usize, end: usize) -> u32 {
         let slice = &self.commands[start.min(self.commands.len())..end.min(self.commands.len())];
         if slice.iter().any(|c| {
-            matches!(c.kind, 6..=13) || (c.kind == 3 && ((c.even_odd & 0xFF) != 0 || (c.even_odd & 0x100) != 0))
+            matches!(c.kind, 6..=15) || (c.kind == 3 && ((c.even_odd & 0xFF) != 0 || (c.even_odd & 0x100) != 0))
         }) {
             4
         } else {
@@ -233,6 +233,118 @@ fn flatten_polyline(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>) -> R
             return Err("too many polyline edges");
         }
     }
+    let mut bounds = EMPTY;
+    for &[x0, y0, x1, y1] in &edges[first..] {
+        bounds = union(bounds, [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]);
+    }
+    Ok(bounds)
+}
+
+fn append_dashed_polyline(
+    data: &[u8],
+    matrix: Matrix,
+    dash_offset: f32,
+    dash_scale: f32,
+    dashes: &[f32],
+    edges: &mut Vec<[f32; 4]>,
+) -> Result<Bounds, &'static str> {
+    if dashes.is_empty() {
+        return flatten_polyline(data, matrix, edges);
+    }
+    let scale = if dash_scale > 0.0 { dash_scale } else { 1.0 };
+    let mut pattern = Vec::with_capacity(if dashes.len() % 2 == 1 { dashes.len() * 2 } else { dashes.len() });
+    for &d in dashes {
+        pattern.push(d * scale);
+    }
+    if dashes.len() % 2 == 1 {
+        for &d in dashes {
+            pattern.push(d * scale);
+        }
+    }
+    let period: f32 = pattern.iter().sum();
+    if !period.is_finite() || period <= 1e-6 {
+        return flatten_polyline(data, matrix, edges);
+    }
+    let first = edges.len();
+    let mut input = Input(data);
+    let mut subpath: Option<(Point, Point)> = None;
+    let mut contour: Vec<[f32; 4]> = Vec::new();
+    let emit_contour = |contour: &mut Vec<[f32; 4]>, edges: &mut Vec<[f32; 4]>| -> Result<(), &'static str> {
+        if contour.is_empty() {
+            return Ok(());
+        }
+        let mut phase = (dash_offset * scale).rem_euclid(period);
+        let mut idx = 0usize;
+        while idx + 1 < pattern.len() && phase >= pattern[idx] {
+            phase -= pattern[idx];
+            idx += 1;
+        }
+        let mut rem = (pattern[idx] - phase).max(0.0);
+        for &[x0, y0, x1, y1] in contour.iter() {
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            let seg_len = dx.hypot(dy);
+            if seg_len <= 1e-7 {
+                continue;
+            }
+            let mut t0 = 0.0f32;
+            let mut left = seg_len;
+            while left > 1e-7 && t0 < 1.0 {
+                while rem <= 1e-7 {
+                    idx = (idx + 1) % pattern.len();
+                    rem = pattern[idx];
+                }
+                let advance = rem.min(left);
+                let t1 = if advance >= left - 1e-7 { 1.0 } else { (t0 + advance / seg_len).min(1.0) };
+                if idx % 2 == 0 {
+                    edges.push([x0 + dx * t0, y0 + dy * t0, x0 + dx * t1, y0 + dy * t1]);
+                    if edges.len() > MAX_EDGES {
+                        return Err("too many dashed hairline edges");
+                    }
+                }
+                t0 = t1;
+                left -= advance;
+                rem -= advance;
+            }
+        }
+        contour.clear();
+        Ok(())
+    };
+    while !input.0.is_empty() {
+        let tag = input.take(1)?[0];
+        if tag == 1 {
+            emit_contour(&mut contour, edges)?;
+            let start = input.point(matrix)?;
+            subpath = Some((start, start));
+        } else if tag == 4 {
+            if let Some((start, current)) = subpath.take() {
+                line(&mut contour, current, start, true);
+                emit_contour(&mut contour, edges)?;
+            }
+        } else {
+            let (start, current) = subpath.ok_or("polyline must start with a move")?;
+            let next = match tag {
+                2 => {
+                    let next = input.point(matrix)?;
+                    line(&mut contour, current, next, true);
+                    next
+                }
+                3 => {
+                    let first_pt = input.point(matrix)?;
+                    let second_pt = input.point(matrix)?;
+                    let next = input.point(matrix)?;
+                    cubic(&mut contour, current, first_pt, second_pt, next, 0, true);
+                    next
+                }
+                _ => return Err("unrecognized polyline operation"),
+            };
+            subpath = Some((start, next));
+        }
+        if contour.len() > MAX_EDGES {
+            return Err("too many polyline edges");
+        }
+    }
+    emit_contour(&mut contour, edges)?;
     let mut bounds = EMPTY;
     for &[x0, y0, x1, y1] in &edges[first..] {
         bounds = union(bounds, [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]);
@@ -510,6 +622,7 @@ impl Scene {
             image_pixels: Vec::new(),
         };
         let mut image_table: HashMap<u32, (u32, u32, u32)> = HashMap::new();
+        let mut lum_lut: Option<(u32, u32)> = None;
         let mut raw_scratch: Vec<[f32; 4]> = Vec::new();
         let mut scopes = Vec::<(usize, Bounds, bool)>::new();
         for index in 0..count {
@@ -531,7 +644,7 @@ impl Scene {
             };
             if matches!(kind, 0 | 1 | 6 | 7 | 8) {
                 let mut paint = Input(payload);
-                let shape = if matches!(kind, 6 | 7) {
+                let shape = if matches!(kind, 6 | 7) || (kind == 8 && (even_odd & 4) != 0) {
                     let path_size = paint.u32()? as usize;
                     paint.take(path_size)?
                 } else {
@@ -587,6 +700,35 @@ impl Scene {
                         previous = position;
                     }
                     if !paint.0.is_empty() { return Err("trailing gradient data"); }
+                } else if kind == 8 && (even_odd & 4) != 0 {
+                    let lut_flags = paint.u32()?;
+                    let edge = paint.u32()?;
+                    if !(2..=65).contains(&edge) {
+                        return Err("invalid luminosity lut edge");
+                    }
+                    let count_lut = (edge as usize) * (edge as usize) * (edge as usize);
+                    if lut_flags == 1 {
+                        let lut_bytes = paint.take(count_lut)?;
+                        let words = count_lut.div_ceil(4);
+                        if scene.image_pixels.len() + words > MAX_IMAGE_PIXELS {
+                            return Err("luminosity lut budget exceeded");
+                        }
+                        let word_offset = scene.image_pixels.len() as u32;
+                        for chunk in lut_bytes.chunks(4) {
+                            let mut buf = [0u8; 4];
+                            buf[..chunk.len()].copy_from_slice(chunk);
+                            scene.image_pixels.push(u32::from_le_bytes(buf));
+                        }
+                        lum_lut = Some((word_offset, edge));
+                    } else if lut_flags == 0 {
+                        let &(_, existing_edge) = lum_lut.as_ref().ok_or("missing luminosity lut")?;
+                        if existing_edge != edge {
+                            return Err("luminosity lut edge mismatch");
+                        }
+                    } else {
+                        return Err("invalid luminosity lut flags");
+                    }
+                    if !paint.0.is_empty() { return Err("trailing luminosity lut data"); }
                 }
             } else if kind == 11 {
                 let opacity = f32::from_bits(color_or_opacity);
@@ -676,7 +818,32 @@ impl Scene {
                     [f32::from_bits(pixel_offset), f32::from_bits(w), f32::from_bits(h), 0.0],
                 ]);
             } else if kind == 12 {
-                command.bounds = flatten_polyline(payload, matrix, &mut scene.edges)?;
+                if (even_odd & 1) == 0 {
+                    command.bounds = flatten_polyline(payload, matrix, &mut scene.edges)?;
+                } else {
+                    let mut h_in = Input(payload);
+                    let path_len = h_in.u32()? as usize;
+                    let shape = h_in.take(path_len)?;
+                    let dash_offset = f32::from_bits(h_in.u32()?);
+                    let dash_scale = f32::from_bits(h_in.u32()?);
+                    let dash_count = h_in.u32()? as usize;
+                    if dash_count == 0 || dash_count > 4096 || !dash_offset.is_finite() || !dash_scale.is_finite() {
+                        return Err("invalid dashed hairline");
+                    }
+                    let mut dashes = Vec::with_capacity(dash_count);
+                    for _ in 0..dash_count {
+                        let d = f32::from_bits(h_in.u32()?);
+                        if !d.is_finite() || d < 0.0 {
+                            return Err("invalid dash value");
+                        }
+                        dashes.push(d);
+                    }
+                    if !h_in.0.is_empty() {
+                        return Err("trailing dashed hairline data");
+                    }
+                    command.bounds = append_dashed_polyline(
+                        shape, matrix, dash_offset, dash_scale, &dashes, &mut scene.edges)?;
+                }
                 command.edge_count = (scene.edges.len() - first_edge) as u32;
                 if scene.edges.len() > MAX_EDGES {
                     return Err("too many edges");
@@ -750,7 +917,13 @@ impl Scene {
                     if !(0. ..=1.).contains(&value) { return Err("invalid mask transfer"); }
                     scene.edges.push([value, 0., 0., 0.]);
                 }
-            } else if length != 0 || kind > 13 {
+                if let Some(&(open, _, _)) = scopes.last() {
+                    if scene.commands[open].kind == 8 && (scene.commands[open].even_odd & 4) != 0 {
+                        let (word_off, edge) = lum_lut.ok_or("missing luminosity lut")?;
+                        scene.edges.push([f32::from_bits(word_off), f32::from_bits(edge), 0., 0.]);
+                    }
+                }
+            } else if length != 0 || kind > 15 {
                 return Err("unsupported command");
             }
             match kind {
@@ -759,15 +932,15 @@ impl Scene {
                         *bounds = union(*bounds, command.bounds);
                     }
                 }
-                1 | 3 | 4 | 8 => {
+                1 | 3 | 4 | 8 | 14 => {
                     if scopes.len() == MAX_DEPTH { return Err("too many nested scopes"); }
                     if matches!(kind, 3 | 4) &&
                         (!(0. ..=1.).contains(&f32::from_bits(color_or_opacity)) ||
                          (kind == 3 && ((even_odd & 0xFF) > 15 || (even_odd & !0x1FF) != 0)) ||
-                         (kind == 4 && even_odd != 0)) {
+                         (kind == 4 && ((even_odd & 0xFF) > 15 || (even_odd & !0x2FF) != 0))) {
                         return Err("invalid opacity or blend mode");
                     }
-                    if kind == 8 && even_odd > 1 { return Err("invalid mask kind"); }
+                    if kind == 8 && (even_odd & !5u32) != 0 { return Err("invalid mask kind"); }
                     scopes.push((index, EMPTY, false));
                 }
                 9 => {
@@ -777,16 +950,26 @@ impl Scene {
                     *bounds = EMPTY;
                     command.peer = *open as u32;
                 }
-                2 | 5 | 10 => {
-                    let (open, bounds, marked) = scopes.pop().ok_or("unbalanced scope")?;
-                    let opener = &mut scene.commands[open];
-                    let bounds = match (kind, opener.kind) {
-                        (2, 1) | (10, 8) if kind != 10 || marked => intersect(opener.bounds, bounds),
-                        (5, 3 | 4) => bounds,
+                2 | 5 | 10 | 15 => {
+                    let (open, raw_bounds, marked) = scopes.pop().ok_or("unbalanced scope")?;
+                    let opener_kind = scene.commands[open].kind;
+                    let opener_eo = scene.commands[open].even_odd;
+                    let opener_bounds = scene.commands[open].bounds;
+                    let mut bounds = match (kind, opener_kind) {
+                        (2, 1) | (10, 8) if kind != 10 || marked => intersect(opener_bounds, raw_bounds),
+                        (5, 3 | 4) | (15, 14) => raw_bounds,
                         _ => return Err("mismatched scope"),
                     };
+                    if kind == 5 && opener_kind == 4 && (opener_eo & 0x200) != 0 &&
+                            open > 0 && scene.commands[open - 1].kind == 15 {
+                        let cov_open = scene.commands[open - 1].peer as usize;
+                        bounds = union(scene.commands[cov_open].bounds, bounds);
+                        scene.commands[cov_open].bounds = bounds;
+                    }
+                    let opener = &mut scene.commands[open];
                     opener.bounds = bounds;
                     opener.peer = index as u32;
+                    command.bounds = bounds;
                     command.peer = open as u32;
                     if let Some((_, parent, _)) = scopes.last_mut() {
                         *parent = union(*parent, bounds);

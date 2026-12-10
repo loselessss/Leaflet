@@ -64,6 +64,8 @@ static const uint MaskEnd = 10;
 static const uint BitmapImage = 11;
 static const uint Hairline = 12;
 static const uint Mesh = 13;
+static const uint CoverageBegin = 14;
+static const uint CoverageEnd = 15;
 static const uint SpatialGridFlag = 0x10000u;
 
 bool isFill(uint kind) {
@@ -126,7 +128,7 @@ void BinCountTiles(uint3 tile : SV_DispatchThreadID) {
         Command item = commands[index];
         float2 pad = item.kind == Hairline ? hairPad : 0.0;
         if (item.kind != ClipEnd && item.kind != GroupEnd &&
-            item.kind != MaskReady && item.kind != MaskEnd &&
+            item.kind != MaskReady && item.kind != MaskEnd && item.kind != CoverageEnd &&
             (any(item.bounds.xy >= hi + pad) || any(item.bounds.zw <= lo - pad))) {
             index = isFill(item.kind) ? index + 1 : item.peer + 1;
         } else {
@@ -191,7 +193,7 @@ void BinFillTiles(uint3 tile : SV_DispatchThreadID) {
         Command item = commands[index];
         float2 pad = item.kind == Hairline ? hairPad : 0.0;
         if (item.kind != ClipEnd && item.kind != GroupEnd &&
-            item.kind != MaskReady && item.kind != MaskEnd &&
+            item.kind != MaskReady && item.kind != MaskEnd && item.kind != CoverageEnd &&
             (any(item.bounds.xy >= hi + pad) || any(item.bounds.zw <= lo - pad))) {
             index = isFill(item.kind) ? index + 1 : item.peer + 1;
         } else {
@@ -720,10 +722,39 @@ float maskTransfer(Command item, float coverage) {
     return lerp(edges[item.firstEdge + lo].x, edges[item.firstEdge + hi].x, frac(index));
 }
 
+float readLutGray(uint wordOff, uint idx) {
+    uint word = imagePixels[wordOff + (idx >> 2)];
+    return float((word >> ((idx & 3u) * 8u)) & 255u) / 255.0;
+}
+
+float sampleLuminosityLut(uint wordOff, uint edge, float3 rgb) {
+    float3 coord = saturate(rgb) * float(edge - 1u);
+    uint3 i0 = min(uint3(floor(coord)), edge - 1u);
+    uint3 i1 = min(i0 + 1u, edge - 1u);
+    float3 f = coord - float3(i0);
+    uint sR = edge * edge;
+    uint sG = edge;
+    float c000 = readLutGray(wordOff, i0.r * sR + i0.g * sG + i0.b);
+    float c001 = readLutGray(wordOff, i0.r * sR + i0.g * sG + i1.b);
+    float c010 = readLutGray(wordOff, i0.r * sR + i1.g * sG + i0.b);
+    float c011 = readLutGray(wordOff, i0.r * sR + i1.g * sG + i1.b);
+    float c100 = readLutGray(wordOff, i1.r * sR + i0.g * sG + i0.b);
+    float c101 = readLutGray(wordOff, i1.r * sR + i0.g * sG + i1.b);
+    float c110 = readLutGray(wordOff, i1.r * sR + i1.g * sG + i0.b);
+    float c111 = readLutGray(wordOff, i1.r * sR + i1.g * sG + i1.b);
+    float c00 = lerp(c000, c001, f.b);
+    float c01 = lerp(c010, c011, f.b);
+    float c10 = lerp(c100, c101, f.b);
+    float c11 = lerp(c110, c111, f.b);
+    return lerp(lerp(c00, c01, f.g), lerp(c10, c11, f.g), f.r);
+}
+
 float4 drawAdvanced(uint start, uint count, float2 pxOrigin, float4 paper) {
     float4 result = paper;
     float4 backdrop[32];
     float masks[32];
+    float covStack[16];
+    uint covTop = 0;
     uint depth = 0;
     uint copyStack = 0;
     bool copyActive = false;
@@ -766,11 +797,25 @@ float4 drawAdvanced(uint start, uint count, float2 pxOrigin, float4 paper) {
             }
         } else if (item.kind == MaskReady) {
             Command open = commands[item.peer];
-            // The experimental luminosity mask uses RGB luminance.
-            float coverage = open.evenOdd != 0 ? dot(result.rgb, float3(0.30, 0.59, 0.11)) : result.a;
+            float coverage = result.a;
+            if ((open.evenOdd & 1u) != 0) {
+                if ((open.evenOdd & 4u) != 0) {
+                    uint4 lutMeta = asuint(edges[item.firstEdge + item.value]);
+                    float3 straight = result.a > 1e-6 ? saturate(result.rgb / result.a) : float3(0.0, 0.0, 0.0);
+                    coverage = sampleLuminosityLut(lutMeta.x, lutMeta.y, straight) * result.a;
+                } else {
+                    coverage = dot(result.rgb, float3(0.30, 0.59, 0.11));
+                }
+            }
             masks[depth - 1] = round(saturate(
                 maskTransfer(item, coverage) * pixelCoverageBox(open, pxOrigin)) * 255.0) / 255.0;
             result = backdrop[depth - 1];
+        } else if (item.kind == CoverageEnd) {
+            --depth;
+            float cov = saturate(result.a);
+            result = backdrop[depth];
+            copyActive = (copyStack & (1u << depth)) != 0;
+            if (covTop < 16u) covStack[covTop++] = cov;
         } else if (item.kind == ClipEnd || item.kind == GroupEnd || item.kind == MaskEnd) {
             Command open = commands[item.peer];
             --depth;
@@ -784,6 +829,11 @@ float4 drawAdvanced(uint start, uint count, float2 pxOrigin, float4 paper) {
                 uint mode = open.evenOdd & 0xFFu;
                 float4 scaled = result * asfloat(open.value);
                 result = (mode == 0 && copyActive) ? scaled : composite(previous, scaled, mode);
+            } else if ((open.evenOdd & 0x200u) != 0) {
+                float alpha = saturate(masks[depth]);
+                float4 recovered = float4(clamp(result.rgb - previous.rgb * (1.0 - alpha), 0.0, alpha), alpha);
+                float4 scaled = recovered * asfloat(open.value);
+                result = composite(previous, scaled, open.evenOdd & 0xFFu);
             } else {
                 result = lerp(previous, result, asfloat(open.value));
             }
@@ -792,10 +842,13 @@ float4 drawAdvanced(uint start, uint count, float2 pxOrigin, float4 paper) {
             if (copyActive) copyStack |= (1u << depth);
             else copyStack &= ~(1u << depth);
             ++depth;
-            if (item.kind == IsolatedBegin) {
+            if (item.kind == IsolatedBegin || item.kind == CoverageBegin) {
                 result = 0;
-                copyActive = (item.evenOdd & 0x100u) != 0;
+                copyActive = (item.kind == IsolatedBegin) && ((item.evenOdd & 0x100u) != 0);
             } else if (item.kind == NonisolatedBegin) {
+                if ((item.evenOdd & 0x200u) != 0) {
+                    masks[depth - 1] = (covTop > 0u) ? covStack[--covTop] : 0.0;
+                }
                 copyActive = false;
             } else if (item.kind == MaskBegin) {
                 result = color(item.value);

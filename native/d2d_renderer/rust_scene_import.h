@@ -76,7 +76,7 @@ struct Program {
         const auto key=std::make_pair(index,even);
         auto found=path_index.find(key);
         if(found!=path_index.end()){
-            if(prepare_fill)owner->realize_path(found->second);
+            if(prepare_fill&&!(owner->hardware_accelerated()&&dx12_backend_available()))owner->realize_path(found->second);
             return found->second;
         }
         const auto& resource=get(index,0);
@@ -92,7 +92,8 @@ struct Program {
         // a standalone solid fill consumes its tessellated representation (skipped on DX12-primary surfaces).
         Surface::Path* result=nullptr;
         const bool realize=prepare_fill&&!(owner->hardware_accelerated()&&dx12_backend_available());
-        check(owner->create_path(list.data(),static_cast<uint32_t>(list.size()),even,&result,realize));
+        const bool lazy=owner->dx12_lazy_d2d();
+        check(owner->create_path(list.data(),static_cast<uint32_t>(list.size()),even,&result,realize,lazy));
         paths.push_back(result);path_index[key]=result;return result;
     }
     void set_pixel_size(Resource& resource,uint64_t size) const {
@@ -112,9 +113,17 @@ struct Program {
         if(index>=resources.size())throw std::runtime_error("invalid image index");
         const auto& resource=resources[index];void* result=nullptr;
         std::vector<uint8_t> scratch;
+        auto* owner=static_cast<Surface*>(surface);
         if(resource.kind==1){
             if(staged)result=staged->take(index,resource);
-            if(!result)check(spdf_d2d_create_bitmap(surface,pixels(resource,scratch),resource.w,resource.h,resource.stride,&result));
+            if(!result){
+                const auto* raw=pixels(resource,scratch);
+                if(owner->dx12_lazy_d2d()){
+                    check(owner->create_bitmap(raw,resource.w,resource.h,resource.stride,reinterpret_cast<Surface::Bitmap**>(&result),true));
+                }else{
+                    check(spdf_d2d_create_bitmap(surface,raw,resource.w,resource.h,resource.stride,&result));
+                }
+            }
         }
         else if(resource.kind==3)check(static_cast<Surface*>(surface)->create_jpeg(resource.bytes,resource.size,resource.w,resource.h,resource.target_w,resource.target_h,reinterpret_cast<Surface::Bitmap**>(&result)));
         else if(resource.kind==5)check(static_cast<Surface*>(surface)->create_mask_image(pixels(resource,scratch),resource.w,resource.h,reinterpret_cast<Surface::Bitmap**>(&result)));
@@ -218,8 +227,12 @@ struct Program {
                     group=staged->take_group(StagedResources::group_key(indices,matrices,even));
                 }
                 if(!group){
+                    auto* owner=static_cast<Surface*>(surface);
                     for(size_t j=0;j<n;++j)sources[j]=path(indices[j],even);
-                    check(spdf_d2d_create_geometry_group(surface,sources.data(),matrices.data(),static_cast<uint32_t>(n),even?1u:0u,&group));
+                    check(owner->create_geometry_group(
+                        reinterpret_cast<Surface::Path* const*>(sources.data()),
+                        matrices.data(),static_cast<uint32_t>(n),even,
+                        reinterpret_cast<Surface::Path**>(&group),owner->dx12_lazy_d2d()));
                 }
                 paths.push_back(group);command.resource=group;command.type=15;break;}
             case 12:{command.resource=bitmap(reader.value<uint32_t>());command.type=22;command.values[2]=1;command.values[3]=1;
