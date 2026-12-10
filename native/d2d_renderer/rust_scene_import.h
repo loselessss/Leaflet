@@ -76,7 +76,7 @@ struct Program {
         const auto key=std::make_pair(index,even);
         auto found=path_index.find(key);
         if(found!=path_index.end()){
-            if(prepare_fill&&!(owner->hardware_accelerated()&&dx12_backend_available()))owner->realize_path(found->second);
+            if(prepare_fill&&!(owner->hardware_accelerated()&&dx12_backend_available())&&owner->d2d_context())owner->realize_path(found->second);
             return found->second;
         }
         const auto& resource=get(index,0);
@@ -91,7 +91,7 @@ struct Program {
         // Clips, gradients and group members use the original geometry. Only
         // a standalone solid fill consumes its tessellated representation (skipped on DX12-primary surfaces).
         Surface::Path* result=nullptr;
-        const bool realize=prepare_fill&&!(owner->hardware_accelerated()&&dx12_backend_available());
+        const bool realize=prepare_fill&&!(owner->hardware_accelerated()&&dx12_backend_available())&&owner->d2d_context();
         const bool lazy=owner->dx12_lazy_d2d();
         check(owner->create_path(list.data(),static_cast<uint32_t>(list.size()),even,&result,realize,lazy));
         paths.push_back(result);path_index[key]=result;return result;
@@ -128,6 +128,7 @@ struct Program {
         else if(resource.kind==3)check(static_cast<Surface*>(surface)->create_jpeg(resource.bytes,resource.size,resource.w,resource.h,resource.target_w,resource.target_h,reinterpret_cast<Surface::Bitmap**>(&result)));
         else if(resource.kind==5)check(static_cast<Surface*>(surface)->create_mask_image(pixels(resource,scratch),resource.w,resource.h,reinterpret_cast<Surface::Bitmap**>(&result)));
         else if(resource.kind==6){
+            if(FAILED(owner->ensure_d2d_offscreen()))throw std::runtime_error("d2d unavailable for color image");
             ID2D1ColorContext* profile=nullptr;
             if(resource.profile){const auto id=*resource.profile;const auto& p=get(id,4);
                 auto& context=profiles[id];if(!context)check(static_cast<Surface*>(surface)->create_profile(p.bytes,static_cast<UINT>(p.size),&context));profile=context.Get();}
@@ -321,7 +322,8 @@ extern "C" __declspec(dllexport) int32_t spdf_d2d_stage_bitmap(
             bytes=raw.data();
         }
         void* object=nullptr;
-        auto result=spdf_d2d_create_bitmap(&stage.worker,bytes,width,height,stride,&object);
+        auto result=stage.worker.create_bitmap(bytes,width,height,stride,
+            reinterpret_cast<Surface::Bitmap**>(&object),stage.worker.dx12_lazy_d2d());
         if(FAILED(result))return result;
         auto bitmap=std::unique_ptr<Surface::Bitmap>(static_cast<Surface::Bitmap*>(object));
         stage.bitmaps.emplace(id,leaflet_rust_upload::StagedResources::Entry{width,height,stride,size,std::move(bitmap)});
@@ -367,7 +369,10 @@ extern "C" __declspec(dllexport) int32_t spdf_d2d_stage_group(
         auto key=stage.group_key(ids,matrices,even!=0);
         if(stage.groups.count(key))return S_FALSE;
         void* raw=nullptr;
-        const auto result=spdf_d2d_create_geometry_group(&stage.worker,sources.data(),matrices.data(),static_cast<uint32_t>(count),even,&raw);
+        const auto result=stage.worker.create_geometry_group(
+            reinterpret_cast<Surface::Path* const*>(sources.data()),matrices.data(),
+            static_cast<uint32_t>(count),even!=0,
+            reinterpret_cast<Surface::Path**>(&raw),stage.worker.dx12_lazy_d2d());
         if(FAILED(result))return result;
         stage.groups.emplace(std::move(key),std::unique_ptr<Surface::Path>(static_cast<Surface::Path*>(raw)));
         stage.remaining-=count*256;return S_OK;

@@ -89,7 +89,7 @@ class CompositeIntegrationTests(unittest.TestCase):
                     draws = [("path", edge, None, 0xffe82010, 12, None, None),
                              *(group * repeats), ("path", edge, None, 0xff30b020, 2, None, None)]
                     has_dx12 = dll.is_file() and surface.info.driver == "hardware" and policy != "0"
-                    eligible = has_dx12 and (policy == "prefer" or repeats > 1)
+                    eligible = has_dx12
                     expected_backends = (1,)
                     if eligible:
                         expected_backends = (2, 3) if policy in ("1", "prefer") else (1, 2, 3)
@@ -1458,6 +1458,77 @@ class CompositeIntegrationTests(unittest.TestCase):
             "    s.close(); u.DestroyWindow(h)\n"
         )
         env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "LEAFLET_DX12_TILES": "prefer"}
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_dx12_stage6_native_compositor_without_d3d11on12(self):
+        import subprocess
+        import sys
+        surface = self.surface
+        renderer_dll = Path(__file__).resolve().parents[1] / "native/bin/spdf_d2d_renderer.dll"
+        dll = Path(__file__).resolve().parents[1] / "native/bin/leaflet_dx12_experiment.dll"
+        if not renderer_dll.is_file() or not dll.is_file() or surface.info.driver != "hardware":
+            self.skipTest("DX12 hardware renderer DLLs required")
+        if os.environ.get("LEAFLET_DX12_TILES") == "0":
+            self.skipTest("DX12 tiles disabled")
+        self.assertNotIn(b"D3D11On12CreateDevice", renderer_dll.read_bytes())
+        script = (
+            "import ctypes, pymupdf, time\n"
+            "from contextlib import closing\n"
+            "from PyQt5.QtWidgets import QApplication\n"
+            "from pdfeditor.d2d_backend import D2DSurface\n"
+            "from pdfeditor.rust_scene_compiler import compile_vector_page\n"
+            "from tests.gpu_support_fixtures import cases\n"
+            "app = QApplication([])\n"
+            "u = ctypes.WinDLL('user32')\n"
+            "u.CreateWindowExW.restype = ctypes.c_void_p\n"
+            "u.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p,"
+            " ctypes.c_uint32, *([ctypes.c_int] * 4), *([ctypes.c_void_p] * 4)]\n"
+            "h = u.CreateWindowExW(0, 'STATIC', 'dx12-s6', 0, 0, 0, 240, 180, None, None, None, None)\n"
+            "s = D2DSurface(h, 240, 180)\n"
+            "try:\n"
+            "    c = cases()\n"
+            "    with pymupdf.open(stream=c['Backdrop blend'], filetype='pdf') as doc:\n"
+            "        pg = doc[0]\n"
+            "        comp = compile_vector_page(pg)\n"
+            "        assert comp.supported, comp.reason\n"
+            "        xf = (min(240.0 / pg.rect.width, 180.0 / pg.rect.height), 0.0, 0.0,"
+            "              min(240.0 / pg.rect.width, 180.0 / pg.rect.height), 0.0, 0.0)\n"
+            "        mask = s.create_bitmap_bgra(bytes([255, 255, 255, 255]) * (64 * 64), 64, 64)\n"
+            "        try:\n"
+            "            with closing(s.create_rust_scene(comp, pg.rect.width, pg.rect.height)) as ret:\n"
+            "                s.take_drawn_tile_backends()\n"
+            "                s.begin_frame(0xffe8e8e8)\n"
+            "                s.draw_scene(ret, xf)\n"
+            "                bk_scene = s.take_drawn_tile_backends()\n"
+            "                day = s.read_pixels_bgra(240, 180)\n"
+            "                s.apply_document_night([(mask, xf, pg.rect.width, pg.rect.height)])\n"
+            "                night = s.read_pixels_bgra(240, 180)\n"
+            "                s.end_frame()\n"
+            "                assert bk_scene == 2, f'bk_scene={bk_scene}'\n"
+            "                assert day != night, 'night LUT did not transform pixels'\n"
+            "                s.resize(320, 240, 144.0)\n"
+            "                xf2 = (xf[0] * 1.2, 0.0, 0.0, xf[3] * 1.2, 0.0, 0.0)\n"
+            "                assert s.request_sharp_scene(ret, xf2)\n"
+            "                end = time.monotonic() + 15\n"
+            "                while s.sharp_status() in (1, 3) and time.monotonic() < end: time.sleep(0.005)\n"
+            "                assert s.sharp_status() == 2\n"
+            "                s.take_drawn_tile_backends()\n"
+            "                s.begin_frame(0xffe8e8e8)\n"
+            "                assert s.draw_sharp_scene(ret, xf2)\n"
+            "                bk_sharp = s.take_drawn_tile_backends()\n"
+            "                px = s.read_pixels_bgra(320, 240)\n"
+            "                s.end_frame()\n"
+            "                assert bk_sharp == 2, f'bk_sharp={bk_sharp}'\n"
+            "                assert len(px) == 320 * 240 * 4\n"
+            "        finally:\n"
+            "            mask.close()\n"
+            "finally:\n"
+            "    s.close(); u.DestroyWindow(h)\n"
+        )
+        env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "LEAFLET_DX12_TILES": "1"}
         proc = subprocess.run(
             [sys.executable, "-c", script],
             capture_output=True, text=True, env=env, timeout=30)

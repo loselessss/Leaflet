@@ -488,9 +488,9 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
 
 }  // namespace dx12_detail
 
-inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy) noexcept {
+inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy, bool force_all = false) noexcept {
     Dx12PagePlan result;
-    if (policy == TileBackendPolicy::d2d || !scene.data) {
+    if ((policy == TileBackendPolicy::d2d && !force_all) || !scene.data) {
         return result;
     }
     const auto& commands = scene.data->commands;
@@ -629,11 +629,11 @@ inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy)
 
         // 1. Fast full-page check (skipping only leading paper FILL_RECT when counting fills).
         const auto full = analyze_range(0, count - 1, true, true);
-        if (full.supported && full.fills > 0) {
-            const std::size_t min_full = (policy == TileBackendPolicy::draw_calls) ? DX12_MIN_FILLS : 1;
-            const bool eligible = policy == TileBackendPolicy::automatic
+        if (full.supported && (full.fills > 0 || force_all)) {
+            const std::size_t min_full = (force_all || policy != TileBackendPolicy::draw_calls) ? 1 : DX12_MIN_FILLS;
+            const bool eligible = (!force_all && policy == TileBackendPolicy::automatic)
                 ? (full.fills >= DX12_MIN_FILLS && (full.scopes >= 24 || (full.paths >= DX12_FLAT_PATH_FILLS && full.segments >= 8192)))
-                : full.fills >= min_full;
+                : (force_all || full.fills >= min_full);
             if (eligible) {
                 Dx12PageSpan span;
                 span.scene_begin = 0;
@@ -976,7 +976,13 @@ bool dx12_transform_supported(const SpdfD2DTransform& transform, float dpi,
     const auto scale = std::sqrt(std::fabs(det)) * dpi / 96.0f;
     const auto max_scale = policy == TileBackendPolicy::automatic ? 3.f : 64.f;
     if (scale < .01f || scale > max_scale) return false;
-    if (dx12_tile_api().page_render_affine != nullptr) return true;
+    if (dx12_tile_api().page_render_affine != nullptr) {
+        const float dot = transform.m11 * transform.m21 + transform.m12 * transform.m22;
+        const float norm = (std::max)(
+            transform.m11 * transform.m11 + transform.m12 * transform.m12,
+            transform.m21 * transform.m21 + transform.m22 * transform.m22);
+        return std::fabs(dot) <= 1e-4f * (std::max)(norm, 1.0f);
+    }
     return transform.m12 == 0 && transform.m21 == 0 && transform.m11 == transform.m22;
 }
 
@@ -1025,26 +1031,6 @@ public:
                 width_ = width;
                 height_ = height;
                 opaque_paper_ = opaque_paper;
-            }
-            if (const auto& d3d12 = surface.shared_d3d12(); d3d12 && api.render_direct) {
-                if (auto slot = d3d12->acquire_tile(
-                        surface.d2d_context(), surface.d2d_multithread(),
-                        width, height, dpi, surface.tile_pool_budget())) {
-                    const auto rendered = api.render_direct(
-                        handle_, scale, left, top, opaque_paper ? 0xffffffff : 0,
-                        slot->d3d12_resource.Get(),
-                        d3d12->graphics_fence.Get(),
-                        slot->graphics_fence_value,
-                        &slot->copy_fence_value);
-                    if (rendered != 0) {
-                        unavailable_ = true;
-                        return S_FALSE;
-                    }
-                    d3d12->graphics_wait_copy(slot->copy_fence_value);
-                    slot->bitmap.CopyTo(bitmap);
-                    if (out_slot) *out_slot = std::move(slot);
-                    return S_OK;
-                }
             }
             HANDLE shared = nullptr;
             ComPtr<ID2D1Bitmap1> target;
@@ -1250,6 +1236,26 @@ private:
     bool unavailable_ = false;
 };
 
+struct SharedDx12Page {
+    std::mutex mutex;
+    Dx12PagePlan plan;
+    Dx12PageRenderer renderer;
+    bool planned = false;
+};
+
+inline std::shared_ptr<SharedDx12Page> get_shared_dx12_page(const Scene& scene) noexcept {
+    if (!scene.data) return nullptr;
+    std::lock_guard<std::mutex> lock(scene.data->dx12_page_mutex);
+    if (!scene.data->dx12_page) {
+        try {
+            scene.data->dx12_page = std::make_shared<SharedDx12Page>();
+        } catch (...) {
+            return nullptr;
+        }
+    }
+    return std::static_pointer_cast<SharedDx12Page>(scene.data->dx12_page);
+}
+
 struct RasterScratchKey {
     std::array<std::uint8_t, 160> bytes{};
     std::size_t size = 0;
@@ -1281,7 +1287,6 @@ bool load_scratch_raster(Surface& surface, const Scene::ScratchCache& cache, con
             cache.budget, key.bytes.data(), key.size, adapter.LowPart, adapter.HighPart)) return false;
     if (const auto& d3d12 = surface.shared_d3d12(); d3d12 && api.load_raster_direct) {
         if (auto slot = d3d12->acquire_tile(
-                surface.d2d_context(), surface.d2d_multithread(),
                 width, height, surface.storage_dpi(), surface.tile_pool_budget())) {
             const auto loaded = api.load_raster_direct(
                 cache.root.c_str(), cache.root.size(), cache.budget,
@@ -1290,7 +1295,6 @@ bool load_scratch_raster(Surface& surface, const Scene::ScratchCache& cache, con
                 d3d12->graphics_fence.Get(), slot->graphics_fence_value, &slot->copy_fence_value);
             if (!loaded) return false;
             d3d12->graphics_wait_copy(slot->copy_fence_value);
-            slot->bitmap.CopyTo(bitmap);
             if (out_slot) *out_slot = std::move(slot);
             return true;
         }

@@ -5,7 +5,7 @@
 - GPU rendering adjusts how it splits the visible area, helping some complex PDFs sharpen sooner when you zoom or pan.
 - On supported systems, DirectStorage can restore cached GPU vectors and sharp tiles when the optional runtime is included.
 - Prepared pages can display while the disk cache saves them, and costly pages are kept ready for longer.
-- Accelerated sharp rendering for complex vector illustrations, strokes, hairlines, meshes, patterns, rotated views, images, transparency groups, and soft masks on supported GPUs, while cutting scene preparation and D2D setup overhead so pages open, zoom, and pan noticeably faster.
+- Accelerated sharp rendering and native screen presentation for complex vector illustrations, strokes, hairlines, meshes, patterns, rotated views, images, transparency groups, and soft masks on DirectX 12-capable GPUs so pages open, zoom, and pan noticeably faster.
 
 ## 1.41.0 - 2026-12-07
 

@@ -29,6 +29,26 @@ if errorlevel 1 exit /b %errorlevel%
   /Fh "%~dp0bin\leaflet_backdrop_source_shader.h" /Vn leaflet_backdrop_source_shader ^
   "%~dp0d2d_renderer\backdrop_source.hlsl"
 if errorlevel 1 exit /b %errorlevel%
+"%FXC%" /nologo /T vs_5_0 /E vs_quad /Gis /O3 ^
+  /Fh "%~dp0bin\leaflet_dx12_quad_vs.h" /Vn leaflet_dx12_quad_vs ^
+  "%~dp0d2d_renderer\dx12_compositor.hlsl"
+if errorlevel 1 exit /b %errorlevel%
+"%FXC%" /nologo /T ps_5_0 /E ps_solid /Gis /O3 ^
+  /Fh "%~dp0bin\leaflet_dx12_solid_ps.h" /Vn leaflet_dx12_solid_ps ^
+  "%~dp0d2d_renderer\dx12_compositor.hlsl"
+if errorlevel 1 exit /b %errorlevel%
+"%FXC%" /nologo /T ps_5_0 /E ps_tex_nearest /Gis /O3 ^
+  /Fh "%~dp0bin\leaflet_dx12_tex_nearest_ps.h" /Vn leaflet_dx12_tex_nearest_ps ^
+  "%~dp0d2d_renderer\dx12_compositor.hlsl"
+if errorlevel 1 exit /b %errorlevel%
+"%FXC%" /nologo /T ps_5_0 /E ps_tex_linear /Gis /O3 ^
+  /Fh "%~dp0bin\leaflet_dx12_tex_linear_ps.h" /Vn leaflet_dx12_tex_linear_ps ^
+  "%~dp0d2d_renderer\dx12_compositor.hlsl"
+if errorlevel 1 exit /b %errorlevel%
+"%FXC%" /nologo /T ps_5_0 /E ps_night /Gis /O3 ^
+  /Fh "%~dp0bin\leaflet_dx12_night_ps.h" /Vn leaflet_dx12_night_ps ^
+  "%~dp0d2d_renderer\dx12_compositor.hlsl"
+if errorlevel 1 exit /b %errorlevel%
 cl /nologo /std:c++17 /EHsc /W4 /WX /O2 /LD /DUNICODE /D_UNICODE ^
   /Fo"%~dp0bin\spdf_d2d.obj" /Fd"%~dp0bin\spdf_d2d.pdb" ^
   /I"%~dp0bin" /I"%~dp0d2d_renderer" "%~dp0d2d_renderer\spdf_d2d.cpp" ^

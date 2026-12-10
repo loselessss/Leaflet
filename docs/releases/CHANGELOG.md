@@ -4,15 +4,11 @@
 
 ### 개선
 
-- Keep Direct2D as the default and use the optional DX12 development renderer for costly supported vector passes in sharp tiles. Diagnostics show the backends that drew the displayed tiles.
 - Probe optional DirectStorage support on startup and restore cached GPU vectors and sharp tiles directly to GPU resources when available.
 - Run reader page layout, pointer mapping, zoom animation, and visible tile planning in Rust.
-- Run the reader view in Rust, including backend selection, worker scheduling, and CPU and Direct2D frame composition. Keep the existing reader import for integrations and show named Rust entry points in the development function inspector.
-- Route eligible sharp-tile passes by visible draw-call count. Prepare DX12 pipelines in the background and keep Direct2D available during warmup and for unsupported compositing passes.
-- Unify Direct2D (`D3D11On12` + `IDXGISwapChain3`) and the DX12 tile worker onto a shared D3D12 device with dedicated Graphics, Compute, and Copy queues, unified VRAM budgeting, and a GPU-fence-synchronized zero-copy tile pool.
-- Expand the optional DX12 tile renderer with two-pass compact atomic binning, page-resident GPU scene reuse, scope-penetrating multi-pass routing (`CLIP_PUSH`/`CLIP_POP`, isolated knockout, and per-path segment caps), concurrent `Dx12Worker` and Direct2D worker execution, and safe GPU timestamp draining on ring teardown.
-- Add page-space spatial cell grids and analytic antialiasing to lift per-path segment caps in the DX12 tile renderer, and support native DX12 strokes, premultiplied bitmaps, non-separable blend modes (12..15), opacity groups, alpha masks, and full-page pure DX12 routing.
-- Complete DX12 compute support for hairlines (including dashed hairlines), general affine and rotated views, gradient meshes, tiling patterns, backdrop bitmaps, Luminosity 3D LUT soft masks, and non-isolated backdrop-recovery blend groups (`COVERAGE`). Skip upfront D2D geometry/bitmap/binding COM creation and batch D3D11On12 tile import flushes on DX12 hardware surfaces while preserving the existing Direct2D path for non-DX12 environments.
+- Run the reader view in Rust, including backend selection, worker scheduling, and CPU and GPU frame composition. Keep the existing reader import for integrations and show named Rust entry points in the development function inspector.
+- Present DX12-capable displays directly through a native DX12 SwapChain compositor (`IDXGISwapChain3`, batched `CopyTextureRegion` sharp atlases, solid/texture quad shaders, 3D night-mode LUT shader, and direct DX12 scene rendering) backed by a unified D3D12 device with dedicated Graphics, Compute, and Copy queues, unified VRAM budgeting, and a GPU-fence-synchronized zero-copy tile pool without `D3D11On12`. Keep the standalone Direct2D path for non-DX12 GPUs and fallback helpers, and report the active backend in renderer diagnostics.
+- Complete the native DX12 compute pipeline with two-pass compact atomic binning, page-resident GPU scene reuse, spatial cell grids with analytic antialiasing, strokes, hairlines (including dashed hairlines), rotated/affine views, gradient meshes, patterns, premultiplied/backdrop bitmaps, non-separable blend modes (12..15), opacity groups, alpha masks, Luminosity 3D LUT soft masks, and backdrop-recovery blend groups (`COVERAGE`), while skipping upfront D2D COM resource creation on DX12 hardware.
 
 ### 버그 수정
 

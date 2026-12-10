@@ -1,8 +1,5 @@
 #pragma once
 
-#include <d2d1_1.h>
-#include <d3d11_1.h>
-#include <d3d11on12.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <dxgi1_6.h>
@@ -11,6 +8,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
+#include <cwchar>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -20,11 +20,16 @@ namespace leaflet_d3d12 {
 
 using Microsoft::WRL::ComPtr;
 
-inline bool d3d11on12_enabled() noexcept {
+inline bool dx12_present_enabled() noexcept {
     static const bool enabled = [] {
-        wchar_t value[2]{};
-        const auto length = GetEnvironmentVariableW(L"LEAFLET_D3D11ON12", value, 2);
-        return !(length == 1 && value[0] == L'0');
+        auto is_zero = [](const wchar_t* name) noexcept -> bool {
+            wchar_t value[2]{};
+            const auto length = GetEnvironmentVariableW(name, value, 2);
+            return length == 1 && value[0] == L'0';
+        };
+        return !is_zero(L"LEAFLET_DX12_TILES") &&
+            !is_zero(L"LEAFLET_DX12_PRESENT") &&
+            !is_zero(L"LEAFLET_D3D11ON12");
     }();
     return enabled;
 }
@@ -48,8 +53,6 @@ static_assert(std::atomic<std::uint64_t>::is_always_lock_free,
 
 struct SharedTileSlot {
     ComPtr<ID3D12Resource> d3d12_resource;
-    ComPtr<ID3D11Resource> wrapped_resource;
-    ComPtr<ID2D1Bitmap1> bitmap;
     UINT32 width = 0;
     UINT32 height = 0;
     float dpi = 96.0f;
@@ -66,13 +69,12 @@ public:
     ComPtr<IDXGIAdapter1> adapter;
     ComPtr<IDXGIAdapter3> adapter3;
     LUID adapter_luid{};
+    wchar_t adapter_name[128]{};
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> graphics_queue;
     ComPtr<ID3D12CommandQueue> compute_queue;
     ComPtr<ID3D12CommandQueue> copy_queue;
-    ComPtr<ID3D11Device> d3d11_device;
-    ComPtr<ID3D11DeviceContext> d3d11_immediate;
-    ComPtr<ID3D11On12Device> d3d11on12;
+    PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize_root_signature = nullptr;
     D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
 
     ComPtr<ID3D12Fence> graphics_fence;
@@ -95,7 +97,7 @@ public:
     }
 
     static std::shared_ptr<SharedD3D12Context> create_hardware() noexcept {
-        if (!d3d11on12_enabled()) {
+        if (!dx12_present_enabled()) {
             return nullptr;
         }
         static std::mutex singleton_mutex;
@@ -106,28 +108,29 @@ public:
                 return existing;
             }
         }
+        static const HMODULE d3d12_mod = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!d3d12_mod) {
+            return nullptr;
+        }
         static const auto fn_d3d12_create = []() noexcept -> PFN_D3D12_CREATE_DEVICE {
-            const HMODULE mod = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-            if (!mod) return nullptr;
-            const auto addr = GetProcAddress(mod, "D3D12CreateDevice");
+            const auto addr = GetProcAddress(d3d12_mod, "D3D12CreateDevice");
             PFN_D3D12_CREATE_DEVICE fn = nullptr;
             std::memcpy(&fn, &addr, sizeof(fn));
             return fn;
         }();
-        static const auto fn_d3d11on12_create = []() noexcept -> PFN_D3D11ON12_CREATE_DEVICE {
-            const HMODULE mod = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-            if (!mod) return nullptr;
-            const auto addr = GetProcAddress(mod, "D3D11On12CreateDevice");
-            PFN_D3D11ON12_CREATE_DEVICE fn = nullptr;
+        static const auto fn_serialize_root_sig = []() noexcept -> PFN_D3D12_SERIALIZE_ROOT_SIGNATURE {
+            const auto addr = GetProcAddress(d3d12_mod, "D3D12SerializeRootSignature");
+            PFN_D3D12_SERIALIZE_ROOT_SIGNATURE fn = nullptr;
             std::memcpy(&fn, &addr, sizeof(fn));
             return fn;
         }();
-        if (!fn_d3d12_create || !fn_d3d11on12_create) {
+        if (!fn_d3d12_create || !fn_serialize_root_sig) {
             return nullptr;
         }
 
         auto ctx = std::shared_ptr<SharedD3D12Context>(new (std::nothrow) SharedD3D12Context());
         if (!ctx) return nullptr;
+        ctx->serialize_root_signature = fn_serialize_root_sig;
 
         if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&ctx->dxgi_factory)))) {
             return nullptr;
@@ -157,7 +160,23 @@ public:
                 ctx->adapter = std::move(candidate);
                 ctx->adapter.As(&ctx->adapter3);
                 ctx->adapter_luid = desc.AdapterLuid;
+                wcsncpy_s(ctx->adapter_name, std::size(ctx->adapter_name), desc.Description, _TRUNCATE);
                 ctx->device = std::move(candidate_device);
+                constexpr D3D_FEATURE_LEVEL requested[] = {
+                    D3D_FEATURE_LEVEL_12_1,
+                    D3D_FEATURE_LEVEL_12_0,
+                    D3D_FEATURE_LEVEL_11_1,
+                    D3D_FEATURE_LEVEL_11_0,
+                };
+                D3D12_FEATURE_DATA_FEATURE_LEVELS levels_data{};
+                levels_data.NumFeatureLevels = static_cast<UINT>(std::size(requested));
+                levels_data.pFeatureLevelsRequested = requested;
+                if (SUCCEEDED(ctx->device->CheckFeatureSupport(
+                        D3D12_FEATURE_FEATURE_LEVELS, &levels_data, sizeof(levels_data)))) {
+                    ctx->feature_level = levels_data.MaxSupportedFeatureLevel;
+                } else {
+                    ctx->feature_level = D3D_FEATURE_LEVEL_11_0;
+                }
                 break;
             }
         }
@@ -188,31 +207,6 @@ public:
             return nullptr;
         }
 
-        constexpr D3D_FEATURE_LEVEL levels[] = {
-            D3D_FEATURE_LEVEL_11_1,
-            D3D_FEATURE_LEVEL_11_0,
-        };
-        IUnknown* queues[] = {ctx->graphics_queue.Get()};
-        if (FAILED(fn_d3d11on12_create(
-                ctx->device.Get(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                levels,
-                static_cast<UINT>(std::size(levels)),
-                queues,
-                1,
-                0,
-                &ctx->d3d11_device,
-                &ctx->d3d11_immediate,
-                &ctx->feature_level))) {
-            return nullptr;
-        }
-        if (FAILED(ctx->d3d11_device.As(&ctx->d3d11on12))) {
-            return nullptr;
-        }
-        ComPtr<ID3D10Multithread> d3d11_mt;
-        if (SUCCEEDED(ctx->d3d11_device.As(&d3d11_mt))) {
-            d3d11_mt->SetMultithreadProtected(TRUE);
-        }
         singleton = ctx;
         return ctx;
     }
@@ -229,8 +223,8 @@ public:
         };
     }
 
-    std::uint64_t query_total_managed_bytes(std::uint64_t d2d_owned_bytes) const noexcept {
-        return d2d_owned_bytes +
+    std::uint64_t query_total_managed_bytes(std::uint64_t extra_bytes) const noexcept {
+        return extra_bytes +
             dx12_bytes.load(std::memory_order_relaxed) +
             tile_pool_bytes.load(std::memory_order_relaxed);
     }
@@ -268,6 +262,10 @@ public:
         }
     }
 
+    void graphics_wait_copy_batch(std::uint64_t max_copy_value) noexcept {
+        graphics_wait_copy(max_copy_value);
+    }
+
     void drain_all_queues() noexcept {
         wait_graphics_idle();
         if (!device) return;
@@ -293,13 +291,11 @@ public:
     }
 
     std::shared_ptr<SharedTileSlot> acquire_tile(
-        ID2D1DeviceContext* d2d_ctx,
-        ID2D1Multithread* mt,
         UINT32 width,
         UINT32 height,
         float dpi,
         std::uint64_t pool_budget_bytes) noexcept {
-        if (!device || !d3d11on12 || !d2d_ctx || width == 0 || height == 0) {
+        if (!device || width == 0 || height == 0) {
             return nullptr;
         }
         const std::uint64_t bytes = static_cast<std::uint64_t>(width) * height * 4;
@@ -313,7 +309,7 @@ public:
             std::lock_guard<std::mutex> lock(pool_mutex_);
             if (pool_cleared_) return nullptr;
 
-            // 1. Prefer an idle matching slot whose previous D2D read already retired on GPU.
+            // 1. Prefer an idle matching slot whose previous copy already retired on GPU.
             for (const auto& slot : slots_) {
                 if (!slot->in_use && !slot->retired &&
                     slot->width == width && slot->height == height && slot->dpi == dpi &&
@@ -343,7 +339,7 @@ public:
             if (!chosen &&
                 slots_.size() < 48 &&
                 tile_pool_bytes.load(std::memory_order_relaxed) + bytes <= budget_cap) {
-                auto created = create_slot(d2d_ctx, mt, width, height, dpi, bytes);
+                auto created = create_slot(width, height, dpi, bytes);
                 if (created) {
                     created->in_use = true;
                     chosen = created.get();
@@ -404,8 +400,6 @@ private:
     SharedD3D12Context() = default;
 
     std::unique_ptr<SharedTileSlot> create_slot(
-        ID2D1DeviceContext* d2d_ctx,
-        ID2D1Multithread* mt,
         UINT32 width,
         UINT32 height,
         float dpi,
@@ -431,39 +425,12 @@ private:
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         desc.SampleDesc = {1, 0};
         desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        desc.Flags = D3D12_RESOURCE_FLAG_NONE;
 
         if (FAILED(device->CreateCommittedResource(
                 &heap, D3D12_HEAP_FLAG_NONE, &desc,
                 D3D12_RESOURCE_STATE_COMMON, nullptr,
                 IID_PPV_ARGS(&slot->d3d12_resource)))) {
-            return nullptr;
-        }
-
-        D3D11_RESOURCE_FLAGS d3d11_flags{};
-        d3d11_flags.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-
-        if (mt) mt->Enter();
-        HRESULT hr = d3d11on12->CreateWrappedResource(
-            slot->d3d12_resource.Get(),
-            &d3d11_flags,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_STATE_COMMON,
-            IID_PPV_ARGS(&slot->wrapped_resource));
-        ComPtr<IDXGISurface> surface;
-        if (SUCCEEDED(hr)) {
-            hr = slot->wrapped_resource.As(&surface);
-        }
-        if (SUCCEEDED(hr)) {
-            const auto props = D2D1::BitmapProperties1(
-                D2D1_BITMAP_OPTIONS_NONE,
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                dpi, dpi);
-            hr = d2d_ctx->CreateBitmapFromDxgiSurface(surface.Get(), &props, &slot->bitmap);
-        }
-        if (mt) mt->Leave();
-
-        if (FAILED(hr) || !slot->bitmap) {
             return nullptr;
         }
         return slot;
