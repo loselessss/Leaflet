@@ -2,11 +2,13 @@ use pyo3::exceptions::{PyImportError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
 
+use super::ffi;
+
 type Object<'py> = Bound<'py, PyAny>;
 
 pub(super) fn close_bitmaps(cache: &Object<'_>) -> PyResult<()> {
     let bitmaps = cache.call_method0("values")?.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-    for bitmap in bitmaps { bitmap.get_item(1)?.call_method0("close")?; }
+    for bitmap in bitmaps { ffi::bitmap_close(&bitmap.get_item(1)?)?; }
     cache.call_method0("clear")?;
     Ok(())
 }
@@ -166,7 +168,7 @@ fn reader_release_d2d(view: &Object<'_>, disable: bool) -> PyResult<()> {
     view.call_method("_clear_native_vector_scenes", (), Some(&kwargs))?;
     let surface = view.getattr("_d2d_surface")?;
     if !surface.is_none() {
-        surface.call_method0("close")?;
+        ffi::surface_close(&surface)?;
         view.setattr("_d2d_surface", view.py().None())?;
     }
     view.setattr("_d2d_size", view.py().None())?;
@@ -196,11 +198,11 @@ fn reader_native_bitmap<'py>(view: &Object<'py>, cache: &Object<'py>, key: &Obje
     let cached = cache.call_method1("get", (key,))?;
     if !cached.is_none() {
         let bitmap = cached.get_item(1)?;
-        if cached.get_item(0)?.eq(&identity)? && !bitmap.getattr("closed")?.is_truthy()? { return Ok(bitmap); }
-        bitmap.call_method0("close")?;
+        if cached.get_item(0)?.eq(&identity)? && !ffi::bitmap_is_closed(&bitmap)? { return Ok(bitmap); }
+        ffi::bitmap_close(&bitmap)?;
     }
     let pixels = view.call_method1("_bitmap_bytes", (pixmap,))?;
-    let bitmap = view.getattr("_d2d_surface")?.call_method("create_bitmap_bgra", pixels.cast::<PyTuple>()?, None)?;
+    let bitmap = ffi::create_bitmap_bgra_tuple(&view.getattr("_d2d_surface")?, pixels.cast::<PyTuple>()?)?;
     cache.set_item(key, (identity, &bitmap))?;
     Ok(bitmap)
 }
@@ -219,12 +221,12 @@ fn reader_set_draw_transform(view: &Object<'_>, page: &Object<'_>, item: &Object
     let origin = view.call_method1("mapFromScene", (point.call1((0, 0))?,))?;
     let x: f64 = origin.call_method0("x")?.extract()?;
     let y: f64 = origin.call_method0("y")?.extract()?;
-    let transform = if item.is_none() { (a, b, c, d, e + x, f + y) } else {
+    let transform = if item.is_none() { [a, b, c, d, e + x, f + y] } else {
         let [ia, ib, ic, id, ie, jf]: [f64; 6] = item.extract()?;
-        (a * ia + c * ib, b * ia + d * ib, a * ic + c * id, b * ic + d * id,
-         a * ie + c * jf + e + x, b * ie + d * jf + f + y)
+        [a * ia + c * ib, b * ia + d * ib, a * ic + c * id, b * ic + d * id,
+         a * ie + c * jf + e + x, b * ie + d * jf + f + y]
     };
-    view.getattr("_d2d_surface")?.call_method1("set_transform", transform)?;
+    ffi::set_transform(&view.getattr("_d2d_surface")?, transform)?;
     Ok(())
 }
 

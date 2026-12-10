@@ -1,6 +1,8 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
+use super::ffi;
+
 type Object<'py> = Bound<'py, PyAny>;
 
 #[pyfunction]
@@ -70,46 +72,74 @@ fn reader_plan_tiles(view: &Object<'_>) -> PyResult<()> {
     Ok(())
 }
 
+fn worker_busy(worker: &Object<'_>) -> PyResult<bool> {
+    if let Some(busy) = worker.getattr_opt("busy")? {
+        return busy.is_truthy();
+    }
+    Ok(!worker.getattr("request")?.is_none())
+}
+
 #[pyfunction]
 fn reader_render_next_tile(view: &Object<'_>) -> PyResult<()> {
     let document = view.getattr("_document")?;
     let worker = view.getattr("_raster_worker")?;
     if document.is_none() || !view.call_method0("isVisible")?.is_truthy()?
-        || !worker.getattr("request")?.is_none()
+        || worker_busy(&worker)?
     {
         return Ok(());
     }
     let generation = document.getattr("render_generation")?;
     let previews = view.getattr("_raster_previews")?;
-    let page_sizes = view.getattr("_page_sizes")?;
-    while let Some(page) = previews.try_iter()?.next().transpose()? {
-        let scale = previews.call_method1("pop", (&page,))?;
-        if page_sizes.contains(&page)? && !view.getattr("_previews")?.contains(&page)? {
-            worker.call_method1("submit", (&document, ("preview", generation, &page),
-                                         &page, scale, view.py().None()))?;
-            return Ok(());
-        }
-    }
     let pending = view.getattr("_pending")?;
-    if !pending.is_truthy()? {
-        return Ok(());
-    }
-    let key = pending.call_method1("pop", (0,))?;
-    let (page, scale, x, y): (usize, f64, i32, i32) = key.extract()?;
-    if view.getattr("_tiles")?.contains(&key)? || !page_sizes.contains(page)?
-        || !view.call_method1("_cpu_tiles_needed", (page, view.call_method1("_display_vector_scene", (page,))?))?.is_truthy()?
-    {
-        if pending.is_truthy()? {
-            view.getattr("_tile_timer")?.call_method1("start", (1,))?;
-        }
-        return Ok(());
-    }
+    let page_sizes = view.getattr("_page_sizes")?;
     let tile_size = f64::from(super::TILE_PIXELS);
-    let (x, y) = (f64::from(x) * tile_size, f64::from(y) * tile_size);
-    // One-pixel overlap prevents gaps at rounded clip boundaries.
-    let clip = ((x - 1.0) / scale, (y - 1.0) / scale,
-                (x + tile_size + 1.0) / scale, (y + tile_size + 1.0) / scale);
-    worker.call_method1("submit", (document, ("tile", generation, key), page, scale, clip))?;
+    let mut dispatched = 0usize;
+    let mut skipped = 0usize;
+    while dispatched < 4 && !worker_busy(&worker)? {
+        if let Some(page) = previews.try_iter()?.next().transpose()? {
+            let scale = previews.call_method1("pop", (&page,))?;
+            if page_sizes.contains(&page)? && !view.getattr("_previews")?.contains(&page)? {
+                if !worker.call_method1("submit", (
+                    &document, ("preview", &generation, &page), &page, scale, view.py().None(),
+                ))?.is_truthy()? {
+                    break;
+                }
+                dispatched += 1;
+                continue;
+            }
+            skipped += 1;
+            if dispatched == 0 && skipped >= 16 && (previews.is_truthy()? || pending.is_truthy()?) {
+                view.getattr("_tile_timer")?.call_method1("start", (1,))?;
+                return Ok(());
+            }
+            continue;
+        }
+        if !pending.is_truthy()? {
+            break;
+        }
+        let key = pending.call_method1("pop", (0,))?;
+        let (page, scale, x, y): (usize, f64, i32, i32) = key.extract()?;
+        if view.getattr("_tiles")?.contains(&key)? || !page_sizes.contains(page)?
+            || !view.call_method1("_cpu_tiles_needed", (page, view.call_method1("_display_vector_scene", (page,))?))?.is_truthy()?
+        {
+            skipped += 1;
+            if dispatched == 0 && skipped >= 16 && pending.is_truthy()? {
+                view.getattr("_tile_timer")?.call_method1("start", (1,))?;
+                return Ok(());
+            }
+            continue;
+        }
+        let (x, y) = (f64::from(x) * tile_size, f64::from(y) * tile_size);
+        // One-pixel overlap prevents gaps at rounded clip boundaries.
+        let clip = ((x - 1.0) / scale, (y - 1.0) / scale,
+                    (x + tile_size + 1.0) / scale, (y + tile_size + 1.0) / scale);
+        if !worker.call_method1("submit", (
+            &document, ("tile", &generation, key), page, scale, clip,
+        ))?.is_truthy()? {
+            break;
+        }
+        dispatched += 1;
+    }
     Ok(())
 }
 
@@ -356,7 +386,7 @@ fn reader_set_gpu_preview(view: &Object<'_>, enabled: bool) -> PyResult<()> {
 #[pyfunction]
 fn reader_allow_cpu_preview(view: &Object<'_>, page: &Object<'_>) -> PyResult<bool> {
     let surface = view.getattr("_d2d_surface")?;
-    if !surface.is_none() && surface.getattr("info")?.getattr("driver")?.ne("hardware")? { return Ok(true); }
+    if !surface.is_none() && !ffi::is_hardware_surface(&surface)? { return Ok(true); }
     Ok(view.getattr("_gpu_cpu_preview")?.is_truthy()? && !view.getattr("_gpu_presented_pages")?.contains(page)?)
 }
 

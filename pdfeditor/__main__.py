@@ -80,8 +80,12 @@ def main(*, allow_residency=True, development=False):
     # contexts. Embedded hosts retain full control of their own QApplication.
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
-    from .d2d_backend import start_direct_storage_probe
-    start_direct_storage_probe()
+    try:
+        from ._path_packer import gpu_start_direct_storage_probe
+        gpu_start_direct_storage_probe()
+    except (ImportError, AttributeError):
+        from .d2d_backend import start_direct_storage_probe
+        start_direct_storage_probe()
     from .app import new_window
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)

@@ -5,6 +5,7 @@ Qt에 의존하지 않는다(설계 계획서 §4). GUI 없이 단독 테스트�
 """
 from collections import OrderedDict
 import os
+import re
 import shutil
 import tempfile
 import sys
@@ -78,6 +79,141 @@ def configure_antialiasing(tools=None):
 configure_antialiasing()
 
 
+_XREF_RE = re.compile(r"\b(\d+)\s+0\s+R\b")
+_ICC_N4_RE = re.compile(r"/N\s+4\b")
+_CMYK_OP_RE = re.compile(
+    rb"(?:^|[\s\[\]<>()])(?:(?:\d+(?:\.\d*)?|\.\d+)\s+){4}[kK](?=$|[\s\[\]<>()])"
+)
+_CMYK_INTENT_KEYWORDS = ("cmyk", "fogra", "swop", "gracol", "japancolor", "coated")
+
+
+def _icc_stream_is_cmyk(fitz_doc, xref):
+    obj = fitz_doc.xref_object(xref, compressed=False)
+    return bool(_ICC_N4_RE.search(obj) or "/DeviceCMYK" in obj)
+
+
+def _colorspace_is_cmyk(fitz_doc, value, depth=0, visited=None):
+    if not value or value == "null":
+        return False
+    if "/DeviceCMYK" in value:
+        return True
+    if depth >= 3:
+        return False
+    if visited is None:
+        visited = set()
+    if len(visited) >= 48:
+        return False
+    refs = [int(match) for match in _XREF_RE.findall(value)]
+    if "/ICCBased" in value:
+        return any(_icc_stream_is_cmyk(fitz_doc, xref) for xref in refs[:8])
+    for xref in refs[:32]:
+        if xref in visited:
+            continue
+        visited.add(xref)
+        target = fitz_doc.xref_object(xref, compressed=False)
+        if _colorspace_is_cmyk(fitz_doc, target, depth + 1, visited):
+            return True
+    return False
+
+
+def _group_is_cmyk(fitz_doc, kind, value, visited):
+    if kind == "xref":
+        match = _XREF_RE.search(value)
+        if not match:
+            return False
+        cs_kind, cs_val = fitz_doc.xref_get_key(int(match.group(1)), "CS")
+        return cs_kind != "null" and _colorspace_is_cmyk(fitz_doc, cs_val, 0, visited)
+    if kind == "dict" and "/CS" in value:
+        return _colorspace_is_cmyk(fitz_doc, value, 0, visited)
+    return False
+
+
+def _small_page_contents(fitz_doc, page_xref, page_index):
+    kind, value = fitz_doc.xref_get_key(page_xref, "Contents")
+    if kind not in ("xref", "array"):
+        return None
+    refs = [int(match) for match in _XREF_RE.findall(value)]
+    if not refs or len(refs) > 4:
+        return None
+    total = 0
+    for xref in refs:
+        l_kind, l_val = fitz_doc.xref_get_key(xref, "Length")
+        if l_kind == "xref":
+            ref = _XREF_RE.search(l_val)
+            if ref:
+                l_val = fitz_doc.xref_object(int(ref.group(1)), compressed=False).strip()
+                l_kind = "int" if l_val.isdigit() else l_kind
+        if l_kind != "int":
+            return None
+        total += int(l_val)
+        if total > 262144:
+            return None
+    return fitz_doc[page_index].read_contents()
+
+
+def detect_pdf_color_space(fitz_doc):
+    """문서의 네이티브 색공간 지표(CMYK / RGB)를 빠르게 판별한다."""
+    if fitz_doc is None or not getattr(fitz_doc, "is_pdf", False) or len(fitz_doc) == 0:
+        return "RGB"
+    visited = set()
+    try:
+        catalog = fitz_doc.pdf_catalog()
+        if catalog > 0:
+            oi_kind, oi_val = fitz_doc.xref_get_key(catalog, "OutputIntents")
+            if oi_kind != "null":
+                for xref in [int(m) for m in _XREF_RE.findall(oi_val)][:8]:
+                    obj = fitz_doc.xref_object(xref, compressed=False)
+                    if "/DestOutputProfile" in obj:
+                        prof_kind, prof_val = fitz_doc.xref_get_key(xref, "DestOutputProfile")
+                        if prof_kind == "xref":
+                            prof_ref = _XREF_RE.search(prof_val)
+                            if prof_ref and _icc_stream_is_cmyk(fitz_doc, int(prof_ref.group(1))):
+                                return "CMYK"
+                    lowered = obj.lower()
+                    if any(keyword in lowered for keyword in _CMYK_INTENT_KEYWORDS):
+                        return "CMYK"
+
+        for page_index in range(min(len(fitz_doc), 3)):
+            page_xref = (fitz_doc.page_xref(page_index)
+                         if hasattr(fitz_doc, "page_xref")
+                         else fitz_doc[page_index].xref)
+            grp_kind, grp_val = fitz_doc.xref_get_key(page_xref, "Group")
+            if _group_is_cmyk(fitz_doc, grp_kind, grp_val, visited):
+                return "CMYK"
+
+            cs_kind, cs_val = fitz_doc.xref_get_key(page_xref, "Resources/ColorSpace")
+            if cs_kind != "null" and _colorspace_is_cmyk(fitz_doc, cs_val, 0, visited):
+                return "CMYK"
+
+            xo_kind, xo_val = fitz_doc.xref_get_key(page_xref, "Resources/XObject")
+            if xo_kind == "xref":
+                xo_ref = _XREF_RE.search(xo_val)
+                if xo_ref:
+                    xo_val = fitz_doc.xref_object(int(xo_ref.group(1)), compressed=False)
+            if xo_val and xo_val != "null":
+                for xobj_xref in [int(m) for m in _XREF_RE.findall(xo_val)][:16]:
+                    _, subtype = fitz_doc.xref_get_key(xobj_xref, "Subtype")
+                    if subtype == "/Image":
+                        im_cs_kind, im_cs_val = fitz_doc.xref_get_key(xobj_xref, "ColorSpace")
+                        if im_cs_kind != "null" and _colorspace_is_cmyk(fitz_doc, im_cs_val, 0, visited):
+                            return "CMYK"
+                    elif subtype == "/Form":
+                        fg_kind, fg_val = fitz_doc.xref_get_key(xobj_xref, "Group")
+                        if _group_is_cmyk(fitz_doc, fg_kind, fg_val, visited):
+                            return "CMYK"
+                        fc_kind, fc_val = fitz_doc.xref_get_key(xobj_xref, "Resources/ColorSpace")
+                        if fc_kind != "null" and _colorspace_is_cmyk(fitz_doc, fc_val, 0, visited):
+                            return "CMYK"
+
+            if page_index == 0:
+                stream = _small_page_contents(fitz_doc, page_xref, page_index)
+                if stream and (b"/DeviceCMYK" in stream or _CMYK_OP_RE.search(stream)):
+                    return "CMYK"
+    except Exception:
+        return "RGB"
+    return "RGB"
+
+
 class PasswordRequired(Exception):
     """암호가 걸린 PDF — 호출부가 비밀번호를 받아 다시 시도해야 한다."""
 
@@ -116,6 +252,7 @@ class Document:
         self._gpu_vector_cache = OrderedDict()
         self._gpu_vector_cache_bytes = 0
         self._gpu_scene_probe_cache = {}
+        self._color_space_cache = (None, "RGB")
         self._render_generation = 0
         self._disk_cache_source = None
         try:
@@ -164,8 +301,18 @@ class Document:
         document._gpu_vector_cache = OrderedDict()
         document._gpu_vector_cache_bytes = 0
         document._gpu_scene_probe_cache = {}
+        document._color_space_cache = (None, "RGB")
         document._render_generation = 0
         return document
+
+    def color_space(self):
+        doc = self._doc
+        key = id(doc) if doc is not None else None
+        cached_key, cached_value = getattr(self, "_color_space_cache", (None, "RGB"))
+        if cached_key != key:
+            cached_value = detect_pdf_color_space(doc)
+            self._color_space_cache = (key, cached_value)
+        return cached_value
 
     @staticmethod
     def _open(path, password):

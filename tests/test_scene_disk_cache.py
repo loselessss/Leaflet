@@ -192,7 +192,14 @@ class SceneDiskCacheTests(unittest.TestCase):
                 self.assertEqual(first, cache.key(doc, 0, 1, False))
             with patch.object(cache, "SCENE_FORMAT_VERSION", 999):
                 self.assertNotEqual(first, cache.key(doc, 0, 1, False))
-            with patch("pdfeditor.d2d_backend.ABI_VERSION", 999):
+            abi_target = "pdfeditor.d2d_backend.ABI_VERSION"
+            try:
+                from pdfeditor import _path_packer
+                if hasattr(_path_packer, "GPU_ABI_VERSION"):
+                    abi_target = "pdfeditor._path_packer.GPU_ABI_VERSION"
+            except ImportError:
+                pass
+            with patch(abi_target, 999):
                 self.assertNotEqual(first, cache.key(doc, 0, 1, False))
             with patch("pymupdf.VersionBind", "different"):
                 self.assertNotEqual(first, cache.key(doc, 0, 1, False))

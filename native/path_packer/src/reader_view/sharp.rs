@@ -2,6 +2,8 @@ use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyTuple};
 
+use super::ffi;
+
 type Object<'py> = Bound<'py, PyAny>;
 
 fn native_error(error: &PyErr, py: Python<'_>) -> bool {
@@ -18,7 +20,7 @@ fn xy(point: &Object<'_>) -> PyResult<(f64, f64)> {
 }
 
 fn pending_margin(surface: &Object<'_>) -> PyResult<bool> {
-    Ok(surface.call_method0("sharp_margin_pending")?.is(PyBool::new(surface.py(), true)))
+    ffi::sharp_margin_pending(surface)
 }
 
 fn scene_for_page<'py>(view: &Object<'py>, page: &Object<'py>) -> PyResult<Object<'py>> {
@@ -55,7 +57,7 @@ fn reader_prepare_zoom_sharp(view: &Object<'_>, transform: &Object<'_>, point: &
     let scene = cached.get_item(0)?;
     let retained = cached.get_item(3)?;
     if scene.is_none() || !scene.getattr("supported")?.is_truthy()? || !scene.getattr("viewport")?.is_none()
-        || retained.is_none() || retained.getattr("closed")?.is_truthy()? || cached.get_item(1)?.len()? < 256
+        || retained.is_none() || ffi::scene_is_closed(&retained)? || cached.get_item(1)?.len()? < 256
     {
         return Ok(());
     }
@@ -128,9 +130,7 @@ fn reader_cancel_sharp(view: &Object<'_>) -> PyResult<()> {
     }
     view.setattr("_zoom_sharp_after_frame", false)?;
     view.getattr("_sharp_attempted")?.call_method0("clear")?;
-    if let Some(cancel) = view.getattr("_d2d_surface")?.getattr_opt("cancel_sharp")? {
-        if !cancel.is_none() { cancel.call0()?; }
-    }
+    ffi::cancel_sharp(&view.getattr("_d2d_surface")?)?;
     Ok(())
 }
 
@@ -178,7 +178,7 @@ fn reader_start_sharp(view: &Object<'_>) -> PyResult<()> {
         let attempted = view.getattr("_sharp_attempted")?;
         if attempted.call_method1("get", (&page,))?.eq(&key)? { continue; }
         if timer_active(view, "_sharp_poll_timer")?
-            && surface.call_method1("draw_sharp_scene", (&retained, &transform))?.is_truthy()?
+            && ffi::draw_sharp_scene(&surface, &retained, &transform)?
         { continue; }
         if view.call_method1("_request_sharp", (page, key))?.is_truthy()? { break; }
     }
@@ -188,12 +188,12 @@ fn reader_start_sharp(view: &Object<'_>) -> PyResult<()> {
 #[pyfunction]
 fn reader_request_sharp<'py>(view: &Object<'py>, page: &Object<'py>, key: &Object<'py>) -> PyResult<Object<'py>> {
     view.getattr("_sharp_attempted")?.set_item(page, key)?;
-    let pending = match view.getattr("_d2d_surface")?.call_method1("request_sharp_scene", (key.get_item(0)?, key.get_item(1)?)) {
+    let pending = match ffi::request_sharp_scene(&view.getattr("_d2d_surface")?, &key.get_item(0)?, &key.get_item(1)?) {
         Ok(pending) => pending,
-        Err(error) if native_error(&error, view.py()) => PyBool::new(view.py(), false).to_owned().into_any(),
+        Err(error) if native_error(&error, view.py()) => false,
         Err(error) => return Err(error),
     };
-    if pending.is_truthy()? {
+    if pending {
         view.setattr("_sharp_pending_key", (page, key))?;
         if !timer_active(view, "_zoom_animation_timer")? {
             view.getattr("_sharp_poll_timer")?.call_method0("start")?;
@@ -201,7 +201,7 @@ fn reader_request_sharp<'py>(view: &Object<'py>, page: &Object<'py>, key: &Objec
     } else {
         view.call_method0("viewport")?.call_method0("update")?;
     }
-    Ok(pending)
+    Ok(PyBool::new(view.py(), pending).to_owned().into_any())
 }
 
 #[pyfunction]
@@ -212,8 +212,8 @@ fn reader_poll_sharp(view: &Object<'_>) -> PyResult<()> {
         timer.call_method0("stop")?;
         return Ok(());
     }
-    let status = match surface.call_method0("sharp_status") {
-        Ok(status) => status.extract::<i32>()?,
+    let status = match ffi::sharp_status(&surface) {
+        Ok(status) => status,
         Err(error) if native_error(&error, view.py()) => 0,
         Err(error) => return Err(error),
     };

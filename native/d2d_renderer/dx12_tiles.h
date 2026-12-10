@@ -11,6 +11,24 @@ struct Dx12TileApi {
     using PageRenderAffine = std::int32_t (*)(void*, std::uint32_t, std::uint32_t, std::uint32_t,
                                             UINT32, UINT32, float, float, float, float, float, float,
                                             std::uint32_t, void*, void*, std::uint64_t, std::uint64_t*);
+    struct BatchTileDesc {
+        std::uint32_t cmd_start;
+        std::uint32_t cmd_end;
+        std::uint32_t sample_compositing;
+        std::uint32_t width;
+        std::uint32_t height;
+        float m11;
+        float m12;
+        float m21;
+        float m22;
+        float dx;
+        float dy;
+        std::uint32_t background;
+        void* texture;
+        std::uint64_t wait_graphics_value;
+    };
+    static_assert(sizeof(BatchTileDesc) == 64, "BatchTileDesc ABI mismatch");
+    using PageRenderBatchAffine = std::int32_t (*)(void*, const BatchTileDesc*, std::size_t, void*, std::uint64_t*);
     using PageClose = void (*)(void*);
     using Render = std::int32_t (*)(void*, float, float, float, std::uint32_t, HANDLE);
     using RenderDirect = std::int32_t (*)(void*, float, float, float, std::uint32_t,
@@ -34,6 +52,7 @@ struct Dx12TileApi {
     PageOpen page_open = nullptr;
     PageRenderDirect page_render_direct = nullptr;
     PageRenderAffine page_render_affine = nullptr;
+    PageRenderBatchAffine page_render_batch_affine = nullptr;
     PageClose page_close = nullptr;
     Render render = nullptr;
     RenderDirect render_direct = nullptr;
@@ -73,6 +92,7 @@ struct Dx12TileApi {
         bind(page_open, "leaflet_dx12_page_open");
         bind(page_render_direct, "leaflet_dx12_page_render_direct");
         bind(page_render_affine, "leaflet_dx12_page_render_affine");
+        bind(page_render_batch_affine, "leaflet_dx12_page_render_batch_affine");
         bind(page_close, "leaflet_dx12_page_close");
         bind(render, "leaflet_dx12_tile_render_shared");
         bind(render_direct, "leaflet_dx12_tile_render_direct");
@@ -1192,7 +1212,6 @@ public:
         if (rc != 0) {
             return false;
         }
-        d3d12.graphics_wait_copy(slot->copy_fence_value);
         return true;
     }
 
@@ -1225,8 +1244,76 @@ public:
         if (rc != 0) {
             return false;
         }
-        d3d12.graphics_wait_copy(slot->copy_fence_value);
         return true;
+    }
+
+    struct BatchRenderItem {
+        TileDx12Pass pass{};
+        SpdfD2DTransform local{};
+        float dpi = 96.0f;
+        UINT32 width = 0;
+        UINT32 height = 0;
+        std::shared_ptr<leaflet_d3d12::SharedTileSlot> slot;
+    };
+
+    bool render_batch_affine(
+        leaflet_d3d12::SharedD3D12Context& d3d12,
+        const BatchRenderItem* items,
+        std::size_t count) noexcept {
+        if (count == 0) return true;
+        if (!page_handle_ || unavailable_) return false;
+        if (count == 1) {
+            return render_pass_affine(
+                d3d12, items[0].pass, items[0].local, items[0].dpi,
+                items[0].width, items[0].height, items[0].slot);
+        }
+        const auto& api = dx12_tile_api();
+        if (!api.page_render_batch_affine) {
+            for (std::size_t i = 0; i < count; ++i) {
+                if (!render_pass_affine(
+                        d3d12, items[i].pass, items[i].local, items[i].dpi,
+                        items[i].width, items[i].height, items[i].slot)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        try {
+            std::vector<Dx12TileApi::BatchTileDesc> descs(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& item = items[i];
+                if (!item.slot || !item.slot->d3d12_resource) return false;
+                const float to_px = item.dpi / 96.0f;
+                descs[i].cmd_start = item.pass.dx12_begin;
+                descs[i].cmd_end = item.pass.dx12_end;
+                descs[i].sample_compositing = item.pass.sample_mode;
+                descs[i].width = item.width;
+                descs[i].height = item.height;
+                descs[i].m11 = item.local.m11 * to_px;
+                descs[i].m12 = item.local.m12 * to_px;
+                descs[i].m21 = item.local.m21 * to_px;
+                descs[i].m22 = item.local.m22 * to_px;
+                descs[i].dx = item.local.dx * to_px;
+                descs[i].dy = item.local.dy * to_px;
+                descs[i].background = item.pass.clear_background;
+                descs[i].texture = item.slot->d3d12_resource.Get();
+                descs[i].wait_graphics_value = item.slot->graphics_fence_value;
+            }
+            std::uint64_t batch_copy_fence = 0;
+            const auto rc = api.page_render_batch_affine(
+                page_handle_,
+                descs.data(),
+                descs.size(),
+                d3d12.graphics_fence.Get(),
+                &batch_copy_fence);
+            if (rc != 0) return false;
+            for (std::size_t i = 0; i < count; ++i) {
+                items[i].slot->copy_fence_value = batch_copy_fence;
+            }
+            return true;
+        } catch (...) {
+            return false;
+        }
     }
 
 private:
@@ -1294,7 +1381,6 @@ bool load_scratch_raster(Surface& surface, const Scene::ScratchCache& cache, con
                 width, height, slot->d3d12_resource.Get(),
                 d3d12->graphics_fence.Get(), slot->graphics_fence_value, &slot->copy_fence_value);
             if (!loaded) return false;
-            d3d12->graphics_wait_copy(slot->copy_fence_value);
             if (out_slot) *out_slot = std::move(slot);
             return true;
         }

@@ -128,9 +128,15 @@ def _connect():
 
 
 def _digest_key(digest, page, scale, aggressive):
-    from .d2d_backend import ABI_VERSION
+    try:
+        from . import _path_packer
+        abi_version = getattr(_path_packer, "GPU_ABI_VERSION", None)
+    except ImportError:
+        abi_version = None
+    if abi_version is None:
+        from .d2d_backend import ABI_VERSION as abi_version
     import pymupdf
-    identity = (SCENE_FORMAT_VERSION, ABI_VERSION, pymupdf.VersionBind,
+    identity = (SCENE_FORMAT_VERSION, abi_version, pymupdf.VersionBind,
                 digest, page, float(scale), bool(aggressive))
     return hashlib.sha256(repr(identity).encode()).hexdigest()
 

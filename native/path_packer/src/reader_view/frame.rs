@@ -2,6 +2,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use std::time::Instant;
 
+use super::ffi;
+
 type Object<'py> = Bound<'py, PyAny>;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -107,7 +109,7 @@ impl<'py> Frame<'py> {
 
     fn finish(&self, started: Instant, rasterized: &Bound<'py, PyDict>, backends: &Bound<'py, PyDict>,
               gpu_pages: Vec<Object<'py>>, hardware: bool) -> PyResult<()> {
-        self.surface.call_method0("end_frame")?;
+        ffi::end_frame(&self.surface)?;
         if self.view.getattr("_zoom_sharp_after_frame")?.is_truthy()?
             && self.view.getattr("_zoom_animation_timer")?.call_method0("isActive")?.is_truthy()?
         {
@@ -141,7 +143,8 @@ impl<'py> Frame<'py> {
                     }
                 }
                 if drawn_by_gpu {
-                    tiles.call_method1("pop", (key,))?.get_item(1)?.call_method0("close")?;
+                    let bmp = tiles.call_method1("pop", (key,))?.get_item(1)?;
+                    ffi::bitmap_close(&bmp)?;
                 }
             }
         }
@@ -163,19 +166,17 @@ fn reader_paint_d2d(view: &Object<'_>, background: &Object<'_>, cpu_preview: &Ob
     if !size.eq(view.getattr("_d2d_size")?)? {
         let width: f64 = viewport.call_method0("width")?.extract()?;
         let height: f64 = viewport.call_method0("height")?.extract()?;
-        surface.call_method1("resize", ((width * ratio).round_ties_even() as i64,
-                                       (height * ratio).round_ties_even() as i64, 96.0 * ratio))?;
+        let w = (width * ratio).round_ties_even().max(1.0) as u32;
+        let h = (height * ratio).round_ties_even().max(1.0) as u32;
+        ffi::resize(&surface, w, h, (96.0 * ratio) as f32)?;
         view.setattr("_d2d_size", size)?;
     }
     let exposed = view.call_method0("_visible_scene_rect")?;
     let started = Instant::now();
-    surface.call_method1("begin_frame", (background.call0()?.call_method0("rgba")?,))?;
+    let bg_argb: u32 = background.call0()?.call_method0("rgba")?.extract()?;
+    ffi::begin_frame(&surface, bg_argb)?;
     let rasterized = PyDict::new(view.py());
     let backends = PyDict::new(view.py());
-    let query = surface.getattr_opt("take_drawn_tile_backends")?;
-    if let Some(query) = &query {
-        query.call0()?;
-    }
     let hardware = view.getattr("render_device")?.eq("gpu")?;
     let mut frame = Frame { view: view.clone(), surface: surface.clone(), cpu_preview: cpu_preview.clone(),
                             waiting: waiting.clone(), cpu_features: cpu_features.clone(), measured_scenes: Vec::new() };
@@ -185,13 +186,13 @@ fn reader_paint_d2d(view: &Object<'_>, background: &Object<'_>, cpu_preview: &Ob
     for page in view.call_method1("_visible_pages", (&exposed,))?.try_iter()? {
         let page = page?;
         let device = frame.draw_page(&page, &exposed)?;
-        let flags = query.as_ref().map(|query| query.call0()).transpose()?;
+        let flags = ffi::take_drawn_tile_backends(&surface)?;
         if let Some(device) = device {
             rasterized.set_item(&page, device.label())?;
             if device != RasterDevice::Cpu {
                 gpu_pages.push(page.clone());
                 if hardware {
-                    let flags = flags.and_then(|value| value.extract::<i32>().ok()).unwrap_or(0);
+                    let flags = flags.unwrap_or(0);
                     let names: &[&str] = match flags {
                         2 => &["DX12"],
                         3 => &["D2D", "DX12"],
@@ -217,7 +218,7 @@ fn reader_paint_d2d(view: &Object<'_>, background: &Object<'_>, cpu_preview: &Ob
         }
     }
     if !night_pages.is_empty() {
-        surface.call_method1("apply_document_night", (PyList::new(view.py(), night_pages)?,))?;
+        ffi::apply_document_night(&surface, &PyList::new(view.py(), night_pages)?.into_any())?;
     }
     // Selection and editing overlays keep their normal colors in document night mode.
     for page in active_overlays {
@@ -238,21 +239,38 @@ fn reader_draw_d2d_overlays(view: &Object<'_>, search: &Object<'_>, selection: &
     }
     let canvas = view.getattr("canvas")?;
     for (attr, color) in [("_search_rects", search), ("_sel_rects", selection)] {
+        let argb: u32 = color.call_method0("rgba")?.extract()?;
         for rect in canvas.getattr(attr)?.try_iter()? {
             let [left, top, right, bottom] = rect_edges(&rect?)?;
-            surface.call_method1("fill_rect", (left, top, right, bottom, color.call_method0("rgba")?))?;
+            ffi::fill_rect(
+                &surface,
+                left.extract()?, top.extract()?, right.extract()?, bottom.extract()?,
+                argb,
+            )?;
         }
     }
     let cursor_rect = canvas.getattr("_search_cur")?;
     if !cursor_rect.is_none() {
         let [left, top, right, bottom] = rect_edges(&cursor_rect)?;
-        surface.call_method1("fill_rect", (left, top, right, bottom, current.call_method0("rgba")?))?;
+        let argb: u32 = current.call_method0("rgba")?.extract()?;
+        ffi::fill_rect(
+            &surface,
+            left.extract()?, top.extract()?, right.extract()?, bottom.extract()?,
+            argb,
+        )?;
     }
+    let edit_argb: Option<u32> = None;
+    let _ = edit_argb;
     for rect in canvas.getattr("_edit_boxes")?.try_iter()? {
         let [left, top, right, bottom] = rect_edges(&rect?)?;
         let zoom: f64 = view.getattr("zoom")?.extract()?;
-        surface.call_method1("stroke_rect", (left, top, right, bottom, edit.call_method0("rgba")?,
-                                             1.0 / zoom.max(0.1)))?;
+        let argb: u32 = edit.call_method0("rgba")?.extract()?;
+        ffi::stroke_rect(
+            &surface,
+            left.extract()?, top.extract()?, right.extract()?, bottom.extract()?,
+            argb,
+            1.0 / zoom.max(0.1),
+        )?;
     }
     Ok(())
 }
@@ -416,10 +434,7 @@ fn timer_active(view: &Object<'_>, name: &str) -> PyResult<bool> {
 }
 
 fn draw_retained(surface: &Object<'_>, retained: &Object<'_>, transform: &Object<'_>) -> PyResult<()> {
-    let kwargs = PyDict::new(surface.py());
-    kwargs.set_item("reuse_groups", true)?;
-    surface.call_method("draw_scene", (retained, transform), Some(&kwargs))?;
-    Ok(())
+    ffi::draw_scene(surface, retained, transform, true)
 }
 
 #[pyfunction]
@@ -438,7 +453,7 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
 
     if animating && same_scene {
         let retained = cached.get_item(3)?;
-        if !retained.is_none() && !retained.getattr("closed")?.is_truthy()? {
+        if !retained.is_none() && !ffi::scene_is_closed(&retained)? {
             let can_replay = if small {
                 true
             } else if adaptive {
@@ -505,7 +520,7 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
     let fresh = || -> PyResult<bool> {
         view.getattr("_sharp_attempted")?.call_method1("get", (page,))?.ne(&key)
     };
-    if !animating && surface.call_method1("draw_sharp_scene", (&retained, &transform))?.is_truthy()? {
+    if !animating && ffi::draw_sharp_scene(&surface, &retained, &transform)? {
         if !timer_active(view, "_sharp_poll_timer")? && fresh()? && !timer_active(view, "_sharp_refine_timer")? {
             view.getattr("_sharp_refine_timer")?.call_method1("start", (0,))?;
         }
@@ -519,7 +534,7 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
             let mut preview = draw_cached()?;
             let mut result = none.clone();
             if !preview && !image_refining && presented.contains(page)?
-                && surface.call_method1("draw_sharp_partial", (&retained, &transform))?.is_truthy()?
+                && ffi::draw_sharp_partial(&surface, &retained, &transform)?
             {
                 if fresh {
                     view.call_method0("_schedule_visible_sharp_refine")?;
@@ -544,7 +559,7 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
             }
             if preview {
                 if show_partial && !result.is(waiting_frame) {
-                    surface.call_method1("draw_sharp_partial", (&retained, &transform))?;
+                    ffi::draw_sharp_partial(&surface, &retained, &transform)?;
                 }
                 if fresh && !image_refining {
                     view.call_method0("_schedule_visible_sharp_refine")?;
@@ -555,7 +570,7 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
     }
     draw_retained(&surface, &retained, &transform)?;
     if show_partial {
-        surface.call_method1("draw_sharp_partial", (&retained, &transform))?;
+        ffi::draw_sharp_partial(&surface, &retained, &transform)?;
     }
     if !animating && !timer_active(view, "_sharp_poll_timer")? && !timer_active(view, "_sharp_refine_timer")? {
         view.getattr("_sharp_refine_timer")?.call_method1("start", (90,))?;
@@ -580,7 +595,9 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 fn reader_first_page_background(view: &Object<'_>, page: &Object<'_>) -> PyResult<()> {
     set_page_transform(view, page)?;
     let size = view.getattr("_page_sizes")?.get_item(page)?;
-    view.getattr("_d2d_surface")?.call_method1("fill_rect", (0, 0, size.get_item(0)?, size.get_item(1)?, 0xffff_ffffu32))?;
+    let w: f64 = size.get_item(0)?.extract()?;
+    let h: f64 = size.get_item(1)?.extract()?;
+    ffi::fill_rect(&view.getattr("_d2d_surface")?, 0.0, 0.0, w, h, 0xffff_ffffu32)?;
     Ok(())
 }
 
@@ -588,7 +605,7 @@ fn reader_first_page_background(view: &Object<'_>, page: &Object<'_>) -> PyResul
 fn reader_draw_page_preview<'py>(view: &Object<'py>, page: &Object<'py>, required: bool,
                                 cpu_frame: &Object<'py>) -> PyResult<Object<'py>> {
     let surface = view.getattr("_d2d_surface")?;
-    if !required && !view.getattr("_previews")?.contains(page)? && surface.getattr("info")?.getattr("driver")?.eq("hardware")? {
+    if !required && !view.getattr("_previews")?.contains(page)? && ffi::is_hardware_surface(&surface)? {
         return view.call_method1("_draw_initial_page_without_preview", (page,));
     }
     set_page_transform(view, page)?;
@@ -596,7 +613,9 @@ fn reader_draw_page_preview<'py>(view: &Object<'py>, page: &Object<'py>, require
     let preview = view.call_method1("_page_preview", (page,))?;
     if preview.call_method0("isNull")?.is_truthy()? { return view.call_method1("_draw_initial_page_without_preview", (page,)); }
     let bitmap = view.call_method1("_native_bitmap", (view.getattr("_d2d_previews")?, page, preview))?;
-    surface.call_method1("draw_bitmap", (bitmap, 0, 0, size.get_item(0)?, size.get_item(1)?))?;
+    let w: f64 = size.get_item(0)?.extract()?;
+    let h: f64 = size.get_item(1)?.extract()?;
+    ffi::draw_bitmap(&surface, &bitmap, 0.0, 0.0, w, h, 1.0, true)?;
     Ok(cpu_frame.clone())
 }
 

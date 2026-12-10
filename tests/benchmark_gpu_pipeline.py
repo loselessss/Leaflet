@@ -22,7 +22,6 @@ import time
 import pymupdf
 from PyQt5.QtWidgets import QApplication
 
-from pdfeditor.d2d_backend import D2DSurface
 from pdfeditor.gpu_raster import vector_page_from_pymupdf
 from pdfeditor.reader_view import ReaderPageView
 
@@ -108,6 +107,8 @@ def main():
                         help="Keep each scene and vary scale per sample, preventing pixel-cache hits.")
     parser.add_argument("--rust-scene", action="store_true",
                         help="Use the production Rust compiler and native packet importer.")
+    parser.add_argument("--rust-surface", action="store_true",
+                        help="Use the Rust FFI GpuSurface instead of Python ctypes D2DSurface.")
     parser.add_argument("--mode", choices=("direct", "sharp", "request", "scene", "completed"), default="sharp")
     parser.add_argument("--no-alpha-fusion", action="store_true",
                         help="Keep separate raster alpha masks for a baseline comparison.")
@@ -156,6 +157,7 @@ def main():
     results = {"viewport": [width, height], "dpi": args.dpi, "repeats": args.repeats,
                "poll_ms": args.poll_ms if args.mode in ("sharp", "completed") else None,
                "raster_scale": args.raster_scale,
+               "rust_surface": args.rust_surface,
                "alpha_fusion": not args.no_alpha_fusion,
                "alpha_stream": not args.no_alpha_stream and not args.no_alpha_fusion,
                "mode": args.mode,
@@ -188,6 +190,10 @@ def main():
                   "commands": scene.command_count if args.rust_scene else dict(Counter(type(item).__name__ for item in scene.drawables)),
                   "rust_scene": args.rust_scene,
                   "features": scene.features, "runs": []}
+        if args.rust_surface:
+            from pdfeditor._path_packer import GpuSurface as SurfaceClass
+        else:
+            from pdfeditor.d2d_backend import D2DSurface as SurfaceClass
         lanes = []
         try:
             for name, library in libraries:
@@ -198,7 +204,7 @@ def main():
                 view = ReaderPageView(use_opengl=False)
                 lane = {"name": name, "view": view, "hwnd": hwnd}
                 lanes.append(lane)
-                surface = D2DSurface(hwnd, width, height, args.dpi, path=library)
+                surface = SurfaceClass(hwnd, width, height, args.dpi, path=None if library is None else str(library))
                 lane["surface"] = surface
                 view._d2d_surface = surface
                 view._page_sizes = {0: (page_width, page_height)}

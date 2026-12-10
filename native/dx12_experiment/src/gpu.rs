@@ -132,7 +132,7 @@ unsafe fn wait_fence_value(fence: &ID3D12Fence, value: u64, event: HANDLE) -> Re
     Ok(())
 }
 
-const RING_SLOTS: usize = 3;
+const RING_SLOTS: usize = 4;
 
 struct ComputeSlot {
     allocator: ID3D12CommandAllocator,
@@ -1660,9 +1660,34 @@ impl PageRenderer {
             wait_graphics_fence, wait_graphics_value,
         )
     }
+}
 
-    pub unsafe fn render_range_affine_direct(
-        &mut self,
+pub struct BatchTileItem<'a> {
+    pub cmd_start: u32,
+    pub cmd_end: u32,
+    pub sample_compositing: u32,
+    pub width: u32,
+    pub height: u32,
+    pub matrix: [f32; 6],
+    pub background: u32,
+    pub texture: &'a ID3D12Resource,
+    pub wait_graphics_value: u64,
+}
+
+struct PreparedAffine {
+    width: u32,
+    height: u32,
+    row_pitch: u32,
+    tiles_x: u32,
+    tiles_y: u32,
+    indirect: bool,
+    sample_mode: u32,
+    constants: [u32; 18],
+}
+
+impl PageRenderer {
+    unsafe fn prepare_affine(
+        &self,
         cmd_start: u32,
         cmd_end: u32,
         sample_compositing: u32,
@@ -1671,9 +1696,7 @@ impl PageRenderer {
         matrix: [f32; 6],
         background: u32,
         texture: &ID3D12Resource,
-        wait_graphics_fence: Option<&ID3D12Fence>,
-        wait_graphics_value: u64,
-    ) -> Result<u64> {
+    ) -> Result<PreparedAffine> {
         if width == 0 || height == 0 || width > 2048 || height > 2048
             || cmd_start >= cmd_end || cmd_end > self.command_count
             || matrix.iter().any(|v| !v.is_finite())
@@ -1708,13 +1731,6 @@ impl PageRenderer {
         {
             return Err(Error::from(E_FAIL));
         }
-        if self.pending_upload.is_some() {
-            let completed = self.shared.copy_fence.GetCompletedValue();
-            if completed != u64::MAX && completed >= self.upload_copy_serial {
-                self.pending_upload = None;
-            }
-        }
-        self.ensure_scratch(width, height)?;
         let row_pitch = (width * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
         let tiles_x = width.div_ceil(TILE);
         let tiles_y = height.div_ceil(TILE);
@@ -1726,95 +1742,210 @@ impl PageRenderer {
             }),
             _ => self.default_sample_mode,
         };
-        let capture = crate::profile::capture();
-        let scratch = self.scratch.as_mut().unwrap();
         let constants = [
             width, height, cmd_start, cmd_end, tiles_x,
             zoom.to_bits(), page_left.to_bits(), page_top.to_bits(), background,
-            sample_mode, u32::from(indirect), row_pitch / 4, scratch.list_capacity,
+            sample_mode, u32::from(indirect), row_pitch / 4, 0,
             inv11.to_bits(), inv12.to_bits(), inv21.to_bits(), inv22.to_bits(), transform_flags,
         ];
-        let ring = &mut scratch.async_ring;
-        let slot_idx = ring.ring_index % RING_SLOTS;
-        ring.ring_index = ring.ring_index.wrapping_add(1);
-
-        let compute_slot = &mut ring.compute_slots[slot_idx];
-        wait_fence_value(&ring.shared.compute_fence, compute_slot.compute_serial, ring.fence_event.0)?;
-        wait_fence_value(&ring.shared.copy_fence, compute_slot.copy_serial, ring.fence_event.0)?;
-        harvest_slot(&ring.shared, compute_slot);
-
-        let copy_slot = &mut ring.copy_slots[slot_idx];
-        wait_fence_value(&ring.shared.copy_fence, copy_slot.copy_serial, ring.fence_event.0)?;
-        copy_slot.pending_staging.clear();
-
-        compute_slot.allocator.Reset()?;
-        compute_slot.list.Reset(&compute_slot.allocator, None)?;
-        transition(&compute_slot.list, &compute_slot.output,
-                   D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        Renderer::record_compute_dispatch(
-            &self.pipelines,
-            &self.commands,
-            &self.edges,
-            &self.fill_blocks,
-            &self.image_pixels,
-            self.vector_offsets,
-            &scratch.lists,
-            &scratch.dispatch_args,
-            &scratch.active_tiles,
-            &scratch.tile_meta,
-            &self.timestamps,
-            &compute_slot.list,
-            compute_slot.output.GetGPUVirtualAddress(),
-            &constants,
+        Ok(PreparedAffine {
+            width,
+            height,
+            row_pitch,
             tiles_x,
             tiles_y,
             indirect,
-            true,
             sample_mode,
-        )?;
-        transition(&compute_slot.list, &compute_slot.output,
-                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-        if capture & 1 != 0 {
-            compute_slot.list.ResolveQueryData(
-                &self.timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, &compute_slot.query_readback, 0);
+            constants,
+        })
+    }
+
+    pub unsafe fn render_range_affine_direct(
+        &mut self,
+        cmd_start: u32,
+        cmd_end: u32,
+        sample_compositing: u32,
+        width: u32,
+        height: u32,
+        matrix: [f32; 6],
+        background: u32,
+        texture: &ID3D12Resource,
+        wait_graphics_fence: Option<&ID3D12Fence>,
+        wait_graphics_value: u64,
+    ) -> Result<u64> {
+        let item = [BatchTileItem {
+            cmd_start,
+            cmd_end,
+            sample_compositing,
+            width,
+            height,
+            matrix,
+            background,
+            texture,
+            wait_graphics_value,
+        }];
+        self.render_batch_affine_direct(&item, wait_graphics_fence)
+    }
+
+    pub unsafe fn render_batch_affine_direct(
+        &mut self,
+        tiles: &[BatchTileItem<'_>],
+        wait_graphics_fence: Option<&ID3D12Fence>,
+    ) -> Result<u64> {
+        if tiles.is_empty() {
+            return Ok(0);
         }
-        compute_slot.list.Close()?;
-
-        let compute_serial = {
-            let _guard = ring.shared.compute_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
-            if self.pending_upload_wait > 0 {
-                ring.shared.compute_queue.Wait(&ring.shared.copy_fence, self.pending_upload_wait)?;
-                self.pending_upload_wait = 0;
+        let mut prepared = Vec::with_capacity(tiles.len());
+        let mut max_w = 0u32;
+        let mut max_h = 0u32;
+        for tile in tiles {
+            let prep = self.prepare_affine(
+                tile.cmd_start,
+                tile.cmd_end,
+                tile.sample_compositing,
+                tile.width,
+                tile.height,
+                tile.matrix,
+                tile.background,
+                tile.texture,
+            )?;
+            max_w = max_w.max(prep.width);
+            max_h = max_h.max(prep.height);
+            prepared.push(prep);
+        }
+        if self.pending_upload.is_some() {
+            let completed = self.shared.copy_fence.GetCompletedValue();
+            if completed != u64::MAX && completed >= self.upload_copy_serial {
+                self.pending_upload = None;
             }
-            ring.shared.compute_queue.ExecuteCommandLists(&[Some(compute_slot.command.clone())]);
-            let serial = ring.shared.compute_serial.fetch_add(1, Ordering::SeqCst) + 1;
-            ring.shared.compute_queue.Signal(&ring.shared.compute_fence, serial)?;
-            serial
-        };
+        }
+        self.ensure_scratch(max_w, max_h)?;
+        let capture = crate::profile::capture();
+        let scratch = self.scratch.as_mut().unwrap();
+        let list_capacity = scratch.list_capacity;
+        for prep in &mut prepared {
+            prep.constants[12] = list_capacity;
+        }
+        let ring = &mut scratch.async_ring;
+        let mut last_copy_serial = 0u64;
 
-        copy_slot.allocator.Reset()?;
-        copy_slot.list.Reset(&copy_slot.allocator, None)?;
-        copy_to_shared(&copy_slot.list, texture, &compute_slot.output, width, height, row_pitch);
-        copy_slot.list.Close()?;
+        for (tile_chunk, prep_chunk) in tiles.chunks(RING_SLOTS).zip(prepared.chunks(RING_SLOTS)) {
+            let chunk_len = tile_chunk.len();
+            let mut slot_indices = Vec::with_capacity(chunk_len);
+            for _ in 0..chunk_len {
+                let s = ring.ring_index % RING_SLOTS;
+                ring.ring_index = ring.ring_index.wrapping_add(1);
+                slot_indices.push(s);
+            }
+            for &s in &slot_indices {
+                let compute_slot = &mut ring.compute_slots[s];
+                wait_fence_value(&ring.shared.compute_fence, compute_slot.compute_serial, ring.fence_event.0)?;
+                wait_fence_value(&ring.shared.copy_fence, compute_slot.copy_serial, ring.fence_event.0)?;
+                harvest_slot(&ring.shared, compute_slot);
+                let copy_slot = &mut ring.copy_slots[s];
+                wait_fence_value(&ring.shared.copy_fence, copy_slot.copy_serial, ring.fence_event.0)?;
+                copy_slot.pending_staging.clear();
+            }
 
-        let copy_serial = {
-            let _guard = ring.shared.copy_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
-            ring.shared.copy_queue.Wait(&ring.shared.compute_fence, compute_serial)?;
-            if let Some(gf) = wait_graphics_fence {
-                if wait_graphics_value > 0 {
-                    ring.shared.copy_queue.Wait(gf, wait_graphics_value)?;
+            let first = slot_indices[0];
+            let c_alloc = ring.compute_slots[first].allocator.clone();
+            let c_list = ring.compute_slots[first].list.clone();
+            let c_cmd = ring.compute_slots[first].command.clone();
+            c_alloc.Reset()?;
+            c_list.Reset(&c_alloc, None)?;
+
+            for (prep, &s) in prep_chunk.iter().zip(&slot_indices) {
+                let out = &ring.compute_slots[s].output;
+                transition(&c_list, out, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                Renderer::record_compute_dispatch(
+                    &self.pipelines,
+                    &self.commands,
+                    &self.edges,
+                    &self.fill_blocks,
+                    &self.image_pixels,
+                    self.vector_offsets,
+                    &scratch.lists,
+                    &scratch.dispatch_args,
+                    &scratch.active_tiles,
+                    &scratch.tile_meta,
+                    &self.timestamps,
+                    &c_list,
+                    out.GetGPUVirtualAddress(),
+                    &prep.constants,
+                    prep.tiles_x,
+                    prep.tiles_y,
+                    prep.indirect,
+                    true,
+                    prep.sample_mode,
+                )?;
+                transition(&c_list, out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+            }
+            if capture & 1 != 0 {
+                c_list.ResolveQueryData(
+                    &self.timestamps,
+                    D3D12_QUERY_TYPE_TIMESTAMP,
+                    0,
+                    3,
+                    &ring.compute_slots[first].query_readback,
+                    0,
+                );
+            }
+            c_list.Close()?;
+
+            let compute_serial = {
+                let _guard = ring.shared.compute_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+                if self.pending_upload_wait > 0 {
+                    ring.shared.compute_queue.Wait(&ring.shared.copy_fence, self.pending_upload_wait)?;
+                    self.pending_upload_wait = 0;
                 }
-            }
-            ring.shared.copy_queue.ExecuteCommandLists(&[Some(copy_slot.command.clone())]);
-            let serial = ring.shared.copy_serial.fetch_add(1, Ordering::SeqCst) + 1;
-            ring.shared.copy_queue.Signal(&ring.shared.copy_fence, serial)?;
-            serial
-        };
+                ring.shared.compute_queue.ExecuteCommandLists(&[Some(c_cmd)]);
+                let serial = ring.shared.compute_serial.fetch_add(1, Ordering::SeqCst) + 1;
+                ring.shared.compute_queue.Signal(&ring.shared.compute_fence, serial)?;
+                serial
+            };
 
-        compute_slot.compute_serial = compute_serial;
-        compute_slot.copy_serial = copy_serial;
-        compute_slot.capture_token = capture;
-        copy_slot.copy_serial = copy_serial;
-        Ok(copy_serial)
+            let k_alloc = ring.copy_slots[first].allocator.clone();
+            let k_list = ring.copy_slots[first].list.clone();
+            let k_cmd = ring.copy_slots[first].command.clone();
+            k_alloc.Reset()?;
+            k_list.Reset(&k_alloc, None)?;
+            let mut max_wait_gfx = 0u64;
+            for (tile, (prep, &s)) in tile_chunk.iter().zip(prep_chunk.iter().zip(&slot_indices)) {
+                copy_to_shared(
+                    &k_list,
+                    tile.texture,
+                    &ring.compute_slots[s].output,
+                    prep.width,
+                    prep.height,
+                    prep.row_pitch,
+                );
+                max_wait_gfx = max_wait_gfx.max(tile.wait_graphics_value);
+            }
+            k_list.Close()?;
+
+            let copy_serial = {
+                let _guard = ring.shared.copy_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+                ring.shared.copy_queue.Wait(&ring.shared.compute_fence, compute_serial)?;
+                if let Some(gf) = wait_graphics_fence {
+                    if max_wait_gfx > 0 {
+                        ring.shared.copy_queue.Wait(gf, max_wait_gfx)?;
+                    }
+                }
+                ring.shared.copy_queue.ExecuteCommandLists(&[Some(k_cmd)]);
+                let serial = ring.shared.copy_serial.fetch_add(1, Ordering::SeqCst) + 1;
+                ring.shared.copy_queue.Signal(&ring.shared.copy_fence, serial)?;
+                serial
+            };
+
+            for &s in &slot_indices {
+                ring.compute_slots[s].compute_serial = compute_serial;
+                ring.compute_slots[s].copy_serial = copy_serial;
+            }
+            ring.compute_slots[first].capture_token = capture;
+            ring.copy_slots[first].copy_serial = copy_serial;
+            last_copy_serial = copy_serial;
+        }
+
+        Ok(last_copy_serial)
     }
 }

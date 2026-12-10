@@ -1,11 +1,12 @@
 # Leaflet Release Notes
 
-## Unreleased (1.41.1)
+## 1.41.1 - 2026-12-10
 
-- GPU rendering adjusts how it splits the visible area, helping some complex PDFs sharpen sooner when you zoom or pan.
+- Accelerated sharp rendering and native DirectX 12 display for complex vector illustrations, strokes, hairlines, meshes, patterns, rotated views, images, transparency groups, and soft masks so pages open, zoom, and pan faster.
+- GPU rendering adjusts how it splits the visible area, reuses recently drawn zoomed tiles, displays prepared pages while the disk cache saves them, and keeps costly pages ready longer.
 - On supported systems, DirectStorage can restore cached GPU vectors and sharp tiles when the optional runtime is included.
-- Prepared pages can display while the disk cache saves them, and costly pages are kept ready for longer.
-- Accelerated sharp rendering and native screen presentation for complex vector illustrations, strokes, hairlines, meshes, patterns, rotated views, images, transparency groups, and soft masks on DirectX 12-capable GPUs so pages open, zoom, and pan noticeably faster.
+- Tab titles now show each PDF's color space and renderer badge by default (`[RGB/GPU]`, `[CMYK/GPU]`), with display choices available in View and Preferences.
+- Fixed a freeze that could occur when zooming in and out repeatedly, and improved responsiveness when multiple CPU raster tiles render at once.
 
 ## 1.41.0 - 2026-12-07
 

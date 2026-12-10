@@ -1,3 +1,4 @@
+import gc
 import importlib.util
 import os
 import unittest
@@ -68,6 +69,7 @@ class EmbeddedModeTests(unittest.TestCase):
                         window.deleteLater()
                     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
                     self.app.processEvents()
+                    gc.collect()
 
     def test_reader_closes_with_legacy_resident_preference(self):
         import json
@@ -1205,7 +1207,12 @@ class EmbeddedModeTests(unittest.TestCase):
                             for action in section.menu().actions()
                             if action.menu() and action.text() == 'Display Renderer')
             actions = {action.text(): action for action in renderer.actions()}
-            self.assertIn('GPU (Direct2D)', actions)
+            expected_gpu = (
+                'GPU (DirectX 12)'
+                if getattr(module._probe_gpu_backend(), 'is_dx12', False)
+                else 'GPU (Direct2D)'
+            )
+            self.assertIn(expected_gpu, actions)
             preview = actions['CPU preview before the first GPU frame']
             report = actions['Report GPU fallback…']
             self.assertFalse(preview.isChecked())
@@ -1327,8 +1334,8 @@ class EmbeddedModeTests(unittest.TestCase):
         from pdfeditor.app import AppWindow
         from pdfeditor.preferences_dialog import PreferencesDialog
 
-        unavailable = SimpleNamespace(available=False, driver="none")
-        with patch("pdfeditor.app.probe_d2d_backend", return_value=unavailable), \
+        unavailable = SimpleNamespace(available=False, driver="none", is_dx12=False)
+        with patch("pdfeditor.app._probe_gpu_backend", return_value=unavailable), \
                 patch("pdfeditor.app.settings.automatic_update_check_due",
                       return_value=False), \
                 patch("pdfeditor.app.settings.ui_language", return_value="en"):

@@ -106,7 +106,7 @@ fn reader_render_document(view: &Object<'_>, document: &Object<'_>, pages: &Obje
     }
     promote_prefetch(view, document, &pages)?;
     view.call_method1("_begin_page_switch", (document, active_page))?;
-    view.setattr("_gpu_initial_frame_pending", view.getattr("_d2d_requested")?)?;
+    view.setattr("_gpu_initial_frame_pending", view.getattr("_d2d_requested")?.is_truthy()?)?;
     clear_attributes(view, &["_rasterized_pages", "_tile_backends"])?;
     let generation = document.getattr("render_generation")?;
     let previous_generation = view.getattr_opt("_document_generation")?;
@@ -133,7 +133,9 @@ fn reader_render_document(view: &Object<'_>, document: &Object<'_>, pages: &Obje
     view.call_method1("_discard_initial_previews", (&pages,))?;
     view.call_method0("_trim_nearby_native_pages")?;
     for page in pages.iter() {
-        let method = if view.getattr("_d2d_hardware_requested")?.is_truthy()? {
+        let method = if view.getattr("_d2d_requested")?.is_truthy()?
+            && view.getattr("_d2d_hardware_requested")?.is_truthy()?
+        {
             "_schedule_initial_preview"
         } else {
             "_page_preview"

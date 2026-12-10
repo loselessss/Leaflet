@@ -7,7 +7,13 @@ from PyQt5.QtCore import Qt, QUrl
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import QApplication, QMessageBox
 
-from .d2d_backend import probe_d2d_backend
+def _probe_gpu_backend():
+    try:
+        from ._path_packer import probe_gpu_backend
+        return probe_gpu_backend()
+    except (ImportError, AttributeError):
+        from .d2d_backend import probe_d2d_backend
+        return probe_d2d_backend()
 from .i18n import localize
 from .meta import APP_VERSION
 from .update_service import GITHUB_REPOSITORY
@@ -46,7 +52,7 @@ def _public_reason(info):
 
 def report_text(view, page, zoom, info):
     surface = getattr(view, "_d2d_surface", None)
-    device = surface.info if surface is not None else probe_d2d_backend()
+    device = surface.info if surface is not None else _probe_gpu_backend()
     adapter = " ".join(device.adapter_name.replace("`", "").split()) or "Unavailable"
     return (
         f"Leaflet {APP_VERSION}\n"

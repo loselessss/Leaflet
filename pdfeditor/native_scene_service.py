@@ -9,7 +9,13 @@ import threading
 import time
 import uuid
 
-from .dev_trace import ipc_finish, ipc_start
+from .dev_trace import (
+    is_active,
+    record_worker_span,
+    worker_discard,
+    worker_finish,
+    worker_start,
+)
 
 _services = {}
 _services_lock = threading.Lock()
@@ -26,6 +32,9 @@ class SceneServiceJob:
         self.hard_cancel_at = None
         self.finished = threading.Event()
         self.trace_request = None
+        self.worker_slot = None
+        self.page_num = None
+        self.background = False
 
     def poll(self):
         self.service.collect(self)
@@ -68,7 +77,9 @@ class SceneService:
         self.directory = Path(tempfile.mkdtemp(prefix="leaflet-scene-service-"))
         self.lock = threading.RLock()
         self.jobs = {}
+        self._used_slots = set()
         self.idle_since = time.monotonic()
+        self.set_trace_enabled(is_active())
         try:
             self.process = subprocess.Popen(
                 [executable, "--service", str(self.directory), str(os.getpid())],
@@ -87,30 +98,95 @@ class SceneService:
         background = "--background" in command
         identifier = ("1-" if background else "0-") + uuid.uuid4().hex
         job = SceneServiceJob(self, identifier, command, cleanup_directory)
+        slot = 0
         with self.lock:
             if self.process.poll() is not None:
                 raise OSError("Native scene service exited")
+            while slot in self._used_slots:
+                slot += 1
+            self._used_slots.add(slot)
+            job.worker_slot = slot
+            job.background = background
             self.jobs[identifier] = job
             self.idle_since = time.monotonic()
             path = self.directory / (identifier + ".req")
             temporary = path.with_suffix(".tmp")
+            label = "프리페치 컴파일" if background else "장면 컴파일"
+            try:
+                idx = command.index("--page")
+                page_num = int(command[idx + 1]) + 1
+                job.page_num = page_num
+                label = f"{label} · p.{page_num}"
+            except (ValueError, IndexError):
+                pass
             try:
                 temporary.write_text("\0".join(command[1:]), encoding="utf-8")
-                job.trace_request = ipc_start()
+                job.trace_request = worker_start(f"CPU Worker #{slot}", label)
                 temporary.replace(path)
             except Exception:
+                worker_finish(job.trace_request, "실패")
+                self._used_slots.discard(slot)
                 self.jobs.pop(identifier)
                 temporary.unlink(missing_ok=True)
                 raise
         return job
 
+    def set_trace_enabled(self, enabled):
+        flag = self.directory / "trace.on"
+        try:
+            if enabled:
+                flag.touch()
+            else:
+                flag.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _record_lane_traces(self, job):
+        lanes_path = self.directory / (job.identifier + ".lanes")
+        if not lanes_path.is_file():
+            return False
+        try:
+            text = lanes_path.read_text(encoding="utf-8")
+        except OSError:
+            return False
+        spans = []
+        for raw in text.splitlines():
+            parts = raw.split("\t")
+            if len(parts) != 4:
+                continue
+            try:
+                lane = int(parts[0])
+                kind = parts[1]
+                start_ns = int(parts[2])
+                end_ns = int(parts[3])
+            except ValueError:
+                continue
+            if end_ns > start_ns:
+                spans.append((lane, kind, start_ns, end_ns))
+        if not spans:
+            return False
+        worker_discard(job.trace_request)
+        for lane, kind, start_ns, end_ns in spans:
+            kind_label = "장면 준비" if kind == "M" else "경로 경계"
+            label = (
+                f"{kind_label} · p.{job.page_num}"
+                if job.page_num is not None else kind_label
+            )
+            record_worker_span(f"CPU Worker #{lane}", label, start_ns, end_ns)
+        return True
+
     def _complete(self, job, code):
-        ipc_finish(job.trace_request, "Scene service request to result")
+        if code == 0 and job.cancelled_at is None and self._record_lane_traces(job):
+            pass
+        else:
+            worker_finish(job.trace_request, "취소" if job.cancelled_at is not None else None)
+        if job.worker_slot is not None:
+            self._used_slots.discard(job.worker_slot)
         job.returncode = -15 if job.cancelled_at is not None and code == 0 else code
         self.jobs.pop(job.identifier, None)
         if job.cancelled_at is not None and job.cleanup_directory:
             shutil.rmtree(job.cleanup_directory, ignore_errors=True)
-        for suffix in (".done", ".cancel", ".foreground", ".req", ".tmp"):
+        for suffix in (".done", ".cancel", ".foreground", ".req", ".tmp", ".lanes", ".lanes.tmp"):
             (self.directory / (job.identifier + suffix)).unlink(missing_ok=True)
         self.idle_since = time.monotonic()
         job.finished.set()
@@ -178,6 +254,12 @@ def start_scene_job(command, *, cwd=None, env=None, cleanup_directory=None):
             service = SceneService(executable, cwd, env)
             _services[executable] = service
             return service.submit(command, cleanup_directory)
+
+
+def set_trace_enabled(enabled):
+    with _services_lock:
+        for service in _services.values():
+            service.set_trace_enabled(enabled)
 
 
 def close_scene_services():

@@ -2,6 +2,9 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
+use super::ffi;
+use crate::gpu_surface::GpuSurface;
+
 type Object<'py> = Bound<'py, PyAny>;
 
 struct Job<'py> {
@@ -59,17 +62,21 @@ impl<'py> Job<'py> {
         arguments.append("--timeout")?;
         arguments.append(limit.into_pyobject(py)?.str()?)?;
         let surface = view.getattr("_d2d_surface")?;
-        if bridge && !surface.is_none() && surface.getattr("supports_packed_images")?.is_truthy()? {
+        if bridge && !surface.is_none() && ffi::supports_packed_images(&surface)? {
             arguments.append("--pack-images")?;
             let early = environ.call_method1("get", ("LEAFLET_GPU_EARLY_UPLOAD",))?;
             let base = view.getattr("_vector_pages")?.call_method1("get", (&self.page,))?;
             let large_crop = !self.region.is_none() && !base.is_none()
                 && base.getattr("command_count")?.ge(8192)?
-                && surface.getattr("info")?.getattr("driver")?.eq("hardware")?;
+                && ffi::is_hardware_surface(&surface)?;
             let explicit_base = self.region.is_none() && self.scale.eq(1.0)? && early.eq("1")?;
             if !self.speculative && (explicit_base || (large_crop && early.ne("0")?)) {
-                self.stage = py.import("pdfeditor.gpu_scene_stage")?.getattr("StagedUpload")?
-                    .call_method1("start", (&surface, &self.result))?;
+                self.stage = if surface.is_instance_of::<GpuSurface>() {
+                    surface.call_method1("begin_staged_upload", (&self.result,))?
+                } else {
+                    py.import("pdfeditor.gpu_scene_stage")?.getattr("StagedUpload")?
+                        .call_method1("start", (&surface, &self.result))?
+                };
                 if !self.stage.is_none() { arguments.append("--stream-resources")?; }
             }
         }
@@ -239,7 +246,7 @@ fn reader_start_vector_worker<'py>(view: &Object<'py>, page: &Object<'py>, specu
     state.set_item("deadline", time.call_method0("monotonic")?.extract::<f64>()? + worker_timeout)?;
     if speculative {
         state.set_item("process", process)?;
-        state.set_item("reservation", py.import("pdfeditor.reader_prefetch")?.getattr("PREFETCH_WORKER_RESERVE")?)?;
+        state.set_item("reservation", super::prefetch::PREFETCH_WORKER_RESERVE)?;
         view.getattr("_prefetch_jobs")?.set_item(page, state)?;
         view.call_method1("_schedule_page_prefetch", (15,))?;
     } else {
@@ -247,7 +254,7 @@ fn reader_start_vector_worker<'py>(view: &Object<'py>, page: &Object<'py>, specu
         view.setattr("_vector_refine_job", state)?;
         view.getattr("_render_preparation_timer")?.call_method0("start")?;
     }
-    view.getattr("_vector_refine_poll_timer")?.call_method1("start", (30,))?;
+    view.getattr("_vector_refine_poll_timer")?.call_method1("start", (10,))?;
     Ok(())
 }
 

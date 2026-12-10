@@ -1,6 +1,8 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet};
 
+use super::ffi;
+
 type Object<'py> = Bound<'py, PyAny>;
 
 fn connect(signal: &Object<'_>, slot: &Object<'_>) -> PyResult<()> {
@@ -83,10 +85,10 @@ fn reader_initialize_widget(view: &Object<'_>, canvas_type: &Object<'_>, use_ope
         ("_refine_timer", "_plan_tiles", true, None),
         ("_vector_refine_timer", "_refresh_next_vector_page", true, None),
         ("_prefetch_timer", "_prefetch_next_page", true, None),
-        ("_vector_refine_poll_timer", "_poll_vector_refine_worker", false, Some(30)),
+        ("_vector_refine_poll_timer", "_poll_vector_refine_worker", false, Some(10)),
         ("_gpu_pan_idle_timer", "_update_viewport_widget", true, Some(idle_ms)),
         ("_sharp_refine_timer", "_start_sharp_refine", true, None),
-        ("_sharp_poll_timer", "_poll_sharp_refine", false, Some(30)),
+        ("_sharp_poll_timer", "_poll_sharp_refine", false, Some(8)),
         ("_render_preparation_timer", "_update_render_preparation", true, Some(0)),
     ] { timer(view, &timer_class, name, slot, single_shot, interval, None)?; }
     timer(view, &timer_class, "_zoom_animation_timer", "_animate_zoom_step", true, None, Some(qt.getattr("PreciseTimer")?))?;
@@ -131,9 +133,8 @@ fn reader_document_colors_changed(view: &Object<'_>, settings: &Object<'_>) -> P
     if !night {
         view.setattr("_night_display", view.py().None())?;
         view.call_method0("_release_night_masks")?;
-        if let Some(release) = view.getattr("_d2d_surface")?.getattr_opt("release_document_night")? {
-            if !release.is_none() { release.call0()?; }
-        }
+        let surface = view.getattr("_d2d_surface")?;
+        if !surface.is_none() { ffi::release_document_night(&surface)?; }
     }
     view.call_method0("viewport")?.call_method0("update")?;
     Ok(())

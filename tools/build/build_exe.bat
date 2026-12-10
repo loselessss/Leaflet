@@ -10,6 +10,9 @@ python -m tools.build.make_icons || goto :err
 echo === Building Direct2D renderer ===
 call native\build_d2d_renderer.bat || goto :err
 
+echo === Building DirectX 12 compute tile renderer ===
+call native\build_dx12_tiles.bat || goto :err
+
 echo === Building Windows PDF thumbnail provider ===
 call native\build_pdf_thumbnail.bat || goto :err
 

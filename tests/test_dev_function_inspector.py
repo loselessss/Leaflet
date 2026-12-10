@@ -131,3 +131,160 @@ class FunctionInspectorTests(unittest.TestCase):
             view._d2d_surface = None
             inspector.refresh()
             self.assertIn("RAM — · GPU 메모리 —", inspector.memory_label.text())
+
+    def test_logical_module_classification_splits_renderer_and_pipeline_roles(self):
+        from pdfeditor.dev_function_inspector import classify_logical_module
+
+        self.assertEqual(classify_logical_module("rust_scene_compiler", "compile_vector_page"), "Parser")
+        self.assertEqual(classify_logical_module("reader_widget", "paintEvent"), "CPU Orchestrator")
+        self.assertEqual(classify_logical_module("d2d_backend", "create_rust_scene"), "GPU Upload")
+        self.assertEqual(classify_logical_module("gpu_scene_stage", "_transfer"), "GPU Upload")
+        self.assertEqual(classify_logical_module("d2d_backend", "draw_scene"), "GPU Worker")
+        self.assertEqual(classify_logical_module("document_night", "apply"), "GPU Worker")
+        self.assertEqual(classify_logical_module("d2d_backend", "end_frame"), "Present")
+        self.assertEqual(classify_logical_module("d2d_backend", "request_sharp_scene"), "CPU Orchestrator")
+        self.assertEqual(classify_logical_module("editing", "commit"), "Editor")
+        self.assertEqual(classify_logical_module("app", "_open_tab"), "UI / App")
+        self.assertEqual(
+            classify_logical_module(None, None, is_c_call=True, qualname="reader_paint_d2d"),
+            "CPU Orchestrator",
+        )
+        self.assertEqual(
+            classify_logical_module(None, None, is_c_call=True, qualname="compile_scene"),
+            "Parser",
+        )
+
+    def test_module_tree_rolls_up_interior_nodes_and_formats_adaptive_units(self):
+        from pdfeditor.dev_trace_view import TraceTree, format_count, format_duration_ns
+
+        self.assertEqual(format_duration_ns(420), "420 ns")
+        self.assertEqual(format_duration_ns(12_500), "12.5 µs")
+        self.assertEqual(format_duration_ns(245_000), "245 µs")
+        self.assertEqual(format_duration_ns(12_340_000), "12.34 ms")
+        self.assertEqual(format_duration_ns(1_250_000_000), "1.25 s")
+        self.assertEqual(format_count(14744), "14,744")
+
+        tree = TraceTree(None, TraceTree.module_headers, Qt.DescendingOrder)
+        self.addCleanup(tree.close)
+        totals = {
+            ("CPU Orchestrator", ("paintEvent  (reader_widget.py:350)", "draw_tile  (reader_widget.py:362)")): [
+                3, 500_000, 1_500_000
+            ],
+            ("Parser", ("compile  (rust_scene_compiler.py:10)",)): [
+                1, 200_000, 2_500_000
+            ],
+        }
+        tree.show_modules(totals)
+        top = {tree.topLevelItem(i).text(0): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())}
+        self.assertEqual(set(top), {"CPU Orchestrator", "Parser"})
+        orch = top["CPU Orchestrator"]
+        self.assertEqual(orch.text(1), "3")
+        self.assertEqual(orch.text(2), "1.50 ms")
+        self.assertEqual(orch.text(3), "—")
+        self.assertEqual(orch.text(4), "500 µs")
+        self.assertEqual(orch.text(5), "37.5%")
+        mid = orch.child(0)
+        self.assertEqual(mid.text(0), "paintEvent  (reader_widget.py:350)")
+        self.assertEqual(mid.text(1), "3")
+        self.assertEqual(mid.text(2), "1.50 ms")
+        self.assertEqual(mid.text(3), "—")
+        self.assertEqual(mid.text(4), "500 µs")
+        self.assertEqual(mid.text(5), "37.5%")
+        leaf = mid.child(0)
+        self.assertEqual(leaf.text(0), "draw_tile  (reader_widget.py:362)")
+        self.assertEqual(leaf.text(2), "1.50 ms")
+        self.assertEqual(leaf.text(3), "1.50 ms")
+
+    def test_worker_slots_and_present_host_timings_attach_to_logical_modules(self):
+        from pdfeditor import dev_trace
+
+        with patch.object(d2d_backend, "_frame_timings", {}):
+            inspector = FunctionInspector(None)
+            self.addCleanup(inspector.close)
+            inspector.toggle_capture()  # pause automatic timer capture
+            dev_trace.set_capture(True)
+            self.addCleanup(dev_trace.set_capture, False)
+            t0 = dev_trace.worker_start("CPU Worker #0", "장면 컴파일 · p.1")
+            t1 = dev_trace.worker_start("CPU Worker #1", "프리페치 컴파일 · p.2")
+            t2 = dev_trace.worker_start("GPU Upload", "스테이징 비트맵 업로드")
+            dev_trace.worker_finish(t0)
+            dev_trace.worker_finish(t2)
+            # Keep t1 open so it shows up in pending worker diagnostics.
+            inspector.profile.rows["d2d_backend.py:984  end_frame"] = (1, 12.0, 12.0, 12.0, 12.0)
+            from pdfeditor.dev_trace_view import Call
+            inspector.profile.calls.append(
+                Call("Present", ("end_frame  (d2d_backend.py:984)",), 100, 12_000_100, 1_000_000, 1_000_000, 12_000_000)
+            )
+            d2d_backend._frame_timings["DX12 Frame Submit"] = (1, 3.0, 3.0, 3.0)
+            d2d_backend._frame_timings["DXGI Present"] = (1, 5.0, 5.0, 5.0)
+            inspector._sample_started = 0.0
+            with patch.object(inspector, "_end_sample", return_value=0.1):
+                inspector.refresh()
+            dev_trace.worker_finish(t1)
+
+            modules_tree = inspector.live_tab.widget(0)
+            top = {
+                modules_tree.topLevelItem(i).text(0): modules_tree.topLevelItem(i)
+                for i in range(modules_tree.topLevelItemCount())
+            }
+            self.assertIn("CPU Worker #0", top)
+            self.assertIn("CPU Worker #1", top)
+            self.assertIn("GPU Upload", top)
+            self.assertIn("Present", top)
+            present = top["Present"]
+            self.assertEqual(present.text(2), "12.00 ms")
+            end_frame_item = present.child(0)
+            self.assertEqual(end_frame_item.text(0), "end_frame  (d2d_backend.py:984)")
+            self.assertEqual(end_frame_item.text(2), "12.00 ms")
+            self.assertEqual(end_frame_item.text(3), "4.00 ms")
+            children = {end_frame_item.child(i).text(0): end_frame_item.child(i) for i in range(end_frame_item.childCount())}
+            self.assertEqual(set(children), {"DX12 Frame Submit", "DXGI Present"})
+
+    def test_scene_service_expands_worker_lanes_without_double_counting(self):
+        import tempfile
+        from pathlib import Path
+        from pdfeditor import dev_trace, native_scene_service
+
+        dev_trace.set_capture(True)
+        self.addCleanup(dev_trace.set_capture, False)
+        dev_trace.drain()
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = native_scene_service.SceneService.__new__(native_scene_service.SceneService)
+            service.directory = Path(directory)
+            service.lock = native_scene_service.threading.RLock()
+            service.jobs = {}
+            service._used_slots = set()
+            service.idle_since = 0.0
+
+            class _ProcessStub:
+                def poll(self):
+                    return 0
+
+            service.process = _ProcessStub()
+            job = native_scene_service.SceneServiceJob(service, "0-testjob", [], None)
+            job.page_num = 1
+            job.worker_slot = 0
+            service._used_slots.add(0)
+            service.jobs[job.identifier] = job
+            job.trace_request = dev_trace.worker_start("CPU Worker #0", "장면 컴파일 · p.1")
+
+            lanes_file = service.directory / (job.identifier + ".lanes")
+            lanes_file.write_text(
+                "0\tM\t1000\t4000\n"
+                "1\tM\t1100\t4200\n"
+                "2\tM\t1200\t4100\n"
+                "3\tB\t4300\t5800\n",
+                encoding="utf-8",
+            )
+
+            service._complete(job, 0)
+            self.assertFalse(lanes_file.exists())
+
+        events = dev_trace.drain()
+        self.assertEqual(len(events), 4)
+        self.assertEqual({ev[4] for ev in events}, {"CPU Worker #0", "CPU Worker #1", "CPU Worker #2", "CPU Worker #3"})
+        self.assertTrue(all("장면 컴파일" not in ev[1] for ev in events))
+        labels = {ev[4]: ev[1] for ev in events}
+        self.assertEqual(labels["CPU Worker #0"], "장면 준비 · p.1")
+        self.assertEqual(labels["CPU Worker #3"], "경로 경계 · p.1")

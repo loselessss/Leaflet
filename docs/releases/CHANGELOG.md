@@ -1,24 +1,29 @@
 # Changelog
 
-## Unreleased (1.41.1)
+## 1.41.1 - 2026-12-10
 
 ### 개선
 
 - Probe optional DirectStorage support on startup and restore cached GPU vectors and sharp tiles directly to GPU resources when available.
 - Run reader page layout, pointer mapping, zoom animation, and visible tile planning in Rust.
-- Run the reader view in Rust, including backend selection, worker scheduling, and CPU and GPU frame composition. Keep the existing reader import for integrations and show named Rust entry points in the development function inspector.
+- Run the reader view and nearby-page prefetcher in Rust, including backend selection, worker scheduling, and CPU and GPU frame composition. Keep the existing reader import for integrations and show named Rust entry points in the development function inspector.
+- Move the GPU surface, scene, and bitmap C ABI bindings (`GpuSurface`, `GpuScene`, `GpuBitmap`) into Rust FFI (`_path_packer`) and isolate `d2d_backend.py` as a lazy fallback and compatibility module.
 - Present DX12-capable displays directly through a native DX12 SwapChain compositor (`IDXGISwapChain3`, batched `CopyTextureRegion` sharp atlases, solid/texture quad shaders, 3D night-mode LUT shader, and direct DX12 scene rendering) backed by a unified D3D12 device with dedicated Graphics, Compute, and Copy queues, unified VRAM budgeting, and a GPU-fence-synchronized zero-copy tile pool without `D3D11On12`. Keep the standalone Direct2D path for non-DX12 GPUs and fallback helpers, and report the active backend in renderer diagnostics.
 - Complete the native DX12 compute pipeline with two-pass compact atomic binning, page-resident GPU scene reuse, spatial cell grids with analytic antialiasing, strokes, hairlines (including dashed hairlines), rotated/affine views, gradient meshes, patterns, premultiplied/backdrop bitmaps, non-separable blend modes (12..15), opacity groups, alpha masks, Luminosity 3D LUT soft masks, and backdrop-recovery blend groups (`COVERAGE`), while skipping upfront D2D COM resource creation on DX12 hardware.
+- Replace the `Reader`/`Edit` tab prefix with the PDF's detected native color space and renderer badge by default (`[RGB/GPU]`, `[CMYK/GPU]`), with configurable `Tab status label` choices in View and Preferences.
 
 ### 버그 수정
 
 - Show module, function and timeline views inside the existing live and cumulative profiler tabs, including elapsed time for pending and completed sharp rendering.
 - Keep the selected profiler sort column and direction when new measurements arrive.
-- Group development profiler timings by module and show Python, PyO3 and instrumented Rust calls in a tree. Add a timeline for CPU, FFI, scene-service IPC and DX12 GPU timestamps.
+- Reorganize the development profiler around logical pipeline modules (`Parser`, `CPU Orchestrator`, `CPU Worker #0/#1…`, `GPU Upload`, `GPU Worker`, `Present`, `Editor`, `UI / App`) with rolled-up tree call/duration/share columns, adaptive units (`ns`/`µs`/`ms`/`s`), and CPU, FFI, worker, and DX12 GPU timelines.
 - Allow startup when Windows denies access to the reader/editor communication pipe.
 - Show GPU preparation status without reporting a CPU preview while the GPU scene is loading.
 - Honor the development launcher's DX12 preference for supported sharp tiles and experimental paint. Enable it automatically in the profiling QA launcher.
 - Reuse compiled GPU scenes across zoom changes and upload large viewport resources on the background worker to reduce stalls on complex illustrations.
+- Report DX12 activity from the direct DX12 scene draw path and GPU backend probe so the status bar shows `DX12` instead of `D2D` and the renderer menu shows `GPU (DirectX 12)`.
+- Expose internal native scene worker lanes (`CPU Worker #0..#3` scene preparation and path bounds) in the development profiler without double-counting.
+- Fix D3D12 graphics/copy queue synchronization and in-flight tile/atlas lifetime hazards that caused `DXGI_ERROR_DEVICE_REMOVED` freezes during repeated zoom.
 
 ### 성능 개선
 
@@ -27,6 +32,9 @@
 - Skip repeated toolbar translation when Qt creates animations during reader zoom.
 - Schedule visible GPU tiles by estimated replay cost, keep the first visible tile responsive, and reuse gradient resources across tiles.
 - Publish prepared scenes before saving them to the scratch cache, and give costly scenes more time in the disk and GPU caches.
+- Shorten sharp and vector worker polling intervals (`8 ms` / `10 ms`), use `1024px` sharp tiles on pure DX12 pages, and batch up to 4 pure DX12 tiles per compute/copy submission (`leaflet_dx12_page_render_batch_affine`).
+- Pre-warm default and per-page ICC color links across all zoom scales before parallel worker lanes start and enlarge vector task batches, eliminating `fz_icc_link` store contention and multi-lane compile slowdowns on dense CMYK/vector PDFs.
+- Parallelize CPU tile rasterization (`ReaderRaster`) across up to 4 worker processes (`CPU Worker #0..#3`) instead of serializing one tile at a time on `CPU Worker #0`.
 
 ## 1.41.0 - 2026-12-07
 

@@ -17,7 +17,7 @@ pub struct ReaderPrefetchWindow {
 #[pymethods]
 impl ReaderPrefetchWindow {
     #[new]
-    fn new(
+    pub fn new(
         visible: Vec<usize>, page_count: usize, forward: bool, memory_pages: usize,
         scene_bytes: usize, document_bytes: usize, cached_bytes: usize, cached_pages: usize,
     ) -> Self {
@@ -38,7 +38,7 @@ impl ReaderPrefetchWindow {
         Self { first, last, left, right, count, forward }
     }
 
-    fn pages(&self) -> Vec<usize> {
+    pub fn pages(&self) -> Vec<usize> {
         let mut pages = Vec::with_capacity(self.count);
         for distance in 1..=self.count.min(self.left.max(self.right)) {
             let left = (distance <= self.left).then(|| self.first - distance);
@@ -54,7 +54,7 @@ impl ReaderPrefetchWindow {
         pages
     }
 
-    fn __contains__(&self, page: usize) -> bool {
+    pub fn __contains__(&self, page: usize) -> bool {
         let (distance, same, opposite, preferred) = if page < self.first {
             (self.first - page, self.left, self.right, !self.forward)
         } else if page > self.last {

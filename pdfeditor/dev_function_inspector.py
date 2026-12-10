@@ -14,10 +14,56 @@ from PyQt5.QtWidgets import (
     QApplication, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton,
     QShortcut, QStackedWidget, QTabWidget, QTableView, QVBoxLayout,
 )
-from .d2d_backend import frame_timing_stats, reset_frame_timings, set_frame_timing_enabled
 from . import dev_trace
 from .dev_trace_view import Call, TraceTree, attach_rust, summarize, timeline_events
 from .render_memory import MIB, current_process_memory
+
+
+def _set_frame_timing_enabled(enabled):
+    try:
+        from . import _path_packer
+        fn = getattr(_path_packer, "gpu_set_frame_timing_enabled", None)
+        if fn is not None:
+            fn(bool(enabled))
+    except ImportError:
+        pass
+    legacy = sys.modules.get("pdfeditor.d2d_backend")
+    if legacy is not None:
+        legacy.set_frame_timing_enabled(enabled)
+
+
+def _reset_frame_timings():
+    try:
+        from . import _path_packer
+        fn = getattr(_path_packer, "gpu_reset_frame_timings", None)
+        if fn is not None:
+            fn()
+    except ImportError:
+        pass
+    legacy = sys.modules.get("pdfeditor.d2d_backend")
+    if legacy is not None:
+        legacy.reset_frame_timings()
+
+
+def _frame_timing_stats():
+    stats = {}
+    try:
+        from . import _path_packer
+        fn = getattr(_path_packer, "gpu_frame_timing_stats", None)
+        if fn is not None:
+            stats.update(fn())
+    except ImportError:
+        pass
+    legacy = sys.modules.get("pdfeditor.d2d_backend")
+    if legacy is not None:
+        for name, timing in legacy.frame_timing_stats().items():
+            if name in stats:
+                c0, t0, mn0, mx0 = stats[name]
+                c1, t1, mn1, mx1 = timing
+                stats[name] = (c0 + c1, t0 + t1, min(mn0, mn1), max(mx0, mx1))
+            else:
+                stats[name] = timing
+    return stats
 
 
 def _worker_memory():
@@ -53,6 +99,96 @@ def _merge_timings(first, second):
     calls, own, total, minimum, maximum = first
     added, own_added, total_added, shortest, longest = second
     return calls + added, own + own_added, total + total_added, min(minimum, shortest), max(maximum, longest)
+
+
+_D2D_PRESENT_METHODS = frozenset({
+    "begin_frame", "end_frame", "clear", "read_pixels_bgra",
+})
+_D2D_UPLOAD_METHODS = frozenset({
+    "create_rust_scene", "create_scene", "create_path", "create_bitmap_bgra",
+    "create_geometry_group", "create_stroke_style", "create_stroked_path",
+    "retain_scene_overview", "_ensure_luminosity_table", "_path_array",
+    "_python_path_array", "_gradient_stops", "_transfer_table",
+    "_image_unpacker", "supports_packed_images",
+})
+_D2D_GPU_WORKER_METHODS = frozenset({
+    "draw_scene", "draw_sharp_scene", "draw_sharp_partial", "draw_scene_preview",
+    "apply_document_night", "release_document_night", "draw_bitmap",
+    "fill_rect", "stroke_rect", "fill_path", "stroke_path",
+    "fill_linear_gradient", "fill_radial_gradient", "push_clip_path", "pop_clip",
+    "push_opacity_layer", "pop_layer", "begin_mask", "end_mask",
+    "begin_composite_group", "end_composite_group", "begin_clip_group",
+    "end_clip_group", "begin_composite_mask", "end_composite_mask",
+    "set_transform", "draw_mesh", "draw_pattern", "draw_backdrop_bitmap",
+})
+_PARSER_MODULES = frozenset({
+    "rust_scene_compiler", "mupdf_path", "gpu_raster", "gpu_alpha", "gpu_color",
+    "gpu_regions", "gpu_viewport", "scene_cache_packet", "scene_disk_cache",
+    "scene_memory_cache", "scene_transfer", "scene_worker_result",
+    "gpu_scene_worker", "core", "hwpx", "hwpx_memo_location", "eps",
+    "outline_import", "file_digest", "document_snapshot", "existing_images",
+    "text_regions", "paragraph_text", "layout_text", "layout_copy", "ocr",
+    "ocr_page_source", "ocr_subprocess", "ocr_render_worker", "vl",
+    "conversions", "compression", "compression_core", "raster_buffer",
+})
+_ORCHESTRATOR_MODULES = frozenset({
+    "reader_widget", "reader_prefetch", "reader_raster", "reader_view",
+    "viewer", "navigation", "wheel_pan", "zoom_limits", "render_memory",
+    "native_scene_service", "process_workspace", "gpu_report",
+    "sidebar_thumbnail_worker", "home_preview_worker", "layout_worker",
+})
+_EDITOR_MODULES = frozenset({
+    "editing", "annots", "annotation_manager", "annotation_store",
+    "annotation_ui", "editor_objects", "editor_object_ui", "editor_workspace",
+    "inline_text", "selection", "textsel", "object_snapping", "artboards",
+    "pages", "page_organizer", "crop_dialog", "page_setup_dialog",
+    "page_ranges", "printing", "save_options", "save_options_core",
+    "save_transaction", "document_tools", "hwpx_tab",
+})
+
+
+def classify_logical_module(package, func_name, is_c_call=False, qualname=None):
+    if is_c_call:
+        qn = qualname or ""
+        if qn.startswith("GpuSurface."):
+            method = qn.split(".", 1)[1]
+            if method in _D2D_PRESENT_METHODS:
+                return "Present"
+            if method in _D2D_UPLOAD_METHODS:
+                return "GPU Upload"
+            if method in _D2D_GPU_WORKER_METHODS:
+                return "GPU Worker"
+            return "CPU Orchestrator"
+        if qn.startswith(("GpuScene.", "GpuBitmap.", "GpuPath.", "GpuStrokeStyle.", "GpuStagedUpload.")):
+            return "GPU Upload"
+        if qn.startswith("gpu_document_night_"):
+            return "GPU Worker"
+        if qn.startswith(("probe_gpu_backend", "gpu_")):
+            return "CPU Orchestrator"
+        return "CPU Orchestrator" if qn.startswith(("Reader", "reader_")) else "Parser"
+    if package is None:
+        return "Other"
+    if package.startswith("_"):
+        return "Other"
+    if package == "d2d_backend":
+        if func_name in _D2D_PRESENT_METHODS:
+            return "Present"
+        if func_name in _D2D_UPLOAD_METHODS:
+            return "GPU Upload"
+        if func_name in _D2D_GPU_WORKER_METHODS:
+            return "GPU Worker"
+        return "CPU Orchestrator"
+    if package == "gpu_scene_stage":
+        return "GPU Upload"
+    if package == "document_night":
+        return "GPU Worker"
+    if package in _PARSER_MODULES:
+        return "Parser"
+    if package in _ORCHESTRATOR_MODULES:
+        return "CPU Orchestrator"
+    if package in _EDITOR_MODULES:
+        return "Editor"
+    return "UI / App"
 
 
 class FunctionProfile:
@@ -91,26 +227,27 @@ class FunctionProfile:
                     if path.is_relative_to(self.root) and not path.name.startswith(
                             ("dev_function_inspector", "dev_trace")):
                         package = path.relative_to(self.root).parts[0].split(".")[0]
-                        if package in ("reader_view", "reader_widget", "viewer", "navigation"):
-                            package = "Reader"
-                        identity = f"{path.name}:{code.co_firstlineno}  {code.co_name}", package
+                        logical = classify_logical_module(package, code.co_name)
+                        row_name = f"{path.name}:{code.co_firstlineno}  {code.co_name}"
+                        call_label = f"{code.co_name}  ({path.name}:{code.co_firstlineno})"
+                        identity = row_name, call_label, logical
+                    else:
+                        identity = None, None, None
                     self.names[code] = identity
-                name, module = self.names[code]
+                name, call_label, module = self.names[code]
             else:
                 owner = getattr(argument, "__module__", None)
                 if owner is None:
                     owner = type(getattr(argument, "__self__", None)).__module__
                 if owner == "pdfeditor._path_packer":
                     name = f"Rust  {argument.__qualname__}"
-                    module = ("Reader" if argument.__qualname__.startswith(("Reader", "reader_"))
-                              else "Native PDF")
+                    call_label = f"PyO3 {argument.__qualname__}"
+                    module = classify_logical_module(None, None, is_c_call=True, qualname=argument.__qualname__)
+                else:
+                    call_label = None
             if name is not None or self.stack:
-                parent = next((item[6] for item in reversed(self.stack) if item[6]), ())
-                path = ()
-                if name is not None:
-                    label = ("PyO3 " + argument.__qualname__ if event == "c_call"
-                             else "Python " + name)
-                    path = parent + (label,)
+                parent = next((item[6] for item in reversed(self.stack) if item[6] and item[7] == module), ())
+                path = parent + (call_label,) if name is not None else ()
                 self.stack.append([frame, event == "c_call", name, perf_counter_ns(),
                                    0, thread_time_ns(), path, module, 0])
         elif self.stack and event in ("return", "c_return", "c_exception"):
@@ -259,7 +396,7 @@ class FunctionInspector(QDialog):
         self.total_tab = QStackedWidget(self.tabs)
         for tab in (self.live_tab, self.total_tab):
             modules = TraceTree(tab, TraceTree.module_headers, Qt.DescendingOrder)
-            modules.sortByColumn(3, Qt.DescendingOrder)
+            modules.sortByColumn(2, Qt.DescendingOrder)
             tab.addWidget(modules)
             tab.addWidget(FunctionTable(tab))
             tab.addWidget(TraceTree(tab, TraceTree.timeline_headers, Qt.AscendingOrder))
@@ -285,8 +422,8 @@ class FunctionInspector(QDialog):
         buttons.addWidget(self.display)
         buttons.addStretch()
         layout = QVBoxLayout(self)
-        note = QLabel("선명화는 요청부터 결과 확인까지의 경과 시간입니다. "
-                      "함수별 보기에는 D2D/DXGI 호스트 시간도 표시됩니다.")
+        note = QLabel("논리 모듈별(Parser · CPU Orchestrator · CPU Worker · GPU Upload · GPU Worker · Present) "
+                      "호출 트리와 시간 비율입니다. 선명화는 요청부터 완료까지의 경과 시간입니다.")
         note.setWordWrap(True)
         layout.addWidget(note)
         self.memory_label = QLabel()
@@ -326,7 +463,7 @@ class FunctionInspector(QDialog):
 
     def _start_sample(self):
         self._sample_started = monotonic()
-        set_frame_timing_enabled(True)
+        _set_frame_timing_enabled(True)
         try:
             from . import _path_packer
             self._rust_trace = getattr(_path_packer, "reader_trace_end", None)
@@ -340,14 +477,14 @@ class FunctionInspector(QDialog):
     def _end_sample(self):
         self.timer.stop()
         self.profile.disable()
-        set_frame_timing_enabled(False)
+        _set_frame_timing_enabled(False)
         elapsed = monotonic() - self._sample_started if self._sample_started is not None else 0.0
         self._sample_started = None
         return elapsed
 
     def _clear_sample(self):
         self.profile.clear()
-        reset_frame_timings()
+        _reset_frame_timings()
 
     def stop_capture(self):
         self.running = False
@@ -375,6 +512,8 @@ class FunctionInspector(QDialog):
             dev_trace.set_capture(True)
         self._latest_seconds = 0.0
         self._total_seconds = 0.0
+        self.live_table.show_timings(self._latest)
+        self.total_table.show_timings(self._totals)
         self._show_active_tab()
         if self.running:
             self._start_sample()
@@ -387,9 +526,13 @@ class FunctionInspector(QDialog):
         pending = self._pending_events
         if view == 0:
             measurements = (self._modules if live else self._module_totals).copy()
-            if pending:
-                measurements["백그라운드 선명화", ("선명화 · 진행 중",)] = [
-                    len(pending), 0, sum(end - start for _, _, start, end, _ in pending)]
+            for lane, label, start, end, owner in pending:
+                mod = owner or ("GPU Worker" if lane == "Sharp" else "CPU Worker #0")
+                key = (mod, ("진행 중", label))
+                row = list(measurements.get(key, (0, 0, 0)))
+                row[0] += 1
+                row[2] += max(0, end - start)
+                measurements[key] = row
             tab.currentWidget().show_modules(measurements)
         elif view == 1:
             tab.currentWidget().show_timings(self._latest if live else self._totals)
@@ -443,13 +586,35 @@ class FunctionInspector(QDialog):
                 attach_rust(calls, self._rust_trace())
             self._modules = summarize(calls)
             other = dev_trace.drain()
-            self._pending_events = dev_trace.sharp_pending()
-            for lane, label, start, end, _ in other:
-                if lane != "Sharp":
-                    continue
-                row = self._modules["백그라운드 선명화", (label,)]
+            self._pending_events = dev_trace.sharp_pending() + dev_trace.worker_pending()
+            for lane, label, start, end, owner in other:
+                elapsed_ns = max(0, end - start)
+                if lane == "GPU":
+                    key = (owner or "GPU Worker", (label,))
+                elif lane == "Sharp":
+                    key = (owner or "GPU Worker", ("선명화", label))
+                else:
+                    key = (owner or "CPU Worker #0", (label,))
+                row = self._modules[key]
                 row[0] += 1
-                row[2] += end - start
+                row[2] += elapsed_ns
+            host_timings = _frame_timing_stats()
+            if host_timings:
+                end_frame_key = None
+                for key in self._modules:
+                    if key[0] == "Present" and key[1] and key[1][-1].startswith(("end_frame", "PyO3 GpuSurface.end_frame", "Rust GpuSurface.end_frame")):
+                        end_frame_key = key
+                        break
+                host_total_ns = 0
+                for name, (count, total_ms, shortest_ms, longest_ms) in host_timings.items():
+                    total_ns = max(0, int(round(total_ms * 1_000_000)))
+                    host_total_ns += total_ns
+                    target_key = ("Present", end_frame_key[1] + (name,)) if end_frame_key is not None else ("Present", (name,))
+                    row = self._modules[target_key]
+                    row[0] += count
+                    row[2] += total_ns
+                if end_frame_key is not None and host_total_ns > 0:
+                    self._modules[end_frame_key][2] = max(0, self._modules[end_frame_key][2] - host_total_ns)
             for key, sample in self._modules.items():
                 previous = self._module_totals.get(key, (0, 0, 0))
                 self._module_totals[key] = [old + new for old, new in zip(previous, sample)]
@@ -457,13 +622,15 @@ class FunctionInspector(QDialog):
             self._timeline = sorted(self._timeline + self._live_events,
                                     key=lambda event: event[2])[-2000:]
             latest = self.profile.rows.copy()
-            for name, (calls, total, shortest, longest) in frame_timing_stats().items():
+            for name, (calls, total, shortest, longest) in host_timings.items():
                 latest[name] = (calls, total, total, shortest, longest)
             self._latest = latest
             self._latest_seconds = elapsed
             self._total_seconds += elapsed
             for name, sample in latest.items():
                 self._totals[name] = _merge_timings(self._totals.get(name), sample)
+            self.live_table.show_timings(self._latest)
+            self.total_table.show_timings(self._totals)
             self._show_active_tab()
         finally:
             self._clear_sample()

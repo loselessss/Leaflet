@@ -313,11 +313,10 @@ public:
 
         hr = copy_list_->Close();
         if (FAILED(hr)) return hr;
-        ID3D12CommandList* lists[] = {copy_list_.Get()};
-        ctx_->graphics_queue->ExecuteCommandLists(1, lists);
-        copy_fence_val_ = ctx_->signal_graphics();
+        copy_fence_val_ = ctx_->execute_graphics_and_signal(copy_list_.Get());
         tex->last_fence = copy_fence_val_;
         retire_locked(std::move(staging), copy_fence_val_);
+        retire_locked(tex->resource, copy_fence_val_);
         out = std::move(tex);
         return S_OK;
     }
@@ -391,11 +390,10 @@ public:
 
         hr = copy_list_->Close();
         if (FAILED(hr)) return hr;
-        ID3D12CommandList* lists[] = {copy_list_.Get()};
-        ctx_->graphics_queue->ExecuteCommandLists(1, lists);
-        copy_fence_val_ = ctx_->signal_graphics();
+        copy_fence_val_ = ctx_->execute_graphics_and_signal(copy_list_.Get());
         dst_tex.last_fence = copy_fence_val_;
         retire_locked(std::move(staging), copy_fence_val_);
+        retire_locked(dst_tex.resource, copy_fence_val_);
         return S_OK;
     }
 
@@ -483,10 +481,9 @@ public:
 
         hr = copy_list_->Close();
         if (FAILED(hr)) return hr;
-        ID3D12CommandList* lists[] = {copy_list_.Get()};
-        ctx_->graphics_queue->ExecuteCommandLists(1, lists);
-        copy_fence_val_ = ctx_->signal_graphics();
+        copy_fence_val_ = ctx_->execute_graphics_and_signal(copy_list_.Get());
         retire_locked(std::move(staging), copy_fence_val_);
+        retire_locked(res, copy_fence_val_);
 
         try {
             auto tex = std::make_shared<Dx12Texture>();
@@ -557,11 +554,11 @@ public:
 
         hr = copy_list_->Close();
         if (FAILED(hr)) return hr;
-        ID3D12CommandList* lists[] = {copy_list_.Get()};
-        ctx_->graphics_queue->ExecuteCommandLists(1, lists);
-        copy_fence_val_ = ctx_->signal_graphics();
+        copy_fence_val_ = ctx_->execute_graphics_and_signal(copy_list_.Get());
         dst.last_fence = copy_fence_val_;
         src.last_fence = copy_fence_val_;
+        retire_locked(dst.resource, copy_fence_val_);
+        retire_locked(src.resource, copy_fence_val_);
         return S_OK;
     }
 
@@ -583,9 +580,6 @@ public:
         std::lock_guard<std::mutex> lock(copy_mutex_);
         ctx_->wait_graphics_value(copy_fence_val_);
         reap_retired_locked();
-        if (max_copy_fence > 0) {
-            ctx_->graphics_wait_copy_batch(max_copy_fence);
-        }
         HRESULT hr = copy_alloc_->Reset();
         if (SUCCEEDED(hr)) hr = copy_list_->Reset(copy_alloc_.Get(), nullptr);
         if (FAILED(hr)) return hr;
@@ -655,10 +649,15 @@ public:
 
         hr = copy_list_->Close();
         if (FAILED(hr)) return hr;
-        ID3D12CommandList* lists[] = {copy_list_.Get()};
-        ctx_->graphics_queue->ExecuteCommandLists(1, lists);
-        copy_fence_val_ = ctx_->signal_graphics();
+        copy_fence_val_ = ctx_->graphics_wait_copy_and_execute_and_signal(
+            max_copy_fence, copy_list_.Get());
         dst.last_fence = copy_fence_val_;
+        retire_locked(dst.resource, copy_fence_val_);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (items[i].src && items[i].w > 0 && items[i].h > 0) {
+                retire_locked(ComPtr<ID3D12Resource>(items[i].src), copy_fence_val_);
+            }
+        }
         if (out_signal) *out_signal = copy_fence_val_;
         return S_OK;
     }
@@ -988,8 +987,7 @@ public:
         HRESULT hr = frame_list_->Close();
         frame_open_ = false;
         if (FAILED(hr)) return hr;
-        ID3D12CommandList* lists[] = {frame_list_.Get()};
-        ctx_->graphics_queue->ExecuteCommandLists(1, lists);
+        ctx_->execute_graphics(frame_list_.Get());
         ctx_->wait_graphics_idle();
         frame_refs_[current_back_buffer_].clear();
 
@@ -1030,8 +1028,7 @@ public:
         HRESULT hr = frame_list_->Close();
         frame_open_ = false;
         if (FAILED(hr)) return hr;
-        ID3D12CommandList* lists[] = {frame_list_.Get()};
-        ctx_->graphics_queue->ExecuteCommandLists(1, lists);
+        ctx_->execute_graphics(frame_list_.Get());
         if (timings) timings[0] = Milliseconds(Clock::now() - draw_started).count();
 
         const auto present_started = timings ? Clock::now() : Clock::time_point{};
@@ -1054,9 +1051,7 @@ public:
             D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         frame_list_->Close();
         frame_open_ = false;
-        ID3D12CommandList* lists[] = {frame_list_.Get()};
-        ctx_->graphics_queue->ExecuteCommandLists(1, lists);
-        frame_fences_[current_back_buffer_] = ctx_->signal_graphics();
+        frame_fences_[current_back_buffer_] = ctx_->execute_graphics_and_signal(frame_list_.Get());
     }
 
 private:
@@ -1221,8 +1216,7 @@ private:
         HRESULT hr = frame_list_->Close();
         frame_open_ = false;
         if (FAILED(hr)) return hr;
-        ID3D12CommandList* lists[] = {frame_list_.Get()};
-        ctx_->graphics_queue->ExecuteCommandLists(1, lists);
+        ctx_->execute_graphics(frame_list_.Get());
         ctx_->wait_graphics_idle();
         frame_refs_[current_back_buffer_].clear();
         in_frame_textures_[current_back_buffer_].clear();

@@ -318,6 +318,23 @@ def set_cpu_display_color(mode):
     _save(data)
 
 
+TAB_BADGE_MODES = ("color_device", "color", "device", "mode_device", "none")
+DEFAULT_TAB_BADGE_MODE = "color_device"
+
+
+def tab_badge_mode():
+    value = _load().get("tab_badge_mode", DEFAULT_TAB_BADGE_MODE)
+    return value if value in TAB_BADGE_MODES else DEFAULT_TAB_BADGE_MODE
+
+
+def set_tab_badge_mode(mode):
+    if mode not in TAB_BADGE_MODES:
+        raise ValueError("Invalid tab badge mode")
+    data = _load()
+    data["tab_badge_mode"] = mode
+    _save(data)
+
+
 def render_diagnostics():
     return bool(_load().get("render_diagnostics", False))
 

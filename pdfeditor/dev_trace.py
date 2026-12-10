@@ -8,6 +8,8 @@ from weakref import WeakKeyDictionary
 _lock = Lock()
 _events = []
 _sharp = WeakKeyDictionary()
+_workers = {}
+_next_worker_id = 0
 _epoch = 0
 _active = False
 _gpu = None
@@ -32,18 +34,36 @@ def gpu_library():
 
 
 def set_capture(enabled):
-    global _active, _epoch
+    global _active, _epoch, _next_worker_id
     with _lock:
         if _active == enabled:
             return
         _epoch += 1
         _active = enabled
         _sharp.clear()
+        _workers.clear()
+        _next_worker_id = 0
         if enabled:
             _events.clear()
     library = gpu_library()
     if library is not None:
         library.leaflet_dx12_trace_enable(int(enabled))
+    try:
+        from . import _path_packer
+        setter = getattr(_path_packer, "gpu_set_trace_enabled", None)
+        if setter is not None:
+            setter(bool(enabled))
+    except ImportError:
+        pass
+    try:
+        from . import native_scene_service
+        native_scene_service.set_trace_enabled(bool(enabled))
+    except ImportError:
+        pass
+
+
+def is_active():
+    return _active
 
 
 def ipc_start():
@@ -59,7 +79,67 @@ def ipc_finish(token, name):
     end = perf_counter_ns()
     with _lock:
         if _active and epoch == _epoch and len(_events) < 4096:
-            _events.append(("IPC", name, start, end, None))
+            _events.append(("IPC", name, start, end, "CPU Worker #0"))
+
+
+def worker_start(module, label):
+    global _next_worker_id
+    if not _active:
+        return None
+    now = perf_counter_ns()
+    with _lock:
+        if not _active:
+            return None
+        _next_worker_id += 1
+        token_id = _next_worker_id
+        _workers[token_id] = (module, label, now)
+        return _epoch, token_id
+
+
+def worker_finish(token, outcome=None):
+    if token is None:
+        return
+    epoch, token_id = token
+    end = perf_counter_ns()
+    with _lock:
+        entry = _workers.pop(token_id, None)
+        if entry is None or not _active or epoch != _epoch:
+            return
+        module, label, start = entry
+        lane = "CPU Worker" if module.startswith("CPU Worker") else module
+        full_label = f"{label} · {outcome}" if outcome else label
+        if len(_events) < 4096:
+            _events.append((lane, full_label, start, end, module))
+
+
+def worker_discard(token):
+    if token is None:
+        return
+    _, token_id = token
+    with _lock:
+        _workers.pop(token_id, None)
+
+
+def record_worker_span(module, label, start_ns, end_ns):
+    start_ns = int(start_ns)
+    end_ns = int(end_ns)
+    if end_ns <= start_ns:
+        return
+    with _lock:
+        if not _active or len(_events) >= 4096:
+            return
+        lane = "CPU Worker" if module.startswith("CPU Worker") else module
+        _events.append((lane, label, start_ns, end_ns, module))
+
+
+def worker_pending():
+    with _lock:
+        now = perf_counter_ns()
+        return [
+            ("CPU Worker" if module.startswith("CPU Worker") else module,
+             f"{label} · 진행 중", start, now, module)
+            for module, label, start in _workers.values()
+        ]
 
 
 def sharp_start():
@@ -80,7 +160,7 @@ def sharp_requested(surface, key, started):
 def _finish_sharp(surface, outcome, end):
     request = _sharp.pop(surface, None)
     if request is not None and len(_events) < 4096:
-        _events.append(("Sharp", f"선명화 · {outcome}", request[1], end, None))
+        _events.append(("Sharp", f"선명화 · {outcome}", request[1], end, "GPU Worker"))
 
 
 def sharp_finish(surface, outcome):
@@ -92,7 +172,7 @@ def sharp_finish(surface, outcome):
 def sharp_pending():
     with _lock:
         now = perf_counter_ns()
-        return [("Sharp", "선명화 · 진행 중", start, now, None)
+        return [("Sharp", "선명화 · 진행 중", start, now, "GPU Worker")
                 for _, start in _sharp.values()]
 
 
@@ -105,5 +185,5 @@ def drain():
         count = _gpu.leaflet_dx12_trace_drain(buffer, len(buffer))
         for kind, start, end in buffer[:count]:
             events.append(("GPU", ("DX12 tile binning", "DX12 tile draw")[kind],
-                           start, end, None))
+                           start, end, "GPU Worker"))
     return events

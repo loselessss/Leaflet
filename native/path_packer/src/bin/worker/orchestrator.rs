@@ -1,4 +1,6 @@
 use super::{windows, Args, Instant};
+#[path = "../../../../profile_clock.rs"]
+mod clock;
 use _path_packer::scene_compiler::{
     native_input::{NativeSceneBuilder, StagedGeometryGroups},
     RustCompiledScene,
@@ -146,7 +148,6 @@ pub fn prepare_default_color(native: &Arc<windows::Native>, args: &Args) {
     if args.priority != 0
         || args.prepare_workers < 2
         || args.viewport.is_some()
-        || args.scale != 1.0
         || std::env::var("MUPDF_MT").as_deref() == Ok("0")
         || std::thread::available_parallelism().map_or(1, |cores| cores.get()) < 2
         || !native.schedule_default_color()
@@ -300,6 +301,7 @@ struct Completed {
     buffer: windows::Buffer,
     _reservation: Reservation,
     finished: Option<Instant>,
+    timing: Option<(u64, u64)>,
 }
 
 fn next_reserved_task<T>(pending: &VecDeque<(usize, T)>, tasks: &[Task], imported: usize) -> usize {
@@ -343,7 +345,7 @@ pub fn compile(
     let tasks = tasks(
         &plan,
         job.metadata()?,
-        if count > 1 { 64 } else { usize::MAX },
+        if count > 1 { 512 } else { usize::MAX },
     );
     let prioritize_layers = count > 1 && args.priority == 0
         && std::env::var("LEAFLET_SCENE_PREP_ORDER").as_deref() == Ok("layer");
@@ -363,9 +365,8 @@ pub fn compile(
         .as_ref()
         .filter(|source| {
             source.supports_raster_color_warmup()
-                && plan.chunks_exact(REQUEST).any(|request| {
-                    u32_at(request, 0) == 1 && u32_at(request, 8) > u32_at(request, 4)
-                })
+                && (estimate.requests >= 256
+                    || plan.chunks_exact(REQUEST).any(|request| u32_at(request, 0) != 0))
         })
         .cloned();
     let plan = Arc::new(plan);
@@ -390,6 +391,9 @@ pub fn compile(
         );
         ready
     });
+    if let Some(ready) = color_ready.take() {
+        let _ = ready.recv();
+    }
     let (sender, receiver) = mpsc::channel::<(usize, usize, Result<Completed, String>)>();
     let mut next = 0;
     let mut imported = 0;
@@ -409,6 +413,9 @@ pub fn compile(
     let mut command_cursor = 0;
     let mut seen_paths = std::collections::HashSet::new();
     let mut resource_budget = 32 * MIB;
+    let trace_enabled = args.trace_lanes.is_some();
+    let mut lane_spans: Vec<(usize, &'static str, u64, u64)> = Vec::new();
+    let mut active_m_spans: Vec<Option<(u64, u64)>> = vec![None; count];
     let mut builder = NativeSceneBuilder::new(bounds_workers, args.pack_images);
     let result = (|| {
         while imported < tasks.len() {
@@ -473,14 +480,17 @@ pub fn compile(
                             if slot.is_none() {
                                 *slot = Some(page.source.as_ref().unwrap().clone_lane()?);
                             }
+                            let t0 = trace_enabled.then(clock::now_ns);
                             let buffer = slot
                                 .as_mut()
                                 .unwrap()
                                 .materialize(&plan[task.start..task.end])?;
+                            let timing = t0.map(|start_ns| (start_ns, clock::now_ns()));
                             Ok(Completed {
                                 buffer,
                                 _reservation: reservation,
                                 finished: measure.then(Instant::now),
+                                timing,
                             })
                         }))
                         .unwrap_or_else(|_| Err("GPU preparation lane panicked".into()));
@@ -494,7 +504,23 @@ pub fn compile(
                 Ok((index, lane, result)) => {
                     active -= 1;
                     free.push(lane);
-                    ready.insert(index, result?);
+                    let completed = result?;
+                    if let Some((start_ns, end_ns)) = completed.timing {
+                        if end_ns > start_ns {
+                            if let Some((prev_start, prev_end)) = active_m_spans[lane] {
+                                if start_ns.saturating_sub(prev_end) < 2_000_000 {
+                                    active_m_spans[lane] =
+                                        Some((prev_start.min(start_ns), prev_end.max(end_ns)));
+                                } else {
+                                    lane_spans.push((lane, "M", prev_start, prev_end));
+                                    active_m_spans[lane] = Some((start_ns, end_ns));
+                                }
+                            } else {
+                                active_m_spans[lane] = Some((start_ns, end_ns));
+                            }
+                        }
+                    }
+                    ready.insert(index, completed);
                     // Only consecutive completed records can enter the importer.
                     // Import/packing overlaps decoding of the other objects.
                     while let Some(completed) = ready.remove(&imported) {
@@ -539,22 +565,48 @@ pub fn compile(
             let _ = builder.stage_groups(&mut groups, true, &mut resource_budget, writer);
         }
         drop(page);
-        if bounds_workers == 1 {
-            return builder.finish().map_err(|e| e.to_string());
+        for (lane, span) in active_m_spans.into_iter().enumerate() {
+            if let Some((start_ns, end_ns)) = span {
+                lane_spans.push((lane, "M", start_ns, end_ns));
+            }
         }
-        builder
+        if bounds_workers == 1 {
+            let t0 = trace_enabled.then(clock::now_ns);
+            let finish_res = builder.finish().map_err(|e| e.to_string());
+            if let Some(t0) = t0 {
+                let t1 = clock::now_ns();
+                if t1 > t0 {
+                    lane_spans.push((0, "B", t0, t1));
+                }
+            }
+            return finish_res;
+        }
+        let bounds_spans = trace_enabled.then(|| Arc::new(Mutex::new(Vec::new())));
+        let finish_res = builder
             .finish_scheduled(bounds_workers, |batches| {
                 let (sender, receiver) = mpsc::channel();
                 let expected = batches.len();
-                for batch in batches {
+                for (batch_idx, batch) in batches.into_iter().enumerate() {
                     let sender = sender.clone();
+                    let bounds_spans = bounds_spans.clone();
+                    let lane = batch_idx % bounds_workers.max(1);
                     pool().submit(
                         args.priority,
                         args.cancel.as_ref().map(|p| p.with_extension("foreground")),
                         Box::new(move || {
                             let result =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    batch.run()
+                                    let t0 = bounds_spans.is_some().then(clock::now_ns);
+                                    let res = batch.run();
+                                    if let (Some(t0), Some(spans)) = (t0, &bounds_spans) {
+                                        let t1 = clock::now_ns();
+                                        if t1 > t0 {
+                                            if let Ok(mut guard) = spans.lock() {
+                                                guard.push((lane, "B", t0, t1));
+                                            }
+                                        }
+                                    }
+                                    res
                                 }))
                                 .unwrap_or_else(|_| Err("path preparation worker panicked".into()));
                             let _ = sender.send(result);
@@ -568,7 +620,13 @@ pub fn compile(
                 }
                 Ok(results)
             })
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        if let Some(spans) = bounds_spans {
+            if let Ok(guard) = spans.lock() {
+                lane_spans.extend(guard.iter().copied());
+            }
+        }
+        finish_res
     })();
     // Drain submitted work before acknowledging cancellation or touching files.
     // Ready buffers and all memory reservations drop on every error path.
@@ -580,6 +638,21 @@ pub fn compile(
     }
     if let Some(ready) = color_ready {
         let _ = ready.recv();
+    }
+    if result.is_ok() {
+        if let Some(path) = &args.trace_lanes {
+            if !lane_spans.is_empty() {
+                use std::fmt::Write as _;
+                let mut text = String::new();
+                for (lane, kind, start_ns, end_ns) in &lane_spans {
+                    let _ = writeln!(text, "{lane}\t{kind}\t{start_ns}\t{end_ns}");
+                }
+                let temporary = path.with_extension("lanes.tmp");
+                if std::fs::write(&temporary, text).is_ok() {
+                    let _ = std::fs::rename(temporary, path);
+                }
+            }
+        }
     }
     if measure {
         eprintln!("leaflet-prep lanes={count} bounds_lanes={bounds_workers} requests={} raster_requests={} estimated_bytes={} tasks={} reordered={reordered} import_wait_ms={:.3} max_wait_ms={:.3} prep_ms={:.3}",

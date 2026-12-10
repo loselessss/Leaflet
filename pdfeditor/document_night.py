@@ -86,19 +86,35 @@ def build_plan(preview, page_size, image_regions=()):
     image = preview.toImage().scaled(ANALYSIS_EDGE, ANALYSIS_EDGE,
         Qt.KeepAspectRatio, Qt.SmoothTransformation)
     width, height = image.width(), image.height()
-    native = _native_mask()
-    if native is not None:
-        import ctypes
-        source = image.convertToFormat(QImage.Format_ARGB32)
-        coverage = (ctypes.c_ubyte*(width*height))()
-        flags = ctypes.c_uint32()
-        status = native(int(source.constBits()), width, height, source.bytesPerLine(), coverage, ctypes.byref(flags))
-        if status != 0:
-            return None
-        scan_like = bool(flags.value & 1)
-        alpha = Image.frombytes('L', (width, height), bytes(coverage))
+    rust_res = False
+    try:
+        from . import _path_packer
+        fn = getattr(_path_packer, "gpu_document_night_mask", None)
+        if fn is not None:
+            source = image.convertToFormat(QImage.Format_ARGB32)
+            rust_res = fn(int(source.constBits()), width, height, source.bytesPerLine())
+    except (ImportError, OSError, RuntimeError):
+        rust_res = False
+    if isinstance(rust_res, tuple):
+        raw_bytes, flag_bits = rust_res
+        scan_like = bool(flag_bits & 1)
+        alpha = Image.frombytes('L', (width, height), raw_bytes)
+    elif rust_res is None:
+        return None
     else:
-        import numpy as np
+        native = _native_mask()
+        if native is not None:
+            import ctypes
+            source = image.convertToFormat(QImage.Format_ARGB32)
+            coverage = (ctypes.c_ubyte*(width*height))()
+            flags = ctypes.c_uint32()
+            status = native(int(source.constBits()), width, height, source.bytesPerLine(), coverage, ctypes.byref(flags))
+            if status != 0:
+                return None
+            scan_like = bool(flags.value & 1)
+            alpha = Image.frombytes('L', (width, height), bytes(coverage))
+        else:
+            import numpy as np
         rgb = _rgba(image)[..., :3].astype(np.float32)/255.
         luminance = rgb.mean(axis=-1)
         chroma = rgb.max(axis=-1)-rgb.min(axis=-1)
@@ -172,25 +188,40 @@ class NightDisplay:
             (width, height), Image.Transform.AFFINE,
             ((right-left)*sx/width, 0, left*sx, 0, (bottom-top)*sy/height, top*sy),
             resample=Image.Resampling.BILINEAR)
-        native = _native_pixels()
-        if native is not None:
-            import ctypes
-            image = source.toImage().convertToFormat(QImage.Format_ARGB32)
-            output = QImage(width, height, QImage.Format_ARGB32)
-            coverage = mask.tobytes()
-            status = native(int(image.constBits()), width, height, image.bytesPerLine(),
-                ctypes.c_char_p(coverage), int(output.bits()), output.bytesPerLine())
-            if status < 0:
-                raise RuntimeError('native document color transform failed')
-            result = QPixmap.fromImage(output)
-        else:
-            import numpy as np
-            weight = np.asarray(mask).astype(np.float32)[..., None]/255.
-            rgba = _rgba(source.toImage()).copy()
-            rgb = rgba[..., :3].astype(np.float32)/255.
-            rgba[..., :3] = np.rint((rgb+(_tone(rgb)-rgb)*weight)*255).astype(np.uint8)
-            image = QImage(rgba.tobytes(), width, height, width*4, QImage.Format_RGBA8888).copy()
-            result = QPixmap.fromImage(image)
+        native_done = False
+        try:
+            from . import _path_packer
+            px_fn = getattr(_path_packer, "gpu_document_night_pixels", None)
+            if px_fn is not None:
+                image = source.toImage().convertToFormat(QImage.Format_ARGB32)
+                output = QImage(width, height, QImage.Format_ARGB32)
+                coverage = mask.tobytes()
+                if px_fn(int(image.constBits()), width, height, image.bytesPerLine(),
+                         coverage, int(output.bits()), output.bytesPerLine()):
+                    result = QPixmap.fromImage(output)
+                    native_done = True
+        except ImportError:
+            pass
+        if not native_done:
+            native = _native_pixels()
+            if native is not None:
+                import ctypes
+                image = source.toImage().convertToFormat(QImage.Format_ARGB32)
+                output = QImage(width, height, QImage.Format_ARGB32)
+                coverage = mask.tobytes()
+                status = native(int(image.constBits()), width, height, image.bytesPerLine(),
+                    ctypes.c_char_p(coverage), int(output.bits()), output.bytesPerLine())
+                if status < 0:
+                    raise RuntimeError('native document color transform failed')
+                result = QPixmap.fromImage(output)
+            else:
+                import numpy as np
+                weight = np.asarray(mask).astype(np.float32)[..., None]/255.
+                rgba = _rgba(source.toImage()).copy()
+                rgb = rgba[..., :3].astype(np.float32)/255.
+                rgba[..., :3] = np.rint((rgb+(_tone(rgb)-rgb)*weight)*255).astype(np.uint8)
+                image = QImage(rgba.tobytes(), width, height, width*4, QImage.Format_RGBA8888).copy()
+                result = QPixmap.fromImage(image)
         cost = width*height*4
         if cost <= CPU_CACHE_BYTES:
             while self.pixmaps and self.pixmap_bytes+cost > CPU_CACHE_BYTES:

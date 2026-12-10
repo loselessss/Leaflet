@@ -991,7 +991,8 @@ class D2DSurface:
         else:
             timings = (c_double * 2)()
             result = timed_end(self._handle, timings)
-            for name, ms in zip(("D2D EndDraw", "DXGI Present"), timings):
+            draw_label = "DX12 Frame Submit" if self.info.feature_level >= 0xC000 else "D2D EndDraw"
+            for name, ms in zip((draw_label, "DXGI Present"), timings):
                 if ms >= 0:
                     calls, total, shortest, longest = _frame_timings.get(name, (0, 0.0, ms, ms))
                     _frame_timings[name] = calls + 1, total + ms, min(shortest, ms), max(longest, ms)

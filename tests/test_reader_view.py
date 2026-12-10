@@ -357,7 +357,7 @@ class ReaderViewTests(unittest.TestCase):
     def test_idle_prefetch_prioritizes_next_page_and_obeys_memory(self):
         from pdfeditor.render_memory import RenderMemory, MIB
         self.view._d2d_requested = True
-        with patch("pdfeditor.reader_prefetch.render_memory",
+        with patch("pdfeditor.render_memory.render_memory",
                    return_value=RenderMemory(512 * MIB, 4)), \
                 patch.object(self.view, "_start_vector_refine_worker") as worker:
             self.assertEqual(self.view._nearby_prefetch_pages(), [1, 2, 3, 4])
@@ -387,10 +387,10 @@ class ReaderViewTests(unittest.TestCase):
         from pdfeditor.render_memory import RenderMemory, MIB
         self.view._d2d_requested = True
         self.view._vector_refine_scale = 1.
-        self.enterContext(patch('pdfeditor.reader_prefetch.render_memory',
+        self.enterContext(patch('pdfeditor.render_memory.render_memory',
             return_value=RenderMemory(budget * MIB, 16)))
         self.enterContext(patch('pdfeditor.render_memory.process_memory_bytes', return_value=0))
-        self.enterContext(patch('pdfeditor.reader_prefetch.render_worker_limit', return_value=4))
+        self.enterContext(patch('pdfeditor.settings.render_worker_limit', return_value=4))
         self.spawn = Mock(side_effect=lambda *a, **kw: Mock(poll=Mock(return_value=None)))
         self.enterContext(patch('pdfeditor.native_scene_service.start_scene_job',new=self.spawn))
         self.enterContext(patch('pdfeditor.reader_view.subprocess.Popen',new=self.spawn))
@@ -475,7 +475,7 @@ class ReaderViewTests(unittest.TestCase):
 
     def test_prefetch_order_follows_page_turn_direction(self):
         from pdfeditor.render_memory import RenderMemory, MIB
-        with patch("pdfeditor.reader_prefetch.render_memory",
+        with patch("pdfeditor.render_memory.render_memory",
                    return_value=RenderMemory(512 * MIB, 4)):
             self.view.render_document(self.doc, [5], 5)
             self.assertEqual(self.view._nearby_prefetch_pages(), [6, 4, 7, 3])
@@ -540,7 +540,7 @@ class ReaderViewTests(unittest.TestCase):
 
     def test_first_frame_metrics_are_recorded_once_per_switch(self):
         self.view._page_switch_started = 10.0
-        with patch("pdfeditor.reader_prefetch.time.perf_counter", return_value=10.025):
+        with patch("time.perf_counter", return_value=10.025):
             self.view._finish_initial_gpu_frame()
         self.assertAlmostEqual(self.view.prefetch_diagnostic()["page_switch_to_first_frame_ms"], 25)
         self.view._finish_initial_gpu_frame()
@@ -561,7 +561,7 @@ class ReaderViewTests(unittest.TestCase):
     def test_late_prefetch_keeps_zoom_independent_scene_but_rejects_old_revision(self):
         from pdfeditor.gpu_raster import VectorPage
         from pdfeditor.render_memory import RenderMemory, MIB
-        with patch("pdfeditor.reader_prefetch.render_memory",
+        with patch("pdfeditor.render_memory.render_memory",
                    return_value=RenderMemory(256 * MIB, 2)):
             self.view.zoom = 2
             self._deliver_prefetch_result(VectorPage(True), scale=1)
@@ -574,7 +574,7 @@ class ReaderViewTests(unittest.TestCase):
     def test_structural_fallback_is_reused_only_at_same_revision_and_scale(self):
         from pdfeditor.gpu_raster import VectorPage
         from pdfeditor.render_memory import RenderMemory, MIB
-        with patch("pdfeditor.reader_prefetch.render_memory",
+        with patch("pdfeditor.render_memory.render_memory",
                    return_value=RenderMemory(256 * MIB, 2)):
             self._deliver_prefetch_result(VectorPage(False, reason="unsupported test operation"))
             self.assertEqual(self.view._gpu_vector_page(self.doc, 1).reason, "unsupported test operation")
@@ -590,7 +590,7 @@ class ReaderViewTests(unittest.TestCase):
         self.doc.install_gpu_vector_page(0, scene, persist=False)
         resource, retained = Mock(closed=False), Mock(closed=False)
         self.view._d2d_vector_paths[0] = (scene, (), {resource}, retained)
-        with patch("pdfeditor.reader_prefetch.render_memory",
+        with patch("pdfeditor.render_memory.render_memory",
                    return_value=RenderMemory(512 * MIB, 2)):
             self.view.render_document(self.doc, [1], 1)
             self.assertIn(0, self.view._d2d_vector_paths)
@@ -689,9 +689,9 @@ class ReaderViewTests(unittest.TestCase):
         from unittest.mock import PropertyMock
         self.doc.install_gpu_vector_page(0, VectorPage(True), persist=False)
         with patch.object(type(self.doc), 'page_count', new_callable=PropertyMock, return_value=200), \
-                patch('pdfeditor.reader_prefetch.render_memory', return_value=RenderMemory(512*MIB, 16)):
+                patch('pdfeditor.render_memory.render_memory', return_value=RenderMemory(512*MIB, 16)):
             self.assertGreater(len(self.view._nearby_prefetch_pages()), 32)
-        with patch('pdfeditor.reader_prefetch.render_memory', return_value=RenderMemory(16*MIB, 0)):
+        with patch('pdfeditor.render_memory.render_memory', return_value=RenderMemory(16*MIB, 0)):
             self.assertEqual(self.view._nearby_prefetch_pages(), [])
 
     def test_native_gpu_retention_has_no_128_page_cap(self):
@@ -701,10 +701,10 @@ class ReaderViewTests(unittest.TestCase):
         for page in range(1, 151):
             self.view._d2d_vector_paths[page] = (scene, (), (), Mock(closed=False))
         with patch.object(self.doc, 'cached_gpu_vector_page', return_value=scene), \
-                patch('pdfeditor.reader_prefetch.vector_gpu_budget', return_value=64*MIB):
+                patch('pdfeditor.render_memory.vector_gpu_budget', return_value=64*MIB):
             self.view._trim_nearby_native_pages()
         self.assertEqual(len(self.view._d2d_vector_paths), 150)
-        with patch('pdfeditor.reader_prefetch.vector_gpu_budget', return_value=0):
+        with patch('pdfeditor.render_memory.vector_gpu_budget', return_value=0):
             self.view._trim_nearby_native_pages()
         self.assertEqual(len(self.view._d2d_vector_paths), 0)
 
@@ -731,10 +731,9 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_requested = True
         visible = dict(self.view._vector_pages)
         memory = RenderMemory(1024 * MIB, 4)
-        with patch("pdfeditor.reader_prefetch.render_memory", return_value=memory), \
-                patch("pdfeditor.render_memory.render_memory", return_value=memory), \
+        with patch("pdfeditor.render_memory.render_memory", return_value=memory), \
                 patch("pdfeditor.core.render_memory", return_value=memory), \
-                patch("pdfeditor.reader_prefetch.render_worker_limit", return_value=4):
+                patch("pdfeditor.settings.render_worker_limit", return_value=4):
             for _ in range(4):
                 self.view._prefetch_next_page()
             self.assertEqual(len(self.view._prefetch_jobs), 4)
@@ -993,7 +992,7 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_requested = True
         self.view.zoom = self.view.ZOOM_MAX
         self.assertGreaterEqual(self.view._vector_raster_scale(), 32)
-        with patch('pdfeditor.reader_prefetch.render_memory', return_value=RenderMemory(512*MIB, 2)), \
+        with patch('pdfeditor.render_memory.render_memory', return_value=RenderMemory(512*MIB, 2)), \
                 patch.object(self.view, '_start_vector_refine_worker') as launch:
             self.view._prefetch_next_page()
         launch.assert_called_once_with(1, speculative=True, scale=1.0)
@@ -2019,7 +2018,7 @@ class ReaderViewTests(unittest.TestCase):
         crop = VectorPage(True, raster_scale=8, viewport=(0, 0, 100, 100))
         retained = Mock()
         view._standby_gpu_scene = (0, (crop, range(300), (), retained))
-        with patch('pdfeditor.reader_prefetch.vector_gpu_budget', return_value=0), \
+        with patch('pdfeditor.render_memory.vector_gpu_budget', return_value=0), \
                 patch.object(self.doc, 'stash_gpu_viewport_scene') as stash:
             view._trim_nearby_native_pages()
         stash.assert_called_once_with(0, crop)
@@ -3032,6 +3031,65 @@ class ReaderViewTests(unittest.TestCase):
             self.view.clear()
             refreshed.close()
             other.close()
+
+    def test_cmyk_documents_still_use_rgb_gpu_pipeline(self):
+        self.view._d2d_requested = True
+        self.view._d2d_hardware_requested = True
+        with patch.object(self.doc, "color_space", return_value="CMYK"):
+            self.view.render_document(self.doc, [0], 0)
+            self.assertTrue(self.view._gpu_initial_frame_pending)
+            self.assertIsNotNone(self.view._nearby_prefetch_window())
+
+    def test_cpu_tile_rasterizer_runs_up_to_four_concurrent_workers(self):
+        import threading
+        import time
+        from pdfeditor import dev_trace
+        from pdfeditor.reader_raster import ReaderRaster, _Session
+
+        worker = ReaderRaster(None)
+        self.addCleanup(worker.reset)
+        dev_trace.set_capture(True)
+        self.addCleanup(dev_trace.set_capture, False)
+        dev_trace.drain()
+
+        barrier = threading.Barrier(4, timeout=5.0)
+        seen_slots = []
+        seen_lock = threading.Lock()
+
+        def parallel_render(session_self, page, zoom, clip):
+            token = dev_trace.worker_start(
+                f"CPU Worker #{session_self.slot}", f"CPU 래스터 · p.{int(page) + 1}")
+            try:
+                with seen_lock:
+                    seen_slots.append(session_self.slot)
+                barrier.wait()
+                return (0, 0, 2, 2, 6, b"\x80" * 12)
+            finally:
+                dev_trace.worker_finish(token)
+
+        received = []
+        worker.ready.connect(lambda tok, pix, err: received.append((tok, pix, err)))
+        with patch.object(_Session, "render", parallel_render):
+            self.view._raster_worker = worker
+            self.view._d2d_requested = False
+            self.view._page_sizes = {0: (600.0, 800.0)}
+            self.view._raster_previews = {}
+            self.view._previews = {0: Mock()}
+            self.view._pending = [(0, 1.0, c, 0) for c in range(4)]
+            with patch.object(self.view, "isVisible", return_value=True):
+                self.view._render_next_tile()
+            self.assertTrue(worker.busy)
+            self.assertFalse(self.view._pending)
+            deadline = time.monotonic() + 5.0
+            while len(received) < 4 and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.01)
+            self.assertEqual(len(received), 4)
+            self.assertFalse(worker.busy)
+            self.assertEqual(set(seen_slots), {0, 1, 2, 3})
+            events = dev_trace.drain()
+            self.assertEqual({ev[4] for ev in events}, {
+                "CPU Worker #0", "CPU Worker #1", "CPU Worker #2", "CPU Worker #3"})
 
 
 if __name__ == "__main__":

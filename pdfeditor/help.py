@@ -134,7 +134,8 @@ mm 단위로 표시합니다. <b>페이지 구성</b>이나 Ctrl+Shift+P는 페�
 선택한 열 수에 맞춥니다. 화면 배치는 PDF 순서나 좌표를 바꾸지 않습니다.
 페이지를 클릭해 선택한 뒤 더블클릭·Enter·<b>페이지 편집</b>으로 정밀 편집합니다.
 실제 페이지 순서·크기 변경은 기존 페이지 구성·페이지 크기 기능을 사용하세요.</p>
-<p>상단 탭에 <b>[읽기/GPU]</b>, <b>[편집/CPU]</b>처럼 모드와 실제 래스터화 경로를 표시합니다.
+<p>상단 탭에 <b>[RGB/GPU]</b>, <b>[CMYK/CPU]</b>처럼 문서 색공간과 실제 래스터화 경로를 표시하며,
+<b>보기</b> 메뉴나 <b>환경설정</b>의 <b>탭 상태 표시</b>에서 표시 형식을 바꿀 수 있습니다.
 CPU 래스터 이미지의 GPU 합성은 CPU로, 일부 CPU 래스터화가 섞이면 CPU+GPU로 표시합니다.
 독립 편집 창에는 프레젠테이션·전체화면 버튼과 메뉴, F5·F11 단축키가 없습니다.
 이 기능들은 읽기 창에서 사용하세요.</p>
@@ -304,8 +305,9 @@ mouse button. Drag page labels to change their screen positions, or use
 or coordinates. Click to select a page, then double-click, press Enter or use
 <b>Edit page</b> for precise editing. Use the existing Page Organization and
 Page Size commands to change the actual document.</p>
-<p>Caption tabs show the mode and actual rasterization path, such as <b>[Read/GPU]</b>
-or <b>[Edit/CPU]</b>. GPU composition of CPU tiles is labeled CPU;
+<p>Caption tabs show the document color space and actual rasterization path by default,
+such as <b>[RGB/GPU]</b> or <b>[CMYK/CPU]</b>, and can be customized from
+<b>Tab status label</b> in View or Preferences. GPU composition of CPU tiles is labeled CPU;
 partly CPU-rasterized pages are labeled CPU+GPU. Standalone editors
 do not offer presentation or full-screen buttons, menus, or F5/F11 shortcuts.
 Use these view modes in the reader.</p>

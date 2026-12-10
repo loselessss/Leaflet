@@ -80,9 +80,12 @@ public:
     ComPtr<ID3D12Fence> graphics_fence;
     ComPtr<ID3D12Fence> compute_fence;
     ComPtr<ID3D12Fence> copy_fence;
-    std::mutex graphics_fence_mutex;
+    std::mutex graphics_queue_mutex;
+    std::mutex graphics_wait_mutex;
+    std::mutex copy_wait_mutex;
     std::uint64_t graphics_serial = 0;
     HANDLE graphics_event = nullptr;
+    HANDLE copy_event = nullptr;
 
     std::atomic<std::uint64_t> dx12_bytes{0};
     std::atomic<std::uint64_t> tile_pool_bytes{0};
@@ -93,6 +96,10 @@ public:
         if (graphics_event) {
             CloseHandle(graphics_event);
             graphics_event = nullptr;
+        }
+        if (copy_event) {
+            CloseHandle(copy_event);
+            copy_event = nullptr;
         }
     }
 
@@ -203,7 +210,8 @@ public:
             return nullptr;
         }
         ctx->graphics_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!ctx->graphics_event) {
+        ctx->copy_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!ctx->graphics_event || !ctx->copy_event) {
             return nullptr;
         }
 
@@ -231,7 +239,43 @@ public:
 
     std::uint64_t signal_graphics() noexcept {
         if (!graphics_queue || !graphics_fence) return 0;
-        std::lock_guard<std::mutex> lock(graphics_fence_mutex);
+        std::lock_guard<std::mutex> lock(graphics_queue_mutex);
+        const auto value = ++graphics_serial;
+        if (FAILED(graphics_queue->Signal(graphics_fence.Get(), value))) {
+            return 0;
+        }
+        return value;
+    }
+
+    void execute_graphics(ID3D12CommandList* list) noexcept {
+        if (!graphics_queue || !list) return;
+        std::lock_guard<std::mutex> lock(graphics_queue_mutex);
+        ID3D12CommandList* lists[] = {list};
+        graphics_queue->ExecuteCommandLists(1, lists);
+    }
+
+    std::uint64_t execute_graphics_and_signal(ID3D12CommandList* list) noexcept {
+        if (!graphics_queue || !graphics_fence || !list) return 0;
+        std::lock_guard<std::mutex> lock(graphics_queue_mutex);
+        ID3D12CommandList* lists[] = {list};
+        graphics_queue->ExecuteCommandLists(1, lists);
+        const auto value = ++graphics_serial;
+        if (FAILED(graphics_queue->Signal(graphics_fence.Get(), value))) {
+            return 0;
+        }
+        return value;
+    }
+
+    std::uint64_t graphics_wait_copy_and_execute_and_signal(
+        std::uint64_t copy_value,
+        ID3D12CommandList* list) noexcept {
+        if (!graphics_queue || !graphics_fence || !list) return 0;
+        std::lock_guard<std::mutex> lock(graphics_queue_mutex);
+        if (copy_value > 0 && copy_fence) {
+            graphics_queue->Wait(copy_fence.Get(), copy_value);
+        }
+        ID3D12CommandList* lists[] = {list};
+        graphics_queue->ExecuteCommandLists(1, lists);
         const auto value = ++graphics_serial;
         if (FAILED(graphics_queue->Signal(graphics_fence.Get(), value))) {
             return 0;
@@ -243,11 +287,23 @@ public:
         if (!graphics_fence || value == 0) return;
         const auto completed = graphics_fence->GetCompletedValue();
         if (completed == UINT64_MAX || completed >= value) return;
-        std::lock_guard<std::mutex> lock(graphics_fence_mutex);
+        std::lock_guard<std::mutex> lock(graphics_wait_mutex);
         const auto recheck = graphics_fence->GetCompletedValue();
         if (recheck == UINT64_MAX || recheck >= value) return;
         if (graphics_event && SUCCEEDED(graphics_fence->SetEventOnCompletion(value, graphics_event))) {
-            WaitForSingleObject(graphics_event, INFINITE);
+            WaitForSingleObject(graphics_event, 5000);
+        }
+    }
+
+    void wait_copy_value(std::uint64_t value) noexcept {
+        if (!copy_fence || value == 0) return;
+        const auto completed = copy_fence->GetCompletedValue();
+        if (completed == UINT64_MAX || completed >= value) return;
+        std::lock_guard<std::mutex> lock(copy_wait_mutex);
+        const auto recheck = copy_fence->GetCompletedValue();
+        if (recheck == UINT64_MAX || recheck >= value) return;
+        if (copy_event && SUCCEEDED(copy_fence->SetEventOnCompletion(value, copy_event))) {
+            WaitForSingleObject(copy_event, 5000);
         }
     }
 
@@ -257,7 +313,7 @@ public:
 
     void graphics_wait_copy(std::uint64_t copy_value) noexcept {
         if (copy_value > 0 && graphics_queue && copy_fence) {
-            std::lock_guard<std::mutex> lock(graphics_fence_mutex);
+            std::lock_guard<std::mutex> lock(graphics_queue_mutex);
             graphics_queue->Wait(copy_fence.Get(), copy_value);
         }
     }
@@ -302,18 +358,24 @@ public:
         const std::uint64_t budget_cap = (std::min)(64ULL * 1024 * 1024,
                                                     (std::max)(bytes * 4, pool_budget_bytes));
         const auto completed_graphics = graphics_fence ? graphics_fence->GetCompletedValue() : 0;
+        const auto completed_copy = copy_fence ? copy_fence->GetCompletedValue() : 0;
+        const auto slot_done = [&](const SharedTileSlot& s) noexcept {
+            return (completed_graphics == UINT64_MAX || completed_graphics >= s.graphics_fence_value) &&
+                   (completed_copy == UINT64_MAX || completed_copy >= s.copy_fence_value);
+        };
 
         SharedTileSlot* chosen = nullptr;
-        std::uint64_t wait_value = 0;
+        std::uint64_t wait_gfx = 0;
+        std::uint64_t wait_copy = 0;
         {
             std::lock_guard<std::mutex> lock(pool_mutex_);
             if (pool_cleared_) return nullptr;
 
-            // 1. Prefer an idle matching slot whose previous copy already retired on GPU.
+            // 1. Prefer an idle matching slot whose previous copy and read already retired on GPU.
             for (const auto& slot : slots_) {
                 if (!slot->in_use && !slot->retired &&
                     slot->width == width && slot->height == height && slot->dpi == dpi &&
-                    (completed_graphics == UINT64_MAX || completed_graphics >= slot->graphics_fence_value)) {
+                    slot_done(*slot)) {
                     slot->in_use = true;
                     chosen = slot.get();
                     break;
@@ -326,7 +388,7 @@ public:
                     const auto& slot = *it;
                     if (!slot->in_use &&
                         (slot->width != width || slot->height != height || slot->dpi != dpi) &&
-                        (completed_graphics == UINT64_MAX || completed_graphics >= slot->graphics_fence_value)) {
+                        slot_done(*slot)) {
                         tile_pool_bytes.fetch_sub(slot->bytes, std::memory_order_relaxed);
                         it = slots_.erase(it);
                     } else {
@@ -348,7 +410,7 @@ public:
                 }
             }
 
-            // 4. Otherwise reuse the oldest idle matching slot after waiting for its fence.
+            // 4. Otherwise reuse the oldest idle matching slot after waiting for both fences.
             if (!chosen) {
                 for (const auto& slot : slots_) {
                     if (!slot->in_use && !slot->retired &&
@@ -360,14 +422,18 @@ public:
                 }
                 if (chosen) {
                     chosen->in_use = true;
-                    wait_value = chosen->graphics_fence_value;
+                    wait_gfx = chosen->graphics_fence_value;
+                    wait_copy = chosen->copy_fence_value;
                 }
             }
         }
 
         if (!chosen) return nullptr;
-        if (wait_value > 0) {
-            wait_graphics_value(wait_value);
+        if (wait_gfx > 0) {
+            wait_graphics_value(wait_gfx);
+        }
+        if (wait_copy > 0) {
+            wait_copy_value(wait_copy);
         }
 
         try {

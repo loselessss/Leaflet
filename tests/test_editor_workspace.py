@@ -1085,19 +1085,39 @@ class EditorWorkspaceTests(unittest.TestCase):
         self.assertEqual(tab.view._flip_accum, 0)
 
     def test_editor_label_follows_language_and_dirty_title(self):
+        from pdfeditor import settings
         from pdfeditor.i18n import set_language
         tab = self.open_editor()
         try:
-            for language, suffix in (("ko", "[편집/CPU]"), ("en", "[Edit/CPU]")):
-                set_language(language)
+            with patch.object(settings, "tab_badge_mode", return_value="color_device"):
                 tab._dirty = False
                 tab._update_title()
-                self.assertEqual(tab.tab_title(), "pages.pdf " + suffix)
+                self.assertEqual(tab.tab_title(), "pages.pdf [RGB/CPU]")
                 self.assertEqual(self.window._tabs.tabText(0), tab.tab_title())
-                self.assertEqual(self.window.windowTitle(), "pages.pdf " + suffix + " — Leaflet")
+                self.assertEqual(self.window.windowTitle(), "pages.pdf [RGB/CPU] — Leaflet")
                 tab.mark_dirty()
-                self.assertEqual(tab.tab_title(), "*pages.pdf " + suffix)
-                self.assertEqual(self.window.windowTitle(), "*pages.pdf " + suffix + " — Leaflet")
+                self.assertEqual(tab.tab_title(), "*pages.pdf [RGB/CPU]")
+                self.assertEqual(self.window.windowTitle(), "*pages.pdf [RGB/CPU] — Leaflet")
+
+            with patch.object(settings, "tab_badge_mode", return_value="mode_device"):
+                for language, suffix in (("ko", "[편집/CPU]"), ("en", "[Edit/CPU]")):
+                    set_language(language)
+                    tab._dirty = False
+                    tab._update_title()
+                    self.assertEqual(tab.tab_title(), "pages.pdf " + suffix)
+                    self.assertEqual(self.window._tabs.tabText(0), tab.tab_title())
+                    self.assertEqual(self.window.windowTitle(), "pages.pdf " + suffix + " — Leaflet")
+                    tab.mark_dirty()
+                    self.assertEqual(tab.tab_title(), "*pages.pdf " + suffix)
+                    self.assertEqual(self.window.windowTitle(), "*pages.pdf " + suffix + " — Leaflet")
+
+            tab._dirty = False
+            for mode, expected in (("color", "pages.pdf [RGB]"),
+                                   ("device", "pages.pdf [CPU]"),
+                                   ("none", "pages.pdf")):
+                with patch.object(settings, "tab_badge_mode", return_value=mode):
+                    tab._update_title()
+                    self.assertEqual(tab.tab_title(), expected)
         finally:
             set_language("en")
 
@@ -1108,17 +1128,104 @@ class EditorWorkspaceTests(unittest.TestCase):
         tab.view._d2d_surface = Mock(
             info=SimpleNamespace(driver="hardware"))
         tab._update_title()
-        self.assertEqual(self.window.windowTitle(), "pages.pdf [Edit/CPU] — Leaflet")
+        self.assertEqual(self.window.windowTitle(), "pages.pdf [RGB/CPU] — Leaflet")
         tab.view._rasterized_pages = {0: "GPU"}
         tab.view._notify_render_device()
-        self.assertEqual(self.window.windowTitle(), "pages.pdf [Edit/GPU] — Leaflet")
+        self.assertEqual(self.window.windowTitle(), "pages.pdf [RGB/GPU] — Leaflet")
         tab.view._rasterized_pages = {0: "CPU+GPU"}
         tab.view._notify_render_device()
-        self.assertEqual(self.window.windowTitle(), "pages.pdf [Edit/CPU+GPU] — Leaflet")
+        self.assertEqual(self.window.windowTitle(), "pages.pdf [RGB/CPU+GPU] — Leaflet")
+        with patch.object(tab.doc, "color_space", return_value="CMYK"):
+            tab._update_title()
+            self.assertEqual(self.window.windowTitle(), "pages.pdf [CMYK/CPU+GPU] — Leaflet")
+            tab.view._rasterized_pages = {0: "GPU"}
+            tab._update_title()
+            self.assertEqual(self.window.windowTitle(), "pages.pdf [CMYK/GPU] — Leaflet")
         tab.view._d2d_surface.info.driver = "warp"
         tab._update_title()
-        self.assertEqual(self.window.windowTitle(), "pages.pdf [Edit/CPU] — Leaflet")
+        self.assertEqual(self.window.windowTitle(), "pages.pdf [RGB/CPU] — Leaflet")
         tab.view._d2d_surface = None
+
+    def test_detect_pdf_color_space_variants_and_tab_badge_preference(self):
+        import pymupdf
+        from PyQt5.QtWidgets import QGroupBox
+        from pdfeditor import settings
+        from pdfeditor.core import detect_pdf_color_space
+        from pdfeditor.preferences_dialog import PreferencesDialog
+
+        rgb_doc = pymupdf.open()
+        p = rgb_doc.new_page()
+        p.draw_rect(pymupdf.Rect(10, 10, 40, 40), fill=(1, 0, 0))
+        self.assertEqual(detect_pdf_color_space(rgb_doc), "RGB")
+        rgb_doc.close()
+
+        cmyk_stream_doc = pymupdf.open()
+        p = cmyk_stream_doc.new_page()
+        c_xref = cmyk_stream_doc.get_new_xref()
+        cmyk_stream_doc.update_object(c_xref, "<<>>")
+        cmyk_stream_doc.update_stream(c_xref, b"0 1 1 0 k 0 0 10 10 re f\n")
+        cmyk_stream_doc.xref_set_key(p.xref, "Contents", f"{c_xref} 0 R")
+        self.assertEqual(detect_pdf_color_space(cmyk_stream_doc), "CMYK")
+        cmyk_stream_doc.close()
+
+        icc4_doc = pymupdf.open()
+        p = icc4_doc.new_page()
+        icc_xref = icc4_doc.get_new_xref()
+        icc4_doc.update_object(icc_xref, "<</N 4>>")
+        cs_xref = icc4_doc.get_new_xref()
+        icc4_doc.update_object(cs_xref, f"[/ICCBased {icc_xref} 0 R]")
+        icc4_doc.xref_set_key(p.xref, "Resources", f"<</ColorSpace <</CS0 {cs_xref} 0 R>>>>")
+        self.assertEqual(detect_pdf_color_space(icc4_doc), "CMYK")
+        icc4_doc.close()
+
+        icc3_doc = pymupdf.open()
+        p = icc3_doc.new_page()
+        icc_xref = icc3_doc.get_new_xref()
+        icc3_doc.update_object(icc_xref, "<</N 3>>")
+        cs_xref = icc3_doc.get_new_xref()
+        icc3_doc.update_object(cs_xref, f"[/ICCBased {icc_xref} 0 R]")
+        icc3_doc.xref_set_key(p.xref, "Resources", f"<</ColorSpace <</CS0 {cs_xref} 0 R>>>>")
+        self.assertEqual(detect_pdf_color_space(icc3_doc), "RGB")
+        icc3_doc.close()
+
+        group_doc = pymupdf.open()
+        p = group_doc.new_page()
+        group_doc.xref_set_key(p.xref, "Group", "<</S /Transparency /CS /DeviceCMYK>>")
+        self.assertEqual(detect_pdf_color_space(group_doc), "CMYK")
+        group_doc.close()
+
+        img_doc = pymupdf.open()
+        p = img_doc.new_page()
+        im_xref = img_doc.get_new_xref()
+        img_doc.update_object(im_xref, "<</Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceCMYK>>")
+        img_doc.update_stream(im_xref, b"\x00\x00\x00\x00")
+        img_doc.xref_set_key(p.xref, "Resources", f"<</XObject <</Im0 {im_xref} 0 R>>>>")
+        self.assertEqual(detect_pdf_color_space(img_doc), "CMYK")
+        img_doc.close()
+
+        intent_doc = pymupdf.open()
+        intent_doc.new_page()
+        oi_xref = intent_doc.get_new_xref()
+        intent_doc.update_object(oi_xref, "<</Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (FOGRA39 CMYK)>>")
+        intent_doc.xref_set_key(intent_doc.pdf_catalog(), "OutputIntents", f"[{oi_xref} 0 R]")
+        self.assertEqual(detect_pdf_color_space(intent_doc), "CMYK")
+        intent_doc.close()
+
+        tab = self.open_editor()
+        tab._dirty = False
+        tab._update_title()
+        self.assertEqual(tab.tab_title(), "pages.pdf [RGB/CPU]")
+        with patch.object(settings, "_load", return_value={"tab_badge_mode": "color_device"}), \
+                patch.object(settings, "_save") as save:
+            dialog = PreferencesDialog(self.window, lambda: None)
+            titles = {box.title() for box in dialog.findChildren(QGroupBox)}
+            dialog.close()
+            self.assertIn("Tab status label", titles)
+            self.window._select_tab_badge_mode("color")
+            save.assert_called_once()
+        with patch.object(settings, "tab_badge_mode", return_value="color"):
+            self.window._sync_tab_title(tab)
+            self.assertEqual(self.window._tabs.tabText(0), "pages.pdf [RGB]")
 
     def test_reorder_failure_restores_document_and_history(self):
         tab = self.open_editor()

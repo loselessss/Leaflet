@@ -69,6 +69,9 @@ pub fn serve(directory: PathBuf, parent: u32) -> Result<(), String> {
                     }
                 };
             args.cancel = Some(directory.join(format!("{id}.cancel")));
+            if directory.join("trace.on").exists() {
+                args.trace_lanes = Some(directory.join(format!("{id}.lanes")));
+            }
             if args.cancel.as_ref().unwrap().exists() {
                 acknowledge(&directory, &id, -15);
                 continue;

@@ -25,6 +25,10 @@ mod widget;
 mod surface;
 #[path = "reader_view/profile.rs"]
 mod profile;
+#[path = "reader_view/ffi.rs"]
+mod ffi;
+#[path = "reader_view/prefetch.rs"]
+mod prefetch;
 
 const PAGE_GAP: f64 = 16.0;
 const TILE_PIXELS: i32 = 512;
@@ -369,7 +373,6 @@ fn reader_draw_d2d_tiles(view: &Bound<'_, PyAny>, page: usize,
     let wanted = view.getattr("_wanted")?;
     let cache = view.getattr("_d2d_tiles")?;
     let surface = view.getattr("_d2d_surface")?;
-    let draw = surface.getattr("draw_bitmap")?;
     let upload = view.getattr("_native_bitmap")?;
     let entries = view.getattr("_tiles")?.call_method0("items")?;
     for entry in entries.try_iter()? {
@@ -387,8 +390,11 @@ fn reader_draw_d2d_tiles(view: &Bound<'_, PyAny>, page: usize,
         }
         view.call_method1("_set_page_transform", (&transform,))?;
         let bitmap = upload.call1((&cache, &key, tile.get_item(0)?))?;
-        draw.call1((bitmap, region.call_method0("left")?, region.call_method0("top")?,
-                    region.call_method0("right")?, region.call_method0("bottom")?))?;
+        let left: f64 = region.call_method0("left")?.extract()?;
+        let top: f64 = region.call_method0("top")?.extract()?;
+        let right: f64 = region.call_method0("right")?.extract()?;
+        let bottom: f64 = region.call_method0("bottom")?.extract()?;
+        ffi::draw_bitmap(&surface, &bitmap, left, top, right, bottom, 1.0, true)?;
     }
     Ok(())
 }
@@ -416,5 +422,6 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     worker::register(module)?;
     widget::register(module)?;
     surface::register(module)?;
+    prefetch::register(module)?;
     Ok(())
 }

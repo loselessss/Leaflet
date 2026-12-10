@@ -1,7 +1,10 @@
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PySet, PyTuple};
 use std::collections::HashSet;
+
+use super::ffi;
+use crate::gpu_surface::GpuScene;
 
 type Object<'py> = Bound<'py, PyAny>;
 
@@ -93,7 +96,13 @@ impl<'py> Resources<'py> {
                 if let Some(bitmap) = self.bitmaps.get_item(key)? {
                     return Ok(bitmap);
                 }
-                let bitmap = self.surface.call_method1("create_bitmap_bgra", (&pixels, &width, &height, &stride))?;
+                let bitmap = ffi::create_bitmap_bgra(
+                    &self.surface,
+                    pixels.cast::<PyBytes>()?,
+                    width.extract()?,
+                    height.extract()?,
+                    stride.extract()?,
+                )?;
                 self.bitmaps.set_item(key, &bitmap)?;
                 bitmap
             }
@@ -276,7 +285,7 @@ fn reader_upload_vector_scene<'py>(view: &Object<'py>, page: &Object<'py>, scene
     let reusable = if !standby.is_none() && standby.get_item(0)?.eq(page)? {
         let candidate = standby.get_item(1)?;
         let retained = candidate.get_item(3)?;
-        if candidate.get_item(0)?.is(scene) && !retained.is_none() && !retained.getattr("closed")?.is_truthy()? {
+        if candidate.get_item(0)?.is(scene) && !retained.is_none() && !ffi::scene_is_closed(&retained)? {
             Some(candidate)
         } else { None }
     } else { None };
@@ -291,7 +300,7 @@ fn reader_upload_vector_scene<'py>(view: &Object<'py>, page: &Object<'py>, scene
                     break;
                 }
             }
-            if open && (retained.is_none() || !retained.getattr("closed")?.is_truthy()?) {
+            if open && (retained.is_none() || !ffi::scene_is_closed(&retained)?) {
                 cache.call_method1("pop", (page,))?;
                 cache.set_item(page, &cached)?;
                 return cached.get_item(1);
@@ -340,10 +349,14 @@ fn reader_upload_vector_scene<'py>(view: &Object<'py>, page: &Object<'py>, scene
             if !stage.is_none() {
                 return Ok(PyTuple::empty(py).into_any());
             }
-            retained = surface.call_method1("create_rust_scene", (scene, width, height))?;
+            retained = ffi::create_rust_scene(&surface, scene, &width, &height)?;
         }
-        if viewport.is_none() && retained.is_instance(d2d_scene)? {
-            retained.call_method1("configure_scratch_cache", (document, page, scene.getattr("raster_scale")?))?;
+        if viewport.is_none() {
+            if let Ok(sc) = retained.cast::<GpuScene>() {
+                sc.borrow().configure_scratch_cache(py, &document, page.extract()?, scene.getattr("raster_scale")?.extract()?)?;
+            } else if !d2d_scene.is_none() && retained.is_instance(d2d_scene)? {
+                retained.call_method1("configure_scratch_cache", (document, page, scene.getattr("raster_scale")?))?;
+            }
         }
         let draws = py.import("builtins")?.getattr("range")?.call1((scene.getattr("command_count")?,))?;
         cache.set_item(page, (scene, &draws, PyTuple::empty(py), retained))?;
@@ -354,9 +367,7 @@ fn reader_upload_vector_scene<'py>(view: &Object<'py>, page: &Object<'py>, scene
     let items = collect_items(scene, &resources)?;
     let mode: String = view.getattr("_render_mode")?.extract()?;
     let draws = build_draws(&items, &resources, axis_clip, matches!(mode.as_str(), "auto" | "gpu"))?;
-    let retained = if resources.surface.get_type().getattr_opt("supports_retained_scenes")?
-        .as_ref().map(|flag| flag.is_truthy()).transpose()?.unwrap_or(false)
-    {
+    let retained = if ffi::supports_retained_scenes(&resources.surface)? {
         let size = sizes.get_item(page)?;
         resources.surface.call_method1("create_scene", (size.get_item(0)?, size.get_item(1)?, &draws))?
     } else {
@@ -394,8 +405,8 @@ fn reader_discard_native_page(view: &Object<'_>, page: &Object<'_>, preserve: bo
 #[pyfunction]
 fn reader_close_native_scene(cached: &Object<'_>) -> PyResult<()> {
     let retained = cached.get_item(3)?;
-    if !retained.is_none() { retained.call_method0("close")?; }
-    for resource in cached.get_item(2)?.try_iter()? { resource?.call_method0("close")?; }
+    if !retained.is_none() { ffi::scene_close(&retained)?; }
+    for resource in cached.get_item(2)?.try_iter()? { ffi::scene_close(&resource?)?; }
     Ok(())
 }
 
@@ -508,7 +519,7 @@ fn reader_draw_standby_scene<'py>(view: &Object<'py>, page: &Object<'py>) -> PyR
         || scene.getattr("raster_scale")?.lt(&scale)? || !covers(&scene)?
     { return Ok(none); }
     let transform = view.call_method1("_retained_page_transform", (page,))?;
-    if !view.getattr("_d2d_surface")?.call_method1("draw_sharp_scene", (cached.get_item(3)?, transform))?.is_truthy()? {
+    if !ffi::draw_sharp_scene(&view.getattr("_d2d_surface")?, &cached.get_item(3)?, &transform)? {
         return Ok(none);
     }
     view.setattr("_standby_gpu_scene", none)?;
@@ -535,10 +546,10 @@ fn reader_cached_gpu_preview(view: &Object<'_>, page: &Object<'_>) -> PyResult<b
         if cached.is_none() || cached.get_item(3)?.is_none() { continue; }
         let scene = cached.get_item(0)?;
         if !scene.getattr("viewport")?.is_none() && !view.call_method1("_viewport_scene_covers", (page, scene))?.is_truthy()? { continue; }
-        if surface.call_method1("draw_scene_preview", (cached.get_item(3)?, &transform))?.is_truthy()? { return Ok(true); }
+        if ffi::draw_scene_preview(&surface, Some(&cached.get_item(3)?), &transform)? { return Ok(true); }
     }
     Ok(view.getattr("_gpu_overview_page")?.eq(page)?
-        && surface.call_method1("draw_scene_preview", (view.py().None(), transform))?.is_truthy()?)
+        && ffi::draw_scene_preview(&surface, None, &transform)?)
 }
 
 #[pyfunction]

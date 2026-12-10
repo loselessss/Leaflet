@@ -6,7 +6,7 @@ import struct
 import shutil
 import threading
 
-from .d2d_backend import D2DScene, _check_hresult, _image_unpacker
+from .dev_trace import worker_finish, worker_start
 
 _HEADER = struct.Struct("<IIIII")
 _BUDGET = 32 * 1024 * 1024
@@ -17,7 +17,11 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="leaflet-gpu-up
 class StagedUpload:
     @classmethod
     def start(cls, surface, result_path):
-        if surface is None or surface.closed or not _slot.acquire(blocking=False):
+        if surface is None or surface.closed:
+            return None
+        if hasattr(surface, "begin_staged_upload"):
+            return surface.begin_staged_upload(result_path)
+        if not _slot.acquire(blocking=False):
             return None
         try:
             return cls(surface, result_path)
@@ -29,6 +33,7 @@ class StagedUpload:
             raise
 
     def __init__(self, surface, result_path):
+        from .d2d_backend import _check_hresult, _image_unpacker
         self.surface = surface
         self._stream = Path(result_path).with_suffix(".resources")
         self._handle = c.c_void_p()
@@ -60,7 +65,9 @@ class StagedUpload:
         self._stop = threading.Event()
         self._closing = False
         self.uploaded = 0
-        _check_hresult(begin(surface._handle, c.byref(self._handle)), "GPU staging context")
+        hr = begin(surface._handle, c.byref(self._handle))
+        if hr < 0:
+            raise OSError(f"GPU staging context failed: HRESULT 0x{hr & 0xffffffff:08X}")
         try:
             self._future = _executor.submit(self._transfer)
         except BaseException:
@@ -87,16 +94,24 @@ class StagedUpload:
                     data = stream.read(length)
                     if len(data) == length:
                         pointer = c.c_char_p(data)
-                        if width:
-                            hr = self._upload_bitmap(
-                                self._handle, index, width, height, stride, pointer, length, self._decoder)
-                        elif stride == 1:
-                            hr = self._upload_group(self._handle, height, pointer, length)
-                            if hr == 0:
-                                self.uploaded_groups += 1
-                        else:
-                            hr = self._upload_path(self._handle, index, height, pointer, length)
-                        _check_hresult(hr, "early GPU resource upload")
+                        stage_label = ("스테이징 비트맵 업로드" if width else
+                                       "스테이징 그룹 업로드" if stride == 1 else
+                                       "스테이징 경로 업로드")
+                        token = worker_start("GPU Upload", stage_label)
+                        try:
+                            if width:
+                                hr = self._upload_bitmap(
+                                    self._handle, index, width, height, stride, pointer, length, self._decoder)
+                            elif stride == 1:
+                                hr = self._upload_group(self._handle, height, pointer, length)
+                                if hr == 0:
+                                    self.uploaded_groups += 1
+                            else:
+                                hr = self._upload_path(self._handle, index, height, pointer, length)
+                            if hr < 0:
+                                raise OSError(f"early GPU resource upload failed: HRESULT 0x{hr & 0xffffffff:08X}")
+                        finally:
+                            worker_finish(token)
                         self.uploaded += 1
                         offset = stream.tell()
                         continue
@@ -123,6 +138,7 @@ class StagedUpload:
                 self.surface._ensure_luminosity_table()
             payload = scene.to_bytes()
             handle = c.c_void_p()
+            from .d2d_backend import D2DScene, _check_hresult
             _check_hresult(self._finish(
                 self.surface._handle, c.c_char_p(payload), len(payload),
                 width, height, c.byref(handle), self._decoder, self._handle),

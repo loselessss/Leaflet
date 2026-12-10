@@ -484,7 +484,8 @@ fn reader_refresh_vector_page<'py>(view: &Object<'py>, page: &Object<'py>) -> Py
     let scenes = view.getattr("_vector_pages")?;
     let scene = scenes.call_method1("get", (page,))?;
     let document = view.getattr("_document")?;
-    if document.is_none() || scene.is_none() || !scene.getattr("supported")?.is_truthy()?
+    if document.is_none()
+        || scene.is_none() || !scene.getattr("supported")?.is_truthy()?
         || !scene.getattr("features")?.contains("image-downsample")? { return Ok(scene); }
     let target = view.call_method0("_vector_raster_scale")?;
     if scene.getattr("raster_scale")?.ge(&target)? { return Ok(scene); }

@@ -212,6 +212,82 @@ pub unsafe extern "C" fn leaflet_dx12_page_render_affine(
     }
 }
 
+#[repr(C)]
+pub struct BatchTileDesc {
+    pub cmd_start: u32,
+    pub cmd_end: u32,
+    pub sample_compositing: u32,
+    pub width: u32,
+    pub height: u32,
+    pub m11: f32,
+    pub m12: f32,
+    pub m21: f32,
+    pub m22: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub background: u32,
+    pub texture: *mut c_void,
+    pub wait_graphics_value: u64,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn leaflet_dx12_page_render_batch_affine(
+    page: *mut PageExperiment,
+    tiles: *const BatchTileDesc,
+    tile_count: usize,
+    wait_graphics_fence: *mut c_void,
+    out_copy_fence_value: *mut u64,
+) -> i32 {
+    let Some(page) = page.as_mut() else { return -1; };
+    if out_copy_fence_value.is_null() {
+        return -1;
+    }
+    *out_copy_fence_value = 0;
+    if tile_count == 0 {
+        return 0;
+    }
+    if tiles.is_null() {
+        return -1;
+    }
+    let descs = slice::from_raw_parts(tiles, tile_count);
+    let mut items = Vec::with_capacity(descs.len());
+    for desc in descs {
+        let matrix = [desc.m11, desc.m12, desc.m21, desc.m22, desc.dx, desc.dy];
+        if matrix.iter().any(|v| !v.is_finite()) {
+            return -1;
+        }
+        let scale = (desc.m11 * desc.m22 - desc.m12 * desc.m21).abs().sqrt();
+        if !(0.01..=64.0).contains(&scale) {
+            return -1;
+        }
+        let Some(texture) = ID3D12Resource::from_raw_borrowed(&desc.texture) else { return -1; };
+        items.push(gpu::BatchTileItem {
+            cmd_start: desc.cmd_start,
+            cmd_end: desc.cmd_end,
+            sample_compositing: desc.sample_compositing,
+            width: desc.width,
+            height: desc.height,
+            matrix,
+            background: desc.background,
+            texture,
+            wait_graphics_value: desc.wait_graphics_value,
+        });
+    }
+    let wait_fence = ID3D12Fence::from_raw_borrowed(&wait_graphics_fence);
+    match page.renderer.render_batch_affine_direct(&items, wait_fence) {
+        Ok(copy_serial) => {
+            *out_copy_fence_value = copy_serial;
+            0
+        }
+        Err(error) => {
+            if std::env::var_os("LEAFLET_DX12_TRACE").is_some() {
+                eprintln!("DX12 page affine batch: {error}");
+            }
+            -1
+        }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn leaflet_dx12_page_close(page: *mut PageExperiment) {
     if !page.is_null() {

@@ -38,6 +38,8 @@ jobs:
           python native/build_mupdf_path.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmd /c native\build_d2d_renderer.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmd /c native\build_dx12_tiles.bat
 
       - name: Run tests
         env:

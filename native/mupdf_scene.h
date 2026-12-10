@@ -917,28 +917,36 @@ extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_clone_lane(co
 static std::mutex raster_color_initialization;
 #endif
 
-// Use a synthetic sample so the common default-profile link can be prepared
+// Use synthetic samples so common default-profile links can be prepared
 // while the foreground page is still being collected.
 extern "C" __declspec(dllexport) void leaflet_scene_warm_default_raster_color() noexcept {
 #if FZ_ENABLE_ICC
     using namespace leaflet_scene;
     try {
         std::lock_guard<std::mutex> lock(raster_color_initialization);
-        std::unique_ptr<fz_pixmap,PixDrop> sample(mupdf::ll_fz_new_pixmap(
-            mupdf::ll_fz_device_cmyk(),1,1,nullptr,0));
+        auto* cmyk = mupdf::ll_fz_device_cmyk();
+        auto* rgb = mupdf::ll_fz_device_rgb();
+        if (!cmyk || !rgb) return;
+        std::unique_ptr<fz_pixmap,PixDrop> sample(mupdf::ll_fz_new_pixmap(cmyk,1,1,nullptr,0));
         mupdf::ll_fz_clear_pixmap(sample.get());
-        const fz_color_params perceptual{FZ_RI_PERCEPTUAL,1,0,0};
-        std::unique_ptr<fz_pixmap,PixDrop> converted(mupdf::ll_fz_convert_pixmap(
-            sample.get(),mupdf::ll_fz_device_rgb(),nullptr,nullptr,perceptual,1));
+        const float zero[4] = {0.f,0.f,0.f,0.f};
+        float out_rgb[FZ_MAX_COLORS] = {};
+        for (uint8_t ri : {uint8_t(FZ_RI_RELATIVE_COLORIMETRIC), uint8_t(FZ_RI_PERCEPTUAL)}) {
+            for (uint8_t bp : {uint8_t(0), uint8_t(1)}) {
+                const fz_color_params cp{ri,bp,0,0};
+                mupdf::ll_fz_convert_color(cmyk,zero,rgb,out_rgb,nullptr,cp);
+                std::unique_ptr<fz_pixmap,PixDrop> converted(mupdf::ll_fz_convert_pixmap(
+                    sample.get(),rgb,nullptr,nullptr,cp,1));
+            }
+        }
     }catch(...){
         // The document's raster preflight can still prepare the actual link.
     }
 #endif
 }
 
-// Prepare the shared byte-pixmap color transform without changing any paint
-// operation. The Rust coordinator delays dependent raster requests until this
-// bounded preflight completes.
+// Prepare shared color transforms without changing any paint operation.
+// The Rust coordinator delays parallel lane execution until this bounded preflight completes.
 extern "C" __declspec(dllexport) void leaflet_scene_warm_raster_color(
     const leaflet_scene::Job* job,const unsigned char* requests,size_t length) noexcept {
 #if FZ_ENABLE_ICC
@@ -947,20 +955,92 @@ extern "C" __declspec(dllexport) void leaflet_scene_warm_raster_color(
         if(!job||!requests||length%56||length>budget)return;
         const auto& records=job->read_records();
         const auto& states=job->read_paint_states();
+        struct WarmKey {
+            const fz_colorspace* src;
+            const fz_colorspace* dst;
+            const fz_default_colorspaces* defaults;
+            uint8_t ri;
+            uint8_t bp;
+        };
+        std::vector<WarmKey> warmed;
+        warmed.reserve(32);
+        const auto warm_pair = [&](fz_colorspace* src, fz_colorspace* dst,
+                                   fz_default_colorspaces* defaults, fz_color_params cp) {
+            if (!src || !dst || src == dst || warmed.size() >= 32) return;
+            if (src->type == FZ_COLORSPACE_NONE || src->type == FZ_COLORSPACE_INDEXED) return;
+            for (const auto& k : warmed) {
+                if (k.src == src && k.dst == dst && k.defaults == defaults &&
+                    k.ri == cp.ri && k.bp == cp.bp) {
+                    return;
+                }
+            }
+            warmed.push_back({src, dst, defaults, cp.ri, cp.bp});
+            if (std::chrono::steady_clock::now() >= job->deadline) return;
+            std::lock_guard<std::mutex> lock(raster_color_initialization);
+            if (std::chrono::steady_clock::now() >= job->deadline) return;
+            const int n = mupdf::ll_fz_colorspace_n(src);
+            fz_colorspace* effective_src = src;
+            if (defaults && (src->flags & FZ_COLORSPACE_IS_DEVICE)) {
+                if (src->type == FZ_COLORSPACE_CMYK) {
+                    if (auto* def_cmyk = mupdf::ll_fz_default_cmyk(defaults)) effective_src = def_cmyk;
+                } else if (src->type == FZ_COLORSPACE_RGB) {
+                    if (auto* def_rgb = mupdf::ll_fz_default_rgb(defaults)) effective_src = def_rgb;
+                }
+            }
+            if (n > 0 && n <= FZ_MAX_COLORS && mupdf::ll_fz_colorspace_n(effective_src) == n) {
+                const float zero[FZ_MAX_COLORS] = {};
+                float out_color[FZ_MAX_COLORS] = {};
+                try {
+                    mupdf::ll_fz_convert_color(effective_src, zero, dst, out_color, nullptr, cp);
+                } catch (...) {}
+            }
+            if (src->type == FZ_COLORSPACE_GRAY || src->type == FZ_COLORSPACE_RGB ||
+                src->type == FZ_COLORSPACE_CMYK || src->type == FZ_COLORSPACE_LAB) {
+                try {
+                    std::unique_ptr<fz_pixmap, PixDrop> sample(
+                        mupdf::ll_fz_new_pixmap(src, 1, 1, nullptr, 0));
+                    if (sample) {
+                        mupdf::ll_fz_clear_pixmap(sample.get());
+                        std::unique_ptr<fz_pixmap, PixDrop> converted(
+                            mupdf::ll_fz_convert_pixmap(sample.get(), dst, nullptr, defaults, cp, 1));
+                    }
+                } catch (...) {}
+            }
+        };
+        const auto defaults_before = [&](uint32_t index) -> fz_default_colorspaces* {
+            const auto state = std::lower_bound(states.begin(), states.end(), index,
+                [](const Job::PaintState& entry, uint32_t target_idx) { return entry.index < target_idx; });
+            return (state != states.begin() && (state - 1)->defaults) ? (state - 1)->defaults->defaults : nullptr;
+        };
+        const auto warm_record_colors = [&](const Record& record, fz_colorspace* target,
+                                            fz_default_colorspaces* defaults) {
+            if (record.cs) {
+                warm_pair(record.cs, target, defaults, record.params);
+            }
+            if (record.image && record.image->colorspace) {
+                warm_pair(record.image->colorspace, target, defaults, record.params);
+            }
+            if (record.shade && record.shade->colorspace) {
+                warm_pair(record.shade->colorspace, target, defaults, record.params);
+            }
+        };
         const auto* request=requests;
         const auto* finish=requests+length;
-        while(request<finish){
+        auto* device_rgb = mupdf::ll_fz_device_rgb();
+        while(request<finish && warmed.size() < 32){
             const auto* next=request+56;
             const auto mode=read<uint32_t>(request,next);
             const auto start=read<uint32_t>(request,next);
             const auto end=read<uint32_t>(request,next);
             request=next;
-            if(mode!=1||start>=end||end>=records.size()||records[start]->kind!=15)continue;
-            const auto state=std::lower_bound(states.begin(),states.end(),start,
-                [](const Job::PaintState& entry,uint32_t index){return entry.index<index;});
-            auto* defaults=state!=states.begin()&&(state-1)->defaults?(state-1)->defaults->defaults:nullptr;
-            std::vector<fz_colorspace*> colorspaces{mupdf::ll_fz_device_rgb()};
-            for(uint32_t i=start;i<=end;++i){
+            if(start>end||end>=records.size())continue;
+            auto* defaults=defaults_before(start);
+            if (mode == 0) {
+                warm_record_colors(*records[start], device_rgb, defaults);
+                continue;
+            }
+            std::vector<fz_colorspace*> colorspaces{device_rgb};
+            for(uint32_t i=start;i<=end && warmed.size() < 32;++i){
                 if((i&63)==0&&std::chrono::steady_clock::now()>=job->deadline)return;
                 const auto& record=*records[i];
                 if(record.kind==20){defaults=record.defaults;continue;}
@@ -978,18 +1058,9 @@ extern "C" __declspec(dllexport) void leaflet_scene_warm_raster_color(
                 }
                 // The soft-mask draw target has independent color state.
                 if(record.kind==13||record.kind==17||record.kind==21)break;
-                if(record.kind!=9||record.alpha==0||record.image->w>8||record.image->h>8||
-                    !record.image->colorspace||record.image->colorspace->type!=FZ_COLORSPACE_CMYK)continue;
                 auto* target=colorspaces.back();
-                if(!target||target->type!=FZ_COLORSPACE_RGB)continue;
-                std::lock_guard<std::mutex> lock(raster_color_initialization);
-                if(std::chrono::steady_clock::now()>=job->deadline)return;
-                auto matrix=record.matrix;
-                std::unique_ptr<fz_pixmap,PixDrop> sample(mupdf::ll_fz_get_pixmap_from_image(
-                    record.image,nullptr,&matrix,nullptr,nullptr));
-                std::unique_ptr<fz_pixmap,PixDrop> converted(mupdf::ll_fz_convert_pixmap(
-                    sample.get(),target,nullptr,defaults,record.params,1));
-                return;
+                if(!target||target->type!=FZ_COLORSPACE_RGB) target = device_rgb;
+                warm_record_colors(record, target, defaults);
             }
         }
     }catch(...){

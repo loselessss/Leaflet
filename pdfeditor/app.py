@@ -25,7 +25,17 @@ from .annots import AnnotMixin
 from .editing import EditMixin
 from .editor_workspace import EditorWorkspaceMixin
 from .document_tools import DocumentToolsMixin
-from .d2d_backend import probe_d2d_backend
+try:
+    from ._path_packer import probe_gpu_backend as _rust_probe_gpu_backend
+except ImportError:
+    _rust_probe_gpu_backend = None
+
+
+def _probe_gpu_backend():
+    if _rust_probe_gpu_backend is not None:
+        return _rust_probe_gpu_backend()
+    from .d2d_backend import probe_d2d_backend
+    return probe_d2d_backend()
 from .icons import fluent_icon
 from .filetypes import (
     DOCUMENT_OPEN_FILTER, is_illustrator_document, is_supported_document)
@@ -1235,13 +1245,24 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             return "(빈 탭)"
         name = ("*" if self._dirty else "") + os.path.basename(self.doc.path)
         if self._shell.workspace_mode in ("reader", "editor"):
-            mode = self._workspace_mode_label()
             devices = {self.view.rasterization_device(page)
                        for page in self.visible_document_pages()}
             if self.is_editor_overview():
                 devices = {"CPU"}
-            device = next(iter(devices)) if len(devices) == 1 else "CPU+GPU"
-            name += " [%s/%s]" % (mode, device or "CPU")
+            device = (next(iter(devices)) if len(devices) == 1 else "CPU+GPU") or "CPU"
+            badge_mode = settings.tab_badge_mode()
+            if badge_mode == "none":
+                return name
+            color_space = (self.doc.color_space()
+                           if hasattr(self.doc, "color_space") else "RGB")
+            if badge_mode == "color_device":
+                name += " [%s/%s]" % (color_space, device)
+            elif badge_mode == "color":
+                name += " [%s]" % color_space
+            elif badge_mode == "device":
+                name += " [%s]" % device
+            else:
+                name += " [%s/%s]" % (self._workspace_mode_label(), device)
         elif self.read_only:
             name += localize(" [Read-only]", " [읽기 전용]")
         return name
@@ -1879,13 +1900,14 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         renderer.setIcon(fluent_icon("settings"))
         renderers = QActionGroup(renderer)
         renderers.setExclusive(True)
-        d2d = probe_d2d_backend()
+        d2d = _probe_gpu_backend()
         gpu_available = (
             d2d.available and d2d.driver == "hardware" and
             os.environ.get("SPDF_DISABLE_GPU", "").lower() not in
             ("1", "true", "yes"))
+        gpu_label = "GPU (DirectX 12)" if getattr(d2d, "is_dx12", False) else "GPU (Direct2D)"
         for mode, label in (("auto", tr("자동 (권장)")),
-                            ("gpu", "GPU (Direct2D)"),
+                            ("gpu", gpu_label),
                             ("cpu", "CPU (PyMuPDF)")):
             action = renderer.addAction(label)
             action.setCheckable(True)
@@ -1893,8 +1915,8 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             if mode == "gpu" and not gpu_available:
                 action.setEnabled(False)
                 action.setToolTip(localize(
-                    "Direct2D hardware rendering is unavailable.",
-                    "Direct2D 하드웨어 렌더링을 사용할 수 없습니다."))
+                    "GPU hardware rendering is unavailable.",
+                    "GPU 하드웨어 렌더링을 사용할 수 없습니다."))
             renderers.addAction(action)
             action.triggered.connect(
                 lambda _checked=False, selected=mode:
@@ -1971,6 +1993,43 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
                 lambda _checked=False, selected=mode: self._select_cpu_display_color(selected))
             color_menu.aboutToShow.connect(
                 lambda item=action, selected=mode: item.setChecked(settings.cpu_display_color() == selected))
+
+        tab_badge_menu = parent_menu.addMenu(localize("Tab status label", "탭 상태 표시"))
+        tab_badge_group = QActionGroup(tab_badge_menu)
+        tab_badge_group.setExclusive(True)
+        tab_badge_options = (
+            ("color_device", localize("Color space / Renderer (RGB/GPU, CMYK/GPU)",
+                                      "색공간 / 렌더러 (RGB/GPU, CMYK/GPU)")),
+            ("color", localize("Color space only (RGB, CMYK)",
+                               "색공간만 (RGB, CMYK)")),
+            ("device", localize("Renderer only (GPU, CPU)",
+                                "렌더러만 (GPU, CPU)")),
+            ("mode_device", localize("Mode / Renderer (Read/GPU, Edit/CPU)",
+                                     "모드 / 렌더러 (읽기/GPU, 편집/CPU)")),
+            ("none", localize("Off", "표시 안 함")),
+        )
+        for mode, label in tab_badge_options:
+            action = tab_badge_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(settings.tab_badge_mode() == mode)
+            tab_badge_group.addAction(action)
+            action.triggered.connect(
+                lambda _checked=False, selected=mode: self._select_tab_badge_mode(selected))
+            tab_badge_menu.aboutToShow.connect(
+                lambda item=action, selected=mode: item.setChecked(settings.tab_badge_mode() == selected))
+
+    def _select_tab_badge_mode(self, mode):
+        try:
+            settings.set_tab_badge_mode(mode)
+        except OSError as error:
+            self._show_shell_status(str(error), 8000)
+            return
+        windows = [self] + [window for window in _app_windows if window is not self]
+        for window in windows:
+            for index in range(window._tabs.count()):
+                tab = window._tabs.widget(index)
+                if hasattr(tab, "tab_title"):
+                    window._sync_tab_title(tab)
 
     def _select_cpu_display_color(self, mode):
         try:

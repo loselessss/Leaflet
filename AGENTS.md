@@ -7,6 +7,7 @@
 - `run.py` is the console development entry point; `run.pyw` launches without a console.
 - Repository entry points and public/legal documents stay at the root. Build and release tools live in `tools/`, installer/spec files in `packaging/`, and detailed documents in `docs/`; keep the root focused.
 - Application code lives in `pdfeditor/`. Keep `app.py` focused on `MainWindow` composition and place feature behavior in the existing mixin/module that owns it.
+- GPU surface C ABI dispatch (`GpuSurface`, `GpuScene`, `GpuBitmap`) and page prefetching live in Rust (`native/path_packer/src/gpu_surface.rs`, `reader_view/ffi.rs`, `reader_view/prefetch.rs`). Keep `pdfeditor/d2d_backend.py` isolated as a lazy fallback and test/compatibility module; production UI and reader startup must not import it eagerly.
 - OCR runs out of process. Preserve the separation between the GUI process, `ocr_worker_main.py`, and `pdfeditor/ocr_subprocess.py`.
 - Leaflet is an independent project. Keep its feature plans, documentation and implementation focused on its own reader and editor; do not describe other applications as companion components of Leaflet.
 - External applications may reuse the Leaflet reader API. Document only the Leaflet-side API contract; their features, settings, release plans and source changes are outside this repository's task scope. Do not import external application modules into the Leaflet entry point or mix their settings with `~/.spdf.json`.

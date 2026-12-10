@@ -135,11 +135,11 @@ fn line(edges: &mut Vec<[f32; 4]>, from: Point, to: Point, keep_horizontal: bool
 
 fn cubic(edges: &mut Vec<[f32; 4]>, a: Point, b: Point, c: Point, d: Point, depth: u8, keep_horizontal: bool) {
     // A two-dimensional bound also catches a collinear curve that turns back.
-    // The tolerance is in page units and is about 0.075 px at 300%.
+    // The tolerance is in page units and keeps curves round even at 3200% high-DPI zoom.
     let flat = (0..2).all(|axis| {
         let span = d[axis] - a[axis];
-        (b[axis] - a[axis] - span / 3.0).abs() <= 0.025
-            && (c[axis] - d[axis] + span / 3.0).abs() <= 0.025
+        (b[axis] - a[axis] - span / 3.0).abs() <= 0.006
+            && (c[axis] - d[axis] + span / 3.0).abs() <= 0.006
     });
     if flat || depth == 10 {
         line(edges, a, d, keep_horizontal);

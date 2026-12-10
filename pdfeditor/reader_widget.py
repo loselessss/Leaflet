@@ -33,8 +33,39 @@ from ._path_packer import (
     reader_wheel_event,
 )
 from .theme import reader_background
-from .d2d_backend import D2DScene, D2DSurface, probe_d2d_backend
-from .reader_prefetch import ReaderPrefetchMixin
+try:
+    from ._path_packer import (
+        GpuScene,
+        GpuSurface,
+        probe_gpu_backend as _rust_probe_gpu_backend,
+    )
+except ImportError:
+    GpuScene = GpuSurface = _rust_probe_gpu_backend = None
+
+
+def probe_d2d_backend(path=None):
+    if _rust_probe_gpu_backend is not None:
+        return _rust_probe_gpu_backend(path)
+    from .d2d_backend import probe_d2d_backend as _legacy_probe
+    return _legacy_probe(path)
+
+
+def _gpu_surface_class():
+    if GpuSurface is not None:
+        return GpuSurface
+    from .d2d_backend import D2DSurface
+    return D2DSurface
+
+
+def _gpu_scene_class():
+    if GpuScene is not None:
+        return GpuScene
+    from .d2d_backend import D2DScene
+    return D2DScene
+
+
+D2DSurface = GpuSurface
+D2DScene = GpuScene
 from .wheel_pan import pan_wheel_event, wheel_scroll_delta
 from .zoom_limits import ZoomLimits, MAX_RASTER_SCALE
 from .widgets import (EDIT_BOX_COLOR, SEARCH_COLOR, SEARCH_CUR_COLOR, SEL_COLOR,
@@ -107,7 +138,7 @@ class _ReaderCanvas(PageCanvas):
         return None if hit is None else (hit[0], QPointF(*hit[1]))
 
 
-class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
+class ReaderPageView(ZoomLimits, QGraphicsView):
     zoom_changed = pyqtSignal(float)
     page_flip = pyqtSignal(int)
     viewport_changed = pyqtSignal()
@@ -236,7 +267,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         _rust.reader_notify_device(self)
 
     def _ensure_d2d(self):
-        _rust.reader_ensure_d2d(self, D2DSurface)
+        _rust.reader_ensure_d2d(self, D2DSurface or _gpu_surface_class())
 
     def _release_d2d_surface(self, *, disable=False):
         _rust.reader_release_d2d(self, disable)
@@ -274,7 +305,7 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         _rust.reader_set_item_transform(self, page_transform, item_transform, QPointF)
 
     def _native_vector_draws(self, page, scene, *, gpu_stage=None):
-        return reader_upload_vector_scene(self, page, scene, gpu_stage, D2DScene,
+        return reader_upload_vector_scene(self, page, scene, gpu_stage, D2DScene or _gpu_scene_class(),
                                           _axis_aligned_clip_rect)
 
     def _retained_page_transform(self, page):
@@ -536,6 +567,55 @@ class ReaderPageView(ZoomLimits, ReaderPrefetchMixin, QGraphicsView):
         super().resizeEvent(event)
         if hasattr(self, "canvas"):
             self._viewport_moved()
+
+    def _init_prefetch_state(self):
+        _rust.reader_init_prefetch_state(self)
+
+    def prefetch_diagnostic(self):
+        return _rust.reader_prefetch_diagnostic(self)
+
+    def _prefetch_worker_bytes(self):
+        return _rust.reader_prefetch_worker_bytes(self)
+
+    def _prefetch_worker_room(self):
+        return _rust.reader_prefetch_has_worker_room(self)
+
+    def _stop_prefetch_workers(self):
+        _rust.reader_stop_prefetch_workers(self)
+
+    def _cancel_prefetch_worker(self, page):
+        _rust.reader_cancel_prefetch_worker(self, page)
+
+    def _trim_prefetch_workers(self):
+        _rust.reader_trim_prefetch_workers(self)
+
+    @staticmethod
+    def _prefetch_enabled():
+        return _rust.reader_prefetch_enabled()
+
+    def _begin_page_switch(self, document, active_page):
+        _rust.reader_begin_page_switch(self, document, active_page)
+
+    def _record_first_page_frame(self):
+        _rust.reader_record_first_page_frame(self)
+
+    def _trim_nearby_native_pages(self):
+        _rust.reader_trim_nearby_native_pages(self)
+
+    def _nearby_prefetch_window(self):
+        return _rust.reader_nearby_prefetch_window(self)
+
+    def _nearby_prefetch_pages(self):
+        return _rust.reader_nearby_prefetch_pages(self)
+
+    def _schedule_page_prefetch(self, delay=180):
+        _rust.reader_schedule_page_prefetch(self, delay)
+
+    def _pause_page_prefetch(self):
+        _rust.reader_pause_page_prefetch(self)
+
+    def _prefetch_next_page(self):
+        _rust.reader_prefetch_next_page(self)
 
 
 # ReaderPageView remains as the compatibility name used by embedded consumers

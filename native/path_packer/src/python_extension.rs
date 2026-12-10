@@ -3,6 +3,7 @@
 use pyo3::exceptions::{PyFloatingPointError, PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyTuple};
+mod gpu_surface;
 mod parallel_buffers;
 mod packed_scene_index;
 mod raster_copy;
@@ -291,6 +292,7 @@ fn _path_packer(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(reader_prefetch::reader_prefetch_worker_room, module)?)?;
     module.add_function(wrap_pyfunction!(reader_prefetch::reader_prefetch_excess_workers, module)?)?;
     reader_view::register(module)?;
+    gpu_surface::register(module)?;
     module.add("COMMAND_BYTES", COMMAND_BYTES)?;
     module.add_function(wrap_pyfunction!(pack_path, module)?)?;
     module.add_function(wrap_pyfunction!(pack_pixels, module)?)?;
