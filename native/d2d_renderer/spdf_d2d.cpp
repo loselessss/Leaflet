@@ -289,6 +289,11 @@ public:
         ComPtr<ID2D1ColorContext> profile,destination;
         UINT width=0,height=0,intent=0;
     };
+    struct CpuBitmap {
+        UINT width = 0;
+        UINT height = 0;
+        std::vector<std::uint8_t> bgra;
+    };
     struct Bitmap {
         Surface* owner;
         ComPtr<ID2D1Bitmap1> resource;
@@ -296,6 +301,7 @@ public:
         std::shared_ptr<const ImagePlanes> planes{};
         ComPtr<ID2D1Effect> color_effect{},mask_effect{};
         ComPtr<ID2D1Image> image{};
+        std::shared_ptr<const CpuBitmap> cpu_bitmap{};
     };
     struct PatternData {ComPtr<ID2D1CommandList> source;D2D1_RECT_F cell{};};
     struct Pattern {Surface* owner=nullptr;std::shared_ptr<const PatternData> data;ComPtr<ID2D1ImageBrush> brush;};
@@ -327,6 +333,7 @@ public:
     struct StrokeStyle {
         Surface* owner;
         ComPtr<ID2D1StrokeStyle1> resource;
+        bool hairline = false;
     };
     struct Mesh {Surface* owner;ComPtr<ID2D1GradientMesh> resource;};
 
@@ -588,6 +595,22 @@ public:
             delete result_bitmap;
             return result;
         }
+        if (dx12_backend_available() &&
+                static_cast<std::uint64_t>(width) * height * 4 <= 32ULL * 1024 * 1024) {
+            try {
+                auto cpu = std::make_shared<CpuBitmap>();
+                cpu->width = width;
+                cpu->height = height;
+                const auto row_bytes = static_cast<std::size_t>(width) * 4;
+                cpu->bgra.resize(row_bytes * height);
+                const auto* src_bytes = static_cast<const std::uint8_t*>(pixels);
+                for (UINT r = 0; r < height; ++r) {
+                    std::memcpy(cpu->bgra.data() + static_cast<std::size_t>(r) * row_bytes,
+                                src_bytes + static_cast<std::size_t>(r) * stride, row_bytes);
+                }
+                result_bitmap->cpu_bitmap = std::move(cpu);
+            } catch (const std::bad_alloc&) {}
+        }
         *bitmap = result_bitmap;
         return S_OK;
     }
@@ -622,6 +645,23 @@ public:
             }
             if(FAILED(result))return result;
             auto created=std::make_unique<Bitmap>();created->owner=this;
+            if (dx12_backend_available() &&
+                    std::uint64_t(target_w) * target_h * 4 <= 16ULL * 1024 * 1024) {
+                ComPtr<IWICFormatConverter> pbgra;
+                if (SUCCEEDED(factory->CreateFormatConverter(&pbgra)) &&
+                        SUCCEEDED(pbgra->Initialize(source.Get(), GUID_WICPixelFormat32bppPBGRA,
+                            WICBitmapDitherTypeNone, nullptr, 0., WICBitmapPaletteTypeCustom))) {
+                    auto cpu = std::make_shared<CpuBitmap>();
+                    cpu->width = target_w;
+                    cpu->height = target_h;
+                    const UINT row_bytes = target_w * 4;
+                    const UINT total_bytes = row_bytes * target_h;
+                    cpu->bgra.resize(total_bytes);
+                    if (SUCCEEDED(pbgra->CopyPixels(nullptr, row_bytes, total_bytes, cpu->bgra.data()))) {
+                        created->cpu_bitmap = std::move(cpu);
+                    }
+                }
+            }
             ComPtr<ID2D1DeviceContext2> context;
             result=d2d_context_.As(&context);
             if(SUCCEEDED(result))result=context->CreateImageSourceFromWic(source.Get(),
@@ -680,6 +720,22 @@ public:
                 upload_context_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
                 upload_context_->FillOpacityMask(source.Get(),white.Get(),&area,nullptr);
                 result=upload_context_->EndDraw();upload_context_->SetTarget(nullptr);
+            }
+            if (SUCCEEDED(result) && dx12_backend_available() &&
+                    std::uint64_t(width) * height * 4 <= 16ULL * 1024 * 1024) {
+                auto cpu = std::make_shared<CpuBitmap>();
+                cpu->width = width;
+                cpu->height = height;
+                const auto px_count = static_cast<std::size_t>(width) * height;
+                cpu->bgra.resize(px_count * 4);
+                for (std::size_t i = 0; i < px_count; ++i) {
+                    const auto a = bytes[i];
+                    cpu->bgra[i * 4 + 0] = a;
+                    cpu->bgra[i * 4 + 1] = a;
+                    cpu->bgra[i * 4 + 2] = a;
+                    cpu->bgra[i * 4 + 3] = a;
+                }
+                created->cpu_bitmap = std::move(cpu);
             }
             if(SUCCEEDED(result))*bitmap=created.release();return result;
         }catch(...){return E_OUTOFMEMORY;}
@@ -765,6 +821,30 @@ public:
                     }
                 }
                 if(SUCCEEDED(result)){
+                    if (dx12_backend_available() &&
+                            std::uint64_t(width) * height * 4 <= 16ULL * 1024 * 1024) {
+                        ComPtr<ID2D1Bitmap1> cpu_stage;
+                        const auto read_props = D2D1::BitmapProperties1(
+                            D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+                        if (SUCCEEDED(context->CreateBitmap(D2D1::SizeU(width, height), nullptr, 0, read_props, &cpu_stage)) &&
+                                SUCCEEDED(cpu_stage->CopyFromBitmap(nullptr, converted.Get(), nullptr))) {
+                            D2D1_MAPPED_RECT mapped{};
+                            if (SUCCEEDED(cpu_stage->Map(D2D1_MAP_OPTIONS_READ, &mapped))) {
+                                auto cpu = std::make_shared<CpuBitmap>();
+                                cpu->width = width;
+                                cpu->height = height;
+                                const auto row_bytes = static_cast<std::size_t>(width) * 4;
+                                cpu->bgra.resize(row_bytes * height);
+                                for (UINT r = 0; r < height; ++r) {
+                                    std::memcpy(cpu->bgra.data() + static_cast<std::size_t>(r) * row_bytes,
+                                                mapped.bits + static_cast<std::size_t>(r) * mapped.pitch, row_bytes);
+                                }
+                                cpu_stage->Unmap();
+                                created->cpu_bitmap = std::move(cpu);
+                            }
+                        }
+                    }
                     if(created->color_effect)created->color_effect->SetInput(0,nullptr);
                     created->resource=converted;created->image.Reset();created->color_effect.Reset();created->mask_effect.Reset();created->planes.reset();
                     *bitmap=created.release();
@@ -952,7 +1032,7 @@ public:
                         break;
                     }
                     total_commands += src->tile_path->size();
-                    if (total_commands > 128) {
+                    if (total_commands > 131072) {
                         all_have_path = false;
                         break;
                     }
@@ -1051,9 +1131,98 @@ public:
             delete created;
             return result;
         }
+        created->hairline = hairline;
         *stroke_style = created;
         return S_OK;
     }
+
+    class PathCaptureSink final : public ID2D1GeometrySink {
+    public:
+        static constexpr std::size_t MAX_COMMANDS = 131072;
+        std::vector<SpdfD2DPathCommand> commands;
+        bool overflowed = false;
+        bool figure_open = false;
+        bool closed = false;
+        D2D1_POINT_2F current{};
+
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) noexcept override {
+            if (!ppv) return E_POINTER;
+            if (riid == __uuidof(IUnknown) || riid == __uuidof(ID2D1SimplifiedGeometrySink) ||
+                    riid == __uuidof(ID2D1GeometrySink)) {
+                *ppv = static_cast<ID2D1GeometrySink*>(this);
+                AddRef();
+                return S_OK;
+            }
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() noexcept override { return 1; }
+        ULONG STDMETHODCALLTYPE Release() noexcept override { return 1; }
+        void STDMETHODCALLTYPE SetFillMode(D2D1_FILL_MODE) noexcept override {}
+        void STDMETHODCALLTYPE SetSegmentFlags(D2D1_PATH_SEGMENT) noexcept override {}
+        void STDMETHODCALLTYPE BeginFigure(D2D1_POINT_2F startPoint, D2D1_FIGURE_BEGIN) noexcept override {
+            figure_open = true;
+            current = startPoint;
+            if (commands.size() >= MAX_COMMANDS) { overflowed = true; return; }
+            commands.push_back({SPDF_D2D_PATH_MOVE, {startPoint.x, startPoint.y}});
+        }
+        void STDMETHODCALLTYPE AddLines(const D2D1_POINT_2F* points, UINT32 pointsCount) noexcept override {
+            for (UINT32 i = 0; i < pointsCount; ++i) {
+                AddLine(points[i]);
+                if (overflowed) return;
+            }
+        }
+        void STDMETHODCALLTYPE AddBeziers(const D2D1_BEZIER_SEGMENT* beziers, UINT32 beziersCount) noexcept override {
+            for (UINT32 i = 0; i < beziersCount; ++i) {
+                AddBezier(&beziers[i]);
+                if (overflowed) return;
+            }
+        }
+        void STDMETHODCALLTYPE AddLine(D2D1_POINT_2F point) noexcept override {
+            current = point;
+            if (commands.size() >= MAX_COMMANDS) { overflowed = true; return; }
+            commands.push_back({SPDF_D2D_PATH_LINE, {point.x, point.y}});
+        }
+        void STDMETHODCALLTYPE AddBezier(const D2D1_BEZIER_SEGMENT* bezier) noexcept override {
+            if (!bezier) return;
+            current = bezier->point3;
+            if (commands.size() >= MAX_COMMANDS) { overflowed = true; return; }
+            commands.push_back({SPDF_D2D_PATH_CUBIC,
+                {bezier->point1.x, bezier->point1.y, bezier->point2.x, bezier->point2.y,
+                 bezier->point3.x, bezier->point3.y}});
+        }
+        void STDMETHODCALLTYPE AddQuadraticBezier(const D2D1_QUADRATIC_BEZIER_SEGMENT* bezier) noexcept override {
+            if (!bezier) return;
+            D2D1_BEZIER_SEGMENT c{};
+            c.point1.x = current.x + (2.0f / 3.0f) * (bezier->point1.x - current.x);
+            c.point1.y = current.y + (2.0f / 3.0f) * (bezier->point1.y - current.y);
+            c.point2.x = bezier->point2.x + (2.0f / 3.0f) * (bezier->point1.x - bezier->point2.x);
+            c.point2.y = bezier->point2.y + (2.0f / 3.0f) * (bezier->point1.y - bezier->point2.y);
+            c.point3 = bezier->point2;
+            AddBezier(&c);
+        }
+        void STDMETHODCALLTYPE AddQuadraticBeziers(const D2D1_QUADRATIC_BEZIER_SEGMENT* beziers, UINT32 beziersCount) noexcept override {
+            for (UINT32 i = 0; i < beziersCount; ++i) {
+                AddQuadraticBezier(&beziers[i]);
+                if (overflowed) return;
+            }
+        }
+        void STDMETHODCALLTYPE AddArc(const D2D1_ARC_SEGMENT* arc) noexcept override {
+            (void)arc;
+            overflowed = true;
+        }
+        void STDMETHODCALLTYPE EndFigure(D2D1_FIGURE_END figureEnd) noexcept override {
+            figure_open = false;
+            if (figureEnd == D2D1_FIGURE_END_CLOSED) {
+                if (commands.size() >= MAX_COMMANDS) { overflowed = true; return; }
+                commands.push_back({SPDF_D2D_PATH_CLOSE, {}});
+            }
+        }
+        HRESULT STDMETHODCALLTYPE Close() noexcept override {
+            closed = true;
+            return S_OK;
+        }
+    };
 
     HRESULT create_stroked_path(
         Path* path,
@@ -1092,6 +1261,23 @@ public:
             return result;
         }
         created->resource = geometry;
+        if (dx12_backend_available() && width > 0.0f && (!stroke_style || !stroke_style->hairline)) {
+            try {
+                PathCaptureSink capture;
+                if (SUCCEEDED(path->resource->Widen(
+                        width,
+                        stroke_style == nullptr ? nullptr : stroke_style->resource.Get(),
+                        nullptr,
+                        0.05f,
+                        &capture)) &&
+                        SUCCEEDED(capture.Close()) &&
+                        !capture.figure_open && !capture.overflowed && !capture.commands.empty()) {
+                    created->tile_path = std::make_shared<const std::vector<SpdfD2DPathCommand>>(
+                        std::move(capture.commands));
+                    created->even_odd = false;
+                }
+            } catch (const std::bad_alloc&) {}
+        }
         realize_path(created);
         *stroked_path = created;
         return S_OK;
@@ -3182,6 +3368,8 @@ struct SceneCommand {
     bool rectangle = false;
     std::shared_ptr<const std::vector<SpdfD2DPathCommand>> tile_path;
     bool even_odd = false;
+    bool hairline = false;
+    std::shared_ptr<const Surface::CpuBitmap> cpu_bitmap;
 };
 
 struct SceneData {
@@ -5033,7 +5221,7 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
                             }
                             return;
                         }
-                        tile.backend = TILE_D2D;
+                        tile.backend = (rw.planned && rw.plan.commands.empty()) ? 0u : TILE_D2D;
                         if (!hybrid) {
                             job->result = replay_scene(job->renderer.get(), job->scene.get(), rw.local,
                                 false, 0, SIZE_MAX, d2d_plan);
@@ -5193,7 +5381,7 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
                         if (d2d_plan) prepare_storage_plan(job->renderer.get(), job->scene.get(), local, *d2d_plan);
                         job->result = job->renderer->begin_frame(0x00000000);
                         if (FAILED(job->result)) break;
-                        tile.backend = TILE_D2D;
+                        tile.backend = (planned && plan.commands.empty()) ? 0u : TILE_D2D;
                         job->result = replay_scene(job->renderer.get(), job->scene.get(), local,
                             false, 0, dx12_bitmap ? pass.first : SIZE_MAX, d2d_plan);
                         if (dx12_bitmap && SUCCEEDED(job->result)) {
@@ -6342,6 +6530,8 @@ std::int32_t spdf_d2d_create_scene(
                 stored.bitmap = source->resource;
                 stored.jpeg = source->jpeg;
                 stored.planes = source->planes;
+                stored.cpu_bitmap = source->cpu_bitmap;
+                if (type == SPDF_D2D_SCENE_BITMAP && stored.cpu_bitmap) ++data->dx12_path_fills;
             } else if(type==SPDF_D2D_SCENE_PATTERN){
                 const auto* pattern=static_cast<Surface::Pattern*>(commands[index].resource);
                 if(!pattern||pattern->owner!=created->owner||!pattern->data)return static_cast<int32_t>(E_INVALIDARG);
@@ -6361,14 +6551,50 @@ std::int32_t spdf_d2d_create_scene(
                 stored.rectangle = source->rectangle;
                 stored.tile_path = source->tile_path;
                 stored.even_odd = source->even_odd;
-                if (type == SPDF_D2D_SCENE_PATH_FILL && stored.tile_path) ++data->dx12_path_fills;
-            }
-            if (type == SPDF_D2D_SCENE_PATH_STROKE && commands[index].stroke_style != nullptr) {
-                const auto* source = static_cast<Surface::StrokeStyle*>(commands[index].stroke_style);
-                if (source->owner != created->owner || !source->resource) {
-                    return static_cast<std::int32_t>(E_INVALIDARG);
+                if ((type == SPDF_D2D_SCENE_PATH_FILL || type == SPDF_D2D_SCENE_LINEAR_GRADIENT ||
+                        type == SPDF_D2D_SCENE_RADIAL_GRADIENT) && stored.tile_path) {
+                    ++data->dx12_path_fills;
                 }
-                stored.stroke_style = source->resource;
+            }
+            if (type == SPDF_D2D_SCENE_PATH_STROKE) {
+                stored.tile_path.reset();
+                stored.even_odd = false;
+                if (commands[index].stroke_style != nullptr) {
+                    const auto* source = static_cast<Surface::StrokeStyle*>(commands[index].stroke_style);
+                    if (source->owner != created->owner || !source->resource) {
+                        return static_cast<std::int32_t>(E_INVALIDARG);
+                    }
+                    stored.stroke_style = source->resource;
+                    stored.hairline = source->hairline;
+                }
+                if (dx12_backend_available() && stored.command.values[0] > 0.0f && !stored.hairline) {
+                    float tol = 0.05f;
+                    if (stored.command.flags & SPDF_D2D_SCENE_HAS_TRANSFORM) {
+                        const auto& t = stored.command.transform;
+                        const float sx = std::hypot(t.m11, t.m12);
+                        const float sy = std::hypot(t.m21, t.m22);
+                        const float min_scale = (std::min)(sx, sy);
+                        if (min_scale > 1e-6f && min_scale < 1.0f) {
+                            tol = (std::min)(0.05f / min_scale, 100.0f);
+                        }
+                    }
+                    Surface::PathCaptureSink sink;
+                    const HRESULT whr = stored.geometry->Widen(
+                        stored.command.values[0], stored.stroke_style.Get(),
+                        nullptr, tol, &sink);
+                    if (SUCCEEDED(whr) && SUCCEEDED(sink.Close()) &&
+                            !sink.figure_open && !sink.overflowed && !sink.commands.empty()) {
+                        stored.tile_path = std::make_shared<const std::vector<SpdfD2DPathCommand>>(
+                            std::move(sink.commands));
+                        ++data->dx12_path_fills;
+                    } else if (GetEnvironmentVariableW(L"LEAFLET_DX12_TRACE", nullptr, 0)) {
+                        std::fprintf(stderr,
+                            "DX12 Widen failed idx=%u hr=0x%08lx open=%d over=%d cmds=%zu sw=%.3f tol=%.3f\n",
+                            index, static_cast<unsigned long>(whr),
+                            sink.figure_open ? 1 : 0, sink.overflowed ? 1 : 0,
+                            sink.commands.size(), stored.command.values[0], tol);
+                    }
+                }
             }
             if (commands[index].data_count != 0 && commands[index].data == nullptr) {
                 return static_cast<std::int32_t>(E_INVALIDARG);

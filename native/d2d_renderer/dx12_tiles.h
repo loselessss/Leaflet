@@ -120,7 +120,9 @@ constexpr std::size_t DX12_MIN_FILLS = 64;
 constexpr std::size_t DX12_FLAT_PATH_FILLS = 512;
 constexpr std::size_t MAX_DX12_PAGE_COMMANDS = 262144;
 constexpr std::size_t MAX_DX12_PASSES_PER_TILE = 8;
-constexpr std::size_t MAX_DX12_PATH_SEGMENTS = 256;
+constexpr std::size_t MAX_DX12_PATH_SEGMENTS = 131072;
+constexpr std::size_t MAX_DX12_PAGE_BYTES = 96u * 1024u * 1024u;
+constexpr std::size_t MAX_DX12_PAGE_IMAGE_BYTES = 48u * 1024u * 1024u;
 
 struct Dx12Pass {
     std::size_t first = 0, end = 0;
@@ -159,35 +161,43 @@ bool dx12_experimental_paint() noexcept {
 }
 
 bool dx12_supports(const SceneCommand& item, bool experimental, bool lum_mask) noexcept {
+    (void)experimental;
     const auto& c = item.command;
     switch (c.type) {
     case SPDF_D2D_SCENE_PATH_FILL:
+    case SPDF_D2D_SCENE_PATH_STROKE:
     case SPDF_D2D_SCENE_CLIP_GROUP_PUSH:
     case SPDF_D2D_SCENE_CLIP_PUSH:
-        return item.tile_path && item.tile_path->size() <= MAX_DX12_PATH_SEGMENTS;
+        return item.tile_path && !item.tile_path->empty() &&
+            item.tile_path->size() <= MAX_DX12_PATH_SEGMENTS;
     case SPDF_D2D_SCENE_COMPOSITE_PUSH:
         if (c.uint_values[1] & 2U) {
             return c.uint_values[1] == 2U && c.uint_values[0] == 0;
         }
-        return (c.uint_values[1] & ~1U) == 0 &&
-            (c.uint_values[0] == 0 || (experimental && c.uint_values[0] <= 11));
+        return (c.uint_values[1] & ~1U) == 0 && c.uint_values[0] <= 15;
     case SPDF_D2D_SCENE_LINEAR_GRADIENT:
     case SPDF_D2D_SCENE_RADIAL_GRADIENT:
-        return experimental && item.tile_path &&
+        return item.tile_path && !item.tile_path->empty() &&
             item.tile_path->size() <= MAX_DX12_PATH_SEGMENTS && !item.stops.empty();
+    case SPDF_D2D_SCENE_BITMAP:
+        return item.cpu_bitmap != nullptr && item.cpu_bitmap->width > 0 &&
+            item.cpu_bitmap->height > 0 && c.values[2] > c.values[0] && c.values[3] > c.values[1];
     case SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN:
-        return experimental && (c.uint_values[0] == 0 || lum_mask);
+    case SPDF_D2D_SCENE_MASK_BEGIN:
+        return c.uint_values[0] == 0 || lum_mask;
     case SPDF_D2D_SCENE_COMPOSITE_MASK_END:
-        return experimental;
-    case SPDF_D2D_SCENE_RECT_CLIP_PUSH:
-        return !(c.flags & SPDF_D2D_SCENE_HAS_TRANSFORM) ||
-            (c.transform.m12 == 0 && c.transform.m21 == 0);
+    case SPDF_D2D_SCENE_MASK_END:
+    case SPDF_D2D_SCENE_OPACITY_PUSH:
+    case SPDF_D2D_SCENE_LAYER_POP:
     case SPDF_D2D_SCENE_FILL_RECT:
     case SPDF_D2D_SCENE_COMPOSITE_POP:
     case SPDF_D2D_SCENE_CLIP_GROUP_POP:
     case SPDF_D2D_SCENE_CLIP_POP:
     case SPDF_D2D_SCENE_RECT_CLIP_POP:
         return true;
+    case SPDF_D2D_SCENE_RECT_CLIP_PUSH:
+        return !(c.flags & SPDF_D2D_SCENE_HAS_TRANSFORM) ||
+            (c.transform.m12 == 0 && c.transform.m21 == 0);
     default:
         return false;
     }
@@ -196,10 +206,15 @@ bool dx12_supports(const SceneCommand& item, bool experimental, bool lum_mask) n
 namespace dx12_detail {
 
 inline bool is_dx12_fill(const SpdfD2DSceneCommand& c, bool advanced) noexcept {
-    if (c.type == SPDF_D2D_SCENE_PATH_FILL || c.type == SPDF_D2D_SCENE_FILL_RECT) {
+    (void)advanced;
+    if (c.type == SPDF_D2D_SCENE_PATH_FILL || c.type == SPDF_D2D_SCENE_PATH_STROKE ||
+            c.type == SPDF_D2D_SCENE_FILL_RECT) {
         return (c.uint_values[0] >> 24) != 0;
     }
-    return advanced && (c.type == SPDF_D2D_SCENE_LINEAR_GRADIENT || c.type == SPDF_D2D_SCENE_RADIAL_GRADIENT);
+    if (c.type == SPDF_D2D_SCENE_BITMAP) {
+        return c.values[4] > 0.0f;
+    }
+    return c.type == SPDF_D2D_SCENE_LINEAR_GRADIENT || c.type == SPDF_D2D_SCENE_RADIAL_GRADIENT;
 }
 
 inline bool is_opaque_white_paper(const SpdfD2DSceneCommand& c) noexcept {
@@ -213,7 +228,10 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
         const auto* first = reinterpret_cast<const std::uint8_t*>(&value);
         bytes.insert(bytes.end(), first, first + sizeof(value));
     };
-    std::vector<bool> mask_scopes;
+    std::vector<bool> clip_group_is_mask;
+    std::vector<bool> clip_is_mask;
+    std::unordered_map<const Surface::CpuBitmap*, std::uint32_t> bitmap_ids;
+    std::size_t total_image_bytes = 0;
     for (std::size_t n = 0; n < count; ++n) {
         const auto index = indices[n];
         const auto& item = scene.data->commands[index];
@@ -224,14 +242,10 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
         auto even_odd = static_cast<std::uint32_t>(item.even_odd ? 1u : 0u);
         switch (c.type) {
         case SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN:
-            mask_scopes.push_back(true);
+            clip_group_is_mask.push_back(true);
             even_odd = c.uint_values[0];
             value = c.uint_values[1];
-            [[fallthrough]];
-        case SPDF_D2D_SCENE_FILL_RECT:
-        case SPDF_D2D_SCENE_RECT_CLIP_PUSH:
-            kind = c.type == SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN ? 8 :
-                (c.type == SPDF_D2D_SCENE_FILL_RECT ? 0 : 1);
+            kind = 8;
             rect = {
                 {SPDF_D2D_PATH_MOVE, {c.values[0], c.values[1]}},
                 {SPDF_D2D_PATH_LINE, {c.values[2], c.values[1]}},
@@ -241,37 +255,89 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
             };
             path = &rect;
             break;
+        case SPDF_D2D_SCENE_MASK_BEGIN:
+            clip_is_mask.push_back(true);
+            even_odd = c.uint_values[0];
+            value = c.uint_values[1];
+            kind = 8;
+            rect = {
+                {SPDF_D2D_PATH_MOVE, {c.values[0], c.values[1]}},
+                {SPDF_D2D_PATH_LINE, {c.values[2], c.values[1]}},
+                {SPDF_D2D_PATH_LINE, {c.values[2], c.values[3]}},
+                {SPDF_D2D_PATH_LINE, {c.values[0], c.values[3]}},
+                {SPDF_D2D_PATH_CLOSE, {}},
+            };
+            path = &rect;
+            break;
+        case SPDF_D2D_SCENE_FILL_RECT:
+        case SPDF_D2D_SCENE_RECT_CLIP_PUSH:
+            kind = (c.type == SPDF_D2D_SCENE_FILL_RECT) ? 0 : 1;
+            rect = {
+                {SPDF_D2D_PATH_MOVE, {c.values[0], c.values[1]}},
+                {SPDF_D2D_PATH_LINE, {c.values[2], c.values[1]}},
+                {SPDF_D2D_PATH_LINE, {c.values[2], c.values[3]}},
+                {SPDF_D2D_PATH_LINE, {c.values[0], c.values[3]}},
+                {SPDF_D2D_PATH_CLOSE, {}},
+            };
+            path = &rect;
+            break;
+        case SPDF_D2D_SCENE_PATH_STROKE:
+            kind = 0;
+            value = c.uint_values[0];
+            even_odd = 0;
+            break;
+        case SPDF_D2D_SCENE_BITMAP: {
+            if (!item.cpu_bitmap) return false;
+            kind = 11;
+            const float op = std::clamp(c.values[4], 0.0f, 1.0f);
+            std::memcpy(&value, &op, sizeof(value));
+            even_odd = c.uint_values[0] ? 1u : 0u;
+            path = nullptr;
+            break;
+        }
         case SPDF_D2D_SCENE_LINEAR_GRADIENT:
         case SPDF_D2D_SCENE_RADIAL_GRADIENT:
             kind = c.type == SPDF_D2D_SCENE_LINEAR_GRADIENT ? 6 : 7;
             value = static_cast<std::uint32_t>(item.stops.size());
             break;
         case SPDF_D2D_SCENE_CLIP_GROUP_PUSH:
-            mask_scopes.push_back(false);
+            clip_group_is_mask.push_back(false);
             kind = 1;
             even_odd |= 2u;
             break;
         case SPDF_D2D_SCENE_CLIP_PUSH:
+            clip_is_mask.push_back(false);
             kind = 1;
             break;
         case SPDF_D2D_SCENE_RECT_CLIP_POP:
-        case SPDF_D2D_SCENE_CLIP_POP:
             kind = 2;
             break;
-        case SPDF_D2D_SCENE_CLIP_GROUP_POP:
-            if (mask_scopes.empty()) return false;
-            kind = mask_scopes.back() ? 10 : 2;
-            mask_scopes.pop_back();
+        case SPDF_D2D_SCENE_CLIP_POP:
+            if (clip_is_mask.empty()) return false;
+            kind = clip_is_mask.back() ? 10 : 2;
+            clip_is_mask.pop_back();
             break;
+        case SPDF_D2D_SCENE_CLIP_GROUP_POP:
+            if (clip_group_is_mask.empty()) return false;
+            kind = clip_group_is_mask.back() ? 10 : 2;
+            clip_group_is_mask.pop_back();
+            break;
+        case SPDF_D2D_SCENE_MASK_END:
         case SPDF_D2D_SCENE_COMPOSITE_MASK_END:
             kind = 9;
             value = static_cast<std::uint32_t>(item.transfer.size());
+            break;
+        case SPDF_D2D_SCENE_OPACITY_PUSH:
+            kind = 3;
+            even_odd = 0;
+            std::memcpy(&value, &c.values[0], sizeof(value));
             break;
         case SPDF_D2D_SCENE_COMPOSITE_PUSH:
             kind = (c.uint_values[1] & 2) ? 4 : 3;
             even_odd = c.uint_values[0] | ((c.uint_values[1] & 1) ? 0x100u : 0u);
             std::memcpy(&value, &c.values[0], sizeof(value));
             break;
+        case SPDF_D2D_SCENE_LAYER_POP:
         case SPDF_D2D_SCENE_COMPOSITE_POP:
             kind = 5;
             break;
@@ -302,13 +368,40 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
                 append(stop.argb);
             }
         }
+        if (kind == 11) {
+            const auto* bm = item.cpu_bitmap.get();
+            auto found = bitmap_ids.find(bm);
+            std::uint32_t flags = 0;
+            std::uint32_t img_id = 0;
+            if (found == bitmap_ids.end()) {
+                if (total_image_bytes + bm->bgra.size() > MAX_DX12_PAGE_IMAGE_BYTES) return false;
+                total_image_bytes += bm->bgra.size();
+                img_id = static_cast<std::uint32_t>(bitmap_ids.size());
+                bitmap_ids.emplace(bm, img_id);
+                flags = 1;
+            } else {
+                img_id = found->second;
+            }
+            append(flags);
+            append(img_id);
+            append(static_cast<std::uint32_t>(bm->width));
+            append(static_cast<std::uint32_t>(bm->height));
+            append(c.values[0]);
+            append(c.values[1]);
+            append(c.values[2]);
+            append(c.values[3]);
+            if (flags == 1) {
+                if (bytes.size() + bm->bgra.size() > MAX_DX12_PAGE_BYTES) return false;
+                bytes.insert(bytes.end(), bm->bgra.begin(), bm->bgra.end());
+            }
+        }
         if (kind == 9)
             for (const auto alpha : item.transfer) append(alpha);
-        if (bytes.size() > 64 * 1024 * 1024) return false;
+        if (bytes.size() > MAX_DX12_PAGE_BYTES) return false;
         const auto length = static_cast<std::uint32_t>(bytes.size() - offset - sizeof(std::uint32_t));
         std::memcpy(bytes.data() + offset, &length, sizeof(length));
     }
-    return mask_scopes.empty();
+    return clip_group_is_mask.empty() && clip_is_mask.empty();
 }
 
 }  // namespace dx12_detail
@@ -347,41 +440,75 @@ inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy)
 
         struct UnitStats {
             bool supported = false;
-            std::size_t fills = 0, paths = 0, scopes = 0, segments = 0;
+            std::size_t fills = 0, paths = 0, scopes = 0, segments = 0, image_bytes = 0;
             std::uint32_t sample_mode = 0;
         };
-        const auto analyze_range = [&](std::size_t first, std::size_t last_incl, bool allow_top_blend) -> UnitStats {
+        std::unordered_map<const Surface::CpuBitmap*, std::uint32_t> seen_bitmaps;
+        std::size_t seen_image_bytes = 0;
+        const bool trace_enabled = GetEnvironmentVariableW(L"LEAFLET_DX12_TRACE", nullptr, 0) != 0;
+        const auto analyze_range = [&](std::size_t first, std::size_t last_incl, bool allow_top_blend, bool trace_fail = false) -> UnitStats {
             UnitStats stats;
             struct Frame { std::uint32_t open_type; std::uint32_t close_type; bool isolated; };
             std::vector<Frame> stack;
+            std::unordered_map<const Surface::CpuBitmap*, bool> range_bitmaps;
             std::size_t iso_depth = 0;
             bool has_advanced = false;
+            const auto log_fail = [&](const char* reason, std::size_t k) {
+                if (!trace_fail || !trace_enabled) return;
+                if (k < commands.size()) {
+                    const auto& item = commands[k];
+                    const auto& c = item.command;
+                    const std::ptrdiff_t path_segs = item.tile_path ? static_cast<std::ptrdiff_t>(item.tile_path->size()) : -1;
+                    std::fprintf(stderr,
+                        "DX12 full-page blocked (%s) at k=%zu/%zu type=%u path=%td cpu_bm=%d u=[%u,%u] v=[%.3f,%.3f,%.3f,%.3f] stack=%zu img_bytes=%zu\n",
+                        reason, k, count, c.type, path_segs, item.cpu_bitmap ? 1 : 0,
+                        c.uint_values[0], c.uint_values[1],
+                        c.values[0], c.values[1], c.values[2], c.values[3],
+                        stack.size(), stats.image_bytes);
+                } else {
+                    std::fprintf(stderr, "DX12 full-page blocked (%s) stack=%zu\n", reason, stack.size());
+                }
+            };
             for (std::size_t k = first; k <= last_incl; ++k) {
                 const auto& item = commands[k];
                 const auto& c = item.command;
                 const auto type = c.type;
-                if (!dx12_supports(item, advanced, lum_mask)) return {};
+                if (!dx12_supports(item, advanced, lum_mask)) { log_fail("unsupported_cmd", k); return {}; }
                 if (dx12_detail::is_dx12_fill(c, advanced) && k != 0) ++stats.fills;
-                if (type == SPDF_D2D_SCENE_PATH_FILL && item.tile_path) {
+                if ((type == SPDF_D2D_SCENE_PATH_FILL || type == SPDF_D2D_SCENE_PATH_STROKE) && item.tile_path) {
                     ++stats.paths;
                     stats.segments += item.tile_path->size();
                 }
-                if ((type == SPDF_D2D_SCENE_CLIP_GROUP_PUSH || type == SPDF_D2D_SCENE_COMPOSITE_PUSH) &&
+                if (type == SPDF_D2D_SCENE_BITMAP && item.cpu_bitmap) {
+                    has_advanced = true;
+                    const auto* bm = item.cpu_bitmap.get();
+                    if (range_bitmaps.emplace(bm, true).second) {
+                        stats.image_bytes += bm->bgra.size();
+                        if (stats.image_bytes > MAX_DX12_PAGE_IMAGE_BYTES) { log_fail("image_bytes_limit", k); return {}; }
+                    }
+                }
+                if ((type == SPDF_D2D_SCENE_CLIP_GROUP_PUSH || type == SPDF_D2D_SCENE_COMPOSITE_PUSH ||
+                        type == SPDF_D2D_SCENE_OPACITY_PUSH || type == SPDF_D2D_SCENE_MASK_BEGIN ||
+                        type == SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN) &&
                         !(roles[k] & (Scene::SimpleOpen | Scene::Noop))) {
                     ++stats.scopes;
                 }
                 if (type == SPDF_D2D_SCENE_LINEAR_GRADIENT || type == SPDF_D2D_SCENE_RADIAL_GRADIENT ||
+                        type == SPDF_D2D_SCENE_MASK_BEGIN || type == SPDF_D2D_SCENE_MASK_END ||
                         type == SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN || type == SPDF_D2D_SCENE_COMPOSITE_MASK_END) {
                     has_advanced = true;
                 }
                 if (const auto close = tile_scope_close(type)) {
-                    if (type == SPDF_D2D_SCENE_MASK_BEGIN) return {};
                     bool iso = false;
-                    if (type == SPDF_D2D_SCENE_COMPOSITE_PUSH) {
+                    if (type == SPDF_D2D_SCENE_OPACITY_PUSH) {
+                        iso = true;
+                        ++iso_depth;
+                        if (c.values[0] < 1.0f) has_advanced = true;
+                    } else if (type == SPDF_D2D_SCENE_COMPOSITE_PUSH) {
                         const bool is_iso = (c.uint_values[1] & 2U) == 0;
                         const bool is_ko = (c.uint_values[1] & 1U) != 0;
                         if (c.uint_values[0] != 0) {
-                            if (!allow_top_blend && iso_depth == 0) return {};
+                            if (!allow_top_blend && iso_depth == 0) { log_fail("top_blend", k); return {}; }
                             has_advanced = true;
                         }
                         if (is_ko) has_advanced = true;
@@ -391,21 +518,21 @@ inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy)
                         }
                     }
                     stack.push_back({type, close, iso});
-                    if (stack.size() > 16) return {};
+                    if (stack.size() > 32) { log_fail("stack_depth", k); return {}; }
                 } else if (tile_scope_end(type)) {
-                    if (stack.empty() || stack.back().close_type != type) return {};
+                    if (stack.empty() || stack.back().close_type != type) { log_fail("stack_mismatch", k); return {}; }
                     if (stack.back().isolated) --iso_depth;
                     stack.pop_back();
                 }
             }
-            if (!stack.empty()) return {};
+            if (!stack.empty()) { log_fail("stack_unclosed", count); return {}; }
             stats.supported = true;
             stats.sample_mode = has_advanced ? 4u : 3u;
             return stats;
         };
 
         // 1. Fast full-page check (skipping only leading paper FILL_RECT when counting fills).
-        const auto full = analyze_range(0, count - 1, true);
+        const auto full = analyze_range(0, count - 1, true, true);
         if (full.supported && full.fills > 0) {
             const bool eligible = policy == TileBackendPolicy::automatic
                 ? (full.fills >= DX12_MIN_FILLS && (full.scopes >= 24 || (full.paths >= DX12_FLAT_PATH_FILLS && full.segments >= 8192)))
@@ -466,8 +593,31 @@ inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy)
                     continue;
                 }
                 const auto u_end = match_end[i];
-                const auto stats = (!in_knockout && !in_mask)
+                auto stats = (!in_knockout && !in_mask)
                     ? analyze_range(i, u_end, false) : UnitStats{};
+                if (stats.supported && stats.image_bytes > 0) {
+                    std::size_t added = 0;
+                    for (std::size_t k = i; k <= u_end; ++k) {
+                        const auto& it = commands[k];
+                        if (it.command.type == SPDF_D2D_SCENE_BITMAP && it.cpu_bitmap) {
+                            const auto* bm = it.cpu_bitmap.get();
+                            if (seen_bitmaps.find(bm) == seen_bitmaps.end()) {
+                                added += bm->bgra.size();
+                            }
+                        }
+                    }
+                    if (seen_image_bytes + added > MAX_DX12_PAGE_IMAGE_BYTES) {
+                        stats.supported = false;
+                    } else if (added > 0) {
+                        seen_image_bytes += added;
+                        for (std::size_t k = i; k <= u_end; ++k) {
+                            const auto& it = commands[k];
+                            if (it.command.type == SPDF_D2D_SCENE_BITMAP && it.cpu_bitmap) {
+                                seen_bitmaps.emplace(it.cpu_bitmap.get(), 1u);
+                            }
+                        }
+                    }
+                }
                 if (stats.supported && !in_knockout && !in_mask) {
                     if (run_begin == SIZE_MAX) run_begin = i;
                     run_fills += stats.fills;
@@ -539,15 +689,15 @@ inline std::vector<std::uint8_t> encode_spans(const Scene& scene, const std::vec
     const auto* first_bytes = reinterpret_cast<const std::uint8_t*>(&total_cmds);
     bytes.insert(bytes.end(), first_bytes, first_bytes + sizeof(total_cmds));
     std::vector<std::uint32_t> indices;
+    indices.reserve(total_cmds);
     for (const auto& span : spans) {
         const auto len = span.scene_end - span.scene_begin;
-        indices.resize(len);
         for (std::size_t k = 0; k < len; ++k) {
-            indices[k] = static_cast<std::uint32_t>(span.scene_begin + k);
+            indices.push_back(static_cast<std::uint32_t>(span.scene_begin + k));
         }
-        if (!dx12_detail::append_dx12_commands(scene, indices.data(), len, bytes)) {
-            return {};
-        }
+    }
+    if (!dx12_detail::append_dx12_commands(scene, indices.data(), indices.size(), bytes)) {
+        return {};
     }
     return bytes;
 }
@@ -577,7 +727,9 @@ inline std::vector<TileDx12Pass> select_tile_dx12_passes(
             const auto& cmd = commands[idx].command;
             const auto type = cmd.type;
             if (dx12_detail::is_dx12_fill(cmd, advanced) && idx != 0) ++visible_fills;
-            if ((type == SPDF_D2D_SCENE_CLIP_GROUP_PUSH || type == SPDF_D2D_SCENE_COMPOSITE_PUSH) &&
+            if ((type == SPDF_D2D_SCENE_CLIP_GROUP_PUSH || type == SPDF_D2D_SCENE_COMPOSITE_PUSH ||
+                    type == SPDF_D2D_SCENE_OPACITY_PUSH || type == SPDF_D2D_SCENE_MASK_BEGIN ||
+                    type == SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN) &&
                     !(roles[idx] & (Scene::SimpleOpen | Scene::Noop))) {
                 ++visible_scopes;
             }

@@ -1,4 +1,4 @@
-#define Signature "RootConstants(num32BitConstants=13,b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), UAV(u2), UAV(u3), SRV(t2), UAV(u4)"
+#define Signature "RootConstants(num32BitConstants=13,b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), UAV(u2), UAV(u3), SRV(t2), UAV(u4), SRV(t3)"
 
 struct Command {
     uint kind;
@@ -29,6 +29,7 @@ cbuffer Frame : register(b0) {
 StructuredBuffer<Command> commands : register(t0);
 StructuredBuffer<float4> edges : register(t1);
 StructuredBuffer<float4> fillBlockBounds : register(t2);
+StructuredBuffer<uint> imagePixels : register(t3);
 RWStructuredBuffer<uint> tileLists : register(u0);
 RWStructuredBuffer<uint> outputPixels : register(u1);
 RWStructuredBuffer<uint> dispatchArgs : register(u2);
@@ -46,9 +47,11 @@ static const uint RadialGradient = 7;
 static const uint MaskBegin = 8;
 static const uint MaskReady = 9;
 static const uint MaskEnd = 10;
+static const uint BitmapImage = 11;
+static const uint SpatialGridFlag = 0x10000u;
 
 bool isFill(uint kind) {
-    return kind == Fill || kind == LinearGradient || kind == RadialGradient;
+    return kind == Fill || kind == LinearGradient || kind == RadialGradient || kind == BitmapImage;
 }
 static const uint TileSize = 8;
 static const uint CullBlock = 32;
@@ -186,6 +189,36 @@ bool4 coverageRow(Command item, float4 x, float y) {
         x.w < item.bounds.x || x.x >= item.bounds.z) {
         return false;
     }
+    if ((item.evenOdd & SpatialGridFlag) != 0) {
+        float4 h0 = edges[item.firstEdge];
+        uint4 h1 = asuint(edges[item.firstEdge + 1]);
+        uint cols = h1.x;
+        uint rows = h1.y;
+        uint tableOff = h1.z;
+        uint gy = uint(clamp(floor((y - h0.y) * h0.w), 0.0, float(rows - 1)));
+        bool4 covered = false;
+        [unroll]
+        for (uint lane = 0; lane < 4; ++lane) {
+            float sx = x[lane];
+            if (sx < item.bounds.x || sx >= item.bounds.z) {
+                covered[lane] = false;
+                continue;
+            }
+            uint gx = uint(clamp(floor((sx - h0.x) * h0.z), 0.0, float(cols - 1)));
+            uint4 cell = asuint(edges[tableOff + gy * cols + gx]);
+            int winding = int(cell.z);
+            for (uint i = 0; i < cell.y; ++i) {
+                float4 edge = edges[cell.x + i];
+                if (y >= min(edge.y, edge.w) && y < max(edge.y, edge.w)) {
+                    float cut = edge.x + (y - edge.y) * (edge.z - edge.x) / (edge.w - edge.y);
+                    int direction = edge.y < edge.w ? 1 : -1;
+                    if (cut <= sx) winding += direction;
+                }
+            }
+            covered[lane] = (item.evenOdd & 1u) != 0 ? (winding & 1) != 0 : winding != 0;
+        }
+        return covered;
+    }
     int4 winding = 0;
     for (uint i = 0; i < item.edgeCount; ++i) {
         float4 edge = edges[item.firstEdge + i];
@@ -198,44 +231,135 @@ bool4 coverageRow(Command item, float4 x, float y) {
     return (item.evenOdd & 1u) != 0 ? (winding & 1) != 0 : winding != 0;
 }
 
-float pixelCoverage(Command item, float4 x, float top, float step, bool scanline) {
-    if (scanline) {
-        float left = x.x - step * 0.125;
-        if (left + step <= item.bounds.x || left >= item.bounds.z ||
-            top + step <= item.bounds.y || top >= item.bounds.w) return 0;
-        float area = 0;
-        for (uint row = 0; row < 8; ++row) {
-            float y = top + (row + 0.5) * step / 8;
-            uint crossings = 0;
-            float lo = left + step, hi = left;
-            for (uint i = 0; i < item.edgeCount; ++i) {
-                float4 edge = edges[item.firstEdge + i];
-                if (y >= min(edge.y, edge.w) && y < max(edge.y, edge.w)) {
-                    float cut = edge.x + (y - edge.y) * (edge.z - edge.x) / (edge.w - edge.y);
-                    lo = min(lo, cut);
-                    hi = max(hi, cut);
-                    if (++crossings > 2) break;
+float edgeAnalyticArea(float4 edge, float left, float top, float right, float bottom) {
+    if (edge.y == edge.w) return 0.0;
+    float ax, ay, bx, by, dir;
+    if (edge.y < edge.w) {
+        ax = edge.x; ay = edge.y; bx = edge.z; by = edge.w; dir = 1.0;
+    } else {
+        ax = edge.z; ay = edge.w; bx = edge.x; by = edge.y; dir = -1.0;
+    }
+    float ya = max(ay, top);
+    float yb = min(by, bottom);
+    if (ya >= yb) return 0.0;
+    float slope = (bx - ax) / (by - ay);
+    float xa = ax + (ya - ay) * slope;
+    float xb = ax + (yb - ay) * slope;
+    float xlo = min(xa, xb);
+    float xhi = max(xa, xb);
+    float w = right - left;
+    float h = yb - ya;
+    if (xlo >= right) return 0.0;
+    if (xhi <= left) return dir * w * h;
+    float dx = xhi - xlo;
+    if (dx < 1e-6) return dir * (right - xlo) * h;
+    float hLeft = h * saturate((left - xlo) / dx);
+    float c0 = clamp(xlo, left, right);
+    float c1 = clamp(xhi, left, right);
+    float hMid = h * (c1 - c0) / dx;
+    return dir * (w * hLeft + (right - 0.5 * (c0 + c1)) * hMid);
+}
+
+float applyWinding(float signedArea, uint evenOdd) {
+    if ((evenOdd & 1u) != 0) {
+        return abs(signedArea - 2.0 * round(0.5 * signedArea));
+    }
+    return saturate(abs(signedArea));
+}
+
+float pixelCoverageEvenOdd(Command item, float left, float top, float step) {
+    float right = left + step;
+    float bottom = top + step;
+    if (right <= item.bounds.x || left >= item.bounds.z ||
+        bottom <= item.bounds.y || top >= item.bounds.w) {
+        return 0.0;
+    }
+    static const float shifts[8] = {
+        0.1875, 0.6875, 0.4375, 0.9375,
+        0.0625, 0.5625, 0.3125, 0.8125
+    };
+    uint covered = 0;
+    for (uint row = 0; row < 8; ++row) {
+        float4 x = left + (float4(0.0, 1.0, 2.0, 3.0) + shifts[row]) * (0.25 * step);
+        float y = top + (float(row) + 0.5) * (0.125 * step);
+        bool4 hit = coverageRow(item, x, y);
+        covered += uint(hit.x) + uint(hit.y) + uint(hit.z) + uint(hit.w);
+    }
+    return float(covered) * (1.0 / 32.0);
+}
+
+float pixelCoverageAnalytic(Command item, float left, float top, float step) {
+    if ((item.evenOdd & 1u) != 0) {
+        return pixelCoverageEvenOdd(item, left, top, step);
+    }
+    float right = left + step;
+    float bottom = top + step;
+    if (right <= item.bounds.x || left >= item.bounds.z ||
+        bottom <= item.bounds.y || top >= item.bounds.w) {
+        return 0.0;
+    }
+    float invPixArea = rcp(max(step * step, 1e-12));
+    if ((item.evenOdd & SpatialGridFlag) == 0) {
+        float area = 0.0;
+        for (uint i = 0; i < item.edgeCount; ++i) {
+            area += edgeAnalyticArea(edges[item.firstEdge + i], left, top, right, bottom);
+        }
+        return applyWinding(area * invPixArea, item.evenOdd);
+    }
+    float4 h0 = edges[item.firstEdge];
+    uint4 h1 = asuint(edges[item.firstEdge + 1]);
+    uint cols = h1.x;
+    uint rows = h1.y;
+    uint tableOff = h1.z;
+    float cellW = rcp(h0.z);
+    float cellH = rcp(h0.w);
+    float pL = max(left, item.bounds.x);
+    float pT = max(top, item.bounds.y);
+    float pR = min(right, item.bounds.z);
+    float pB = min(bottom, item.bounds.w);
+    if (pR <= pL || pB <= pT) return 0.0;
+    uint gx0 = uint(clamp(floor((pL - h0.x) * h0.z), 0.0, float(cols - 1)));
+    uint gx1 = uint(clamp(floor((pR - h0.x) * h0.z), float(gx0), float(cols - 1)));
+    uint gy0 = uint(clamp(floor((pT - h0.y) * h0.w), 0.0, float(rows - 1)));
+    uint gy1 = uint(clamp(floor((pB - h0.y) * h0.w), float(gy0), float(rows - 1)));
+    float totalCov = 0.0;
+    for (uint gy = gy0; gy <= gy1; ++gy) {
+        float cT = h0.y + float(gy) * cellH;
+        float cB = h0.y + float(gy + 1) * cellH;
+        float sT = max(pT, cT);
+        float sB = min(pB, cB);
+        if (sB <= sT) continue;
+        for (uint gx = gx0; gx <= gx1; ++gx) {
+            float cL = h0.x + float(gx) * cellW;
+            float cR = h0.x + float(gx + 1) * cellW;
+            float sL = max(pL, cL);
+            float sR = min(pR, cR);
+            if (sR <= sL) continue;
+            float sArea = (sR - sL) * (sB - sT);
+            uint4 cell = asuint(edges[tableOff + gy * cols + gx]);
+            int backdrop = int(cell.z);
+            if (cell.y == 0) {
+                totalCov += applyWinding(float(backdrop), item.evenOdd) * sArea;
+            } else {
+                float area = float(backdrop) * sArea;
+                for (uint i = 0; i < cell.y; ++i) {
+                    area += edgeAnalyticArea(edges[cell.x + i], sL, sT, sR, sB);
                 }
-            }
-            if (crossings == 2) {
-                area += saturate((min(hi, left + step) - max(lo, left)) / step);
-            } else if (crossings > 2) {
-                area += dot(float4(coverageRow(item, x, y)), 0.25);
+                totalCov += applyWinding(area / sArea, item.evenOdd) * sArea;
             }
         }
-        return area / 8;
     }
-    float total = 0;
-    [unroll]
-    for (uint row = 0; row < 4; ++row) {
-        total += dot(float4(coverageRow(item, x, top + (row + 0.5) * 0.25 * step)), 1);
-    }
-    return total / 16.0;
+    return saturate(totalCov * invPixArea);
+}
+
+float pixelCoverage(Command item, float4 x, float top, float step, bool scanline) {
+    float left = x.x - step * 0.125;
+    return pixelCoverageAnalytic(item, left, top, step);
 }
 
 float4 drawWithAveragedCoverage(uint start, uint count, float4 x, float top, float step, float4 paper, bool scanline) {
     float4 result = paper;
-    float4 backdrop[16];
+    float4 backdrop[32];
     uint depth = 0;
     for (uint i = 0; i < count; ++i) {
         Command item = commands[tileLists[start + i]];
@@ -302,6 +426,81 @@ float4 gradientColor(Command item, float2 position) {
     return float4(ink.rgb * ink.a, ink.a);
 }
 
+float4 unpackPBGRA(uint p) {
+    return float4((p >> 16) & 255u, (p >> 8) & 255u, p & 255u, p >> 24) / 255.0;
+}
+
+float4 sampleBitmapAt(uint pixelOffset, uint imgW, uint imgH, float4 m, float4 tr, float2 pos, bool bilinear) {
+    float2 uv = pos.x * m.xy + pos.y * m.zw + tr.xy;
+    if (!bilinear) {
+        int2 idx = clamp(int2(floor(uv)), int2(0, 0), int2(int(imgW) - 1, int(imgH) - 1));
+        return unpackPBGRA(imagePixels[pixelOffset + uint(idx.y) * imgW + uint(idx.x)]);
+    }
+    float2 tc = clamp(uv - 0.5, float2(0.0, 0.0), float2(float(imgW - 1), float(imgH - 1)));
+    uint2 i0 = min(uint2(floor(tc)), uint2(imgW - 1, imgH - 1));
+    uint2 i1 = min(i0 + 1u, uint2(imgW - 1, imgH - 1));
+    float2 f = frac(tc);
+    float4 p00 = unpackPBGRA(imagePixels[pixelOffset + i0.y * imgW + i0.x]);
+    float4 p10 = unpackPBGRA(imagePixels[pixelOffset + i0.y * imgW + i1.x]);
+    float4 p01 = unpackPBGRA(imagePixels[pixelOffset + i1.y * imgW + i0.x]);
+    float4 p11 = unpackPBGRA(imagePixels[pixelOffset + i1.y * imgW + i1.x]);
+    return lerp(lerp(p00, p10, f.x), lerp(p01, p11, f.x), f.y);
+}
+
+float4 sampleBitmap(Command item, float2 pageCenter, float step) {
+    float4 m = edges[item.peer];
+    float4 tr = edges[item.peer + 1];
+    uint4 meta = asuint(edges[item.peer + 2]);
+    uint pixelOffset = meta.x;
+    uint imgW = meta.y;
+    uint imgH = meta.z;
+    bool bilinear = (item.evenOdd & 1u) != 0;
+    float texStep = max(length(m.xy), length(m.zw)) * step;
+    float4 tex;
+    if (bilinear && texStep > 1.5) {
+        float2 d = float2(0.25 * step, 0.25 * step);
+        tex = 0.25 * (
+            sampleBitmapAt(pixelOffset, imgW, imgH, m, tr, pageCenter + float2(-d.x, -d.y), true) +
+            sampleBitmapAt(pixelOffset, imgW, imgH, m, tr, pageCenter + float2( d.x, -d.y), true) +
+            sampleBitmapAt(pixelOffset, imgW, imgH, m, tr, pageCenter + float2(-d.x,  d.y), true) +
+            sampleBitmapAt(pixelOffset, imgW, imgH, m, tr, pageCenter + float2( d.x,  d.y), true)
+        );
+    } else {
+        tex = sampleBitmapAt(pixelOffset, imgW, imgH, m, tr, pageCenter, bilinear);
+    }
+    return tex * asfloat(item.value);
+}
+
+float lum(float3 c) {
+    return 0.30 * c.r + 0.59 * c.g + 0.11 * c.b;
+}
+
+float3 clipColor(float3 c) {
+    float l = lum(c);
+    float n = min(c.r, min(c.g, c.b));
+    float x = max(c.r, max(c.g, c.b));
+    if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-6);
+    if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 1e-6);
+    return saturate(c);
+}
+
+float3 setLum(float3 c, float l) {
+    return clipColor(c + (l - lum(c)));
+}
+
+float sat(float3 c) {
+    return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+}
+
+float3 setSat(float3 c, float s) {
+    float r = c.r, g = c.g, b = c.b;
+    float cmin = min(r, min(g, b));
+    float cmax = max(r, max(g, b));
+    if (cmax <= cmin) return float3(0.0, 0.0, 0.0);
+    float scale = s / (cmax - cmin);
+    return (c - cmin) * scale;
+}
+
 float3 blendColors(uint mode, float3 backdrop, float3 source) {
     switch (mode) {
     case 1: return backdrop * source;
@@ -320,6 +519,10 @@ float3 blendColors(uint mode, float3 backdrop, float3 source) {
     }
     case 10: return abs(backdrop - source);
     case 11: return backdrop + source - 2 * backdrop * source;
+    case 12: return setLum(setSat(source, sat(backdrop)), lum(backdrop));
+    case 13: return setLum(setSat(backdrop, sat(source)), lum(backdrop));
+    case 14: return setLum(source, lum(backdrop));
+    case 15: return setLum(backdrop, lum(source));
     default: return source;
     }
 }
@@ -344,27 +547,32 @@ float maskTransfer(Command item, float coverage) {
 
 float4 drawAdvanced(uint start, uint count, float4 x, float top, float step, float4 paper) {
     float4 result = paper;
-    float4 backdrop[16];
-    float masks[16];
+    float4 backdrop[32];
+    float masks[32];
     uint depth = 0;
     uint copyStack = 0;
     bool copyActive = false;
-    float2 center = float2((x.y + x.z) * 0.5, top + step * 0.5);
+    float left = x.x - step * 0.125;
+    float2 center = float2(left + step * 0.5, top + step * 0.5);
     for (uint i = 0; i < count; ++i) {
         Command item = commands[tileLists[start + i]];
         if (isFill(item.kind)) {
-            float4 ink = item.kind == Fill ? color(item.value) : gradientColor(item, center);
-            float cov = pixelCoverage(item, x, top, step, false);
-            if (copyActive) {
-                result = lerp(result, ink, cov);
-            } else {
-                result = composite(result, ink * cov, 0);
+            float cov = pixelCoverageAnalytic(item, left, top, step);
+            if (cov > 0.0) {
+                float4 ink = item.kind == Fill ? color(item.value) :
+                             (item.kind == BitmapImage ? sampleBitmap(item, center, step) : gradientColor(item, center));
+                if (copyActive) {
+                    result = lerp(result, ink, cov);
+                } else {
+                    result = composite(result, ink * cov, 0);
+                }
             }
         } else if (item.kind == MaskReady) {
             Command open = commands[item.peer];
             // The experimental luminosity mask uses RGB luminance.
             float coverage = open.evenOdd != 0 ? dot(result.rgb, float3(0.30, 0.59, 0.11)) : result.a;
-            masks[depth - 1] = maskTransfer(item, coverage) * pixelCoverage(open, x, top, step, false);
+            masks[depth - 1] = round(saturate(
+                maskTransfer(item, coverage) * pixelCoverageAnalytic(open, left, top, step)) * 255.0) / 255.0;
             result = backdrop[depth - 1];
         } else if (item.kind == ClipEnd || item.kind == GroupEnd || item.kind == MaskEnd) {
             Command open = commands[item.peer];
@@ -374,7 +582,7 @@ float4 drawAdvanced(uint start, uint count, float4 x, float top, float step, flo
             if (item.kind == MaskEnd) {
                 result = lerp(previous, result, masks[depth]);
             } else if (item.kind == ClipEnd) {
-                result = lerp(previous, result, pixelCoverage(open, x, top, step, false));
+                result = lerp(previous, result, pixelCoverageAnalytic(open, left, top, step));
             } else if (open.kind == IsolatedBegin) {
                 uint mode = open.evenOdd & 0xFFu;
                 float4 scaled = result * asfloat(open.value);
@@ -399,6 +607,7 @@ float4 drawAdvanced(uint start, uint count, float4 x, float top, float step, flo
                 copyActive = false;
             }
         }
+        result = round(saturate(result) * 255.0) / 255.0;
     }
     return result;
 }
@@ -424,8 +633,8 @@ Samples spread(float4 rgba) {
 
 float4 drawRow(uint start, uint count, float4 x, float y, float4 paper) {
     Samples result = spread(paper);
-    Samples backdrop[16];
-    bool4 clipStack[16];
+    Samples backdrop[32];
+    bool4 clipStack[32];
     bool4 active = true;
     uint groupDepth = 0;
     uint clipDepth = 0;

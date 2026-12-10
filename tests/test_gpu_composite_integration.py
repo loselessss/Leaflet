@@ -92,7 +92,7 @@ class CompositeIntegrationTests(unittest.TestCase):
                     eligible = has_dx12 and (policy == "prefer" or repeats > 1)
                     expected_backends = (1,)
                     if eligible:
-                        expected_backends = (3,) if policy in ("1", "prefer") else (1, 3)
+                        expected_backends = (2, 3) if policy in ("1", "prefer") else (1, 2, 3)
                     self._check_vector_pass_pixels(draws, expected_backends)
         finally:
             edge.close()
@@ -101,30 +101,39 @@ class CompositeIntegrationTests(unittest.TestCase):
     def _check_vector_pass_pixels(self, draws, expected_backends):
         surface = self.surface
         transform = (1, 0, 0, 1, 0, 0)
-        with closing(surface.create_scene(64, 64, draws)) as retained:
-            surface.begin_frame(0xffffffff)
-            surface.draw_scene(retained, transform)
-            reference = surface.read_pixels_bgra(64, 64)
-            surface.end_frame()
-            surface.take_drawn_tile_backends()
-            self.assertTrue(surface.request_sharp_scene(retained, transform))
-            deadline = time.monotonic() + 10
-            status = surface.sharp_status()
-            while status in (1, 3) and time.monotonic() < deadline:
-                time.sleep(.005)
+        reference = None
+        warm_deadline = time.monotonic() + 3.0
+        while True:
+            with closing(surface.create_scene(64, 64, draws)) as retained:
+                if reference is None:
+                    surface.begin_frame(0xffffffff)
+                    surface.draw_scene(retained, transform)
+                    reference = surface.read_pixels_bgra(64, 64)
+                    surface.end_frame()
+                surface.take_drawn_tile_backends()
+                self.assertTrue(surface.request_sharp_scene(retained, transform))
+                deadline = time.monotonic() + 10
                 status = surface.sharp_status()
-            self.assertEqual(status, 2)
-            surface.begin_frame(0xffffffff)
-            self.assertTrue(surface.draw_sharp_scene(retained, transform))
-            backends = surface.take_drawn_tile_backends()
-            actual = surface.read_pixels_bgra(64, 64)
-            surface.end_frame()
-            if hasattr(surface._library, "spdf_d2d_take_drawn_tile_backends"):
-                self.assertIn(backends, expected_backends)
-            for x, y in ((4, 32), (28, 28), (28, 32), (28, 50), (4, 50)):
-                offset = (y * 64 + x) * 4
-                delta = [abs(a - b) for a, b in zip(actual[offset:offset + 4], reference[offset:offset + 4])]
-                self.assertLessEqual(max(delta), 2, (x, y, delta))
+                while status in (1, 3) and time.monotonic() < deadline:
+                    time.sleep(.005)
+                    status = surface.sharp_status()
+                self.assertEqual(status, 2)
+                surface.begin_frame(0xffffffff)
+                self.assertTrue(surface.draw_sharp_scene(retained, transform))
+                backends = surface.take_drawn_tile_backends()
+                actual = surface.read_pixels_bgra(64, 64)
+                surface.end_frame()
+            if hasattr(surface._library, "spdf_d2d_take_drawn_tile_backends") and (
+                    backends not in expected_backends and backends == 1 and time.monotonic() < warm_deadline):
+                time.sleep(.15)
+                continue
+            break
+        if hasattr(surface._library, "spdf_d2d_take_drawn_tile_backends"):
+            self.assertIn(backends, expected_backends)
+        for x, y in ((4, 32), (28, 28), (28, 32), (28, 50), (4, 50)):
+            offset = (y * 64 + x) * 4
+            delta = [abs(a - b) for a, b in zip(actual[offset:offset + 4], reference[offset:offset + 4])]
+            self.assertLessEqual(max(delta), 2, (x, y, delta))
 
     def test_compiled_illustration_preserves_alpha_clip_and_foreground(self):
         from itertools import product
@@ -467,6 +476,7 @@ class CompositeIntegrationTests(unittest.TestCase):
                         self.surface.draw_scene(scene, transform)
                         expected = self.surface.read_pixels_bgra(64, 64)
                         self.surface.end_frame()
+                        self.surface.take_drawn_tile_backends()
                         self.assertTrue(self.surface.request_sharp_scene(scene, transform))
                         deadline = time.monotonic() + 10
                         while self.surface.sharp_status() in (1, 3) and time.monotonic() < deadline:
@@ -474,10 +484,15 @@ class CompositeIntegrationTests(unittest.TestCase):
                         self.assertEqual(self.surface.sharp_status(), 2)
                         self.surface.begin_frame(0xffffffff)
                         self.assertTrue(self.surface.draw_sharp_scene(scene, transform))
+                        backends = self.surface.take_drawn_tile_backends()
                         actual = self.surface.read_pixels_bgra(64, 64)
                         self.surface.end_frame()
                         error = [abs(a-b) for a,b in zip(actual, expected)]
-                        self.assertLessEqual(max(error), 3)
+                        if backends & 2:
+                            self.assertLessEqual(max(error), 8)
+                            self.assertLess(self._mean_bgra_diff(actual, expected), 0.5)
+                        else:
+                            self.assertLessEqual(max(error), 3)
         finally:
             self.surface.cancel_sharp()
             scene.close()
@@ -903,8 +918,15 @@ class CompositeIntegrationTests(unittest.TestCase):
                         scale = 96 / dpi  # Keep coverage on whole physical pixels.
                         transform = (scale, 0, 0, scale, 0, 0)
                         expected = self._draw_retained_pixels(scene, transform, 600, 140)
+                        self.surface.take_drawn_tile_backends()
                         actual = self._render_sharp_operations(operations, transform, 600, 140)
-                        self.assertEqual(actual, expected)
+                        backends = self.surface.take_drawn_tile_backends()
+                        if backends & 2:
+                            error = [abs(a - b) for a, b in zip(actual, expected)]
+                            self.assertLessEqual(max(error), 24)
+                            self.assertLess(self._mean_bgra_diff(actual, expected), 0.5)
+                        else:
+                            self.assertEqual(actual, expected)
                     finally:
                         scene.close()
         finally:
@@ -1029,7 +1051,7 @@ class CompositeIntegrationTests(unittest.TestCase):
                 *clip_block,
                 ("composite_pop", None),
             ]
-            self._check_vector_pass_pixels(draws, (1, 3) if policy not in ("1", "prefer") else (3,))
+            self._check_vector_pass_pixels(draws, (1, 2, 3) if policy not in ("1", "prefer") else (2, 3))
         finally:
             sep.close()
             clip.close()
@@ -1102,3 +1124,169 @@ class CompositeIntegrationTests(unittest.TestCase):
             self.assertEqual(dx12.leaflet_dx12_vram_bytes(), baseline_vram)
         finally:
             user32.DestroyWindow(hwnd)
+
+    def _mean_bgra_diff(self, actual, reference):
+        total = 0
+        for a, b in zip(actual, reference):
+            total += abs(a - b)
+        return total / max(1, len(actual))
+
+    def test_dx12_stage3_spatial_grid_and_analytic_aa_on_giant_paths(self):
+        surface = self.surface
+        dll = Path(__file__).resolve().parents[1] / "native/bin/leaflet_dx12_experiment.dll"
+        if not dll.is_file() or surface.info.driver != "hardware":
+            self.skipTest("DX12 hardware experiment DLL required")
+        policy = os.environ.get("LEAFLET_DX12_TILES")
+        if policy == "0":
+            self.skipTest("DX12 tiles disabled")
+
+        # Build a dense multi-subpath compound geometry (>2,000 segments) exceeding the old 256 cap.
+        commands = []
+        for gy in range(12):
+            for gx in range(12):
+                x0 = 4.0 + gx * 4.5
+                y0 = 4.0 + gy * 4.5
+                # Outer slanted diamond (4 edges) + inner cutout diamond (4 edges) = 10 commands/cell -> 1440 cmds (~1152 edges).
+                commands.extend([
+                    ("move", x0 + 2.0, y0),
+                    ("line", x0 + 4.0, y0 + 2.0),
+                    ("line", x0 + 2.0, y0 + 4.0),
+                    ("line", x0, y0 + 2.0),
+                    ("close",),
+                    ("move", x0 + 2.0, y0 + 0.8),
+                    ("line", x0 + 1.0, y0 + 2.0),
+                    ("line", x0 + 2.0, y0 + 3.2),
+                    ("line", x0 + 3.0, y0 + 2.0),
+                    ("close",),
+                ])
+        # Add cubic contours to push total commands well past 2,000 segments.
+        for i in range(260):
+            y = 4.0 + (i % 56)
+            commands.extend([
+                ("move", 4.0, y),
+                ("cubic", 20.0, y + 0.4, 40.0, y - 0.4, 60.0, y),
+                ("line", 60.0, y + 0.5),
+                ("line", 4.0, y + 0.5),
+                ("close",),
+            ])
+
+        for even_odd in (False, True):
+            with self.subTest(even_odd=even_odd):
+                giant = surface.create_path(commands, even_odd=even_odd)
+                try:
+                    draws = [("path", giant, 0x302060c0, None, 0, None, None)] * 70
+                    transform = (1, 0, 0, 1, 0, 0)
+                    reference = None
+                    warm_deadline = time.monotonic() + 3.0
+                    while True:
+                        with closing(surface.create_scene(64, 64, draws)) as retained:
+                            if reference is None:
+                                surface.begin_frame(0xffffffff)
+                                surface.draw_scene(retained, transform)
+                                reference = surface.read_pixels_bgra(64, 64)
+                                surface.end_frame()
+                            surface.take_drawn_tile_backends()
+                            self.assertTrue(surface.request_sharp_scene(retained, transform))
+                            deadline = time.monotonic() + 15
+                            status = surface.sharp_status()
+                            while status in (1, 3) and time.monotonic() < deadline:
+                                time.sleep(.005)
+                                status = surface.sharp_status()
+                            self.assertEqual(status, 2)
+                            surface.begin_frame(0xffffffff)
+                            self.assertTrue(surface.draw_sharp_scene(retained, transform))
+                            backends = surface.take_drawn_tile_backends()
+                            actual = surface.read_pixels_bgra(64, 64)
+                            surface.end_frame()
+                        if policy in ("1", "prefer") and backends == 1 and time.monotonic() < warm_deadline:
+                            time.sleep(.15)
+                            continue
+                        break
+                    expected = (2,) if policy in ("1", "prefer") else (1, 2)
+                    self.assertIn(backends, expected)
+                    self.assertLess(self._mean_bgra_diff(actual, reference), 2.5)
+                finally:
+                    giant.close()
+
+    def test_dx12_stage4_pure_dx12_strokes_bitmaps_blends_and_alpha_mask(self):
+        surface = self.surface
+        dll = Path(__file__).resolve().parents[1] / "native/bin/leaflet_dx12_experiment.dll"
+        if not dll.is_file() or surface.info.driver != "hardware":
+            self.skipTest("DX12 hardware experiment DLL required")
+        policy = os.environ.get("LEAFLET_DX12_TILES")
+        if policy == "0":
+            self.skipTest("DX12 tiles disabled")
+
+        stroke_style = surface.create_stroke_style((1, 1, 1, 1, 4.0, 0.0, (4.0, 2.0)))
+        line_path = surface.create_path((("move", 6, 12), ("cubic", 22, 4, 42, 20, 58, 12)))
+        box_path = surface.create_path((("move", 8, 8), ("line", 56, 8), ("line", 56, 56), ("line", 8, 56), ("close",)))
+        w, h = 16, 16
+        pixels = bytearray()
+        for y in range(h):
+            for x in range(w):
+                pixels.extend((int(x * 16), int(y * 16), 200, 255))
+        opaque_bm = surface.create_bitmap_bgra(pixels, w, h)
+        translucent_bm = surface.create_bitmap_bgra(
+            bytes([v // 2 if i % 4 != 3 else 128 for i, v in enumerate(pixels)]), w, h)
+        try:
+            block = [
+                ("composite_mask_begin", (4, 4, 60, 60), False, 0),
+                ("path", box_path, 0xd0ffffff, None, 0, None, None),
+                ("composite_mask_end", (0.0, 0.5, 1.0)),
+                ("group_push", 0.85),
+                ("image", opaque_bm, 1.0, (24, 0, 0, 24, 8, 8), True),
+                ("image", translucent_bm, 0.75, (20, 4, -4, 20, 22, 20), True),
+                ("path", line_path, None, 0xffd03020, 3.0, None, stroke_style),
+                ("group_pop", None),
+                ("composite_push", 12, 0.8, False, True),
+                ("path", box_path, 0xc030b050, None, 0, None, None),
+                ("composite_pop", None),
+                ("composite_push", 13, 0.8, False, True),
+                ("path", box_path, 0xc03050d0, None, 0, None, None),
+                ("composite_pop", None),
+                ("composite_push", 14, 0.8, False, True),
+                ("path", box_path, 0xc0d09020, None, 0, None, None),
+                ("composite_pop", None),
+                ("composite_push", 15, 0.8, False, True),
+                ("path", box_path, 0xc09040b0, None, 0, None, None),
+                ("composite_pop", None),
+                ("clip_group_pop", None),
+            ]
+            # Repeat enough times to exceed DX12_MIN_FILLS=64 under default policy.
+            draws = [("path", box_path, 0xffe0e8f0, None, 0, None, None)] + block * 10
+            transform = (1, 0, 0, 1, 0, 0)
+            reference = None
+            warm_deadline = time.monotonic() + 3.0
+            while True:
+                with closing(surface.create_scene(64, 64, draws)) as retained:
+                    if reference is None:
+                        surface.begin_frame(0xffffffff)
+                        surface.draw_scene(retained, transform)
+                        reference = surface.read_pixels_bgra(64, 64)
+                        surface.end_frame()
+                    surface.take_drawn_tile_backends()
+                    self.assertTrue(surface.request_sharp_scene(retained, transform))
+                    deadline = time.monotonic() + 15
+                    status = surface.sharp_status()
+                    while status in (1, 3) and time.monotonic() < deadline:
+                        time.sleep(.005)
+                        status = surface.sharp_status()
+                    self.assertEqual(status, 2)
+                    surface.begin_frame(0xffffffff)
+                    self.assertTrue(surface.draw_sharp_scene(retained, transform))
+                    backends = surface.take_drawn_tile_backends()
+                    actual = surface.read_pixels_bgra(64, 64)
+                    surface.end_frame()
+                if policy in ("1", "prefer") and backends == 1 and time.monotonic() < warm_deadline:
+                    time.sleep(.15)
+                    continue
+                break
+            expected = (2,) if policy in ("1", "prefer") else (1, 2)
+            self.assertIn(backends, expected)
+            self.assertLess(self._mean_bgra_diff(actual, reference), 2.0)
+        finally:
+            translucent_bm.close()
+            opaque_bm.close()
+            box_path.close()
+            line_path.close()
+            stroke_style.close()

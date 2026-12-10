@@ -40,7 +40,7 @@ pub unsafe extern "C" fn leaflet_dx12_open(
     adapter_capacity: usize,
     profile: *mut [u64; 3],
 ) -> *mut Experiment {
-    if input.is_null() || size == 0 || size > 64 * 1024 * 1024 {
+    if input.is_null() || size == 0 || size > 96 * 1024 * 1024 {
         return ptr::null_mut();
     }
     let decode_start = std::time::Instant::now();
@@ -103,7 +103,7 @@ pub unsafe extern "C" fn leaflet_dx12_page_open(
     root_len: usize,
     budget: u64,
 ) -> *mut PageExperiment {
-    if input.is_null() || size == 0 || size > 64 * 1024 * 1024 {
+    if input.is_null() || size == 0 || size > 96 * 1024 * 1024 {
         return ptr::null_mut();
     }
     let adapter = LUID { LowPart: low, HighPart: high };
@@ -172,7 +172,7 @@ pub unsafe extern "C" fn leaflet_dx12_tile_open_cached(
     input: *const u8, size: usize, width: u32, height: u32, low: u32, high: i32,
     root: *const u16, root_len: usize, budget: u64,
 ) -> *mut Experiment {
-    if input.is_null() || size == 0 || size > 64 * 1024 * 1024 { return ptr::null_mut(); }
+    if input.is_null() || size == 0 || size > 96 * 1024 * 1024 { return ptr::null_mut(); }
     let adapter = LUID { LowPart: low, HighPart: high };
     let cache = scratch::Cache::from_ffi(root, root_len, budget);
     let (renderer, planned_mode) = match Renderer::open(slice::from_raw_parts(input, size),

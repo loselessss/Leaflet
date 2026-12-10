@@ -769,6 +769,8 @@ fn compact_list_capacity(tiles: u64, command_count: u32) -> u32 {
     }
 }
 
+const VECTOR_CACHE_VERSION: u32 = 2;
+
 pub struct Renderer {
     pipelines: Arc<DevicePipelines>,
     queue: Option<Queue>,
@@ -780,6 +782,7 @@ pub struct Renderer {
     commands: ID3D12Resource,
     edges: ID3D12Resource,
     fill_blocks: ID3D12Resource,
+    image_pixels: ID3D12Resource,
     vector_offsets: [u64; 3],
     lists: ID3D12Resource,
     list_capacity: u32,
@@ -828,7 +831,11 @@ impl VectorLayout {
         let mut words = entry.metadata.chunks_exact(4).map(|v| u32::from_le_bytes(v.try_into().unwrap()));
         let lengths = std::array::from_fn(|_| words.next().unwrap());
         let fill_bounds = std::array::from_fn(|_| f32::from_bits(words.next().unwrap()));
-        let planned_mode = words.next().unwrap();
+        let packed_mode = words.next().unwrap();
+        if (packed_mode >> 16) != VECTOR_CACHE_VERSION {
+            return None;
+        }
+        let planned_mode = packed_mode & 0xFFFF;
         let layout = Self { lengths, fill_bounds, planned_mode };
         let count = layout.command_count();
         (count > 0 && count <= 262_144 && lengths[0] % 40 == 0 && lengths[1] > 0 &&
@@ -839,8 +846,9 @@ impl VectorLayout {
 
     fn metadata(&self) -> Metadata {
         let mut bytes = [0; 32];
+        let packed_mode = (VECTOR_CACHE_VERSION << 16) | (self.planned_mode & 0xFFFF);
         for (dst, value) in bytes.chunks_exact_mut(4).zip(self.lengths.into_iter()
-            .chain(self.fill_bounds.map(f32::to_bits)).chain([self.planned_mode])) {
+            .chain(self.fill_bounds.map(f32::to_bits)).chain([packed_mode])) {
             dst.copy_from_slice(&value.to_le_bytes());
         }
         bytes
@@ -898,14 +906,35 @@ impl Renderer {
                 }
             }
         }
-        let mut staging = None;
+        let mut staging: Option<Vec<ID3D12Resource>> = None;
         let mut async_ring = None;
-        let (commands, edges, fill_blocks, vector_offsets, layout) = if let Some((resource, layout)) = from_disk {
-            if let Some(ctx) = &shared {
-                async_ring = Some(AsyncRing::new(Arc::clone(ctx), pixel_bytes)?);
-            }
+        let (commands, edges, fill_blocks, image_pixels, image_bytes, vector_offsets, layout) = if let Some((resource, layout)) = from_disk {
             let offsets = layout.offsets();
-            (resource.clone(), resource.clone(), resource, offsets, layout)
+            if let Some(ctx) = &shared {
+                let mut ring = AsyncRing::new(Arc::clone(ctx), pixel_bytes)?;
+                let copy_slot = &mut ring.copy_slots[0];
+                copy_slot.allocator.Reset()?;
+                copy_slot.list.Reset(&copy_slot.allocator, None)?;
+                let (image_pixels, image_staging) = upload_copy_common(device, &copy_slot.list, &[0u32])?;
+                copy_slot.pending_staging.push(image_staging);
+                copy_slot.list.Close()?;
+                let upload_serial = {
+                    let _guard = ring.shared.copy_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+                    ring.shared.copy_queue.ExecuteCommandLists(&[Some(copy_slot.command.clone())]);
+                    let serial = ring.shared.copy_serial.fetch_add(1, Ordering::SeqCst) + 1;
+                    ring.shared.copy_queue.Signal(&ring.shared.copy_fence, serial)?;
+                    serial
+                };
+                copy_slot.copy_serial = upload_serial;
+                ring.upload_copy_serial = upload_serial;
+                async_ring = Some(ring);
+                (resource.clone(), resource.clone(), resource, image_pixels, 4u64, offsets, layout)
+            } else {
+                let q = queue.as_ref().unwrap();
+                let (image_pixels, image_staging) = upload(device, &q.list, &[0u32])?;
+                staging = Some(vec![image_staging]);
+                (resource.clone(), resource.clone(), resource, image_pixels, 4u64, offsets, layout)
+            }
         } else {
             let decoded;
             let scene = match scene {
@@ -922,17 +951,20 @@ impl Renderer {
                           std::mem::size_of_val(bounds.as_slice()) as u32],
                 fill_bounds: scene.fill_bounds(), planned_mode: scene.sample_mode(),
             };
+            let img_bytes = std::mem::size_of_val(scene.image_pixels.as_slice()) as u64;
             if let Some((cache, key, _)) = cache {
-                let offsets = layout.offsets();
-                let size = offsets[2] as usize + layout.lengths[2] as usize;
-                if size <= scratch::MAX_ENTRY {
-                    let mut bytes = vec![0; size];
-                    for (source, offset, length) in [scene.commands.as_ptr().cast(), scene.edges.as_ptr().cast(),
-                                                    bounds.as_ptr().cast()].into_iter().zip(offsets).zip(layout.lengths)
-                        .map(|((source, offset), length)| (source, offset as usize, length as usize)) {
-                        bytes[offset..offset + length].copy_from_slice(slice::from_raw_parts(source, length));
+                if scene.image_pixels.len() <= 1 {
+                    let offsets = layout.offsets();
+                    let size = offsets[2] as usize + layout.lengths[2] as usize;
+                    if size <= scratch::MAX_ENTRY {
+                        let mut bytes = vec![0; size];
+                        for (source, offset, length) in [scene.commands.as_ptr().cast(), scene.edges.as_ptr().cast(),
+                                                        bounds.as_ptr().cast()].into_iter().zip(offsets).zip(layout.lengths)
+                            .map(|((source, offset), length)| (source, offset as usize, length as usize)) {
+                            bytes[offset..offset + length].copy_from_slice(slice::from_raw_parts(source, length));
+                        }
+                        cache.store(key, layout.metadata(), bytes);
                     }
-                    cache.store(key, layout.metadata(), bytes);
                 }
             }
             if let Some(ctx) = &shared {
@@ -943,7 +975,8 @@ impl Renderer {
                 let (commands, commands_staging) = upload_copy_common(device, &copy_slot.list, &scene.commands)?;
                 let (edges, edges_staging) = upload_copy_common(device, &copy_slot.list, &scene.edges)?;
                 let (fill_blocks, blocks_staging) = upload_copy_common(device, &copy_slot.list, &bounds)?;
-                copy_slot.pending_staging.extend([commands_staging, edges_staging, blocks_staging]);
+                let (image_pixels, image_staging) = upload_copy_common(device, &copy_slot.list, &scene.image_pixels)?;
+                copy_slot.pending_staging.extend([commands_staging, edges_staging, blocks_staging, image_staging]);
                 copy_slot.list.Close()?;
                 let upload_serial = {
                     let _guard = ring.shared.copy_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
@@ -955,14 +988,15 @@ impl Renderer {
                 copy_slot.copy_serial = upload_serial;
                 ring.upload_copy_serial = upload_serial;
                 async_ring = Some(ring);
-                (commands, edges, fill_blocks, [0; 3], layout)
+                (commands, edges, fill_blocks, image_pixels, img_bytes, [0; 3], layout)
             } else {
                 let q = queue.as_ref().unwrap();
                 let (commands, commands_staging) = upload(device, &q.list, &scene.commands)?;
                 let (edges, edges_staging) = upload(device, &q.list, &scene.edges)?;
                 let (fill_blocks, blocks_staging) = upload(device, &q.list, &bounds)?;
-                staging = Some((commands_staging, edges_staging, blocks_staging));
-                (commands, edges, fill_blocks, [0; 3], layout)
+                let (image_pixels, image_staging) = upload(device, &q.list, &scene.image_pixels)?;
+                staging = Some(vec![commands_staging, edges_staging, blocks_staging, image_staging]);
+                (commands, edges, fill_blocks, image_pixels, img_bytes, [0; 3], layout)
             }
         };
         let list_capacity = compact_list_capacity(tiles, layout.command_count());
@@ -999,12 +1033,13 @@ impl Renderer {
         let allocated_bytes = u64::from(layout.lengths[0])
             + u64::from(layout.lengths[1])
             + u64::from(layout.lengths[2])
+            + image_bytes
             + list_bytes + meta_bytes + 20 + tiles * 4 + output_slots * pixel_bytes;
         DX12_VRAM_BYTES.fetch_add(allocated_bytes, Ordering::Relaxed);
         Ok((Self {
             pipelines, queue, async_ring, shared_target: None,
-            dispatch_args, active_tiles, tile_meta, commands, edges, fill_blocks, vector_offsets, lists,
-            list_capacity, output, pixels, timestamps,
+            dispatch_args, active_tiles, tile_meta, commands, edges, fill_blocks, image_pixels,
+            vector_offsets, lists, list_capacity, output, pixels, timestamps,
             query_readback, width, height, row_pitch, command_count: layout.command_count(),
             fill_bounds: layout.fill_bounds,
             indirect_override: std::env::var("LEAFLET_BENCH_INDIRECT").ok().map(|value| value == "1"),
@@ -1049,6 +1084,7 @@ impl Renderer {
         commands: &ID3D12Resource,
         edges: &ID3D12Resource,
         fill_blocks: &ID3D12Resource,
+        image_pixels: &ID3D12Resource,
         vector_offsets: [u64; 3],
         lists: &ID3D12Resource,
         dispatch_args: &ID3D12Resource,
@@ -1074,6 +1110,7 @@ impl Renderer {
         list.SetComputeRootUnorderedAccessView(6, active_tiles.GetGPUVirtualAddress());
         list.SetComputeRootShaderResourceView(7, fill_blocks.GetGPUVirtualAddress() + vector_offsets[2]);
         list.SetComputeRootUnorderedAccessView(8, tile_meta.GetGPUVirtualAddress());
+        list.SetComputeRootShaderResourceView(9, image_pixels.GetGPUVirtualAddress());
         let barrier = D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -1160,6 +1197,7 @@ impl Renderer {
             &self.commands,
             &self.edges,
             &self.fill_blocks,
+            &self.image_pixels,
             self.vector_offsets,
             &self.lists,
             &self.dispatch_args,
@@ -1278,6 +1316,7 @@ impl Renderer {
             &self.commands,
             &self.edges,
             &self.fill_blocks,
+            &self.image_pixels,
             self.vector_offsets,
             &self.lists,
             &self.dispatch_args,
@@ -1378,6 +1417,7 @@ pub struct PageRenderer {
     commands: ID3D12Resource,
     edges: ID3D12Resource,
     fill_blocks: ID3D12Resource,
+    image_pixels: ID3D12Resource,
     vector_offsets: [u64; 3],
     command_count: u32,
     default_sample_mode: u32,
@@ -1440,10 +1480,24 @@ impl PageRenderer {
             }
         }
 
-        let (commands, edges, fill_blocks, vector_offsets, layout, cpu_scene, upload_copy_serial, pending_upload) =
+        let (commands, edges, fill_blocks, image_pixels, image_bytes, vector_offsets, layout, cpu_scene, upload_copy_serial, pending_upload) =
             if let Some((resource, layout)) = from_disk {
                 let offsets = layout.offsets();
-                (resource.clone(), resource.clone(), resource, offsets, layout, None, 0, None)
+                let k_alloc = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)?;
+                let k_list: ID3D12GraphicsCommandList =
+                    device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &k_alloc, None)?;
+                let (image_pixels, image_staging) = upload_copy_common(device, &k_list, &[0u32])?;
+                k_list.Close()?;
+                let k_cmd: ID3D12CommandList = k_list.cast()?;
+                let serial = {
+                    let _guard = shared.copy_submit_lock.lock().map_err(|_| Error::from(E_FAIL))?;
+                    shared.copy_queue.ExecuteCommandLists(&[Some(k_cmd)]);
+                    let serial = shared.copy_serial.fetch_add(1, Ordering::SeqCst) + 1;
+                    shared.copy_queue.Signal(&shared.copy_fence, serial)?;
+                    serial
+                };
+                (resource.clone(), resource.clone(), resource, image_pixels, 4u64, offsets, layout, None, serial,
+                 Some((k_alloc, vec![image_staging])))
             } else {
                 let mut scene = Scene::decode(input).map_err(|message| Error::new(E_FAIL, message))?;
                 let bounds = scene.fill_block_bounds();
@@ -1454,20 +1508,23 @@ impl PageRenderer {
                     fill_bounds: scene.fill_bounds(),
                     planned_mode: scene.sample_mode(),
                 };
+                let img_bytes = std::mem::size_of_val(scene.image_pixels.as_slice()) as u64;
                 if let Some((cache, key, _)) = cache {
-                    let offsets = layout.offsets();
-                    let size = offsets[2] as usize + layout.lengths[2] as usize;
-                    if size <= scratch::MAX_ENTRY {
-                        let mut bytes = vec![0; size];
-                        for (source, offset, length) in [
-                            scene.commands.as_ptr().cast(),
-                            scene.edges.as_ptr().cast(),
-                            bounds.as_ptr().cast(),
-                        ].into_iter().zip(offsets).zip(layout.lengths)
-                            .map(|((source, offset), length)| (source, offset as usize, length as usize)) {
-                            bytes[offset..offset + length].copy_from_slice(slice::from_raw_parts(source, length));
+                    if scene.image_pixels.len() <= 1 {
+                        let offsets = layout.offsets();
+                        let size = offsets[2] as usize + layout.lengths[2] as usize;
+                        if size <= scratch::MAX_ENTRY {
+                            let mut bytes = vec![0; size];
+                            for (source, offset, length) in [
+                                scene.commands.as_ptr().cast(),
+                                scene.edges.as_ptr().cast(),
+                                bounds.as_ptr().cast(),
+                            ].into_iter().zip(offsets).zip(layout.lengths)
+                                .map(|((source, offset), length)| (source, offset as usize, length as usize)) {
+                                bytes[offset..offset + length].copy_from_slice(slice::from_raw_parts(source, length));
+                            }
+                            cache.store(key, layout.metadata(), bytes);
                         }
-                        cache.store(key, layout.metadata(), bytes);
                     }
                 }
                 let k_alloc = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)?;
@@ -1476,6 +1533,7 @@ impl PageRenderer {
                 let (commands, commands_staging) = upload_copy_common(device, &k_list, &scene.commands)?;
                 let (edges, edges_staging) = upload_copy_common(device, &k_list, &scene.edges)?;
                 let (fill_blocks, blocks_staging) = upload_copy_common(device, &k_list, &bounds)?;
+                let (image_pixels, image_staging) = upload_copy_common(device, &k_list, &scene.image_pixels)?;
                 k_list.Close()?;
                 let k_cmd: ID3D12CommandList = k_list.cast()?;
                 let serial = {
@@ -1487,8 +1545,10 @@ impl PageRenderer {
                 };
                 scene.edges.clear();
                 scene.edges.shrink_to_fit();
-                (commands, edges, fill_blocks, [0; 3], layout, Some(scene), serial,
-                 Some((k_alloc, vec![commands_staging, edges_staging, blocks_staging])))
+                scene.image_pixels.clear();
+                scene.image_pixels.shrink_to_fit();
+                (commands, edges, fill_blocks, image_pixels, img_bytes, [0; 3], layout, Some(scene), serial,
+                 Some((k_alloc, vec![commands_staging, edges_staging, blocks_staging, image_staging])))
             };
 
         let mut timestamps = None;
@@ -1498,7 +1558,8 @@ impl PageRenderer {
         let timestamps = timestamps.ok_or_else(|| Error::from(E_FAIL))?;
         let scene_bytes = u64::from(layout.lengths[0])
             + u64::from(layout.lengths[1])
-            + u64::from(layout.lengths[2]);
+            + u64::from(layout.lengths[2])
+            + image_bytes;
         DX12_VRAM_BYTES.fetch_add(scene_bytes, Ordering::Relaxed);
         Ok(Self {
             pipelines,
@@ -1506,6 +1567,7 @@ impl PageRenderer {
             commands,
             edges,
             fill_blocks,
+            image_pixels,
             vector_offsets,
             command_count: layout.command_count(),
             default_sample_mode: layout.planned_mode,
@@ -1642,6 +1704,7 @@ impl PageRenderer {
             &self.commands,
             &self.edges,
             &self.fill_blocks,
+            &self.image_pixels,
             self.vector_offsets,
             &scratch.lists,
             &scratch.dispatch_args,

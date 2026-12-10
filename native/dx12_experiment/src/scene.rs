@@ -1,10 +1,15 @@
+use std::collections::HashMap;
+
 type Point = [f32; 2];
 type Bounds = [f32; 4];
 type Matrix = [f32; 6];
 
 const EMPTY: Bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-const MAX_DEPTH: usize = 16;
+const MAX_DEPTH: usize = 32;
 const CULL_BLOCK: usize = 32; // Matches CullBlock in tiles.hlsl.
+const SPATIAL_GRID_FLAG: u32 = 0x10000;
+const MAX_EDGES: usize = 12_000_000;
+const MAX_IMAGE_PIXELS: usize = 16_777_216; // 64 MiB
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -24,10 +29,11 @@ const _: () = assert!(std::mem::size_of::<DrawCommand>() == 40);
 pub struct Scene {
     pub commands: Vec<DrawCommand>,
     pub edges: Vec<[f32; 4]>,
+    pub image_pixels: Vec<u32>,
 }
 
 fn is_fill(kind: u32) -> bool {
-    matches!(kind, 0 | 6 | 7)
+    matches!(kind, 0 | 6 | 7 | 11)
 }
 
 impl Scene {
@@ -37,7 +43,9 @@ impl Scene {
 
     pub fn span_sample_mode(&self, start: usize, end: usize) -> u32 {
         let slice = &self.commands[start.min(self.commands.len())..end.min(self.commands.len())];
-        if slice.iter().any(|c| c.kind >= 6 || (c.kind == 3 && c.even_odd != 0)) {
+        if slice.iter().any(|c| {
+            matches!(c.kind, 6..=11) || (c.kind == 3 && ((c.even_odd & 0xFF) != 0 || (c.even_odd & 0x100) != 0))
+        }) {
             4
         } else {
             u32::from(self.needs_sample_compositing_in(start, end))
@@ -119,13 +127,13 @@ fn midpoint(a: Point, b: Point) -> Point {
     [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]
 }
 
-fn line(edges: &mut Vec<[f32; 4]>, from: Point, to: Point) {
-    if from[1] != to[1] {
+fn line(edges: &mut Vec<[f32; 4]>, from: Point, to: Point, keep_horizontal: bool) {
+    if from[1] != to[1] || (keep_horizontal && from[0] != to[0]) {
         edges.push([from[0], from[1], to[0], to[1]]);
     }
 }
 
-fn cubic(edges: &mut Vec<[f32; 4]>, a: Point, b: Point, c: Point, d: Point, depth: u8) {
+fn cubic(edges: &mut Vec<[f32; 4]>, a: Point, b: Point, c: Point, d: Point, depth: u8, keep_horizontal: bool) {
     // A two-dimensional bound also catches a collinear curve that turns back.
     // The tolerance is in page units and is about 0.075 px at 300%.
     let flat = (0..2).all(|axis| {
@@ -134,7 +142,7 @@ fn cubic(edges: &mut Vec<[f32; 4]>, a: Point, b: Point, c: Point, d: Point, dept
             && (c[axis] - d[axis] + span / 3.0).abs() <= 0.025
     });
     if flat || depth == 10 {
-        line(edges, a, d);
+        line(edges, a, d, keep_horizontal);
         return;
     }
     let ab = midpoint(a, b);
@@ -143,18 +151,18 @@ fn cubic(edges: &mut Vec<[f32; 4]>, a: Point, b: Point, c: Point, d: Point, dept
     let abc = midpoint(ab, bc);
     let bcd = midpoint(bc, cd);
     let center = midpoint(abc, bcd);
-    cubic(edges, a, ab, abc, center, depth + 1);
-    cubic(edges, center, bcd, cd, d, depth + 1);
+    cubic(edges, a, ab, abc, center, depth + 1, keep_horizontal);
+    cubic(edges, center, bcd, cd, d, depth + 1, keep_horizontal);
 }
 
-fn path(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>) -> Result<(), &'static str> {
+fn path(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>, keep_horizontal: bool) -> Result<(), &'static str> {
     let mut input = Input(data);
     let mut subpath = None;
     while !input.0.is_empty() {
         let tag = input.take(1)?[0];
         if tag == 1 || tag == 4 {
             if let Some((start, current)) = subpath.take() {
-                line(edges, current, start);
+                line(edges, current, start, keep_horizontal);
             }
             if tag == 1 {
                 let start = input.point(matrix)?;
@@ -165,28 +173,255 @@ fn path(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>) -> Result<(), &'
             let next = match tag {
                 2 => {
                     let next = input.point(matrix)?;
-                    line(edges, current, next);
+                    line(edges, current, next, keep_horizontal);
                     next
                 }
                 3 => {
                     let first = input.point(matrix)?;
                     let second = input.point(matrix)?;
                     let next = input.point(matrix)?;
-                    cubic(edges, current, first, second, next, 0);
+                    cubic(edges, current, first, second, next, 0, keep_horizontal);
                     next
                 }
                 _ => return Err("unrecognized path operation"),
             };
             subpath = Some((start, next));
         }
-        if edges.len() > 4_000_000 {
+        if edges.len() > MAX_EDGES {
             return Err("too many flattened edges");
         }
     }
     if let Some((start, current)) = subpath {
-        line(edges, current, start);
+        line(edges, current, start, keep_horizontal);
     }
     Ok(())
+}
+
+/// Partition dense flattened contours (>32 edges) into a page-space regular cell grid
+/// with exact left-to-right per-row backdrop winding and X-wall crossing segments.
+fn build_spatial_grid(raw_edges: &[[f32; 4]], bounds: Bounds, out_edges: &mut Vec<[f32; 4]>) -> Option<u32> {
+    let non_horiz_count = raw_edges.iter().filter(|e| e[1] != e[3]).count();
+    if non_horiz_count <= 32 {
+        return None;
+    }
+    let pad = 1e-3_f32;
+    let ox = bounds[0] - pad;
+    let oy = bounds[1] - pad;
+    let max_x = bounds[2] + pad;
+    let max_y = bounds[3] + pad;
+    let bw = (max_x - ox).max(1e-3);
+    let bh = (max_y - oy).max(1e-3);
+    let target_cells = (non_horiz_count as f32 / 10.0).clamp(4.0, 2048.0);
+    let aspect = (bw / bh).clamp(0.05, 20.0);
+    let mut cols = ((target_cells * aspect).sqrt().round() as u32).clamp(1, 64);
+    while cols > 1 && bw / (cols as f32) < 2.0 {
+        cols -= 1;
+    }
+    let mut rows = ((target_cells / aspect).sqrt().round() as u32).clamp(1, 64);
+    while rows > 1 && bh / (rows as f32) < 2.0 {
+        rows -= 1;
+    }
+    if cols * rows <= 1 {
+        return None;
+    }
+
+    let cell_w = bw / cols as f32;
+    let cell_h = bh / rows as f32;
+    let inv_w = 1.0 / cell_w;
+    let inv_h = 1.0 / cell_h;
+
+    let mut row_deltas = vec![0i32; (rows as usize) * (cols as usize + 1)];
+    let mut cell_segs: Vec<Vec<[f32; 4]>> = vec![Vec::new(); (rows * cols) as usize];
+    let mut emitted_segs: usize = 0;
+
+    for &[x0, y0, x1, y1] in raw_edges {
+        if y0 == y1 {
+            // Horizontal segments still update left-wall winding when crossing a column boundary inside a row.
+            if cols <= 1 || x0 == x1 || y0 <= oy || y0 >= max_y {
+                continue;
+            }
+            let gy_i = ((y0 - oy) * inv_h).floor() as i32;
+            if gy_i < 0 || gy_i >= rows as i32 {
+                continue;
+            }
+            let gy = gy_i as u32;
+            let cy0 = oy + gy as f32 * cell_h;
+            let cy1 = if gy + 1 == rows { max_y } else { oy + (gy + 1) as f32 * cell_h };
+            if y0 <= cy0 || y0 >= cy1 {
+                continue;
+            }
+            let xmin = x0.min(x1);
+            let xmax = x0.max(x1);
+            let gx_min = (((xmin - ox) * inv_w).floor() as i32).clamp(1, cols as i32 - 1) as u32;
+            let gx_max = (((xmax - ox) * inv_w).ceil() as i32).clamp(0, cols as i32 - 1) as u32;
+            for gx in gx_min..=gx_max {
+                if gx == 0 {
+                    continue;
+                }
+                let cx = ox + gx as f32 * cell_w;
+                if x0 <= cx && cx < x1 {
+                    cell_segs[(gy * cols + gx) as usize].push([cx, cy1, cx, y0]);
+                    emitted_segs += 1;
+                } else if x1 <= cx && cx < x0 {
+                    cell_segs[(gy * cols + gx) as usize].push([cx, y0, cx, cy1]);
+                    emitted_segs += 1;
+                }
+            }
+            if emitted_segs > 1_000_000 {
+                return None;
+            }
+            continue;
+        }
+
+        let (ax, ay, bx, by, dir) = if y0 < y1 {
+            (x0, y0, x1, y1, 1i32)
+        } else {
+            (x1, y1, x0, y0, -1i32)
+        };
+        let slope = (bx - ax) / (by - ay);
+
+        // Rule 1: Update per-row backdrop winding at each row top y = cy0.
+        for gy in 0..rows {
+            let cy0 = oy + gy as f32 * cell_h;
+            if ay <= cy0 && cy0 < by {
+                let x_top = ax + (cy0 - ay) * slope;
+                let gx_start = if x_top < ox {
+                    0usize
+                } else {
+                    let g = ((x_top - ox) * inv_w).floor() as i32;
+                    let cx_g = ox + g as f32 * cell_w;
+                    let start = if x_top == cx_g && bx < ax { g } else { g + 1 };
+                    start.clamp(0, cols as i32) as usize
+                };
+                if gx_start < cols as usize {
+                    row_deltas[gy as usize * (cols as usize + 1) + gx_start] += dir;
+                }
+            }
+        }
+
+        // Rule 2: Clip segment to overlapping row/column cells and add column-wall crossings.
+        let gy_min = (((ay - oy) * inv_h).floor() as i32).clamp(0, rows as i32 - 1) as u32;
+        let gy_max = (((by - oy) * inv_h).floor() as i32).clamp(0, rows as i32 - 1) as u32;
+        for gy in gy_min..=gy_max {
+            let cy0 = oy + gy as f32 * cell_h;
+            let cy1 = if gy + 1 == rows { max_y } else { oy + (gy + 1) as f32 * cell_h };
+            let ry0 = ay.max(cy0);
+            let ry1 = by.min(cy1);
+            if ry0 >= ry1 {
+                continue;
+            }
+            let rx0 = if ry0 == ay { ax } else { ax + (ry0 - ay) * slope };
+            let rx1 = if ry1 == by { bx } else { ax + (ry1 - ay) * slope };
+            let xmin = rx0.min(rx1);
+            let xmax = rx0.max(rx1);
+            let gx_min = (((xmin - ox) * inv_w).floor() as i32).clamp(0, cols as i32 - 1) as u32;
+            let gx_max = (((xmax - ox) * inv_w).floor() as i32).clamp(0, cols as i32 - 1) as u32;
+
+            for gx in gx_min..=gx_max {
+                let cx0 = ox + gx as f32 * cell_w;
+                let cx1 = if gx + 1 == cols { max_x } else { ox + (gx + 1) as f32 * cell_w };
+
+                // Vertical wall crossing at left wall x = cx0 (inside [cy0, cy1)).
+                if gx > 0 && ((rx0 <= cx0 && cx0 < rx1) || (rx1 <= cx0 && cx0 < rx0)) {
+                    let y_hit = if rx1 == rx0 {
+                        ry0
+                    } else {
+                        ry0 + ((cx0 - rx0) / (rx1 - rx0)) * (ry1 - ry0)
+                    };
+                    if (y_hit > cy0 || (rx0 != cx0 && y_hit == cy0)) && y_hit < cy1 {
+                        let bucket = &mut cell_segs[(gy * cols + gx) as usize];
+                        let wall_dir = if rx0 < rx1 { -dir } else { dir };
+                        if wall_dir < 0 {
+                            bucket.push([cx0, cy1, cx0, y_hit]);
+                        } else {
+                            bucket.push([cx0, y_hit, cx0, cy1]);
+                        }
+                        emitted_segs += 1;
+                    }
+                }
+
+                if xmax < cx0 || xmin >= cx1 || (xmax == cx0 && rx0 != rx1) {
+                    continue;
+                }
+                let (t0, t1) = if (rx1 - rx0).abs() < 1e-12 {
+                    if rx0 >= cx0 && rx0 < cx1 { (0.0f32, 1.0f32) } else { continue; }
+                } else {
+                    let ta = (cx0 - rx0) / (rx1 - rx0);
+                    let tb = (cx1 - rx0) / (rx1 - rx0);
+                    (ta.min(tb).max(0.0), ta.max(tb).min(1.0))
+                };
+                if t0 >= t1 {
+                    continue;
+                }
+                let sx0 = if t0 == 0.0 {
+                    rx0
+                } else if rx0 < rx1 {
+                    cx0
+                } else {
+                    cx1
+                };
+                let sx1 = if t1 == 1.0 {
+                    rx1
+                } else if rx0 < rx1 {
+                    cx1
+                } else {
+                    cx0
+                };
+                let sy0 = if t0 == 0.0 { ry0 } else { ry0 + t0 * (ry1 - ry0) };
+                let sy1 = if t1 == 1.0 { ry1 } else { ry0 + t1 * (ry1 - ry0) };
+                if sy0 >= sy1 {
+                    continue;
+                }
+                let bucket = &mut cell_segs[(gy * cols + gx) as usize];
+                if dir > 0 {
+                    bucket.push([sx0, sy0, sx1, sy1]);
+                } else {
+                    bucket.push([sx1, sy1, sx0, sy0]);
+                }
+                emitted_segs += 1;
+            }
+            if emitted_segs > 1_000_000 {
+                return None;
+            }
+        }
+    }
+
+    let header_off = out_edges.len();
+    let table_off = header_off + 2;
+    let total_cells = (rows * cols) as usize;
+    if out_edges.len() + 2 + total_cells + emitted_segs > MAX_EDGES {
+        return None;
+    }
+
+    out_edges.push([ox, oy, inv_w, inv_h]);
+    out_edges.push([
+        f32::from_bits(cols),
+        f32::from_bits(rows),
+        f32::from_bits(table_off as u32),
+        0.0,
+    ]);
+    out_edges.resize(table_off + total_cells, [0.0; 4]);
+
+    for gy in 0..rows as usize {
+        let mut backdrop = 0i32;
+        for gx in 0..cols as usize {
+            backdrop += row_deltas[gy * (cols as usize + 1) + gx];
+            let cell_idx = gy * cols as usize + gx;
+            let seg_start = out_edges.len() as u32;
+            let seg_count = cell_segs[cell_idx].len() as u32;
+            if seg_count > 0 {
+                out_edges.extend_from_slice(&cell_segs[cell_idx]);
+            }
+            out_edges[table_off + cell_idx] = [
+                f32::from_bits(seg_start),
+                f32::from_bits(seg_count),
+                f32::from_bits(backdrop as u32),
+                0.0,
+            ];
+        }
+    }
+
+    Some((out_edges.len() - header_off) as u32)
 }
 
 fn inverse([a, b, c, d, x, y]: Matrix) -> Result<Matrix, &'static str> {
@@ -226,7 +461,13 @@ impl Scene {
         if !(1..=262_144).contains(&count) {
             return Err("invalid command count");
         }
-        let mut scene = Self { commands: Vec::with_capacity(count), edges: Vec::new() };
+        let mut scene = Self {
+            commands: Vec::with_capacity(count),
+            edges: Vec::new(),
+            image_pixels: Vec::new(),
+        };
+        let mut image_table: HashMap<u32, (u32, u32, u32)> = HashMap::new();
+        let mut raw_scratch: Vec<[f32; 4]> = Vec::new();
         let mut scopes = Vec::<(usize, Bounds, bool)>::new();
         for index in 0..count {
             let kind = input.u32()?;
@@ -245,7 +486,7 @@ impl Scene {
                 color_or_opacity,
                 even_odd,
             };
-            if is_fill(kind) || kind == 1 || kind == 8 {
+            if matches!(kind, 0 | 1 | 6 | 7 | 8) {
                 let mut paint = Input(payload);
                 let shape = if matches!(kind, 6 | 7) {
                     let path_size = paint.u32()? as usize;
@@ -253,13 +494,31 @@ impl Scene {
                 } else {
                     payload
                 };
-                path(shape, matrix, &mut scene.edges)?;
-                let edges = &scene.edges[first_edge..];
-                command.edge_count = edges.len() as u32;
-                for &[x0, y0, x1, y1] in edges {
-                    command.bounds = union(command.bounds, [
-                        x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1),
-                    ]);
+                raw_scratch.clear();
+                path(shape, matrix, &mut raw_scratch, true)?;
+                for &[x0, y0, x1, y1] in &raw_scratch {
+                    if y0 != y1 {
+                        command.bounds = union(command.bounds, [
+                            x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1),
+                        ]);
+                    }
+                }
+                if let Some(grid_words) = (command.bounds[0] < command.bounds[2] && command.bounds[1] < command.bounds[3])
+                    .then(|| build_spatial_grid(&raw_scratch, command.bounds, &mut scene.edges))
+                    .flatten()
+                {
+                    command.edge_count = grid_words;
+                    command.even_odd |= SPATIAL_GRID_FLAG;
+                } else {
+                    for &e in &raw_scratch {
+                        if e[1] != e[3] {
+                            scene.edges.push(e);
+                        }
+                    }
+                    command.edge_count = (scene.edges.len() - first_edge) as u32;
+                }
+                if scene.edges.len() > MAX_EDGES {
+                    return Err("too many edges");
                 }
                 if matches!(kind, 6 | 7) {
                     let inverse = inverse(matrix)?;
@@ -286,6 +545,81 @@ impl Scene {
                     }
                     if !paint.0.is_empty() { return Err("trailing gradient data"); }
                 }
+            } else if kind == 11 {
+                let opacity = f32::from_bits(color_or_opacity);
+                if !(0. ..=1.).contains(&opacity) || even_odd > 1 {
+                    return Err("invalid bitmap image");
+                }
+                let mut img_in = Input(payload);
+                let flags = img_in.u32()?;
+                let img_id = img_in.u32()?;
+                let w = img_in.u32()?;
+                let h = img_in.u32()?;
+                let left = f32::from_bits(img_in.u32()?);
+                let top = f32::from_bits(img_in.u32()?);
+                let right = f32::from_bits(img_in.u32()?);
+                let bottom = f32::from_bits(img_in.u32()?);
+                if w == 0 || h == 0 || w > 8192 || h > 8192 || right <= left || bottom <= top ||
+                    ![left, top, right, bottom].into_iter().all(f32::is_finite) {
+                    return Err("invalid bitmap dimensions");
+                }
+                let pixel_offset = if flags == 1 {
+                    let count_px = (w as usize).checked_mul(h as usize).ok_or("bitmap too large")?;
+                    let byte_len = count_px.checked_mul(4).ok_or("bitmap too large")?;
+                    if scene.image_pixels.len() + count_px > MAX_IMAGE_PIXELS {
+                        return Err("image pixel budget exceeded");
+                    }
+                    let px_bytes = img_in.take(byte_len)?;
+                    let offset = scene.image_pixels.len() as u32;
+                    scene.image_pixels.reserve(count_px);
+                    for chunk in px_bytes.chunks_exact(4) {
+                        scene.image_pixels.push(u32::from_le_bytes(chunk.try_into().unwrap()));
+                    }
+                    image_table.insert(img_id, (offset, w, h));
+                    offset
+                } else if flags == 0 {
+                    let &(offset, ew, eh) = image_table.get(&img_id).ok_or("unknown bitmap id")?;
+                    if ew != w || eh != h {
+                        return Err("bitmap dimension mismatch");
+                    }
+                    offset
+                } else {
+                    return Err("invalid bitmap flags");
+                };
+                if !img_in.0.is_empty() {
+                    return Err("trailing bitmap data");
+                }
+                let tx = |x: f32, y: f32| -> Point {
+                    [matrix[0] * x + matrix[2] * y + matrix[4], matrix[1] * x + matrix[3] * y + matrix[5]]
+                };
+                let c0 = tx(left, top);
+                let c1 = tx(right, top);
+                let c2 = tx(right, bottom);
+                let c3 = tx(left, bottom);
+                for (p, q) in [(c0, c1), (c1, c2), (c2, c3), (c3, c0)] {
+                    if p[1] != q[1] {
+                        scene.edges.push([p[0], p[1], q[0], q[1]]);
+                        command.bounds = union(command.bounds, [
+                            p[0].min(q[0]), p[1].min(q[1]), p[0].max(q[0]), p[1].max(q[1]),
+                        ]);
+                    }
+                }
+                command.edge_count = (scene.edges.len() - first_edge) as u32;
+                let sx = (right - left) / w as f32;
+                let sy = (bottom - top) / h as f32;
+                let fwd = [
+                    matrix[0] * sx, matrix[1] * sx,
+                    matrix[2] * sy, matrix[3] * sy,
+                    matrix[0] * left + matrix[2] * top + matrix[4],
+                    matrix[1] * left + matrix[3] * top + matrix[5],
+                ];
+                let inv = inverse(fwd)?;
+                command.peer = scene.edges.len() as u32;
+                scene.edges.extend([
+                    [inv[0], inv[1], inv[2], inv[3]],
+                    [inv[4], inv[5], w as f32, h as f32],
+                    [f32::from_bits(pixel_offset), f32::from_bits(w), f32::from_bits(h), 0.0],
+                ]);
             } else if kind == 9 {
                 let mut transfer = Input(payload);
                 if color_or_opacity == 1 || payload.len() != color_or_opacity as usize * 4 {
@@ -296,11 +630,11 @@ impl Scene {
                     if !(0. ..=1.).contains(&value) { return Err("invalid mask transfer"); }
                     scene.edges.push([value, 0., 0., 0.]);
                 }
-            } else if length != 0 || kind > 10 {
+            } else if length != 0 || kind > 11 {
                 return Err("unsupported command");
             }
             match kind {
-                0 | 6 | 7 => {
+                0 | 6 | 7 | 11 => {
                     if let Some((_, bounds, _)) = scopes.last_mut() {
                         *bounds = union(*bounds, command.bounds);
                     }
@@ -309,7 +643,7 @@ impl Scene {
                     if scopes.len() == MAX_DEPTH { return Err("too many nested scopes"); }
                     if matches!(kind, 3 | 4) &&
                         (!(0. ..=1.).contains(&f32::from_bits(color_or_opacity)) ||
-                         (kind == 3 && ((even_odd & 0xFF) > 11 || (even_odd & !0x1FF) != 0)) ||
+                         (kind == 3 && ((even_odd & 0xFF) > 15 || (even_odd & !0x1FF) != 0)) ||
                          (kind == 4 && even_odd != 0)) {
                         return Err("invalid opacity or blend mode");
                     }
@@ -344,6 +678,9 @@ impl Scene {
         }
         if !scopes.is_empty() || !input.0.is_empty() || scene.edges.is_empty() {
             return Err("incomplete or empty vector scene");
+        }
+        if scene.image_pixels.is_empty() {
+            scene.image_pixels.push(0);
         }
         Ok(scene)
     }
