@@ -11,7 +11,8 @@
 - Route eligible sharp-tile passes by visible draw-call count. Prepare DX12 pipelines in the background and keep Direct2D available during warmup and for unsupported compositing passes.
 - Unify Direct2D (`D3D11On12` + `IDXGISwapChain3`) and the DX12 tile worker onto a shared D3D12 device with dedicated Graphics, Compute, and Copy queues, unified VRAM budgeting, and a GPU-fence-synchronized zero-copy tile pool.
 - Expand the optional DX12 tile renderer with two-pass compact atomic binning, page-resident GPU scene reuse, scope-penetrating multi-pass routing (`CLIP_PUSH`/`CLIP_POP`, isolated knockout, and per-path segment caps), concurrent `Dx12Worker` and Direct2D worker execution, and safe GPU timestamp draining on ring teardown.
-- DX12 타일 렌더러에 페이지 공간 셀 그리드·Analytic AA를 도입해 대규모 패스 세그먼트 상한을 완화하고, 스트로크·프리멀티플라이드 비트맵·비분리 블렌드(12..15)·불투명도 그룹·알파 마스크 네이티브 처리 및 풀페이지 Pure DX12 라우팅을 지원합니다.
+- Add page-space spatial cell grids and analytic antialiasing to lift per-path segment caps in the DX12 tile renderer, and support native DX12 strokes, premultiplied bitmaps, non-separable blend modes (12..15), opacity groups, alpha masks, and full-page pure DX12 routing.
+- Complete DX12 compute support for hairlines, general affine and rotated views, gradient meshes, tiling patterns, and backdrop bitmaps, and skip redundant CPU path tessellation and tile spatial indexing on pure DX12 pages.
 
 ### 버그 수정
 

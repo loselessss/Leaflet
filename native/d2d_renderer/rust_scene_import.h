@@ -89,9 +89,10 @@ struct Program {
             if(n==99)throw std::runtime_error("invalid path tag");for(size_t i=0;i<n;++i)command.points[i]=reader.number();list.push_back(command);
         }
         // Clips, gradients and group members use the original geometry. Only
-        // a standalone solid fill consumes its tessellated representation.
+        // a standalone solid fill consumes its tessellated representation (skipped on DX12-primary surfaces).
         Surface::Path* result=nullptr;
-        check(owner->create_path(list.data(),static_cast<uint32_t>(list.size()),even,&result,prepare_fill));
+        const bool realize=prepare_fill&&!(owner->hardware_accelerated()&&dx12_backend_available());
+        check(owner->create_path(list.data(),static_cast<uint32_t>(list.size()),even,&result,realize));
         paths.push_back(result);path_index[key]=result;return result;
     }
     void set_pixel_size(Resource& resource,uint64_t size) const {

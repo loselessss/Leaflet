@@ -8,6 +8,9 @@ struct Dx12TileApi {
     using PageRenderDirect = std::int32_t (*)(void*, std::uint32_t, std::uint32_t, std::uint32_t,
                                             UINT32, UINT32, float, float, float, std::uint32_t,
                                             void*, void*, std::uint64_t, std::uint64_t*);
+    using PageRenderAffine = std::int32_t (*)(void*, std::uint32_t, std::uint32_t, std::uint32_t,
+                                            UINT32, UINT32, float, float, float, float, float, float,
+                                            std::uint32_t, void*, void*, std::uint64_t, std::uint64_t*);
     using PageClose = void (*)(void*);
     using Render = std::int32_t (*)(void*, float, float, float, std::uint32_t, HANDLE);
     using RenderDirect = std::int32_t (*)(void*, float, float, float, std::uint32_t,
@@ -30,6 +33,7 @@ struct Dx12TileApi {
     OpenCached open_cached = nullptr;
     PageOpen page_open = nullptr;
     PageRenderDirect page_render_direct = nullptr;
+    PageRenderAffine page_render_affine = nullptr;
     PageClose page_close = nullptr;
     Render render = nullptr;
     RenderDirect render_direct = nullptr;
@@ -68,6 +72,7 @@ struct Dx12TileApi {
         bind(open_cached, "leaflet_dx12_tile_open_cached");
         bind(page_open, "leaflet_dx12_page_open");
         bind(page_render_direct, "leaflet_dx12_page_render_direct");
+        bind(page_render_affine, "leaflet_dx12_page_render_affine");
         bind(page_close, "leaflet_dx12_page_close");
         bind(render, "leaflet_dx12_tile_render_shared");
         bind(render_direct, "leaflet_dx12_tile_render_direct");
@@ -129,19 +134,6 @@ struct Dx12Pass {
     bool empty() const noexcept { return first == end; }
 };
 
-struct Dx12PageSpan {
-    std::size_t scene_begin = 0, scene_end = 0;
-    std::uint32_t dx12_begin = 0, dx12_end = 0;
-    std::uint32_t sample_mode = 0;
-    std::size_t fills = 0, paths = 0, scopes = 0, segments = 0;
-    bool is_full_page = false;
-};
-
-struct Dx12PagePlan {
-    std::vector<Dx12PageSpan> spans;
-    bool valid = false;
-};
-
 struct TileDx12Pass {
     std::size_t plan_first = 0, plan_end = 0;
     std::uint32_t dx12_begin = 0, dx12_end = 0;
@@ -182,6 +174,18 @@ bool dx12_supports(const SceneCommand& item, bool experimental, bool lum_mask) n
     case SPDF_D2D_SCENE_BITMAP:
         return item.cpu_bitmap != nullptr && item.cpu_bitmap->width > 0 &&
             item.cpu_bitmap->height > 0 && c.values[2] > c.values[0] && c.values[3] > c.values[1];
+    case SPDF_D2D_SCENE_BACKDROP_BITMAP:
+        return item.cpu_bitmap != nullptr && item.cpu_bitmap->width > 0 &&
+            item.cpu_bitmap->height > 0 && c.values[2] > c.values[0] && c.values[3] > c.values[1];
+    case SPDF_D2D_SCENE_MESH:
+        return !item.mesh_vertices.empty() && (item.mesh_vertices.size() % 18) == 0 &&
+            (item.mesh_vertices.size() / 18) <= 65536;
+    case SPDF_D2D_SCENE_PATTERN:
+        return item.pattern != nullptr && item.pattern->cpu_bitmap != nullptr &&
+            item.pattern->cpu_bitmap->width > 0 && item.pattern->cpu_bitmap->height > 0 &&
+            c.values[2] > c.values[0] && c.values[3] > c.values[1] &&
+            item.pattern->cell.right > item.pattern->cell.left &&
+            item.pattern->cell.bottom > item.pattern->cell.top;
     case SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN:
     case SPDF_D2D_SCENE_MASK_BEGIN:
         return c.uint_values[0] == 0 || lum_mask;
@@ -193,11 +197,9 @@ bool dx12_supports(const SceneCommand& item, bool experimental, bool lum_mask) n
     case SPDF_D2D_SCENE_COMPOSITE_POP:
     case SPDF_D2D_SCENE_CLIP_GROUP_POP:
     case SPDF_D2D_SCENE_CLIP_POP:
+    case SPDF_D2D_SCENE_RECT_CLIP_PUSH:
     case SPDF_D2D_SCENE_RECT_CLIP_POP:
         return true;
-    case SPDF_D2D_SCENE_RECT_CLIP_PUSH:
-        return !(c.flags & SPDF_D2D_SCENE_HAS_TRANSFORM) ||
-            (c.transform.m12 == 0 && c.transform.m21 == 0);
     default:
         return false;
     }
@@ -214,7 +216,9 @@ inline bool is_dx12_fill(const SpdfD2DSceneCommand& c, bool advanced) noexcept {
     if (c.type == SPDF_D2D_SCENE_BITMAP) {
         return c.values[4] > 0.0f;
     }
-    return c.type == SPDF_D2D_SCENE_LINEAR_GRADIENT || c.type == SPDF_D2D_SCENE_RADIAL_GRADIENT;
+    return c.type == SPDF_D2D_SCENE_LINEAR_GRADIENT || c.type == SPDF_D2D_SCENE_RADIAL_GRADIENT ||
+        c.type == SPDF_D2D_SCENE_BACKDROP_BITMAP || c.type == SPDF_D2D_SCENE_MESH ||
+        c.type == SPDF_D2D_SCENE_PATTERN;
 }
 
 inline bool is_opaque_white_paper(const SpdfD2DSceneCommand& c) noexcept {
@@ -282,7 +286,7 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
             path = &rect;
             break;
         case SPDF_D2D_SCENE_PATH_STROKE:
-            kind = 0;
+            kind = item.hairline ? 12u : 0u;
             value = c.uint_values[0];
             even_odd = 0;
             break;
@@ -295,6 +299,30 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
             path = nullptr;
             break;
         }
+        case SPDF_D2D_SCENE_BACKDROP_BITMAP: {
+            if (!item.cpu_bitmap) return false;
+            kind = 11;
+            const float op = 1.0f;
+            std::memcpy(&value, &op, sizeof(value));
+            even_odd = (c.uint_values[0] ? 1u : 0u) | 2u;
+            path = nullptr;
+            break;
+        }
+        case SPDF_D2D_SCENE_PATTERN: {
+            if (!item.pattern || !item.pattern->cpu_bitmap) return false;
+            kind = 11;
+            const float op = 1.0f;
+            std::memcpy(&value, &op, sizeof(value));
+            even_odd = 1u | 4u;
+            path = nullptr;
+            break;
+        }
+        case SPDF_D2D_SCENE_MESH:
+            kind = 13;
+            value = static_cast<std::uint32_t>(item.mesh_vertices.size() / 18);
+            even_odd = 0;
+            path = nullptr;
+            break;
         case SPDF_D2D_SCENE_LINEAR_GRADIENT:
         case SPDF_D2D_SCENE_RADIAL_GRADIENT:
             kind = c.type == SPDF_D2D_SCENE_LINEAR_GRADIENT ? 6 : 7;
@@ -369,7 +397,9 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
             }
         }
         if (kind == 11) {
-            const auto* bm = item.cpu_bitmap.get();
+            const auto* bm = (c.type == SPDF_D2D_SCENE_PATTERN && item.pattern)
+                ? item.pattern->cpu_bitmap.get() : item.cpu_bitmap.get();
+            if (!bm) return false;
             auto found = bitmap_ids.find(bm);
             std::uint32_t flags = 0;
             std::uint32_t img_id = 0;
@@ -390,10 +420,22 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
             append(c.values[1]);
             append(c.values[2]);
             append(c.values[3]);
+            if (even_odd & 4u) {
+                append(item.pattern->cell.left);
+                append(item.pattern->cell.top);
+                append(item.pattern->cell.right);
+                append(item.pattern->cell.bottom);
+            }
             if (flags == 1) {
                 if (bytes.size() + bm->bgra.size() > MAX_DX12_PAGE_BYTES) return false;
                 bytes.insert(bytes.end(), bm->bgra.begin(), bm->bgra.end());
             }
+        }
+        if (kind == 13 && !item.mesh_vertices.empty()) {
+            const auto mesh_bytes = item.mesh_vertices.size() * sizeof(float);
+            if (bytes.size() + mesh_bytes > MAX_DX12_PAGE_BYTES) return false;
+            const auto* raw = reinterpret_cast<const std::uint8_t*>(item.mesh_vertices.data());
+            bytes.insert(bytes.end(), raw, raw + mesh_bytes);
         }
         if (kind == 9)
             for (const auto alpha : item.transfer) append(alpha);
@@ -408,7 +450,7 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
 
 inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy) noexcept {
     Dx12PagePlan result;
-    if (policy == TileBackendPolicy::d2d || scene.needs_backdrop_recovery || !scene.data || !scene.replay) {
+    if (policy == TileBackendPolicy::d2d || scene.needs_backdrop_recovery || !scene.data) {
         return result;
     }
     const auto& commands = scene.data->commands;
@@ -416,7 +458,7 @@ inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy)
     if (count == 0 || count > MAX_DX12_PAGE_COMMANDS) return result;
     const bool advanced = policy == TileBackendPolicy::prefer_dx12 && dx12_experimental_paint();
     const bool lum_mask = advanced;
-    const auto& roles = scene.replay->replay_roles;
+    const auto* roles = scene.replay ? &scene.replay->replay_roles : nullptr;
 
     try {
         std::vector<std::size_t> match_end(count, SIZE_MAX);
@@ -479,23 +521,29 @@ inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy)
                     ++stats.paths;
                     stats.segments += item.tile_path->size();
                 }
-                if (type == SPDF_D2D_SCENE_BITMAP && item.cpu_bitmap) {
-                    has_advanced = true;
-                    const auto* bm = item.cpu_bitmap.get();
-                    if (range_bitmaps.emplace(bm, true).second) {
-                        stats.image_bytes += bm->bgra.size();
-                        if (stats.image_bytes > MAX_DX12_PAGE_IMAGE_BYTES) { log_fail("image_bytes_limit", k); return {}; }
+                if ((type == SPDF_D2D_SCENE_BITMAP || type == SPDF_D2D_SCENE_BACKDROP_BITMAP ||
+                        type == SPDF_D2D_SCENE_PATTERN)) {
+                    const auto* bm = (type == SPDF_D2D_SCENE_PATTERN && item.pattern)
+                        ? item.pattern->cpu_bitmap.get() : item.cpu_bitmap.get();
+                    if (bm) {
+                        has_advanced = true;
+                        if (range_bitmaps.emplace(bm, true).second) {
+                            stats.image_bytes += bm->bgra.size();
+                            if (stats.image_bytes > MAX_DX12_PAGE_IMAGE_BYTES) { log_fail("image_bytes_limit", k); return {}; }
+                        }
                     }
                 }
                 if ((type == SPDF_D2D_SCENE_CLIP_GROUP_PUSH || type == SPDF_D2D_SCENE_COMPOSITE_PUSH ||
                         type == SPDF_D2D_SCENE_OPACITY_PUSH || type == SPDF_D2D_SCENE_MASK_BEGIN ||
                         type == SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN) &&
-                        !(roles[k] & (Scene::SimpleOpen | Scene::Noop))) {
+                        !(roles && k < roles->size() && ((*roles)[k] & (Scene::SimpleOpen | Scene::Noop)))) {
                     ++stats.scopes;
                 }
                 if (type == SPDF_D2D_SCENE_LINEAR_GRADIENT || type == SPDF_D2D_SCENE_RADIAL_GRADIENT ||
                         type == SPDF_D2D_SCENE_MASK_BEGIN || type == SPDF_D2D_SCENE_MASK_END ||
-                        type == SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN || type == SPDF_D2D_SCENE_COMPOSITE_MASK_END) {
+                        type == SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN || type == SPDF_D2D_SCENE_COMPOSITE_MASK_END ||
+                        (type == SPDF_D2D_SCENE_PATH_STROKE && item.hairline) ||
+                        type == SPDF_D2D_SCENE_MESH) {
                     has_advanced = true;
                 }
                 if (const auto close = tile_scope_close(type)) {
@@ -534,9 +582,10 @@ inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy)
         // 1. Fast full-page check (skipping only leading paper FILL_RECT when counting fills).
         const auto full = analyze_range(0, count - 1, true, true);
         if (full.supported && full.fills > 0) {
+            const std::size_t min_full = (policy == TileBackendPolicy::draw_calls) ? DX12_MIN_FILLS : 1;
             const bool eligible = policy == TileBackendPolicy::automatic
                 ? (full.fills >= DX12_MIN_FILLS && (full.scopes >= 24 || (full.paths >= DX12_FLAT_PATH_FILLS && full.segments >= 8192)))
-                : full.fills >= (policy == TileBackendPolicy::draw_calls ? DX12_MIN_FILLS : 1);
+                : full.fills >= min_full;
             if (eligible) {
                 Dx12PageSpan span;
                 span.scene_begin = 0;
@@ -554,6 +603,7 @@ inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy)
                 return result;
             }
         }
+        if (!roles) return result;
 
         // 2. Scope-penetrating walk for hybrid pages.
         std::vector<Dx12PageSpan> candidates;
@@ -867,10 +917,19 @@ inline Dx12Pass plan_dx12_pass(const Scene& scene, const TilePlan& plan, TileBac
 
 bool dx12_transform_supported(const SpdfD2DTransform& transform, float dpi,
                               TileBackendPolicy policy) noexcept {
-    const auto scale = transform.m11 * dpi / 96;
+    if (!std::isfinite(transform.m11) || !std::isfinite(transform.m12) ||
+            !std::isfinite(transform.m21) || !std::isfinite(transform.m22) ||
+            !std::isfinite(transform.dx) || !std::isfinite(transform.dy) ||
+            dpi <= 0.0f || !std::isfinite(dpi)) {
+        return false;
+    }
+    const auto det = transform.m11 * transform.m22 - transform.m12 * transform.m21;
+    if (!std::isfinite(det) || std::fabs(det) <= 1e-12f) return false;
+    const auto scale = std::sqrt(std::fabs(det)) * dpi / 96.0f;
     const auto max_scale = policy == TileBackendPolicy::automatic ? 3.f : 64.f;
-    return transform.m12 == 0 && transform.m21 == 0 && transform.m11 == transform.m22 &&
-        scale >= .01f && scale <= max_scale;
+    if (scale < .01f || scale > max_scale) return false;
+    if (dx12_tile_api().page_render_affine != nullptr) return true;
+    return transform.m12 == 0 && transform.m21 == 0 && transform.m11 == transform.m22;
 }
 
 class Dx12TileRenderer {
@@ -1043,6 +1102,64 @@ public:
 
     bool ready_for(const std::shared_ptr<char>& id) const noexcept {
         return page_handle_ && !unavailable_ && identity_.lock() == id;
+    }
+
+    bool render_pass_affine(
+        leaflet_d3d12::SharedD3D12Context& d3d12,
+        const TileDx12Pass& pass,
+        const SpdfD2DTransform& local,
+        float dpi,
+        UINT32 width,
+        UINT32 height,
+        const std::shared_ptr<leaflet_d3d12::SharedTileSlot>& slot) noexcept {
+        if (!page_handle_ || unavailable_ || !slot || !slot->d3d12_resource) return false;
+        const auto& api = dx12_tile_api();
+        std::int32_t rc = -1;
+        if (api.page_render_affine) {
+            const float to_px = dpi / 96.0f;
+            rc = api.page_render_affine(
+                page_handle_,
+                pass.dx12_begin,
+                pass.dx12_end,
+                pass.sample_mode,
+                width,
+                height,
+                local.m11 * to_px,
+                local.m12 * to_px,
+                local.m21 * to_px,
+                local.m22 * to_px,
+                local.dx * to_px,
+                local.dy * to_px,
+                pass.clear_background,
+                slot->d3d12_resource.Get(),
+                d3d12.graphics_fence.Get(),
+                slot->graphics_fence_value,
+                &slot->copy_fence_value);
+        } else {
+            const auto scale = local.m11 * dpi / 96.0f;
+            const auto left = -local.dx / local.m11;
+            const auto top = -local.dy / local.m22;
+            rc = api.page_render_direct(
+                page_handle_,
+                pass.dx12_begin,
+                pass.dx12_end,
+                pass.sample_mode,
+                width,
+                height,
+                scale,
+                left,
+                top,
+                pass.clear_background,
+                slot->d3d12_resource.Get(),
+                d3d12.graphics_fence.Get(),
+                slot->graphics_fence_value,
+                &slot->copy_fence_value);
+        }
+        if (rc != 0) {
+            return false;
+        }
+        d3d12.graphics_wait_copy(slot->copy_fence_value);
+        return true;
     }
 
     bool render_pass(

@@ -769,7 +769,7 @@ fn compact_list_capacity(tiles: u64, command_count: u32) -> u32 {
     }
 }
 
-const VECTOR_CACHE_VERSION: u32 = 2;
+const VECTOR_CACHE_VERSION: u32 = 3;
 
 pub struct Renderer {
     pipelines: Arc<DevicePipelines>,
@@ -1051,7 +1051,7 @@ impl Renderer {
     pub fn adapter_name(&self) -> &str { &self.pipelines.adapter }
 
     fn plan_frame(&self, zoom: f32, origin: [f32; 2], background: u32,
-                  sample_compositing: u32) -> (u32, u32, bool, [u32; 5], bool, [u32; 13]) {
+                  sample_compositing: u32) -> (u32, u32, bool, [u32; 5], bool, [u32; 18]) {
         let tiles_x = self.width.div_ceil(TILE);
         let tiles_y = self.height.div_ceil(TILE);
         let [left, top, right, bottom] = self.fill_bounds;
@@ -1068,6 +1068,7 @@ impl Renderer {
         let binning = [zoom.to_bits(), origin[0].to_bits(), origin[1].to_bits(),
                        u32::from(indirect), if indirect { background } else { 0 }];
         let rebuild = self.last_binning != Some(binning);
+        let inv = 1.0f32 / zoom;
         let constants = [
             self.width, self.height, 0, self.command_count, tiles_x,
             zoom.to_bits(), origin[0].to_bits(), origin[1].to_bits(), background,
@@ -1075,6 +1076,11 @@ impl Renderer {
             u32::from(indirect),
             self.row_pitch / 4,
             self.list_capacity,
+            inv.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            inv.to_bits(),
+            0,
         ];
         (tiles_x, tiles_y, indirect, binning, rebuild, constants)
     }
@@ -1093,7 +1099,7 @@ impl Renderer {
         timestamps: &ID3D12QueryHeap,
         list: &ID3D12GraphicsCommandList,
         output_uav: u64,
-        constants: &[u32; 13],
+        constants: &[u32; 18],
         tiles_x: u32,
         tiles_y: u32,
         indirect: bool,
@@ -1646,11 +1652,56 @@ impl PageRenderer {
         wait_graphics_fence: Option<&ID3D12Fence>,
         wait_graphics_value: u64,
     ) -> Result<u64> {
+        let dx = -origin[0] * zoom;
+        let dy = -origin[1] * zoom;
+        self.render_range_affine_direct(
+            cmd_start, cmd_end, sample_compositing, width, height,
+            [zoom, 0.0, 0.0, zoom, dx, dy], background, texture,
+            wait_graphics_fence, wait_graphics_value,
+        )
+    }
+
+    pub unsafe fn render_range_affine_direct(
+        &mut self,
+        cmd_start: u32,
+        cmd_end: u32,
+        sample_compositing: u32,
+        width: u32,
+        height: u32,
+        matrix: [f32; 6],
+        background: u32,
+        texture: &ID3D12Resource,
+        wait_graphics_fence: Option<&ID3D12Fence>,
+        wait_graphics_value: u64,
+    ) -> Result<u64> {
         if width == 0 || height == 0 || width > 2048 || height > 2048
             || cmd_start >= cmd_end || cmd_end > self.command_count
+            || matrix.iter().any(|v| !v.is_finite())
         {
             return Err(Error::from(E_FAIL));
         }
+        let [m11, m12, m21, m22, dx, dy] = matrix;
+        let det = m11 * m22 - m12 * m21;
+        if det.abs() <= 1e-12 || !det.is_finite() {
+            return Err(Error::from(E_FAIL));
+        }
+        let inv11 = m22 / det;
+        let inv12 = -m12 / det;
+        let inv21 = -m21 / det;
+        let inv22 = m11 / det;
+        let page_left = -(inv11 * dx + inv21 * dy);
+        let page_top = -(inv12 * dx + inv22 * dy);
+        let zoom = det.abs().sqrt();
+        if ![inv11, inv12, inv21, inv22, page_left, page_top, zoom].into_iter().all(f32::is_finite) {
+            return Err(Error::from(E_FAIL));
+        }
+        let transform_flags = if m12 == 0.0 && m21 == 0.0 && m11 == m22 && m11 > 0.0 {
+            0u32
+        } else if (m12 == 0.0 && m21 == 0.0) || (m11 == 0.0 && m22 == 0.0) {
+            1u32
+        } else {
+            2u32
+        };
         let desc = texture.GetDesc();
         if desc.Width != width.into() || desc.Height != height
             || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
@@ -1679,8 +1730,9 @@ impl PageRenderer {
         let scratch = self.scratch.as_mut().unwrap();
         let constants = [
             width, height, cmd_start, cmd_end, tiles_x,
-            zoom.to_bits(), origin[0].to_bits(), origin[1].to_bits(), background,
+            zoom.to_bits(), page_left.to_bits(), page_top.to_bits(), background,
             sample_mode, u32::from(indirect), row_pitch / 4, scratch.list_capacity,
+            inv11.to_bits(), inv12.to_bits(), inv21.to_bits(), inv22.to_bits(), transform_flags,
         ];
         let ring = &mut scratch.async_ring;
         let slot_idx = ring.ring_index % RING_SLOTS;

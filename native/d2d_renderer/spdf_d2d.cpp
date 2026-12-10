@@ -303,7 +303,11 @@ public:
         ComPtr<ID2D1Image> image{};
         std::shared_ptr<const CpuBitmap> cpu_bitmap{};
     };
-    struct PatternData {ComPtr<ID2D1CommandList> source;D2D1_RECT_F cell{};};
+    struct PatternData {
+        ComPtr<ID2D1CommandList> source;
+        D2D1_RECT_F cell{};
+        std::shared_ptr<const CpuBitmap> cpu_bitmap;
+    };
     struct Pattern {Surface* owner=nullptr;std::shared_ptr<const PatternData> data;ComPtr<ID2D1ImageBrush> brush;};
     HRESULT bind_pattern(const std::shared_ptr<const PatternData>& data,std::unique_ptr<Pattern>& output) noexcept {
         try {auto created=std::make_unique<Pattern>();created->owner=this;created->data=data;
@@ -334,6 +338,7 @@ public:
         Surface* owner;
         ComPtr<ID2D1StrokeStyle1> resource;
         bool hairline = false;
+        bool has_dashes = false;
     };
     struct Mesh {Surface* owner;ComPtr<ID2D1GradientMesh> resource;};
 
@@ -1132,6 +1137,7 @@ public:
             return result;
         }
         created->hairline = hairline;
+        created->has_dashes = dash_count != 0;
         *stroke_style = created;
         return S_OK;
     }
@@ -2667,6 +2673,9 @@ public:
         configure_antialiasing();
         return prepare_worker_target(width, height);
     }
+    void set_worker_target_size(UINT32 width, UINT32 height) noexcept {
+        worker_target_size_ = D2D1::SizeF(width * 96 / dpi_, height * 96 / dpi_);
+    }
     HRESULT prepare_worker_target(UINT32 width, UINT32 height) noexcept {
         const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi_, dpi_);
@@ -3392,6 +3401,19 @@ struct SceneBinding {
 
 constexpr std::size_t LARGE_SCENE_COMMANDS = 24 * 1024;
 
+struct Dx12PageSpan {
+    std::size_t scene_begin = 0, scene_end = 0;
+    std::uint32_t dx12_begin = 0, dx12_end = 0;
+    std::uint32_t sample_mode = 0;
+    std::size_t fills = 0, paths = 0, scopes = 0, segments = 0;
+    bool is_full_page = false;
+};
+
+struct Dx12PagePlan {
+    std::vector<Dx12PageSpan> spans;
+    bool valid = false;
+};
+
 struct Scene {
     struct ScratchCache {
         std::wstring root;
@@ -3408,6 +3430,8 @@ struct Scene {
     ComPtr<ID2D1CommandList> display_list;
     bool recordable = true;
     bool needs_backdrop_recovery = false;
+    bool dx12_full_page = false;
+    Dx12PagePlan dx12_plan;
     struct RasterGroup {
         std::size_t end = 0;
         D2D1_RECT_F bounds{};
@@ -3836,6 +3860,33 @@ void prepare_spatial_ranges(const Scene* scene, Scene::ReplayIndex& replay) {
     }
 }
 
+void ensure_replay_index(Scene* scene) {
+    if (!scene || scene->replay || !scene->data) return;
+    auto replay = std::make_shared<Scene::ReplayIndex>();
+    prepare_raster_groups(scene, *replay);
+    if (scene->needs_backdrop_recovery) scene->raster_groups.clear();
+    prepare_cull_blocks(scene, *replay);
+    prepare_spatial_ranges(scene, *replay);
+    for (std::size_t index = 0; index < replay->scope_at.size(); ++index)
+        if (replay->scope_at[index] != UINT32_MAX) replay->replay_roles[index] |= Scene::Scope;
+    for (const auto& group : scene->raster_groups) replay->replay_roles[group.first] |= Scene::Raster;
+    for (std::size_t first = 0; first < replay->scope_at.size(); ++first) {
+        const auto scope = replay->scope_at[first];
+        if (scope == UINT32_MAX) continue;
+        const auto& command = scene->data->commands[first].command;
+        if (command.type != SPDF_D2D_SCENE_COMPOSITE_PUSH || command.uint_values[0] != 0 ||
+                command.uint_values[1] != 0 || (replay->replay_roles[first] & Scene::SimpleOpen)) continue;
+        if (first + 1 >= replay->scope_at.size()) continue;
+        const auto child = replay->scope_at[first + 1];
+        if (child == UINT32_MAX || replay->scopes[child].end + 1 != replay->scopes[scope].end ||
+                scene->data->commands[first + 1].command.type != SPDF_D2D_SCENE_CLIP_GROUP_PUSH) continue;
+        replay->replay_roles[first] |= Scene::IsolatedClipOpen;
+        replay->replay_roles[first + 1] |= Scene::FusedClipBoundary;
+        replay->replay_roles[replay->scopes[child].end] |= Scene::FusedClipBoundary;
+    }
+    scene->replay = std::move(replay);
+}
+
 // Compile one tile at a time. Unknown bounds and state transitions stay live;
 // all retained openers/closers remain balanced and in PDF paint order.
 bool compile_tile_plan(Surface* surface, const Scene& scene,
@@ -4195,6 +4246,52 @@ HRESULT Surface::record_pattern(void* input,const D2D1_RECT_F& view,const D2D1_R
         recorder.d2d_context_->SetTarget(nullptr);if(SUCCEEDED(result))result=ended;
         if(SUCCEEDED(result))result=commands->Close();if(FAILED(result))return result;
         auto data=std::make_shared<PatternData>();data->source=commands;data->cell=cell;
+        if (dx12_backend_available()) {
+            const float cw = cell.right - cell.left;
+            const float ch = cell.bottom - cell.top;
+            if (cw > 0.0f && ch > 0.0f && std::isfinite(cw) && std::isfinite(ch)) {
+                const UINT pw = (std::clamp)(static_cast<UINT>(std::ceil(cw * 2.0f)), 1u, 1024u);
+                const UINT ph = (std::clamp)(static_cast<UINT>(std::ceil(ch * 2.0f)), 1u, 1024u);
+                ComPtr<ID2D1Bitmap1> target, stage;
+                const auto target_props = D2D1::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_TARGET,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                    96.0f, 96.0f);
+                const auto read_props = D2D1::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                    96.0f, 96.0f);
+                if (SUCCEEDED(recorder.d2d_context_->CreateBitmap(D2D1::SizeU(pw, ph), nullptr, 0, target_props, &target))) {
+                    recorder.d2d_context_->SetTarget(target.Get());
+                    recorder.d2d_context_->BeginDraw();
+                    recorder.d2d_context_->Clear(D2D1::ColorF(0, 0.0f));
+                    recorder.d2d_context_->SetTransform(
+                        D2D1::Matrix3x2F::Translation(-cell.left, -cell.top) *
+                        D2D1::Matrix3x2F::Scale(static_cast<float>(pw) / cw, static_cast<float>(ph) / ch));
+                    recorder.d2d_context_->DrawImage(commands.Get());
+                    const HRESULT draw_hr = recorder.d2d_context_->EndDraw();
+                    recorder.d2d_context_->SetTarget(nullptr);
+                    if (SUCCEEDED(draw_hr) &&
+                            SUCCEEDED(recorder.d2d_context_->CreateBitmap(D2D1::SizeU(pw, ph), nullptr, 0, read_props, &stage)) &&
+                            SUCCEEDED(stage->CopyFromBitmap(nullptr, target.Get(), nullptr))) {
+                        D2D1_MAPPED_RECT mapped{};
+                        if (SUCCEEDED(stage->Map(D2D1_MAP_OPTIONS_READ, &mapped))) {
+                            auto cpu = std::make_shared<CpuBitmap>();
+                            cpu->width = pw;
+                            cpu->height = ph;
+                            const auto row_bytes = static_cast<std::size_t>(pw) * 4;
+                            cpu->bgra.resize(row_bytes * ph);
+                            for (UINT r = 0; r < ph; ++r) {
+                                std::memcpy(cpu->bgra.data() + static_cast<std::size_t>(r) * row_bytes,
+                                            mapped.bits + static_cast<std::size_t>(r) * mapped.pitch, row_bytes);
+                            }
+                            stage->Unmap();
+                            data->cpu_bitmap = std::move(cpu);
+                        }
+                    }
+                }
+            }
+        }
         return bind_pattern(data,output);
     }catch(...){return E_OUTOFMEMORY;}
 }
@@ -4764,10 +4861,7 @@ struct Dx12Worker {
             } else if (task.type == Task::RenderPure) {
                 bool ok = false;
                 if (active && task.d3d12 && task.pure_slot && page_dx12.ready_for(task.job->identity.lock())) {
-                    const auto scale = task.local.m11 * task.dpi / 96.0f;
-                    const auto left = -task.local.dx / task.local.m11;
-                    const auto top = -task.local.dy / task.local.m22;
-                    if (page_dx12.render_pass(*task.d3d12, task.pure_pass, scale, left, top,
+                    if (page_dx12.render_pass_affine(*task.d3d12, task.pure_pass, task.local, task.dpi,
                             task.width, task.height, task.pure_slot)) {
                         SharpTile tile;
                         tile.bounds = task.region;
@@ -4799,13 +4893,10 @@ struct Dx12Worker {
                 if (task.hybrid) {
                     auto& hybrid = *task.hybrid;
                     if (active && task.d3d12 && page_dx12.ready_for(task.job->identity.lock())) {
-                        const auto scale = hybrid.local.m11 * hybrid.dpi / 96.0f;
-                        const auto left = -hybrid.local.dx / hybrid.local.m11;
-                        const auto top = -hybrid.local.dy / hybrid.local.m22;
                         for (std::size_t p = 0; p < hybrid.passes.size(); ++p) {
                             if (task.job->cancelled->load() || task.job->identity.expired()) break;
-                            hybrid.ok[p] = page_dx12.render_pass(
-                                *task.d3d12, hybrid.passes[p], scale, left, top,
+                            hybrid.ok[p] = page_dx12.render_pass_affine(
+                                *task.d3d12, hybrid.passes[p], hybrid.local, hybrid.dpi,
                                 hybrid.width, hybrid.height, hybrid.slots[p]);
                         }
                     }
@@ -4852,7 +4943,10 @@ std::unique_ptr<Scene> make_worker_scene(Surface* owner, const Scene& source) {
     result->data = source.data;
     result->replay = source.replay;
     result->scratch_cache = source.scratch_cache;
-    result->needs_backdrop_recovery=source.needs_backdrop_recovery;
+    result->recordable = source.recordable;
+    result->needs_backdrop_recovery = source.needs_backdrop_recovery;
+    result->dx12_full_page = source.dx12_full_page;
+    result->dx12_plan = source.dx12_plan;
     return result;
 }
 
@@ -5034,7 +5128,8 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
             if (use_page_dx12) {
                 const auto policy = tile_backend_policy();
                 if (new_scene && policy != TileBackendPolicy::d2d) {
-                    queue->page_plan = plan_dx12_page(*job->scene, policy);
+                    queue->page_plan = job->scene->dx12_plan.valid
+                        ? job->scene->dx12_plan : plan_dx12_page(*job->scene, policy);
                 }
                 const bool page_has_dx12 = policy != TileBackendPolicy::d2d &&
                     queue->page_plan.valid && !queue->page_plan.spans.empty() &&
@@ -5074,28 +5169,81 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
                     job->result = E_OUTOFMEMORY;
                 }
 
+                const bool pure_fast_path = page_has_dx12 &&
+                    queue->page_plan.spans.size() == 1 &&
+                    queue->page_plan.spans.front().is_full_page &&
+                    dx12_transform_supported(job->transform, job->dpi, policy);
+                if (!pure_fast_path && !job->scene->replay && SUCCEEDED(job->result)) {
+                    try { ensure_replay_index(job->scene.get()); }
+                    catch (...) { job->result = E_OUTOFMEMORY; }
+                }
+
+                const auto tile_paper_clear = [&](const SpdfD2DTransform& local, UINT32 pw, UINT32 ph) noexcept -> bool {
+                    if (job->scene->data->commands.empty()) return false;
+                    const auto& paper = job->scene->data->commands.front().command;
+                    if (!dx12_detail::is_opaque_white_paper(paper)) return false;
+                    const float to_px = job->dpi / 96.0f;
+                    const float m11 = local.m11 * to_px, m12 = local.m12 * to_px;
+                    const float m21 = local.m21 * to_px, m22 = local.m22 * to_px;
+                    const float dx = local.dx * to_px, dy = local.dy * to_px;
+                    const float det = m11 * m22 - m12 * m21;
+                    if (!std::isfinite(det) || std::fabs(det) <= 1e-12f) return false;
+                    const float i11 = m22 / det, i12 = -m12 / det, i21 = -m21 / det, i22 = m11 / det;
+                    const float ox = -(i11 * dx + i21 * dy), oy = -(i12 * dx + i22 * dy);
+                    const float cx[2] = {0.0f, static_cast<float>(pw)};
+                    const float cy[2] = {0.0f, static_cast<float>(ph)};
+                    for (int yi = 0; yi < 2; ++yi) {
+                        for (int xi = 0; xi < 2; ++xi) {
+                            const float px = ox + cx[xi] * i11 + cy[yi] * i21;
+                            const float py = oy + cx[xi] * i12 + cy[yi] * i22;
+                            if (px < paper.values[0] || px > paper.values[2] ||
+                                    py < paper.values[1] || py > paper.values[3]) {
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
+                };
+
                 for (std::size_t r = 0; r < work.size() && SUCCEEDED(job->result); ++r) {
                     if (job->cancelled->load() || job->identity.expired()) break;
                     auto& rw = work[r];
                     rw.region = job->regions[r];
                     rw.pixel_width = rw.region.right - rw.region.left + 2 * SHARP_TILE_BORDER;
                     rw.pixel_height = rw.region.bottom - rw.region.top + 2 * SHARP_TILE_BORDER;
-                    job->result = job->renderer->prepare_worker_target(rw.pixel_width, rw.pixel_height);
-                    if (FAILED(job->result)) break;
                     rw.local = job->transform;
                     rw.local.dx += (float(job->margin) + SHARP_TILE_BORDER - rw.region.left) * 96 / job->dpi;
                     rw.local.dy += (float(job->margin) + SHARP_TILE_BORDER - rw.region.top) * 96 / job->dpi;
-                    rw.planned = compile_tile_plan(job->renderer.get(), *job->scene, rw.local, rw.plan);
-                    if (job->cancelled->load() || job->identity.expired()) break;
-                    if (page_has_dx12 && rw.planned && rw.pixel_width <= 1028 && rw.pixel_height <= 1028 &&
-                            dx12_transform_supported(rw.local, job->dpi, policy)) {
-                        rw.passes = select_tile_dx12_passes(
-                            queue->page_plan, *job->scene, rw.plan, policy,
-                            rw.local, job->dpi, rw.pixel_width, rw.pixel_height);
-                        if (GetEnvironmentVariableW(L"LEAFLET_DX12_TRACE", nullptr, 0)) {
-                            std::fprintf(stderr, "DX12 tile[%zu]: plan=%d cmds=%zu passes=%zu pure=%d\n",
-                                r, rw.planned, rw.plan.commands.size(), rw.passes.size(),
-                                (!rw.passes.empty() && rw.passes.front().is_pure_dx12) ? 1 : 0);
+                    if (pure_fast_path && rw.pixel_width <= 1028 && rw.pixel_height <= 1028) {
+                        const auto& span = queue->page_plan.spans.front();
+                        TileDx12Pass pass;
+                        pass.dx12_begin = span.dx12_begin;
+                        pass.dx12_end = span.dx12_end;
+                        pass.sample_mode = span.sample_mode;
+                        pass.is_pure_dx12 = true;
+                        if (span.scene_begin == 0 &&
+                                tile_paper_clear(rw.local, rw.pixel_width, rw.pixel_height) &&
+                                pass.dx12_begin + 1 < pass.dx12_end) {
+                            pass.clear_background = 0xffffffffu;
+                            pass.dx12_begin += 1;
+                        }
+                        try { rw.passes.push_back(pass); }
+                        catch (...) { rw.passes.clear(); }
+                    } else {
+                        if (!job->scene->replay) ensure_replay_index(job->scene.get());
+                        job->renderer->set_worker_target_size(rw.pixel_width, rw.pixel_height);
+                        rw.planned = compile_tile_plan(job->renderer.get(), *job->scene, rw.local, rw.plan);
+                        if (job->cancelled->load() || job->identity.expired()) break;
+                        if (page_has_dx12 && rw.planned && rw.pixel_width <= 1028 && rw.pixel_height <= 1028 &&
+                                dx12_transform_supported(rw.local, job->dpi, policy)) {
+                            rw.passes = select_tile_dx12_passes(
+                                queue->page_plan, *job->scene, rw.plan, policy,
+                                rw.local, job->dpi, rw.pixel_width, rw.pixel_height);
+                            if (GetEnvironmentVariableW(L"LEAFLET_DX12_TRACE", nullptr, 0)) {
+                                std::fprintf(stderr, "DX12 tile[%zu]: plan=%d cmds=%zu passes=%zu pure=%d\n",
+                                    r, rw.planned, rw.plan.commands.size(), rw.passes.size(),
+                                    (!rw.passes.empty() && rw.passes.front().is_pure_dx12) ? 1 : 0);
+                            }
                         }
                     }
                     if (rw.passes.size() == 1 && rw.passes.front().is_pure_dx12 && pure_sync) {
@@ -5133,6 +5281,15 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
                 TilePlan remaining;
                 const auto render_d2d_or_hybrid = [&](RegionWork& rw, bool allow_hybrid) {
                     if (FAILED(job->result) || job->cancelled->load() || job->identity.expired()) return;
+                    if (!job->scene->replay) {
+                        try { ensure_replay_index(job->scene.get()); }
+                        catch (...) { job->result = E_OUTOFMEMORY; return; }
+                    }
+                    if (!rw.planned) {
+                        job->renderer->set_worker_target_size(rw.pixel_width, rw.pixel_height);
+                        rw.planned = compile_tile_plan(job->renderer.get(), *job->scene, rw.local, rw.plan);
+                        if (job->cancelled->load() || job->identity.expired()) return;
+                    }
                     SharpTile tile;
                     tile.bounds = rw.region;
                     std::optional<RasterScratchKey> raster_key;
@@ -5146,6 +5303,8 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
                     if (raster_hit) {
                         tile.backend = TILE_D2D;
                     } else {
+                        job->result = job->renderer->prepare_worker_target(rw.pixel_width, rw.pixel_height);
+                        if (FAILED(job->result)) return;
                         std::shared_ptr<HybridDx12Batch> hybrid;
                         std::vector<std::size_t> insert_pos;
                         const TilePlan* d2d_plan = rw.planned ? &rw.plan : nullptr;
@@ -5198,7 +5357,6 @@ void run_sharp_queue(const std::shared_ptr<SharpQueue>& queue) noexcept {
                             }
                         }
 
-                        job->result = job->renderer->prepare_worker_target(rw.pixel_width, rw.pixel_height);
                         if (SUCCEEDED(job->result)) {
                             try {
                                 const auto* bind_plan = hybrid ? &rw.plan.commands : (d2d_plan ? &d2d_plan->commands : nullptr);
@@ -6531,11 +6689,12 @@ std::int32_t spdf_d2d_create_scene(
                 stored.jpeg = source->jpeg;
                 stored.planes = source->planes;
                 stored.cpu_bitmap = source->cpu_bitmap;
-                if (type == SPDF_D2D_SCENE_BITMAP && stored.cpu_bitmap) ++data->dx12_path_fills;
+                if (stored.cpu_bitmap) ++data->dx12_path_fills;
             } else if(type==SPDF_D2D_SCENE_PATTERN){
                 const auto* pattern=static_cast<Surface::Pattern*>(commands[index].resource);
                 if(!pattern||pattern->owner!=created->owner||!pattern->data)return static_cast<int32_t>(E_INVALIDARG);
                 stored.pattern=pattern->data;
+                if (stored.pattern->cpu_bitmap) ++data->dx12_path_fills;
             } else if (type == SPDF_D2D_SCENE_CLIP_PUSH ||
                     type == SPDF_D2D_SCENE_CLIP_GROUP_PUSH ||
                     type == SPDF_D2D_SCENE_PATH_FILL ||
@@ -6557,8 +6716,8 @@ std::int32_t spdf_d2d_create_scene(
                 }
             }
             if (type == SPDF_D2D_SCENE_PATH_STROKE) {
-                stored.tile_path.reset();
                 stored.even_odd = false;
+                bool has_dashes = false;
                 if (commands[index].stroke_style != nullptr) {
                     const auto* source = static_cast<Surface::StrokeStyle*>(commands[index].stroke_style);
                     if (source->owner != created->owner || !source->resource) {
@@ -6566,33 +6725,41 @@ std::int32_t spdf_d2d_create_scene(
                     }
                     stored.stroke_style = source->resource;
                     stored.hairline = source->hairline;
+                    has_dashes = source->has_dashes;
                 }
-                if (dx12_backend_available() && stored.command.values[0] > 0.0f && !stored.hairline) {
-                    float tol = 0.05f;
-                    if (stored.command.flags & SPDF_D2D_SCENE_HAS_TRANSFORM) {
-                        const auto& t = stored.command.transform;
-                        const float sx = std::hypot(t.m11, t.m12);
-                        const float sy = std::hypot(t.m21, t.m22);
-                        const float min_scale = (std::min)(sx, sy);
-                        if (min_scale > 1e-6f && min_scale < 1.0f) {
-                            tol = (std::min)(0.05f / min_scale, 100.0f);
-                        }
-                    }
-                    Surface::PathCaptureSink sink;
-                    const HRESULT whr = stored.geometry->Widen(
-                        stored.command.values[0], stored.stroke_style.Get(),
-                        nullptr, tol, &sink);
-                    if (SUCCEEDED(whr) && SUCCEEDED(sink.Close()) &&
-                            !sink.figure_open && !sink.overflowed && !sink.commands.empty()) {
-                        stored.tile_path = std::make_shared<const std::vector<SpdfD2DPathCommand>>(
-                            std::move(sink.commands));
+                if (stored.hairline && !has_dashes) {
+                    if (stored.tile_path && !stored.tile_path->empty()) {
                         ++data->dx12_path_fills;
-                    } else if (GetEnvironmentVariableW(L"LEAFLET_DX12_TRACE", nullptr, 0)) {
-                        std::fprintf(stderr,
-                            "DX12 Widen failed idx=%u hr=0x%08lx open=%d over=%d cmds=%zu sw=%.3f tol=%.3f\n",
-                            index, static_cast<unsigned long>(whr),
-                            sink.figure_open ? 1 : 0, sink.overflowed ? 1 : 0,
-                            sink.commands.size(), stored.command.values[0], tol);
+                    }
+                } else {
+                    stored.tile_path.reset();
+                    if (dx12_backend_available() && stored.command.values[0] > 0.0f && !stored.hairline) {
+                        float tol = 0.05f;
+                        if (stored.command.flags & SPDF_D2D_SCENE_HAS_TRANSFORM) {
+                            const auto& t = stored.command.transform;
+                            const float sx = std::hypot(t.m11, t.m12);
+                            const float sy = std::hypot(t.m21, t.m22);
+                            const float min_scale = (std::min)(sx, sy);
+                            if (min_scale > 1e-6f && min_scale < 1.0f) {
+                                tol = (std::min)(0.05f / min_scale, 100.0f);
+                            }
+                        }
+                        Surface::PathCaptureSink sink;
+                        const HRESULT whr = stored.geometry->Widen(
+                            stored.command.values[0], stored.stroke_style.Get(),
+                            nullptr, tol, &sink);
+                        if (SUCCEEDED(whr) && SUCCEEDED(sink.Close()) &&
+                                !sink.figure_open && !sink.overflowed && !sink.commands.empty()) {
+                            stored.tile_path = std::make_shared<const std::vector<SpdfD2DPathCommand>>(
+                                std::move(sink.commands));
+                            ++data->dx12_path_fills;
+                        } else if (GetEnvironmentVariableW(L"LEAFLET_DX12_TRACE", nullptr, 0)) {
+                            std::fprintf(stderr,
+                                "DX12 Widen failed idx=%u hr=0x%08lx open=%d over=%d cmds=%zu sw=%.3f tol=%.3f\n",
+                                index, static_cast<unsigned long>(whr),
+                                sink.figure_open ? 1 : 0, sink.overflowed ? 1 : 0,
+                                sink.commands.size(), stored.command.values[0], tol);
+                        }
                     }
                 }
             }
@@ -6623,6 +6790,7 @@ std::int32_t spdf_d2d_create_scene(
                 stored.mesh_vertices.resize(commands[index].data_count);
                 std::memcpy(stored.mesh_vertices.data(),commands[index].data,stored.mesh_vertices.size()*sizeof(float));
                 for(const auto value:stored.mesh_vertices)if(!std::isfinite(value))return E_INVALIDARG;
+                ++data->dx12_path_fills;
             } else if (commands[index].data_count != 0) {
                 return static_cast<std::int32_t>(E_INVALIDARG);
             }
@@ -6640,38 +6808,23 @@ std::int32_t spdf_d2d_create_scene(
         const auto bound = bind_scene(created.get());
         if (FAILED(bound)) return static_cast<std::int32_t>(bound);
         const auto policy = tile_backend_policy();
-        // Recordable vector pages also need a tile plan when their draw calls
-        // can be split between GPU backends. Keep command-list display intact.
-        const bool index_for_dx12 = created->recordable && created->owner->hardware_accelerated()
-            && dx12_backend_available() && created->data->dx12_path_fills >=
+        const bool try_dx12 = created->owner->hardware_accelerated() && dx12_backend_available() &&
+            !created->needs_backdrop_recovery && policy != TileBackendPolicy::d2d &&
+            (!created->recordable || created->data->dx12_path_fills >=
                 (policy == TileBackendPolicy::prefer_dx12 ? 1 :
-                    (policy == TileBackendPolicy::draw_calls ? DX12_MIN_FILLS : DX12_FLAT_PATH_FILLS));
-        if (!created->recordable || index_for_dx12) {
-            auto replay = std::make_shared<Scene::ReplayIndex>();
-            prepare_raster_groups(created.get(), *replay);
-            if(created->needs_backdrop_recovery)created->raster_groups.clear();
-            prepare_cull_blocks(created.get(), *replay);
-            prepare_spatial_ranges(created.get(), *replay);
-            for (std::size_t index = 0; index < replay->scope_at.size(); ++index)
-                if (replay->scope_at[index] != UINT32_MAX) replay->replay_roles[index] |= Scene::Scope;
-            for (const auto& group : created->raster_groups) replay->replay_roles[group.first] |= Scene::Raster;
-            // A Normal isolated group with one geometry clip can share one
-            // capture. Leave simple scopes on the existing native-layer route.
-            for (std::size_t first = 0; first < replay->scope_at.size(); ++first) {
-                const auto scope = replay->scope_at[first];
-                if (scope == UINT32_MAX) continue;
-                const auto& command = created->data->commands[first].command;
-                if (command.type != SPDF_D2D_SCENE_COMPOSITE_PUSH || command.uint_values[0] != 0 ||
-                        command.uint_values[1] != 0 || (replay->replay_roles[first] & Scene::SimpleOpen)) continue;
-                if (first + 1 >= replay->scope_at.size()) continue;
-                const auto child = replay->scope_at[first + 1];
-                if (child == UINT32_MAX || replay->scopes[child].end + 1 != replay->scopes[scope].end ||
-                        created->data->commands[first + 1].command.type != SPDF_D2D_SCENE_CLIP_GROUP_PUSH) continue;
-                replay->replay_roles[first] |= Scene::IsolatedClipOpen;
-                replay->replay_roles[first + 1] |= Scene::FusedClipBoundary;
-                replay->replay_roles[replay->scopes[child].end] |= Scene::FusedClipBoundary;
+                    (policy == TileBackendPolicy::draw_calls ? DX12_MIN_FILLS : DX12_FLAT_PATH_FILLS)));
+        if (try_dx12) {
+            created->dx12_plan = plan_dx12_page(*created, policy);
+            created->dx12_full_page = created->dx12_plan.valid &&
+                created->dx12_plan.spans.size() == 1 &&
+                created->dx12_plan.spans.front().is_full_page;
+        }
+        // Pure DX12 pages execute directly on GPU compute without D2D spatial indexing or tile planning.
+        if (!created->dx12_full_page && (!created->recordable || try_dx12)) {
+            ensure_replay_index(created.get());
+            if (try_dx12 && !created->dx12_plan.valid) {
+                created->dx12_plan = plan_dx12_page(*created, policy);
             }
-            created->replay = std::move(replay);
         }
         *scene = created.release();
         return static_cast<std::int32_t>(S_OK);

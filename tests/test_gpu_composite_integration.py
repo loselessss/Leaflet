@@ -489,8 +489,10 @@ class CompositeIntegrationTests(unittest.TestCase):
                         self.surface.end_frame()
                         error = [abs(a-b) for a,b in zip(actual, expected)]
                         if backends & 2:
-                            self.assertLessEqual(max(error), 8)
-                            self.assertLess(self._mean_bgra_diff(actual, expected), 0.5)
+                            is_general_affine = (transform[1] != 0 or transform[2] != 0) and (
+                                transform[0] != 0 or transform[3] != 0)
+                            self.assertLessEqual(max(error), 24 if is_general_affine else 8)
+                            self.assertLess(self._mean_bgra_diff(actual, expected), 1.0 if is_general_affine else 0.5)
                         else:
                             self.assertLessEqual(max(error), 3)
         finally:
@@ -1290,3 +1292,116 @@ class CompositeIntegrationTests(unittest.TestCase):
             box_path.close()
             line_path.close()
             stroke_style.close()
+
+    def test_dx12_stage5_hairlines_rotated_affine_mesh_and_pattern(self):
+        import subprocess
+        import sys
+        surface = self.surface
+        dll = Path(__file__).resolve().parents[1] / "native/bin/leaflet_dx12_experiment.dll"
+        if not dll.is_file() or surface.info.driver != "hardware":
+            self.skipTest("DX12 hardware experiment DLL required")
+        policy = os.environ.get("LEAFLET_DX12_TILES")
+        if policy == "0":
+            self.skipTest("DX12 tiles disabled")
+        expected = (2,) if policy in ("1", "prefer") else (1, 2)
+        tri = surface.create_path((("move", 8, 8), ("line", 56, 12), ("line", 28, 54), ("close",)))
+        curve = surface.create_path((("move", 6, 32), ("cubic", 20, 6, 44, 58, 58, 32)))
+        hairline = surface.create_stroke_style((0x80000000, 0, 0, 0, 4.0, 0.0, ()))
+        try:
+            def run_draws(draws, transform):
+                reference = None
+                backends = 0
+                actual = None
+                warm_deadline = time.monotonic() + 3.0
+                while True:
+                    with closing(surface.create_scene(64, 64, draws)) as retained:
+                        if reference is None:
+                            surface.begin_frame(0xffffffff)
+                            surface.draw_scene(retained, transform)
+                            reference = surface.read_pixels_bgra(64, 64)
+                            surface.end_frame()
+                        surface.take_drawn_tile_backends()
+                        self.assertTrue(surface.request_sharp_scene(retained, transform))
+                        deadline = time.monotonic() + 15
+                        status = surface.sharp_status()
+                        while status in (1, 3) and time.monotonic() < deadline:
+                            time.sleep(.005)
+                            status = surface.sharp_status()
+                        self.assertEqual(status, 2)
+                        surface.begin_frame(0xffffffff)
+                        self.assertTrue(surface.draw_sharp_scene(retained, transform))
+                        backends = surface.take_drawn_tile_backends()
+                        actual = surface.read_pixels_bgra(64, 64)
+                        surface.end_frame()
+                    if policy in ("1", "prefer") and backends == 1 and time.monotonic() < warm_deadline:
+                        time.sleep(.15)
+                        continue
+                    break
+                self.assertIn(backends, expected)
+                self.assertLess(self._mean_bgra_diff(actual, reference), 2.0)
+
+            for name, xform in (
+                    ("rot90", (0.0, 1.0, -1.0, 0.0, 64.0, 0.0)),
+                    ("rot30", (0.8660254, 0.5, -0.5, 0.8660254, 16.0, 4.0))):
+                with self.subTest(case=name):
+                    run_draws([
+                        ("path", tri, 0xff3070d0, 0xff102040, 2.0, None, None),
+                        ("path", curve, None, 0xffe04020, 3.0, None, None),
+                    ] * 36, xform)
+            with self.subTest(case="hairline"):
+                run_draws([
+                    ("path", curve, None, 0xff204080, 1.0, None, hairline),
+                    ("path", tri, 0x4080c040, 0xff106020, 1.0, None, hairline),
+                ] * 36, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+
+            script = (
+                "import ctypes, pymupdf, time\n"
+                "from contextlib import closing\n"
+                "from PyQt5.QtWidgets import QApplication\n"
+                "from pdfeditor.d2d_backend import D2DSurface\n"
+                "from pdfeditor.rust_scene_compiler import compile_vector_page\n"
+                "from tests.gpu_support_fixtures import cases\n"
+                "app = QApplication([])\n"
+                "u = ctypes.WinDLL('user32')\n"
+                "u.CreateWindowExW.restype = ctypes.c_void_p\n"
+                "u.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p,"
+                " ctypes.c_uint32, *([ctypes.c_int] * 4), *([ctypes.c_void_p] * 4)]\n"
+                "h = u.CreateWindowExW(0, 'STATIC', 'dx12-s5', 0, 0, 0, 64, 64, None, None, None, None)\n"
+                "s = D2DSurface(h, 64, 64)\n"
+                "try:\n"
+                "    c = cases()\n"
+                "    for name in ('Mesh transformed', 'Pattern'):\n"
+                "        with pymupdf.open(stream=c[name], filetype='pdf') as doc:\n"
+                "            pg = doc[0]\n"
+                "            comp = compile_vector_page(pg)\n"
+                "            assert comp.supported, comp.reason\n"
+                "            xf = (0.25, 0.0, 0.0, 0.25, 0.0, 0.0)\n"
+                "            ref = None; bk = 0; act = None; dl = time.monotonic() + 3.0\n"
+                "            while True:\n"
+                "                with closing(s.create_rust_scene(comp, pg.rect.width, pg.rect.height)) as ret:\n"
+                "                    if ref is None:\n"
+                "                        s.begin_frame(0xffffffff); s.draw_scene(ret, xf)\n"
+                "                        ref = s.read_pixels_bgra(64, 64); s.end_frame()\n"
+                "                    s.take_drawn_tile_backends(); assert s.request_sharp_scene(ret, xf)\n"
+                "                    end = time.monotonic() + 15\n"
+                "                    while s.sharp_status() in (1, 3) and time.monotonic() < end: time.sleep(0.005)\n"
+                "                    assert s.sharp_status() == 2\n"
+                "                    s.begin_frame(0xffffffff); assert s.draw_sharp_scene(ret, xf)\n"
+                "                    bk = s.take_drawn_tile_backends(); act = s.read_pixels_bgra(64, 64); s.end_frame()\n"
+                "                if bk == 1 and time.monotonic() < dl: time.sleep(0.15); continue\n"
+                "                break\n"
+                "            diff = sum(abs(a - b) for a, b in zip(act, ref)) / max(1, len(act))\n"
+                "            assert bk == 2, f'{name}: bk={bk}'\n"
+                "            assert diff < 2.5, f'{name}: diff={diff}'\n"
+                "finally:\n"
+                "    s.close(); u.DestroyWindow(h)\n"
+            )
+            env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "LEAFLET_DX12_TILES": "prefer"}
+            proc = subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        finally:
+            hairline.close()
+            curve.close()
+            tri.close()

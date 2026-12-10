@@ -161,6 +161,58 @@ pub unsafe extern "C" fn leaflet_dx12_page_render_direct(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn leaflet_dx12_page_render_affine(
+    page: *mut PageExperiment,
+    cmd_start: u32,
+    cmd_end: u32,
+    sample_compositing: u32,
+    width: u32,
+    height: u32,
+    m11: f32,
+    m12: f32,
+    m21: f32,
+    m22: f32,
+    dx: f32,
+    dy: f32,
+    background: u32,
+    target_resource: *mut c_void,
+    wait_graphics_fence: *mut c_void,
+    wait_graphics_value: u64,
+    out_copy_fence_value: *mut u64,
+) -> i32 {
+    let Some(page) = page.as_mut() else { return -1; };
+    if out_copy_fence_value.is_null() {
+        return -1;
+    }
+    *out_copy_fence_value = 0;
+    let matrix = [m11, m12, m21, m22, dx, dy];
+    if matrix.iter().any(|v| !v.is_finite()) {
+        return -1;
+    }
+    let scale = (m11 * m22 - m12 * m21).abs().sqrt();
+    if !(0.01..=64.0).contains(&scale) {
+        return -1;
+    }
+    let Some(texture) = ID3D12Resource::from_raw_borrowed(&target_resource) else { return -1; };
+    let wait_fence = ID3D12Fence::from_raw_borrowed(&wait_graphics_fence);
+    match page.renderer.render_range_affine_direct(
+        cmd_start, cmd_end, sample_compositing, width, height,
+        matrix, background, texture, wait_fence, wait_graphics_value,
+    ) {
+        Ok(copy_serial) => {
+            *out_copy_fence_value = copy_serial;
+            0
+        }
+        Err(error) => {
+            if std::env::var_os("LEAFLET_DX12_TRACE").is_some() {
+                eprintln!("DX12 page affine tile: {error}");
+            }
+            -1
+        }
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn leaflet_dx12_page_close(page: *mut PageExperiment) {
     if !page.is_null() {
         drop(Box::from_raw(page));

@@ -33,7 +33,7 @@ pub struct Scene {
 }
 
 fn is_fill(kind: u32) -> bool {
-    matches!(kind, 0 | 6 | 7 | 11)
+    matches!(kind, 0 | 6 | 7 | 11 | 12 | 13)
 }
 
 impl Scene {
@@ -44,7 +44,7 @@ impl Scene {
     pub fn span_sample_mode(&self, start: usize, end: usize) -> u32 {
         let slice = &self.commands[start.min(self.commands.len())..end.min(self.commands.len())];
         if slice.iter().any(|c| {
-            matches!(c.kind, 6..=11) || (c.kind == 3 && ((c.even_odd & 0xFF) != 0 || (c.even_odd & 0x100) != 0))
+            matches!(c.kind, 6..=13) || (c.kind == 3 && ((c.even_odd & 0xFF) != 0 || (c.even_odd & 0x100) != 0))
         }) {
             4
         } else {
@@ -63,8 +63,8 @@ impl Scene {
         self.commands.chunks(CULL_BLOCK).map(|block| {
             let mut bounds = EMPTY;
             for draw in block {
-                // Clip open/close and group compositing remain replay barriers.
-                if !is_fill(draw.kind) { return EMPTY; }
+                // Clip open/close, group compositing, and 1px-padded hairlines remain barriers.
+                if !is_fill(draw.kind) || draw.kind == 12 { return EMPTY; }
                 bounds = [bounds[0].min(draw.bounds[0]), bounds[1].min(draw.bounds[1]),
                           bounds[2].max(draw.bounds[2]), bounds[3].max(draw.bounds[3])];
             }
@@ -195,6 +195,49 @@ fn path(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>, keep_horizontal:
         line(edges, current, start, keep_horizontal);
     }
     Ok(())
+}
+
+fn flatten_polyline(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>) -> Result<Bounds, &'static str> {
+    let mut input = Input(data);
+    let mut subpath = None;
+    let first = edges.len();
+    while !input.0.is_empty() {
+        let tag = input.take(1)?[0];
+        if tag == 1 {
+            let start = input.point(matrix)?;
+            subpath = Some((start, start));
+        } else if tag == 4 {
+            if let Some((start, current)) = subpath.take() {
+                line(edges, current, start, true);
+            }
+        } else {
+            let (start, current) = subpath.ok_or("polyline must start with a move")?;
+            let next = match tag {
+                2 => {
+                    let next = input.point(matrix)?;
+                    line(edges, current, next, true);
+                    next
+                }
+                3 => {
+                    let first_pt = input.point(matrix)?;
+                    let second_pt = input.point(matrix)?;
+                    let next = input.point(matrix)?;
+                    cubic(edges, current, first_pt, second_pt, next, 0, true);
+                    next
+                }
+                _ => return Err("unrecognized polyline operation"),
+            };
+            subpath = Some((start, next));
+        }
+        if edges.len() > MAX_EDGES {
+            return Err("too many polyline edges");
+        }
+    }
+    let mut bounds = EMPTY;
+    for &[x0, y0, x1, y1] in &edges[first..] {
+        bounds = union(bounds, [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]);
+    }
+    Ok(bounds)
 }
 
 /// Partition dense flattened contours (>32 edges) into a page-space regular cell grid
@@ -547,7 +590,7 @@ impl Scene {
                 }
             } else if kind == 11 {
                 let opacity = f32::from_bits(color_or_opacity);
-                if !(0. ..=1.).contains(&opacity) || even_odd > 1 {
+                if !(0. ..=1.).contains(&opacity) || even_odd > 7 {
                     return Err("invalid bitmap image");
                 }
                 let mut img_in = Input(payload);
@@ -563,6 +606,18 @@ impl Scene {
                     ![left, top, right, bottom].into_iter().all(f32::is_finite) {
                     return Err("invalid bitmap dimensions");
                 }
+                let (uv_left, uv_top, uv_right, uv_bottom) = if (even_odd & 4) != 0 {
+                    let cl = f32::from_bits(img_in.u32()?);
+                    let ct = f32::from_bits(img_in.u32()?);
+                    let cr = f32::from_bits(img_in.u32()?);
+                    let cb = f32::from_bits(img_in.u32()?);
+                    if cr <= cl || cb <= ct || ![cl, ct, cr, cb].into_iter().all(f32::is_finite) {
+                        return Err("invalid pattern cell");
+                    }
+                    (cl, ct, cr, cb)
+                } else {
+                    (left, top, right, bottom)
+                };
                 let pixel_offset = if flags == 1 {
                     let count_px = (w as usize).checked_mul(h as usize).ok_or("bitmap too large")?;
                     let byte_len = count_px.checked_mul(4).ok_or("bitmap too large")?;
@@ -605,13 +660,13 @@ impl Scene {
                     }
                 }
                 command.edge_count = (scene.edges.len() - first_edge) as u32;
-                let sx = (right - left) / w as f32;
-                let sy = (bottom - top) / h as f32;
+                let sx = (uv_right - uv_left) / w as f32;
+                let sy = (uv_bottom - uv_top) / h as f32;
                 let fwd = [
                     matrix[0] * sx, matrix[1] * sx,
                     matrix[2] * sy, matrix[3] * sy,
-                    matrix[0] * left + matrix[2] * top + matrix[4],
-                    matrix[1] * left + matrix[3] * top + matrix[5],
+                    matrix[0] * uv_left + matrix[2] * uv_top + matrix[4],
+                    matrix[1] * uv_left + matrix[3] * uv_top + matrix[5],
                 ];
                 let inv = inverse(fwd)?;
                 command.peer = scene.edges.len() as u32;
@@ -620,6 +675,71 @@ impl Scene {
                     [inv[4], inv[5], w as f32, h as f32],
                     [f32::from_bits(pixel_offset), f32::from_bits(w), f32::from_bits(h), 0.0],
                 ]);
+            } else if kind == 12 {
+                command.bounds = flatten_polyline(payload, matrix, &mut scene.edges)?;
+                command.edge_count = (scene.edges.len() - first_edge) as u32;
+                if scene.edges.len() > MAX_EDGES {
+                    return Err("too many edges");
+                }
+            } else if kind == 13 {
+                let tri_count = color_or_opacity as usize;
+                if tri_count > 65536 || payload.len() != tri_count * 72 {
+                    return Err("invalid mesh payload");
+                }
+                let mut m_in = Input(payload);
+                let mut valid = 0u32;
+                let tx = |x: f32, y: f32| -> Point {
+                    [matrix[0] * x + matrix[2] * y + matrix[4], matrix[1] * x + matrix[3] * y + matrix[5]]
+                };
+                for _ in 0..tri_count {
+                    let ax = f32::from_bits(m_in.u32()?);
+                    let ay = f32::from_bits(m_in.u32()?);
+                    let ar = f32::from_bits(m_in.u32()?);
+                    let ag = f32::from_bits(m_in.u32()?);
+                    let ab = f32::from_bits(m_in.u32()?);
+                    let aa = f32::from_bits(m_in.u32()?);
+                    let bx = f32::from_bits(m_in.u32()?);
+                    let by = f32::from_bits(m_in.u32()?);
+                    let br = f32::from_bits(m_in.u32()?);
+                    let bg = f32::from_bits(m_in.u32()?);
+                    let bb = f32::from_bits(m_in.u32()?);
+                    let ba = f32::from_bits(m_in.u32()?);
+                    let cx = f32::from_bits(m_in.u32()?);
+                    let cy = f32::from_bits(m_in.u32()?);
+                    let cr = f32::from_bits(m_in.u32()?);
+                    let cg = f32::from_bits(m_in.u32()?);
+                    let cb = f32::from_bits(m_in.u32()?);
+                    let ca = f32::from_bits(m_in.u32()?);
+                    let pa = tx(ax, ay);
+                    let pb = tx(bx, by);
+                    let pc = tx(cx, cy);
+                    if ![pa[0], pa[1], pb[0], pb[1], pc[0], pc[1],
+                         ar, ag, ab, aa, br, bg, bb, ba, cr, cg, cb, ca].into_iter().all(f32::is_finite) {
+                        return Err("non-finite mesh vertex");
+                    }
+                    let det = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+                    if det.abs() < 1e-12 {
+                        continue;
+                    }
+                    command.bounds = union(command.bounds, [
+                        pa[0].min(pb[0]).min(pc[0]),
+                        pa[1].min(pb[1]).min(pc[1]),
+                        pa[0].max(pb[0]).max(pc[0]),
+                        pa[1].max(pb[1]).max(pc[1]),
+                    ]);
+                    scene.edges.extend([
+                        [pa[0], pa[1], pb[0], pb[1]],
+                        [pc[0], pc[1], 1.0 / det, 0.0],
+                        [ar, ag, ab, aa],
+                        [br, bg, bb, ba],
+                        [cr, cg, cb, ca],
+                    ]);
+                    valid += 1;
+                }
+                command.edge_count = valid;
+                if scene.edges.len() > MAX_EDGES {
+                    return Err("too many edges");
+                }
             } else if kind == 9 {
                 let mut transfer = Input(payload);
                 if color_or_opacity == 1 || payload.len() != color_or_opacity as usize * 4 {
@@ -630,11 +750,11 @@ impl Scene {
                     if !(0. ..=1.).contains(&value) { return Err("invalid mask transfer"); }
                     scene.edges.push([value, 0., 0., 0.]);
                 }
-            } else if length != 0 || kind > 11 {
+            } else if length != 0 || kind > 13 {
                 return Err("unsupported command");
             }
             match kind {
-                0 | 6 | 7 | 11 => {
+                0 | 6 | 7 | 11 | 12 | 13 => {
                     if let Some((_, bounds, _)) = scopes.last_mut() {
                         *bounds = union(*bounds, command.bounds);
                     }
