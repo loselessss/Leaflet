@@ -2,7 +2,6 @@ name: Windows release
 
 on:
   push:
-    branches: [main]
     tags:
       - "v*.*.*"
 
@@ -11,9 +10,6 @@ permissions:
 
 jobs:
   build-and-release:
-    if: startsWith(github.ref, 'refs/tags/') || (github.event.before == '451acddd338fd973561cfb0efde91e80d3ea82eb' && github.event.head_commit.message == 'Retry Leaflet 1.41.1 release')
-    env:
-      RELEASE_TAG: ${{ github.ref_name == 'main' && 'v1.41.1' || github.ref_name }}
     runs-on: windows-latest
     steps:
       - name: Check out source
@@ -63,18 +59,14 @@ jobs:
       - name: Prepare matching source and dependency directions
         shell: pwsh
         run: |
-          $version = $env:RELEASE_TAG.TrimStart("v")
-          if ($env:GITHUB_REF -eq 'refs/heads/main') {
-            git tag -f $env:RELEASE_TAG HEAD
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
           python -m tools.release.create_source_bundle --version $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create checksums and latest alias
         shell: pwsh
         run: |
-          $version = $env:RELEASE_TAG.TrimStart("v")
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
           $installer = "Output\Leaflet_Setup_$version.exe"
           if (-not (Test-Path -LiteralPath $installer)) {
             throw "Installer was not created: $installer"
@@ -90,14 +82,14 @@ jobs:
       - name: Bundle supporting release files
         shell: pwsh
         run: |
-          $version = $env:RELEASE_TAG.TrimStart("v")
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
           python -m tools.release.create_release_bundle --version $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Preserve release files as workflow artifact
         uses: actions/upload-artifact@v6
         with:
-          name: Leaflet-${{ env.RELEASE_TAG }}-windows
+          name: Leaflet-${{ github.ref_name }}-windows
           path: |
             Output/Leaflet_Setup_*.exe
             Output/Leaflet_Release_Files_*.zip
@@ -108,19 +100,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:RELEASE_TAG
+          $tag = $env:GITHUB_REF_NAME
           $version = $tag.TrimStart("v")
           $installer = "Output\Leaflet_Setup_$version.exe"
           $latestInstaller = "Output\Leaflet_Setup_latest.exe"
           $releaseFiles = "Output\Leaflet_Release_Files_$version.zip"
           python -m tools.release.release_notes --version $version --release-notes docs/releases/RELEASE_NOTES.md --release-notes-ko docs/releases/RELEASE_NOTES.ko.md --output release-notes.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($env:GITHUB_REF -eq 'refs/heads/main') {
-            gh release view $tag --json id 2>$null
-            if ($LASTEXITCODE -eq 0) { throw "Already published" }
-            git push --force-with-lease=refs/tags/v1.41.1:e7e80f148e2aa81d3f52a9cf929b1214af380679 origin HEAD:refs/tags/v1.41.1
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
           gh release view $tag --json id 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release edit $tag --title "Leaflet $version" `
