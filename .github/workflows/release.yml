@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-and-release:
-    if: startsWith(github.ref, 'refs/tags/') || (github.event.before == '74ef74e364ebe6b20ec6e9989f5a7f16f128d705' && github.event.head_commit.message == 'Retry Leaflet 1.41.1 release')
+    if: startsWith(github.ref, 'refs/tags/') || (github.event.before == '451acddd338fd973561cfb0efde91e80d3ea82eb' && github.event.head_commit.message == 'Retry Leaflet 1.41.1 release')
     env:
       RELEASE_TAG: ${{ github.ref_name == 'main' && 'v1.41.1' || github.ref_name }}
     runs-on: windows-latest
@@ -64,6 +64,10 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:RELEASE_TAG.TrimStart("v")
+          if ($env:GITHUB_REF -eq 'refs/heads/main') {
+            git tag -f $env:RELEASE_TAG HEAD
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           python -m tools.release.create_source_bundle --version $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
