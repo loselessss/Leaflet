@@ -283,6 +283,19 @@ public:
         return value;
     }
 
+    void wait_fence_event(ID3D12Fence* fence, HANDLE evt, std::uint64_t value) noexcept {
+        if (!fence || !evt || value == 0) return;
+        if (FAILED(fence->SetEventOnCompletion(value, evt))) return;
+        for (;;) {
+            const auto done = fence->GetCompletedValue();
+            if (done == UINT64_MAX || done >= value) return;
+            if (device && FAILED(device->GetDeviceRemovedReason())) return;
+            const DWORD waited = WaitForSingleObject(evt, 1000);
+            if (waited == WAIT_OBJECT_0) continue;
+            if (waited != WAIT_TIMEOUT) return;
+        }
+    }
+
     void wait_graphics_value(std::uint64_t value) noexcept {
         if (!graphics_fence || value == 0) return;
         const auto completed = graphics_fence->GetCompletedValue();
@@ -290,9 +303,7 @@ public:
         std::lock_guard<std::mutex> lock(graphics_wait_mutex);
         const auto recheck = graphics_fence->GetCompletedValue();
         if (recheck == UINT64_MAX || recheck >= value) return;
-        if (graphics_event && SUCCEEDED(graphics_fence->SetEventOnCompletion(value, graphics_event))) {
-            WaitForSingleObject(graphics_event, 5000);
-        }
+        wait_fence_event(graphics_fence.Get(), graphics_event, value);
     }
 
     void wait_copy_value(std::uint64_t value) noexcept {
@@ -302,9 +313,7 @@ public:
         std::lock_guard<std::mutex> lock(copy_wait_mutex);
         const auto recheck = copy_fence->GetCompletedValue();
         if (recheck == UINT64_MAX || recheck >= value) return;
-        if (copy_event && SUCCEEDED(copy_fence->SetEventOnCompletion(value, copy_event))) {
-            WaitForSingleObject(copy_event, 5000);
-        }
+        wait_fence_event(copy_fence.Get(), copy_event, value);
     }
 
     void wait_graphics_idle() noexcept {
@@ -336,11 +345,7 @@ public:
             if (!q) continue;
             ++seq;
             if (SUCCEEDED(q->Signal(drain_fence.Get(), seq))) {
-                const auto done = drain_fence->GetCompletedValue();
-                if (done != UINT64_MAX && done < seq &&
-                    SUCCEEDED(drain_fence->SetEventOnCompletion(seq, evt))) {
-                    WaitForSingleObject(evt, 5000);
-                }
+                wait_fence_event(drain_fence.Get(), evt, seq);
             }
         }
         CloseHandle(evt);

@@ -54,7 +54,16 @@ def main(*,allow_residency=True,development=False):
 
     @classmethod
     def tearDownClass(cls):
-        cls.directory.cleanup()
+        # A detached pythonw launcher may still hold the venv executable.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                cls.directory.cleanup()
+                return
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.1)
 
     def invoke(self, entry, *, already_in_venv=False):
         output = self.root / 'runtime.json'
