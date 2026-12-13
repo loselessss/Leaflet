@@ -23,10 +23,12 @@ class ReaderWheelTests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, "-X", "faulthandler", "-m", "tests.test_reader_cjk_wheel",
                      font, folder], cwd=Path(__file__).resolve().parents[1],
-                    env=env, capture_output=True, encoding="utf8", errors="replace", timeout=45)
+                    env=env, capture_output=True, encoding="utf8", errors="replace", timeout=120)
                 log = (result.stdout + result.stderr)[-2500:]
                 self.assertEqual(result.returncode, 0, log)
                 self.assertIn("wheel complete", result.stdout, log)
+                if font == "korea":
+                    self.assertIn("zoom 100-3200-100 complete", result.stdout, log)
                 print(result.stdout.strip(), flush=True)
 
 
@@ -89,12 +91,39 @@ def exercise(font, folder):
         if not window.isVisible() or tab.page_index != 1:
             raise AssertionError("reader did not stay open on page 2")
         print(font, "page 2", tab.view.render_diagnostic(1), flush=True)
+        if font == "korea":
+            QTimer.singleShot(0, zoom_step)
+        else:
+            close()
+
+    # Match the toolbar multiplier and include the reported crash threshold.
+    levels = [100.0]
+    while levels[-1] < 3200:
+        levels.append(min(3200.0, levels[-1] * 1.25))
+    levels = sorted(levels + [300.0])
+    levels += levels[-2::-1]
+
+    def zoom_step():
+        if not levels:
+            print("zoom 100-3200-100 complete", flush=True)
+            close()
+            return
+        target = levels.pop(0)
+        tab.set_zoom_percent(target)
+        QTimer.singleShot(500, lambda: verify_zoom(target))
+
+    def verify_zoom(target):
+        if not window.isVisible() or abs(tab.zoom_percent() - target) > 0.01:
+            raise AssertionError(f"failed zoom at {target}%")
+        zoom_step()
+
+    def close():
         window.close()
         window.deleteLater()
         QTimer.singleShot(100, app.quit)
 
     QTimer.singleShot(0, scroll)
-    QTimer.singleShot(30000, lambda: app.exit(2))
+    QTimer.singleShot(105000, lambda: app.exit(2))
     if app.exec_() != 0:
         raise AssertionError("reader startup or navigation timed out")
     print("wheel complete", flush=True)

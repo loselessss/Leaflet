@@ -2056,6 +2056,61 @@ class ReaderViewTests(unittest.TestCase):
                 timer.stop()
         self.assertEqual(self.view._d2d_surface.draw_bitmap.call_count, 2)
 
+    @unittest.skipUnless(os.name == "nt", "Windows GPU staging")
+    def test_zoom_300_crop_checks_native_upload_surface(self):
+        import subprocess
+        import time
+        import pymupdf
+        from pdfeditor import _path_packer as gpu
+        from pdfeditor.gpu_raster import VectorPage
+        from tests.test_native_scene_worker import WORKER, native_command
+        from tests.test_rust_gpu_surface import _create_hidden_hwnd
+
+        if not WORKER.is_file() or not gpu.probe_gpu_backend().available:
+            self.skipTest("Native scene worker and GPU required")
+        user32, hwnd = _create_hidden_hwnd()
+        self.addCleanup(user32.DestroyWindow, hwnd)
+        surface = gpu.GpuSurface(hwnd, 64, 64, 96.0)
+        self.addCleanup(surface.close)
+        root = Path(self.directory.name)
+        source, result = root / "zoom.pdf", root / "zoom.result"
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            stream = doc.get_new_xref()
+            doc.update_object(stream, "<<>>")
+            doc.update_stream(stream, b"0 .5 1 rg 10 10 m 70 15 l 30 70 l h f\n" * 8192)
+            page.set_contents(stream)
+            doc.save(source)
+        subprocess.run(native_command() + [str(source), str(result), "--pack-images",
+                       "--stream-resources"], check=True, capture_output=True, timeout=30)
+        stage = surface.begin_staged_upload(str(result))
+        self.assertIsNotNone(stage)
+        try:
+            deadline = time.monotonic() + 10
+            while not stage.uploaded and not stage.done() and time.monotonic() < deadline:
+                time.sleep(.005)
+            stage.seal()
+            while not stage.done() and time.monotonic() < deadline:
+                time.sleep(.005)
+            self.assertTrue(stage.done())
+            self.assertGreater(stage.uploaded, 0)
+            self.view.zoom = 3.0
+            region = self.view._gpu_visible_region(0, padded=True)
+            scale = self.view._vector_raster_scale()
+            scene = VectorPage(True, raster_scale=scale, viewport=region)
+            process, reader = Mock(returncode=0), Mock()
+            process.poll.return_value = 0
+            reader.done.return_value = True
+            reader.take.return_value = (scene, None)
+            job = dict(document=self.doc, generation=self.doc.render_generation,
+                       page=0, scale=scale, viewport=region, result_reader=reader, gpu_stage=stage)
+            with patch.object(self.view, "_d2d_surface", surface):
+                self.view._poll_vector_refine_job(process, job)
+                self.assertIs(stage.surface, surface)
+                self.assertIs(self.view._display_vector_scene(0), scene)
+        finally:
+            stage.close()
+
     def test_completed_gpu_crop_is_applied_during_pan(self):
         from pdfeditor.gpu_raster import VectorPage
 

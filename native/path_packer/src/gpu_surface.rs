@@ -707,6 +707,7 @@ impl Drop for StagedShared {
 
 #[pyclass(module = "pdfeditor._path_packer")]
 pub struct GpuStagedUpload {
+    #[pyo3(get)]
     surface: Py<GpuSurface>,
     shared: Arc<StagedShared>,
     thread: Mutex<Option<JoinHandle<()>>>,

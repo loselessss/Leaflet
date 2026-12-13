@@ -4,6 +4,7 @@
 
 ### 버그 수정
 
+- Fixed a crash during GPU refinement when zooming into complex PDFs.
 - Added transparent taskbar icons for light and dark themes in the Store package.
 - Fixed a crash when opening or scrolling certain PDFs with GPU rendering.
 
