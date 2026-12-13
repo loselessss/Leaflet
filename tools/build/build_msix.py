@@ -142,6 +142,11 @@ def stage_package(source, destination, *, version, name, publisher, display_name
         image=image.convert('RGBA')
         for label,size in [('StoreLogo',50),('Square44x44Logo',44),('Square150x150Logo',150)]:
             image.resize((size,size),Image.Resampling.LANCZOS).save(assets/(label+'.png'))
+        # Shell icons need unplated variants for both taskbar themes.
+        for size in (16, 20, 24, 30, 32, 36, 40, 44, 48, 60, 64, 72, 80, 96, 256):
+            frame = image.resize((size, size), Image.Resampling.LANCZOS)
+            for style in ('unplated', 'lightunplated'):
+                frame.save(assets / f'Square44x44Logo.targetsize-{size}_altform-{style}.png')
     for suffix, _, label, filename in FILE_ASSOCIATIONS:
         with Image.open(Path(icon).parent / (suffix[1:] + '_overlay.ico')) as overlay:
             overlay.convert('RGBA').save(assets / (label.replace('Logo', 'Overlay') + '.png'))
@@ -154,6 +159,19 @@ def stage_package(source, destination, *, version, name, publisher, display_name
                 Image.Resampling.LANCZOS,
             ).save(assets/(label+'.png'))
     return destination
+
+
+def index_icons(staging, makeappx):
+    # Index only package assets, not unrelated resources inside PyInstaller.
+    makepri = str(Path(makeappx).with_name('makepri.exe'))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shutil.copytree(staging/'Assets', root/'Assets')
+        shutil.copyfile(staging/'AppxManifest.xml', root/'AppxManifest.xml')
+        config = root/'priconfig.xml'
+        subprocess.run([makepri, 'createconfig', '/cf', str(config), '/dq', 'en-US'], check=True)
+        subprocess.run([makepri, 'new', '/pr', str(root), '/cf', str(config),
+                        '/of', str(staging.resolve()/'resources.pri')], check=True)
 
 
 def find_makeappx():
@@ -184,6 +202,7 @@ def main(argv=None):
     staging=Path(tempfile.mkdtemp(prefix='msix-',dir=args.output))/'package'
     stage_package(args.source,staging,version=APP_VERSION,name=args.identity_name,
         publisher=args.publisher,display_name=args.publisher_display_name,icon=ROOT/'assets/spdf.ico')
+    index_icons(staging, makeappx)
     subprocess.run([makeappx,'pack','/d',str(staging),'/p',str(package),'/no'],check=True)
     print('Unsigned package (sign before distribution):',package)
     return 0

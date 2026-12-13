@@ -137,6 +137,19 @@ class RustGpuSurfaceTests(unittest.TestCase):
 
             scene = surface.create_rust_scene(compiled, 64.0, 64.0)
             self.assertFalse(scene.closed)
+
+            # A slow frame evicts the scene even when no fast frame preceded it.
+            from types import SimpleNamespace
+            from weakref import WeakKeyDictionary
+            view = SimpleNamespace(_zoom_vector_headroom=WeakKeyDictionary(),
+                                   _d2d_size=(64, 64), zoom=1.0)
+            record = _path_packer.reader_record_zoom_frame
+            record(view, [scene], .05, .03, .01)
+            record(view, [scene], .005, .03, .01)
+            self.assertTrue(_path_packer.reader_zoom_headroom(view, scene, 1.1))
+            record(view, [scene], .05, .03, .01)
+            self.assertFalse(_path_packer.reader_zoom_headroom(view, scene, 1.1))
+
             surface.begin_frame(0xffffffff)
             surface.draw_scene(scene, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), True)
             scene_pixels = surface.read_pixels_bgra(64, 64)

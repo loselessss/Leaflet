@@ -120,6 +120,8 @@ def main(*, allow_residency=True, development=False):
     bridge = application_bridge()
     if args.peer and args.peer_token:
         bridge.connect_parent(args.peer, args.peer_token, args.peer_request)
+    # Dispose the reader while the Qt event loop can still process deferred deletes.
+    app.aboutToQuit.connect(window.deleteLater)
     sys.exit(app.exec_())
 
 

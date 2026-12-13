@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.41.2 - 2026-12-13
+
+### 버그 수정
+
+- Added transparent taskbar icons for light and dark themes in the Store package.
+- Fixed a crash when opening or scrolling certain PDFs with GPU rendering.
+
 ## 1.41.1 - 2026-12-10
 
 ### 개선

@@ -1,5 +1,12 @@
 # Leaflet Release Notes
 
+## 1.41.2 - 2026-12-13
+
+### 버그 수정
+
+- Added transparent taskbar icons for light and dark themes in the Store package.
+- Fixed a crash when opening or scrolling certain PDFs with GPU rendering.
+
 ## 1.41.1 - 2026-12-10
 
 - Accelerated sharp rendering and native DirectX 12 display for complex vector illustrations, strokes, hairlines, meshes, patterns, rotated views, images, transparency groups, and soft masks so pages open, zoom, and pan faster.

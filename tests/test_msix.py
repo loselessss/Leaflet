@@ -118,6 +118,15 @@ class MsixTests(unittest.TestCase):
             shutil.copyfile(sys.executable,source/'Leaflet.exe')
             shutil.copyfile(sys.executable,source.parent/'Leaflet-ocr/leaflet-ocr.exe')
             target=self.stage(source,root/'package')
+            from tools.build.build_msix import index_icons
+            from PIL import Image
+            index_icons(target, tool)
+            self.assertGreater((target/'resources.pri').stat().st_size, 0)
+            for style in ('unplated', 'lightunplated'):
+                for size in (16, 24, 32, 48, 256):
+                    with Image.open(target/'Assets'/f'Square44x44Logo.targetsize-{size}_altform-{style}.png') as icon:
+                        self.assertEqual(icon.size, (size, size))
+                        self.assertLess(icon.getpixel((0, 0))[3], 10)
             output=root/'fixture.msix'
             result=subprocess.run([tool,'pack','/d',str(target),'/p',str(output),'/no'],
                 capture_output=True,text=True,timeout=60)

@@ -589,7 +589,8 @@ impl GpuStrokeStyle {
     }
 }
 
-#[pyclass(module = "pdfeditor._path_packer")]
+// Reader zoom timing uses WeakKeyDictionary so the cache never owns a scene.
+#[pyclass(weakref, module = "pdfeditor._path_packer")]
 pub struct GpuScene {
     surface_id: usize,
     api: &'static RendererApi,
