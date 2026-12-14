@@ -143,6 +143,7 @@ struct RendererApi {
     draw_sharp: unsafe extern "C" fn(*mut c_void, *mut c_void, *const SpdfD2DTransform) -> i32,
     draw_sharp_partial: unsafe extern "C" fn(*mut c_void, *mut c_void, *const SpdfD2DTransform) -> i32,
     take_drawn_tile_backends: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+    sharp_event: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     sharp_status: unsafe extern "C" fn(*mut c_void) -> i32,
     sharp_margin_pending: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     cancel_sharp: unsafe extern "C" fn(*mut c_void),
@@ -277,6 +278,7 @@ fn load_api_from_path(path: &Path) -> Result<&'static RendererApi, String> {
             draw_sharp: get_req_proc(module, "spdf_d2d_draw_sharp")?,
             draw_sharp_partial: get_req_proc(module, "spdf_d2d_draw_sharp_partial")?,
             take_drawn_tile_backends: get_opt_proc(module, "spdf_d2d_take_drawn_tile_backends"),
+            sharp_event: get_opt_proc(module, "spdf_d2d_sharp_event"),
             sharp_status: get_req_proc(module, "spdf_d2d_sharp_status")?,
             sharp_margin_pending: get_opt_proc(module, "spdf_d2d_sharp_margin_pending"),
             cancel_sharp: get_req_proc(module, "spdf_d2d_cancel_sharp")?,
@@ -1762,6 +1764,14 @@ impl GpuSurface {
         self.take_drawn_tile_backends_raw()
     }
 
+    fn take_sharp_event(&self) -> usize {
+        let raw = self.raw();
+        if raw == 0 { return 0; }
+        self.api.sharp_event.map_or(0, |duplicate| unsafe {
+            duplicate(raw as *mut c_void) as usize
+        })
+    }
+
     fn sharp_status(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<i32> {
         let surf = slf.borrow();
         let raw = surf.raw();
@@ -2162,7 +2172,9 @@ pub fn gpu_start_direct_storage_probe(py: Python<'_>) -> PyResult<()> {
     }
     #[cfg(windows)]
     {
-        if DIRECT_STORAGE_STARTED.swap(true, Ordering::AcqRel) {
+        if std::env::var_os("LEAFLET_DX12_TILES").is_some_and(|v| v == "0")
+            || DIRECT_STORAGE_STARTED.swap(true, Ordering::AcqRel)
+        {
             return Ok(());
         }
         if std::env::var_os("LEAFLET_DIRECT_STORAGE").is_some_and(|v| v == "0") {

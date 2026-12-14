@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.41.3 - 2026-12-14
+
+### Improvements and fixes
+
+- Fixed a DirectX 12 rendering failure on pages containing patterned Type 3 glyphs.
+- Reused repeated glyph outlines to speed up page preparation.
+- Documents with repeated GPU rendering failures now switch to CPU rendering.
+- Improved parallel processing while zoomed in and color compositing for CMYK pages.
+- CPU workers now stay available across documents. The sidebar and page organizer prioritize visible thumbnails and share them when disk caching is available.
+- Corrected GPU compositor and tile labels and renamed the shared PDF raster worker.
+
 ## 1.41.2 - 2026-12-13
 
 ### 버그 수정

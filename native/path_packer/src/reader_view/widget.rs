@@ -88,10 +88,11 @@ fn reader_initialize_widget(view: &Object<'_>, canvas_type: &Object<'_>, use_ope
         ("_vector_refine_poll_timer", "_poll_vector_refine_worker", false, Some(10)),
         ("_gpu_pan_idle_timer", "_update_viewport_widget", true, Some(idle_ms)),
         ("_sharp_refine_timer", "_start_sharp_refine", true, None),
-        ("_sharp_poll_timer", "_poll_sharp_refine", false, Some(8)),
         ("_render_preparation_timer", "_update_render_preparation", true, Some(0)),
     ] { timer(view, &timer_class, name, slot, single_shot, interval, None)?; }
     timer(view, &timer_class, "_zoom_animation_timer", "_animate_zoom_step", true, None, Some(qt.getattr("PreciseTimer")?))?;
+    let wake = py.import("pdfeditor.sharp_events")?.getattr("SharpEvents")?.call1((view,))?;
+    view.setattr("_sharp_events", wake)?;
     let canvas = canvas_type.call1((view,))?;
     view.setattr("canvas", &canvas)?;
     if use_opengl.is_none() {

@@ -146,7 +146,7 @@ class FunctionInspectorTests(unittest.TestCase):
         self.assertEqual(classify_logical_module("editing", "commit"), "Editor")
         self.assertEqual(classify_logical_module("app", "_open_tab"), "UI / App")
         self.assertEqual(
-            classify_logical_module(None, None, is_c_call=True, qualname="reader_paint_d2d"),
+            classify_logical_module(None, None, is_c_call=True, qualname="reader_paint_gpu"),
             "CPU Orchestrator",
         )
         self.assertEqual(

@@ -12,8 +12,8 @@ def main(*, allow_residency=True, development=False):
         index = sys.argv.index("--pdf-layout-worker")
         sys.exit(layout_main(sys.argv[index + 1:]))
 
-    if "--ocr-render-worker" in sys.argv:
-        from .ocr_render_worker import main as raster_main
+    if "--pdf-raster-worker" in sys.argv:
+        from .pdf_raster_worker import main as raster_main
         sys.exit(raster_main())
 
     if "--gpu-scene-worker" in sys.argv:
@@ -41,13 +41,23 @@ def main(*, allow_residency=True, development=False):
     parser.add_argument("--peer-token")
     parser.add_argument("--peer-request")
     parser.add_argument("--no-updates", action="store_true")
+    renderer = parser.add_mutually_exclusive_group()
+    renderer.add_argument("--dx12-only", action="store_true")
+    renderer.add_argument("--d2d-only", action="store_true")
     parser.add_argument("--no-resident", action="store_true",
                         help="Open a fresh process and exit when its last window closes")
     if development and not getattr(sys, "frozen", False):
         parser.add_argument("--profile", action="store_true", help="Show development function timings")
         parser.add_argument("--prefer-dx12", action="store_true", help="Prefer DX12 for supported sharp tile passes")
     args = parser.parse_args()
-    if getattr(args, "prefer_dx12", False):
+    if args.dx12_only or args.d2d_only:
+        import os
+        enabled = "1" if args.dx12_only else "0"
+        os.environ.update(LEAFLET_DX12_TILES=enabled,
+                          LEAFLET_DX12_PRESENT=enabled, LEAFLET_DX12_COLOR_IMPORT=enabled,
+                          LEAFLET_D3D11ON12=enabled, LEAFLET_RENDER_BACKEND="gpu")
+        allow_residency = False
+    if getattr(args, "prefer_dx12", False) and not args.d2d_only:
         import os
         os.environ["LEAFLET_DX12_TILES"] = "prefer"
         os.environ.setdefault("LEAFLET_DX12_EXPERIMENTAL_PAINT", "1")
@@ -93,6 +103,8 @@ def main(*, allow_residency=True, development=False):
     from .i18n import install as install_i18n
     install_i18n(app)
     apply_fluent_theme(app)
+    from .gpu_recovery import install as install_gpu_recovery
+    install_gpu_recovery(app)
     from .recovery_ui import application_recovery_store
     try:
         application_recovery_store()
@@ -112,10 +124,15 @@ def main(*, allow_residency=True, development=False):
     window = new_window(args.path, updates_enabled=not args.no_updates,
                         workspace_mode=workspace, standalone=True)
     if getattr(args, "profile", False):
-        from .dev_function_inspector import FunctionInspector
-        inspector = FunctionInspector(window)
-        app.aboutToQuit.connect(inspector.stop_capture)
-        inspector.show()
+        if sys.platform == "win32":
+            from .dev_profile_process import ProfileHost
+            inspector = ProfileHost(window)
+            app.aboutToQuit.connect(inspector.shutdown)
+        else:
+            from .dev_function_inspector import FunctionInspector
+            inspector = FunctionInspector(window)
+            app.aboutToQuit.connect(inspector.stop_capture)
+            inspector.show()
     from .process_workspace import application_bridge
     bridge = application_bridge()
     if args.peer and args.peer_token:

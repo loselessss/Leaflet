@@ -418,6 +418,9 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         if self._shell.workspace_mode in ("reader", "editor"):
             from .reader_widget import TiledPageView
             self.view = TiledPageView(document_colors=True)
+            session = getattr(QApplication.instance(), "_gpu_session", None)
+            if session is not None:
+                session.watch(self.view)
             self.view.render_failed.connect(lambda error: self.statusBar().showMessage(
                 localize("Detailed rendering failed: ", "선명한 화면 표시 실패: ") + error, 6000))
             self.view.render_device_changed.connect(
@@ -1077,6 +1080,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
                                isolated=self._shell.workspace_mode is not None,
                                annotations_in_pdf=self._shell.workspace_mode == "reader",
                                disk_render_cache=self._shell.disk_render_cache)
+                doc.thumbnail_disk_cache = self._shell.file_history_enabled or doc.disk_render_cache
                 if self._shell.workspace_mode == "editor":
                     try:
                         doc.ensure_editable()

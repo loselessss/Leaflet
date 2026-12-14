@@ -66,17 +66,25 @@ def _frame_timing_stats():
     return stats
 
 
-def _worker_memory():
+def _raster_role(args):
+    labels = {"reader": "리더 렌더링", "thumbnail": "썸네일", "ocr": "OCR 입력 이미지"}
+    role = next((a.split("=", 1)[1] for a in args if a.startswith("--raster-role=")), "")
+    slot = next((a.split("=", 1)[1] for a in args if a.startswith("--raster-slot=")), "")
+    suffix = f" #{slot}" if role == "reader" and slot.isdecimal() else ""
+    return f"CPU Worker{suffix} · {labels.get(role, 'PDF 렌더링')}"
+
+
+def _worker_memory(pid=None, roles=None):
     if psutil is None:
         return None
     executables = {"leaflet-gpu-scene-worker.exe": "GPU 장면",
                    "leaflet-ocr.exe": "OCR", "rhwp.exe": "한글 문서"}
     commands = {"--gpu-scene-worker": "GPU 장면", "pdfeditor.gpu_scene_worker": "GPU 장면",
-                "pdfeditor.ocr_subprocess": "OCR", "--ocr-render-worker": "CPU 렌더링",
-                "pdfeditor.ocr_render_worker": "CPU 렌더링",
+                "pdfeditor.ocr_subprocess": "OCR", "--pdf-raster-worker": "CPU 렌더링",
+                "pdfeditor.pdf_raster_worker": "CPU 렌더링",
                 "--home-preview-worker": "홈 미리보기", "--pdf-layout-worker": "문서 레이아웃"}
     try:
-        children = psutil.Process().children(recursive=True)
+        children = (psutil.Process(pid) if pid else psutil.Process()).children(recursive=True)
     except psutil.Error:
         return None
     rows = []
@@ -85,7 +93,14 @@ def _worker_memory():
             with process.oneshot():
                 role = executables.get(process.name().lower())
                 if role is None:
-                    role = next((commands[arg] for arg in process.cmdline()[1:] if arg in commands), None)
+                    args = process.cmdline()[1:]
+                    role = next((commands[arg] for arg in args if arg in commands), None)
+                    if role == "CPU 렌더링":
+                        if roles is None:
+                            from .raster_pool import pool
+                            role = pool.describe(process.pid, process.ppid()) or _raster_role(args)
+                        else:
+                            role = roles.get(str(process.pid)) or roles.get(str(process.ppid())) or _raster_role(args)
                 if role is not None:
                     rows.append((role, process.pid, process.memory_info().rss))
         except psutil.Error:
@@ -128,7 +143,7 @@ _PARSER_MODULES = frozenset({
     "gpu_scene_worker", "core", "hwpx", "hwpx_memo_location", "eps",
     "outline_import", "file_digest", "document_snapshot", "existing_images",
     "text_regions", "paragraph_text", "layout_text", "layout_copy", "ocr",
-    "ocr_page_source", "ocr_subprocess", "ocr_render_worker", "vl",
+    "ocr_page_source", "ocr_subprocess", "vl",
     "conversions", "compression", "compression_core", "raster_buffer",
 })
 _ORCHESTRATOR_MODULES = frozenset({
@@ -182,6 +197,8 @@ def classify_logical_module(package, func_name, is_c_call=False, qualname=None):
         return "GPU Upload"
     if package == "document_night":
         return "GPU Worker"
+    if package == "pdf_raster_worker":
+        return "CPU Worker"
     if package in _PARSER_MODULES:
         return "Parser"
     if package in _ORCHESTRATOR_MODULES:
@@ -553,6 +570,9 @@ class FunctionInspector(QDialog):
         surface = getattr(getattr(tab, "view", None), "_d2d_surface", None)
         video = surface.video_memory() if surface is not None and surface.info.driver == "hardware" else None
 
+        self._show_memory(ram, video, _worker_memory())
+
+    def _show_memory(self, ram, video, workers):
         ram_text = "—" if ram is None else f"{ram[0] / MIB:,.1f} MiB"
         gpu_text = "—" if video is None else f"{video[1] / MIB:,.1f} MiB"
         self.memory_label.setText(f"Leaflet 본체 RAM {ram_text} · GPU 메모리 {gpu_text}")
@@ -564,7 +584,6 @@ class FunctionInspector(QDialog):
             details.append(f"현재 렌더러의 GPU 어댑터에서 Leaflet 프로세스에 할당된 메모리입니다. "
                            f"DXGI 예산 {video[0] / MIB:,.1f} MiB")
         self.memory_label.setToolTip("\n".join(details))
-        workers = _worker_memory()
         if workers is None:
             self.worker_memory.setText("워커 RAM 측정 불가")
         elif not workers:
@@ -584,58 +603,59 @@ class FunctionInspector(QDialog):
             calls = self.profile.calls
             if self._rust_trace is not None:
                 attach_rust(calls, self._rust_trace())
-            self._modules = summarize(calls)
-            other = dev_trace.drain()
             self._pending_events = dev_trace.sharp_pending() + dev_trace.worker_pending()
-            for lane, label, start, end, owner in other:
-                elapsed_ns = max(0, end - start)
-                if lane == "GPU":
-                    key = (owner or "GPU Worker", (label,))
-                elif lane == "Sharp":
-                    key = (owner or "GPU Worker", ("선명화", label))
-                else:
-                    key = (owner or "CPU Worker #0", (label,))
-                row = self._modules[key]
-                row[0] += 1
-                row[2] += elapsed_ns
-            host_timings = _frame_timing_stats()
-            if host_timings:
-                end_frame_key = None
-                for key in self._modules:
-                    if key[0] == "Present" and key[1] and key[1][-1].startswith(("end_frame", "PyO3 GpuSurface.end_frame", "Rust GpuSurface.end_frame")):
-                        end_frame_key = key
-                        break
-                host_total_ns = 0
-                for name, (count, total_ms, shortest_ms, longest_ms) in host_timings.items():
-                    total_ns = max(0, int(round(total_ms * 1_000_000)))
-                    host_total_ns += total_ns
-                    target_key = ("Present", end_frame_key[1] + (name,)) if end_frame_key is not None else ("Present", (name,))
-                    row = self._modules[target_key]
-                    row[0] += count
-                    row[2] += total_ns
-                if end_frame_key is not None and host_total_ns > 0:
-                    self._modules[end_frame_key][2] = max(0, self._modules[end_frame_key][2] - host_total_ns)
-            for key, sample in self._modules.items():
-                previous = self._module_totals.get(key, (0, 0, 0))
-                self._module_totals[key] = [old + new for old, new in zip(previous, sample)]
-            self._live_events = timeline_events(calls, other)[-2000:]
-            self._timeline = sorted(self._timeline + self._live_events,
-                                    key=lambda event: event[2])[-2000:]
-            latest = self.profile.rows.copy()
-            for name, (calls, total, shortest, longest) in host_timings.items():
-                latest[name] = (calls, total, total, shortest, longest)
-            self._latest = latest
-            self._latest_seconds = elapsed
-            self._total_seconds += elapsed
-            for name, sample in latest.items():
-                self._totals[name] = _merge_timings(self._totals.get(name), sample)
-            self.live_table.show_timings(self._latest)
-            self.total_table.show_timings(self._totals)
-            self._show_active_tab()
+            self._apply_sample(elapsed, calls, self.profile.rows.copy(),
+                               dev_trace.drain(), _frame_timing_stats())
         finally:
             self._clear_sample()
             if self.running:
                 self._start_sample()
+
+    def _apply_sample(self, elapsed, calls, latest, other, host_timings):
+        self._modules = summarize(calls)
+        for lane, label, start, end, owner in other:
+            elapsed_ns = max(0, end - start)
+            if lane == "GPU":
+                key = (owner or "GPU Worker", (label,))
+            elif lane == "Sharp":
+                key = (owner or "GPU Worker", ("선명화", label))
+            else:
+                key = (owner or "CPU Worker #0", (label,))
+            row = self._modules[key]
+            row[0] += 1
+            row[2] += elapsed_ns
+        if host_timings:
+            end_frame_key = None
+            for key in self._modules:
+                if key[0] == "Present" and key[1] and key[1][-1].startswith(("end_frame", "PyO3 GpuSurface.end_frame", "Rust GpuSurface.end_frame")):
+                    end_frame_key = key
+                    break
+            host_total_ns = 0
+            for name, (count, total_ms, shortest_ms, longest_ms) in host_timings.items():
+                total_ns = max(0, int(round(total_ms * 1_000_000)))
+                host_total_ns += total_ns
+                target_key = ("Present", end_frame_key[1] + (name,)) if end_frame_key is not None else ("Present", (name,))
+                row = self._modules[target_key]
+                row[0] += count
+                row[2] += total_ns
+            if end_frame_key is not None and host_total_ns > 0:
+                self._modules[end_frame_key][2] = max(0, self._modules[end_frame_key][2] - host_total_ns)
+        for key, sample in self._modules.items():
+            previous = self._module_totals.get(key, (0, 0, 0))
+            self._module_totals[key] = [old + new for old, new in zip(previous, sample)]
+        self._live_events = timeline_events(calls, other)[-2000:]
+        self._timeline = sorted(self._timeline + self._live_events,
+                                key=lambda event: event[2])[-2000:]
+        for name, (calls, total, shortest, longest) in host_timings.items():
+            latest[name] = (calls, total, total, shortest, longest)
+        self._latest = latest
+        self._latest_seconds = elapsed
+        self._total_seconds += elapsed
+        for name, sample in latest.items():
+            self._totals[name] = _merge_timings(self._totals.get(name), sample)
+        self.live_table.show_timings(self._latest)
+        self.total_table.show_timings(self._totals)
+        self._show_active_tab()
 
     def closeEvent(self, event):
         self.stop_capture()

@@ -25,8 +25,36 @@ TESTS = ROOT / "tests"
 DOCUMENT_WORKFLOW = TESTS / "test_document_workflow.py"
 
 
+def _requires_d2d(module, method):
+    if module == "test_gpu_composite_integration":
+        return "dx12" not in method and method != "test_gpu_backend_initializes_only_selected_device"
+    if module == "test_gpu_image_effects":
+        # D2D uses GPU ICC conversion for RGB and supports immediate clip stacks.
+        return method in ("test_color_upload_inside_existing_frame_clip_is_safe",
+                          "test_nondefault_rgb_profile_uses_gpu_conversion")
+    # The legacy large-image test exceeds the DX12 48 MiB texture budget.
+    return module == "test_d2d_backend" or method == "test_large_worker_packet_roundtrips_and_uploads_above_old_64_mib_limit"
+
+
 def _run(test_name, failure_report):
     env = os.environ.copy()
+    # Backend selection is process-wide. Keep immediate D2D operations separate
+    # from native DX12 tests, including when a failed method is rerun alone.
+    module = test_name.split(".", 1)[0]
+    if module in ("test_gpu_composite_integration", "test_gpu_budget", "test_gpu_image_effects"):
+        if module == "test_gpu_image_effects" and test_name == module:
+            return (_run(module + ".ImageEffectCompilerTests", failure_report) +
+                    _run(module + ".ImageEffectGpuTests", failure_report))
+        case = test_name.split(".")[1] if "." in test_name else (
+            "CompositeIntegrationTests" if module == "test_gpu_composite_integration" else "GpuBudgetTests")
+        if "," not in test_name and test_name in (module, f"{module}.{case}"):
+            groups = {True: [], False: []}
+            for method in _window_tests(TESTS / (module + ".py"), case):
+                groups[_requires_d2d(module, method)].append(f"{module}.{case}.{method}")
+            return [failure for group in groups.values() if group
+                    for failure in _run(",".join(group), failure_report)]
+    if _requires_d2d(module, test_name.split(",")[0].split(".")[-1]):
+        env["LEAFLET_DX12_TILES"] = "0"
     env["PYTHONPATH"] = os.pathsep.join(
         filter(None, (str(TESTS), env.get("PYTHONPATH", ""))))
     failure_report.unlink(missing_ok=True)
@@ -48,7 +76,7 @@ def _run(test_name, failure_report):
 
 def _run_single(test_name, failure_report=None):
     """Return the unittest result without running unstable Qt DLL teardown."""
-    suite = unittest.defaultTestLoader.loadTestsFromName(test_name)
+    suite = unittest.defaultTestLoader.loadTestsFromNames(test_name.split(","))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if failure_report is not None and not result.wasSuccessful():
         failed = result.failures + result.errors

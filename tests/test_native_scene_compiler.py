@@ -408,7 +408,7 @@ class NativeSceneGpuTests(unittest.TestCase):
                     rgb = tuple(reversed(pixels[offset:offset + 3]))
                     self.assertEqual(rgb, cpu.pixel(x, y))
 
-    def test_zoomed_cmyk_color_dodge_keeps_the_gpu_rgb_blend(self):
+    def test_zoomed_cmyk_color_dodge_keeps_native_ink_blend(self):
         from contextlib import closing
         from tests.benchmark_gpu_pipeline import render_sample
 
@@ -428,7 +428,7 @@ class NativeSceneGpuTests(unittest.TestCase):
             for viewport in (None, region):
                 scene = compile_vector_page(page, 4., viewport=viewport)
                 self.assertTrue(scene.supported, scene.reason)
-                self.assertIn('rgb-transparency-approximation', scene.features)
+                self.assertIn('dx12-cmyk-page', scene.features)
                 self.assertNotIn('cpu-island', scene.features)
                 with closing(self.surface.create_rust_scene(scene, 256, 256)) as retained:
                     frames.append(render_sample(self.surface, retained, (4., 0., 0., 4., -120., -632.),

@@ -69,7 +69,16 @@ class EditorWorkspaceTests(unittest.TestCase):
         self.application.processEvents()
         for patcher in reversed(self.patchers):
             patcher.stop()
-        self.directory.cleanup()
+        # Windows can keep a cache file locked until the last in-flight
+        # thumbnail transaction closes, even after the dialog has closed.
+        for attempt in range(41):
+            try:
+                self.directory.cleanup()
+                break
+            except PermissionError:
+                if attempt == 40:
+                    raise
+                QTest.qWait(50)
 
     def settle(self):
         for _ in range(6):

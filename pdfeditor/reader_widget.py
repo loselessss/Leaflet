@@ -18,9 +18,9 @@ from ._path_packer import (
     reader_clear_document, reader_context_menu,
     reader_cpu_tiles_needed, reader_discard_initial_previews, reader_draw_background,
     reader_draw_vector_page,
-    reader_draw_d2d_overlays, reader_draw_d2d_tiles,
+    reader_draw_gpu_overlays, reader_draw_gpu_tiles,
     reader_focus_out, reader_hide, reader_key_event, reader_leave, reader_mouse_event,
-    reader_layout_pages, reader_paint_d2d, reader_paint_event, reader_preview_zoom,
+    reader_layout_pages, reader_paint_gpu, reader_paint_event, reader_preview_zoom,
     reader_refresh_density, reader_refresh_next_vector_page, reader_rotate_page,
     reader_page_preview, reader_plan_tiles, reader_poll_initial_previews,
     reader_poll_vector_job, reader_poll_vector_worker,
@@ -45,7 +45,13 @@ except ImportError:
 
 def probe_d2d_backend(path=None):
     if _rust_probe_gpu_backend is not None:
-        return _rust_probe_gpu_backend(path)
+        info = _rust_probe_gpu_backend(path)
+        # Set before the scene worker starts. Keep explicit QA overrides local
+        # to their launch, and keep the D2D-only path on its native ICC effect.
+        if path is None and getattr(info, "is_dx12", False):
+            os.environ.setdefault("LEAFLET_DX12_COLOR_IMPORT", "1")
+            os.environ.setdefault("LEAFLET_CMYK_PAGE", "1")
+        return info
     from .d2d_backend import probe_d2d_backend as _legacy_probe
     return _legacy_probe(path)
 
@@ -177,6 +183,10 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
 
     def set_render_backend(self, mode):
         """Replace the display surface without reopening or modifying the PDF."""
+        if self._document is not None:
+            self._document.__dict__.pop("_gpu_faults", None)
+            self._document.__dict__.pop("_gpu_cpu_reason", None)
+        self._gpu_restore = None
         _rust.reader_set_render_backend(self, mode, settings.RENDER_BACKENDS, opengl_allowed)
 
     @property
@@ -248,6 +258,37 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
     def _finish_failed_vector_refine(self, page, reason=None):
         # Keep a usable lower-resolution scene when image refinement fails.
         _rust.reader_finish_failed_refine(self, page, reason, GPU_PENDING_SCENE_REASONS)
+        if reason and reason.startswith(("GPU scene worker exited", "GPU scene worker timed out",
+                                         "GPU scene worker could not start", "GPU scene worker returned")):
+            self._gpu_job_failed(reason)
+
+    def _gpu_job_failed(self, reason):
+        """Called on failed jobs only. Never switch viewports inside a paint callback."""
+        doc = self._document
+        if doc is None or not self._d2d_requested:
+            return
+        now = time.monotonic()
+        recent = [t for t in getattr(doc, "_gpu_faults", ()) if now - t < 30.]
+        doc._gpu_faults = (recent + [now])[-3:]
+        self._backend_failure = str(reason)[:512]
+        fatal = any(code in str(reason).lower() for code in (
+            "0x887a0005", "0x887a0006", "0x887a0007", "0x887a0020",
+            "0x8007000e", "0x80070057"))
+        if fatal or len(doc._gpu_faults) >= 3:
+            doc._gpu_cpu_reason = self._backend_failure
+            QTimer.singleShot(0, self._recover_gpu_document)
+        else:
+            self._schedule_refine()
+            self.viewport().update()
+
+    def _recover_gpu_document(self):
+        reason = getattr(self._document, "_gpu_cpu_reason", None)
+        if not reason or not self._d2d_requested:
+            return
+        self._stop_vector_refine_worker()
+        self._backend_failure = reason
+        self._release_d2d_surface(disable=True)
+        self.viewport().update()
 
     def _stop_vector_refine_worker(self):
         reader_stop_vector_worker(self)
@@ -266,10 +307,14 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
     def _notify_render_device(self):
         _rust.reader_notify_device(self)
 
-    def _ensure_d2d(self):
-        _rust.reader_ensure_d2d(self, D2DSurface or _gpu_surface_class())
+    def _ensure_gpu(self):
+        _rust.reader_ensure_gpu(self, D2DSurface or _gpu_surface_class())
 
     def _release_d2d_surface(self, *, disable=False):
+        if disable and self._document is not None and self._d2d_requested:
+            self._gpu_restore = self._render_mode
+            self._document._gpu_cpu_reason = self._backend_failure or "GPU rendering failed"
+            self._d2d_hardware_requested = False
         _rust.reader_release_d2d(self, disable)
 
     def _discard_native_vector_page(self, page, *, preserve_overview=False):
@@ -342,8 +387,8 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
     def _draw_vector_page(self, page, scene):
         return reader_draw_vector_page(self, page, scene, _WAITING_GPU_FRAME)
 
-    def _draw_d2d_overlays(self):
-        reader_draw_d2d_overlays(self, SEARCH_COLOR, SEL_COLOR, SEARCH_CUR_COLOR, EDIT_BOX_COLOR)
+    def _draw_gpu_overlays(self):
+        reader_draw_gpu_overlays(self, SEARCH_COLOR, SEL_COLOR, SEARCH_CUR_COLOR, EDIT_BOX_COLOR)
 
     def _draw_cached_gpu_preview(self, page):
         return _rust.reader_cached_gpu_preview(self, page)
@@ -368,14 +413,14 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
     def _discard_initial_previews(self, keep=()):
         reader_discard_initial_previews(self, keep)
 
-    def _draw_d2d_page_preview(self, page, *, required=False):
+    def _draw_gpu_page_preview(self, page, *, required=False):
         return _rust.reader_draw_page_preview(self, page, required, _CPU_PREVIEW_FRAME)
 
-    def _draw_d2d_tiles(self, page, exposed):
-        reader_draw_d2d_tiles(self, page, exposed)
+    def _draw_gpu_tiles(self, page, exposed):
+        reader_draw_gpu_tiles(self, page, exposed)
 
-    def _paint_d2d(self):
-        reader_paint_d2d(self, reader_background, _CPU_PREVIEW_FRAME,
+    def _paint_gpu(self):
+        reader_paint_gpu(self, reader_background, _CPU_PREVIEW_FRAME,
                          _WAITING_GPU_FRAME, CPU_RASTER_SCENE_FEATURES)
 
     def paintEvent(self, event):
@@ -388,6 +433,17 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
         _rust.reader_verify_gpu(self, QWidget)
 
     def render_document(self, document, pages, active_page):
+        if document is not self._document:
+            reason = getattr(document, "_gpu_cpu_reason", None)
+            restore = getattr(self, "_gpu_restore", None)
+            if reason and self._d2d_requested:
+                self._backend_failure = reason
+                self._gpu_restore = self._render_mode
+                self._d2d_hardware_requested = False
+                _rust.reader_release_d2d(self, True)
+            elif not reason and restore:
+                self._gpu_restore = None
+                self._configure_render_backend(restore, opengl_allowed(restore))
         reader_render_document(self, document, pages, active_page, os.path)
 
     def page_rotation(self, page):
@@ -439,8 +495,8 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
     def _request_sharp(self, page, key):
         return _rust.reader_request_sharp(self, page, key)
 
-    def _poll_sharp_refine(self):
-        _rust.reader_poll_sharp(self)
+    def _on_sharp_event(self):
+        _rust.reader_sharp_event(self)
 
     def _update_render_preparation(self):
         _rust.reader_update_preparation(self, GPU_PENDING_SCENE_REASONS)

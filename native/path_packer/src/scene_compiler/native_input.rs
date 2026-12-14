@@ -344,6 +344,8 @@ pub fn append(&mut self,data:&[u8])->CompileResult<()>{
     self.input_bytes=self.input_bytes.checked_add(data.len())
         .filter(|bytes|*bytes<=512*1024*1024)
         .ok_or_else(||invalid("native input byte budget exceeded"))?;
+    // Each materialization batch is independent (including parallel lanes).
+    let mut glyphs: Vec<u32> = Vec::new();
     let mut reader=Reader{data,at:0};
     let Self{scene,index,pending,workers,pack_images,..}=self;
     let workers=*workers;
@@ -353,6 +355,15 @@ pub fn append(&mut self,data:&[u8])->CompileResult<()>{
         let kind=reader.u32()?;let len=reader.u64()?;let mut p=Reader{data:reader.take(len)?,at:0};
         let mut matrix=IDENTITY;let mut bounds=None;let mut axis_clip=None;
         let op=match kind{
+            // Per-page ink transforms and palette, shared by all preparation lanes.
+            28=>{
+                if !(8+(83521+4913)*4..=4*1024*1024).contains(&len) ||
+                    !p.data.starts_with(b"LFINKP01") || len%4!=0 {
+                    return Err(invalid("invalid CMYK page palette"));
+                }
+                scene.intern(Resource::Profile(p.take(len)?.to_vec()),index)?;
+                continue;
+            },
             27=>{
                 matrix=p.matrix()?;let width=p.u32()?;let height=p.u32()?;let interpolate=p.u32()?!=0;
                 if width==0||height==0||width>8192||height>8192||width as u64*height as u64>8*1024*1024{return Err(invalid("invalid alpha image"));}
@@ -407,7 +418,11 @@ pub fn append(&mut self,data:&[u8])->CompileResult<()>{
             },
             8=>{gradient_input(&mut p,scene,index)?;continue;},
             0..=3=>{
-                matrix=p.matrix()?;let even_odd=p.u32()?!=0;let groupable=p.u32()?!=0;
+                matrix=p.matrix()?;let even_odd=p.u32()?!=0;let encoding=p.u32()?;
+                let groupable=encoding!=0;
+                if encoding>2 || (encoding==2 && kind!=0) {
+                    return Err(invalid("invalid glyph encoding"));
+                }
                 let color=argb(p.rect()?);let mut width=0.;let mut style=None;
                 if kind==1||kind==3{
                     let mut start=p.u32()?;let dash=p.u32()?;let end=p.u32()?;let join=p.u32()?;
@@ -419,13 +434,23 @@ pub fn append(&mut self,data:&[u8])->CompileResult<()>{
                     if n>0{phase/=width;for v in &mut dashes{*v/=width;}}
                     style=Some(Stroke{start,dash,end,join,miter,phase,dashes});
                 }
-                let n=p.u64()?;let bytes=p.take(n)?;validate_path(bytes)?;
-                if bytes.is_empty()&&kind<2{p.done()?;continue;}
-
-                if kind==2{axis_clip=axis_rectangle(bytes,&matrix);}
-                let owned=if bytes.is_empty(){let mut v=vec![1];v.extend_from_slice(&[0;16]);v.push(4);v}else{bytes.to_vec()};
-                let resource=scene.intern(Resource::Path(owned),index)?;
-                if (kind==0 || kind==2) && !bytes.is_empty() {
+                let n=p.u64()?;
+                let resource=if encoding==2 {
+                    *glyphs.get(n).ok_or_else(||invalid("unknown glyph reference"))?
+                } else {
+                    let bytes=p.take(n)?;
+                    validate_path(bytes)?;
+                    if bytes.is_empty() && kind<2 {p.done()?;continue;}
+                    if kind==2 {axis_clip=axis_rectangle(bytes,&matrix);}
+                    let owned=if bytes.is_empty(){let mut v=vec![1];v.extend_from_slice(&[0;16]);v.push(4);v}else{bytes.to_vec()};
+                    let id=scene.intern(Resource::Path(owned),index)?;
+                    if kind==0 && groupable {glyphs.push(id);}
+                    id
+                };
+                if kind==0 || (kind==2 && n!=0) {
+                    let Resource::Path(bytes)=&scene.resources[resource as usize] else {
+                        return Err(invalid("expected path resource"));
+                    };
                     if workers<=1 {
                         bounds=validated_path_bounds(bytes,matrix)?;
                     } else {

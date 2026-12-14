@@ -319,6 +319,12 @@ SPDF_D2D_API std::int32_t spdf_d2d_draw_sharp_partial(
 SPDF_D2D_API std::uint32_t spdf_d2d_take_drawn_tile_backends(void* surface) noexcept;
 // 0: idle/cancelled, 1: pending, 2: completed, 3: partial update (still pending).
 // Negative values are HRESULT errors.
+// Resource flags: native DX12 = 1, D2D factory = 2, D2D device = 4.
+SPDF_D2D_API std::uint32_t spdf_gpu_backend_resources(void* surface) noexcept;
+SPDF_D2D_API std::uint32_t spdf_gpu_blocked_d2d_accesses() noexcept;
+SPDF_D2D_API std::uint32_t spdf_gpu_blocked_dx12_accesses() noexcept;
+// Caller owns the duplicated auto-reset event. Close it after unregistering.
+SPDF_D2D_API void* spdf_d2d_sharp_event(void* surface) noexcept;
 SPDF_D2D_API std::int32_t spdf_d2d_sharp_status(void* surface) noexcept;
 SPDF_D2D_API std::int32_t spdf_d2d_sharp_margin_pending(void* surface) noexcept;
 SPDF_D2D_API void spdf_d2d_cancel_sharp(void* surface) noexcept;

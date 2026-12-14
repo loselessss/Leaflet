@@ -32,6 +32,7 @@ fn main() {
         println!("cargo:rustc-cdylib-link-arg={}", object.display());
         println!("cargo:rustc-cfg=leaflet_direct_storage");
     }
+    println!("cargo:rerun-if-changed=ink.hlsl");
     for (source, entry, profile) in [
         ("tiles.hlsl", "Signature", "rootsig_1_0"),
         ("tiles.hlsl", "InitDispatch", "cs_6_0"),
@@ -40,6 +41,7 @@ fn main() {
         ("tiles.hlsl", "DrawTiles", "cs_6_0"),
         ("tiles.hlsl", "DrawScanlines", "cs_6_0"),
         ("tiles.hlsl", "DrawAdvancedTiles", "cs_6_0"),
+        ("tiles.hlsl", "DrawInkTiles", "cs_6_0"),
         ("scratch_checksum.hlsl", "ScratchSignature", "rootsig_1_0"),
         ("scratch_checksum.hlsl", "ScratchChecksum", "cs_6_0"),
     ] {

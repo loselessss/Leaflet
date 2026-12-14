@@ -1202,6 +1202,10 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_surface = Mock(
             info=SimpleNamespace(driver="hardware"))
         self.assertEqual(self.view.render_device, "gpu")
+        self.assertEqual(self.view.composition_backend, "direct2d")
+        self.view._d2d_surface.info.is_dx12 = True
+        self.assertEqual(self.view.composition_backend, "dx12")
+        self.view._d2d_surface.info.is_dx12 = False
         self.view._d2d_surface.info.driver = "warp"
         self.assertEqual(self.view.render_device, "cpu")
         self.view._d2d_surface = None
@@ -1393,13 +1397,13 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_surface = surface
         ratio = max(1.0, self.view.viewport().devicePixelRatioF())
         self.view._d2d_size = (self.view.viewport().size(), ratio)
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         self.assertGreaterEqual(len(surface.created), 2)
         self.assertGreaterEqual(len(surface.drawn), 2)
         self.assertEqual(len(surface.filled), 3)
         self.assertEqual(len(surface.stroked), 1)
         created = len(surface.created)
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         self.assertEqual(len(surface.created), created)
         old_preview = self.view._d2d_previews[0][1]
         self.view.render_document(self.doc, [1], 1)
@@ -1427,7 +1431,7 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_requested = True
         self.view._vector_pages[0] = scene
 
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         self.assertEqual(self.view.rasterization_device(0), "GPU")
         surface.create_path.assert_called_once_with(
             scene.paths[0].commands, even_odd=False)
@@ -1504,19 +1508,19 @@ class ReaderViewTests(unittest.TestCase):
         self.view._zoom_animation_timer.stop()
         self.view._start_sharp_refine()
         surface.request_sharp_scene.assert_called_once()
-        self.assertTrue(self.view._sharp_poll_timer.isActive())
+        self.assertTrue(self.view._sharp_events.isActive())
         with patch.object(self.view.viewport(), "update") as update:
-            self.view._poll_sharp_refine()
+            self.view._on_sharp_event()
             update.assert_not_called()
             surface.sharp_status.return_value = 3
-            self.view._poll_sharp_refine()
+            self.view._on_sharp_event()
             update.assert_called_once()
-            self.assertTrue(self.view._sharp_poll_timer.isActive())
+            self.assertTrue(self.view._sharp_events.isActive())
             update.reset_mock()
             surface.sharp_status.return_value = 2
-            self.view._poll_sharp_refine()
+            self.view._on_sharp_event()
             update.assert_called_once()
-        self.assertFalse(self.view._sharp_poll_timer.isActive())
+        self.assertFalse(self.view._sharp_events.isActive())
         surface.request_sharp_scene.return_value = False
         self.view._start_sharp_refine()
         self.assertEqual(surface.request_sharp_scene.call_count, 2)
@@ -1564,7 +1568,7 @@ class ReaderViewTests(unittest.TestCase):
             view._start_sharp_refine()
             surface.request_sharp_scene.assert_called_once()
             self.assertEqual(surface.request_sharp_scene.call_args.args[1][:4], (2.5, 0, 0, 2.5))
-            self.assertFalse(view._sharp_poll_timer.isActive())
+            self.assertFalse(view._sharp_events.isActive())
             view._animate_zoom_step()
             self.assertIsNotNone(view._sharp_pending_key)
 
@@ -1582,7 +1586,7 @@ class ReaderViewTests(unittest.TestCase):
 
             expected = (retained, view._retained_page_transform(0), view._d2d_size)
             self.assertEqual(view._sharp_pending_key, (0, expected))
-            self.assertTrue(view._sharp_poll_timer.isActive())
+            self.assertTrue(view._sharp_events.isActive())
             view._start_sharp_refine()
             self.assertEqual(surface.request_sharp_scene.call_count, 2)
         finally:
@@ -1609,11 +1613,11 @@ class ReaderViewTests(unittest.TestCase):
         previous = (2., 0., 0., 2., 0., 0.)
         key = (retained, previous, self.view._d2d_size)
         self.view._sharp_pending_key = (0, key)
-        self.view._sharp_poll_timer.start()
+        self.view._sharp_events.start()
         with patch.object(self.view, '_retained_page_transform', return_value=(2., 0., 0., 2., 0., -50.)):
             self.view._viewport_moved()
         surface.cancel_sharp.assert_not_called()
-        self.assertTrue(self.view._sharp_poll_timer.isActive())
+        self.assertTrue(self.view._sharp_events.isActive())
         self.assertEqual(self.view._sharp_pending_key, (0, key))
         for transform in ((2., 0., 0., 2., 0., -5000.), (3., 0., 0., 3., 0., -50.)):
             self.view._sharp_pending_key = (0, key)
@@ -1639,7 +1643,7 @@ class ReaderViewTests(unittest.TestCase):
         self.assertTrue(self.view._sharp_refine_timer.isActive())
         self.view._start_sharp_refine()
         surface.request_sharp_scene.assert_called_once()
-        self.assertTrue(self.view._sharp_poll_timer.isActive())
+        self.assertTrue(self.view._sharp_events.isActive())
         surface.draw_scene.assert_not_called()
         self.view._d2d_surface = None
         self.view._d2d_vector_paths.clear()
@@ -1683,7 +1687,7 @@ class ReaderViewTests(unittest.TestCase):
                     patch.object(self.view, "_vector_raster_scale", return_value=scale), \
                     patch.object(self.view, "_image_refinement_pending", return_value=True), \
                     patch.object(self.view, "_native_vector_draws") as upload, \
-                    patch.object(self.view, "_draw_d2d_tiles") as draw_tiles:
+                    patch.object(self.view, "_draw_gpu_tiles") as draw_tiles:
                 self.view._draw_vector_page(0, base)
                 upload.assert_not_called()
                 draw_tiles.assert_not_called()
@@ -1700,7 +1704,7 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_surface = surface
         self.view._d2d_vector_paths[0] = (scene, range(300), (), retained)
         with patch.object(self.view, "_vector_raster_scale", return_value=8), \
-                patch.object(self.view, "_draw_d2d_tiles") as tiles:
+                patch.object(self.view, "_draw_gpu_tiles") as tiles:
             self.view._draw_vector_page(0, scene)
         tiles.assert_not_called()
         surface.draw_sharp_partial.assert_called_once()
@@ -1719,8 +1723,8 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_vector_paths[0] = (scene, range(300), (), retained)
         self.view._standby_gpu_scene = (0, (scene, range(300), (), previous))
         with patch.object(self.view, "_vector_raster_scale", return_value=8), \
-                patch.object(self.view, "_draw_d2d_page_preview") as thumbnail, \
-                patch.object(self.view, "_draw_d2d_tiles") as cpu_tiles:
+                patch.object(self.view, "_draw_gpu_page_preview") as thumbnail, \
+                patch.object(self.view, "_draw_gpu_tiles") as cpu_tiles:
             self.view._draw_vector_page(0, scene)
         thumbnail.assert_not_called()
         cpu_tiles.assert_not_called()
@@ -1760,14 +1764,14 @@ class ReaderViewTests(unittest.TestCase):
         with patch.object(view, "_gpu_vector_page", return_value=pending), \
                 patch.object(self.doc, "render", wraps=self.doc.render) as render:
             view.render_document(self.doc, [0], 0)
-            view._paint_d2d()
+            view._paint_gpu()
             render.assert_not_called()
             surface.draw_bitmap.assert_not_called()
             view._finish_failed_vector_refine(0, "unsupported test scene")
-            view._paint_d2d()
+            view._paint_gpu()
             render.assert_not_called()
             view._render_next_tile()
-            view._paint_d2d()
+            view._paint_gpu()
             render.assert_called_once()
             surface.draw_bitmap.assert_called_once()
 
@@ -1795,11 +1799,11 @@ class ReaderViewTests(unittest.TestCase):
             with patch.object(view, "_initial_preview_route", return_value=b"c"):
                 view._poll_initial_previews()
             submit.assert_called_once()
-            view._paint_d2d()
+            view._paint_gpu()
             surface.draw_bitmap.assert_not_called()
             job.set_result((1, 1, 3, b"\xff\xff\xff"))
             view._poll_initial_previews()
-            view._paint_d2d()
+            view._paint_gpu()
             surface.draw_bitmap.assert_called_once()
             render.assert_not_called()
 
@@ -1849,15 +1853,15 @@ class ReaderViewTests(unittest.TestCase):
         view._d2d_vector_paths[0] = (scene, range(300), (), retained)
 
         # The worker completes the first frame after the CPU preview.
-        view._paint_d2d()
+        view._paint_gpu()
         surface.draw_bitmap.assert_called_once()
         self.assertNotIn(0, view._gpu_presented_pages)
         surface.draw_sharp_scene.return_value = True
-        view._paint_d2d()
+        view._paint_gpu()
         self.assertIn(0, view._gpu_presented_pages)
 
         view._zoom_animation_timer.start(1000)
-        view._paint_d2d()
+        view._paint_gpu()
         surface.draw_bitmap.assert_called_once()
         surface.draw_scene.assert_called_once()
 
@@ -1985,8 +1989,8 @@ class ReaderViewTests(unittest.TestCase):
 
         surface.draw_sharp_scene.return_value = True
         with patch.object(view, "_draw_vector_page") as draw_vector, \
-                patch.object(view, "_draw_d2d_tiles") as draw_cpu_tiles:
-            view._paint_d2d()
+                patch.object(view, "_draw_gpu_tiles") as draw_cpu_tiles:
+            view._paint_gpu()
             draw_vector.assert_not_called()
             draw_cpu_tiles.assert_not_called()
         self.assertIs(view._vector_viewport_pages[0], previous)
@@ -2036,7 +2040,7 @@ class ReaderViewTests(unittest.TestCase):
         view._d2d_tiles[key] = (1, uploaded)
         view._tiles[key] = (Mock(), Mock())
         with patch.object(view, "_draw_vector_page"):
-            view._paint_d2d()
+            view._paint_gpu()
 
         uploaded.close.assert_called_once()
         self.assertNotIn(key, view._d2d_tiles)
@@ -2145,7 +2149,7 @@ class ReaderViewTests(unittest.TestCase):
         view._d2d_surface = surface
         view._d2d_vector_paths[0] = (scene, range(300), (), retained)
         view._gpu_presented_pages.add(0)
-        view._sharp_poll_timer.start()
+        view._sharp_events.start()
         try:
             with patch.object(view, "_native_vector_draws", return_value=range(300)):
                 surface.sharp_margin_pending.return_value = False
@@ -2240,7 +2244,7 @@ class ReaderViewTests(unittest.TestCase):
             surface.request_sharp_scene.return_value = True
             self.view._start_sharp_refine()
             surface.sharp_status.return_value = 0
-            self.view._poll_sharp_refine()
+            self.view._on_sharp_event()
             self.view._draw_vector_page(0, scene)
             self.assertEqual(surface.draw_scene.call_count, 2)
         self.view._d2d_surface = None
@@ -2274,16 +2278,16 @@ class ReaderViewTests(unittest.TestCase):
         self.view._vector_pages[0] = low
         ratio = max(1.0, self.view.viewport().devicePixelRatioF())
         self.view._d2d_size = (self.view.viewport().size(), ratio)
-        self.view._paint_d2d()
+        self.view._paint_gpu()
 
         with patch.object(self.doc, "gpu_vector_page", return_value=high) as vector_page:
             self.view.preview_zoom(2)
-            self.view._paint_d2d()
+            self.view._paint_gpu()
             vector_page.assert_not_called()
             self.assertTrue(self.view._vector_refine_timer.isActive())
             self.view._vector_refine_timer.stop()
             self.view._refresh_vector_page_for_zoom(0)
-            self.view._paint_d2d()
+            self.view._paint_gpu()
 
         from pdfeditor.reader_view import FORCED_GPU_SCENE_TIMEOUT_SECONDS
         vector_page.assert_called_once_with(
@@ -2320,16 +2324,16 @@ class ReaderViewTests(unittest.TestCase):
         ratio = max(1.0, self.view.viewport().devicePixelRatioF())
         self.view._d2d_size = (self.view.viewport().size(), ratio)
 
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         with patch.object(
                 self.doc, "gpu_vector_page",
                 return_value=timed_out) as vector_page:
             self.view.preview_zoom(2)
-            self.view._paint_d2d()
+            self.view._paint_gpu()
             vector_page.assert_not_called()
             self.view._vector_refine_timer.stop()
             self.view._refresh_vector_page_for_zoom(0)
-            self.view._paint_d2d()
+            self.view._paint_gpu()
 
         from pdfeditor.reader_view import FORCED_GPU_SCENE_TIMEOUT_SECONDS
         vector_page.assert_called_once_with(
@@ -2560,7 +2564,7 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_requested = True
         self.view._vector_pages[0] = scene
 
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         surface.create_path.assert_called_once_with(clip.commands)
         surface.create_stroke_style.assert_called_once_with(style)
         surface.create_stroked_path.assert_called_once_with(
@@ -2584,7 +2588,7 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_size = (self.view.viewport().size(), ratio)
         self.view._d2d_requested = True
         self.view._vector_pages[0] = scene
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         self.assertEqual([call.args for call in
             surface.begin_composite_group.call_args_list],
             [(0, 1, False, True), (9, .5, False, True), (12, .5, False, True),
@@ -2611,7 +2615,7 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_requested = True
         self.view._vector_pages[0] = scene
         try:
-            self.view._paint_d2d()
+            self.view._paint_gpu()
             events = [call[0] for call in surface.mock_calls if call[0] in (
                 "begin_clip_group", "end_clip_group", "begin_composite_group",
                 "end_composite_group")]
@@ -2644,7 +2648,7 @@ class ReaderViewTests(unittest.TestCase):
         ratio = max(1.0, self.view.viewport().devicePixelRatioF())
         self.view._d2d_size = (self.view.viewport().size(), ratio)
         try:
-            self.view._paint_d2d()
+            self.view._paint_gpu()
             surface.begin_composite_group.assert_called_once_with(9, .5, False, True)
             surface.push_clip_path.assert_called_once_with(path)
             surface.pop_clip.assert_called_once_with()
@@ -2667,7 +2671,7 @@ class ReaderViewTests(unittest.TestCase):
         ratio = max(1.0, self.view.viewport().devicePixelRatioF())
         self.view._d2d_size = (self.view.viewport().size(), ratio)
 
-        self.view._paint_d2d()
+        self.view._paint_gpu()
 
         surface.begin_composite_group.assert_called_once_with(0, 1, True, True)
         self.view._d2d_surface = None
@@ -2690,7 +2694,7 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_requested = True
         self.view._vector_pages[0] = scene
 
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         surface.create_bitmap_bgra.assert_called_once_with(
             image.pixels, 2, 2, 8)
         surface.draw_bitmap.assert_called_once_with(
@@ -2727,7 +2731,7 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_requested = True
         self.view._vector_pages[0] = scene
 
-        self.view._paint_d2d()
+        self.view._paint_gpu()
 
         surface.create_path.assert_called_once_with(
             gradient.commands, even_odd=False)
@@ -2761,7 +2765,7 @@ class ReaderViewTests(unittest.TestCase):
         ratio = max(1.0, self.view.viewport().devicePixelRatioF())
         self.view._d2d_size = (self.view.viewport().size(), ratio)
 
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         surface.create_path.assert_called_once_with(commands, even_odd=False)
         surface.create_geometry_group.assert_called_once_with(
             [(path, glyph.transform) for glyph in glyphs], even_odd=False)
@@ -2798,7 +2802,7 @@ class ReaderViewTests(unittest.TestCase):
         ratio = max(1.0, self.view.viewport().devicePixelRatioF())
         self.view._d2d_size = (self.view.viewport().size(), ratio)
 
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         self.assertEqual(calls, [
             ("push", clip_path),
             ("fill", clip_path, 0xff0080ff),
@@ -2856,7 +2860,7 @@ class ReaderViewTests(unittest.TestCase):
         ratio = max(1.0, self.view.viewport().devicePixelRatioF())
         self.view._d2d_size = (self.view.viewport().size(), ratio)
 
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         self.assertEqual(calls, [
             ("push-group", 0.6),
             ("fill", path, 0xff0080ff),
@@ -2897,7 +2901,7 @@ class ReaderViewTests(unittest.TestCase):
         ratio = max(1.0, self.view.viewport().devicePixelRatioF())
         self.view._d2d_size = (self.view.viewport().size(), ratio)
 
-        self.view._paint_d2d()
+        self.view._paint_gpu()
         self.assertEqual(calls, [
             ("begin-mask", (0, 0, 100, 80), True, 0xff000000),
             ("fill", path, 0xffffffff),
@@ -2942,8 +2946,8 @@ class ReaderViewTests(unittest.TestCase):
                 with patch.object(self.doc, "gpu_scene_complexity", side_effect=AssertionError), \
                         patch.object(self.doc, "gpu_vector_page", side_effect=AssertionError), \
                         patch.object(self.doc, "cached_gpu_vector_page", return_value=None), \
-                        patch.object(self.view, "_ensure_d2d"), \
-                        patch.object(self.view, "_paint_d2d", side_effect=lambda: order.append("paint")), \
+                        patch.object(self.view, "_ensure_gpu"), \
+                        patch.object(self.view, "_paint_gpu", side_effect=lambda: order.append("paint")), \
                         patch.object(self.view, "_start_vector_refine_worker",
                                      side_effect=lambda page: order.append("worker")):
                     self.view.render_document(self.doc, [0], 0)
@@ -3101,7 +3105,7 @@ class ReaderViewTests(unittest.TestCase):
         from pdfeditor import dev_trace
         from pdfeditor.reader_raster import ReaderRaster, _Session
 
-        worker = ReaderRaster(None)
+        worker = ReaderRaster(None, max_workers=4)
         self.addCleanup(worker.reset)
         dev_trace.set_capture(True)
         self.addCleanup(dev_trace.set_capture, False)

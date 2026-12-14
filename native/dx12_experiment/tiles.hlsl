@@ -461,6 +461,72 @@ float pixelCoverageBox(Command item, float2 pxOrigin) {
     return pixelCoverageAnalytic(item, lo.x, lo.y, lo.x + step, lo.y + step);
 }
 
+// Strokes are tested in their original coordinate system. The inverse
+// transform also maps the pixel footprint for zoom and nonuniform scales.
+float strokeCoverage(Command item, float2 page, float pixel) {
+    if (any(page < item.bounds.xy - pixel) || any(page > item.bounds.zw + pixel))
+        return 0;
+    float4 inv = edges[item.firstEdge - 2];
+    float4 meta = edges[item.firstEdge - 1];
+    float2 p = page.x * inv.xy + page.y * inv.zw + meta.xy;
+    float r = meta.z;
+    float aa = max(pixel * max(length(inv.xy), length(inv.zw)), 1e-7);
+    float best = 0;
+    [loop] for (uint i = 0; i < item.edgeCount; ++i) {
+        uint k = item.firstEdge + i * 2;
+        float4 seg = edges[k];
+        float4 style = edges[k + 1];
+        float2 ab = seg.zw - seg.xy;
+        float len = length(ab);
+        if (len < 1e-10) continue;
+        float2 t = ab / len;
+        float2 n = float2(-t.y,t.x);
+        float2 q = p - seg.xy;
+        float x = dot(q,t), y = abs(dot(q,n));
+        uint startCap = uint(style.z) & 7;
+        uint endCap = uint(style.z) >> 3;
+        uint join = uint(style.w);
+        float normalStep = max(pixel * length(float2(dot(n,inv.xy),dot(n,inv.zw))),1e-7);
+        float tangentStep = max(pixel * length(float2(dot(t,inv.xy),dot(t,inv.zw))),1e-7);
+        float strip = saturate((r-y)/normalStep+.5) - saturate((-r-y)/normalStep+.5);
+        float left = x + (startCap==2 ? r : 0);
+        float right = len-x + (endCap==2 ? r : 0);
+        float coverage = strip * saturate(.5 + left/tangentStep) * saturate(.5 + right/tangentStep);
+        if (startCap==1 || endCap==1) {
+            float dist = min(startCap==1 ? length(q) : 1e30, endCap==1 ? length(p-seg.zw) : 1e30);
+            coverage = max(coverage, saturate(.5+(r-dist)/aa));
+        }
+        if ((startCap==3 && x<0) || (endCap==3 && x>len)) {
+            float along = min(startCap==3 ? x : 1e30, endCap==3 ? len-x : 1e30);
+            coverage = max(coverage, min(strip,saturate(.5+(r+along-y)/(aa*1.414214))));
+        }
+        if (startCap==4 && dot(style.xy,style.xy)>1e-20) {
+            float2 u=normalize(style.xy);
+            float turn=u.x*t.y-u.y*t.x;
+            float2 a=float2(-u.y,u.x)*(turn>0 ? -1 : 1);
+            float2 b=n*(turn>0 ? -1 : 1);
+            float2 axis=a+b;
+            float h=length(axis)*.5;
+            if (join==1) {
+                coverage=max(coverage,saturate(.5+(r-length(q))/aa));
+            } else if (h>1e-5) {
+                // Outer wedge of two offset lines. Bevel cuts the tip at the
+                // chord, while a miter extends to their intersection.
+                float cut = (join==2 || (join==3 && h*meta.w<1)) ? r*h : r*meta.w;
+                float side=max(dot(q,a),dot(q,b))-r;
+                float bevel=dot(q,axis/(2*h))-cut;
+                float wedge=max(-dot(q,u),x);
+                float extent = cut < r ? r : min(r/h, length(float2(cut,r)));
+                float edge=max(length(q)-extent,max(max(side,bevel),wedge-aa*.5));
+                coverage=max(coverage,min(saturate(2*r/aa),saturate(.5-edge/aa)));
+            }
+        }
+        best=max(best,coverage);
+        if (best>=1) break;
+    }
+    return best;
+}
+
 float hairlineCoverage(Command item, float2 p, float step) {
     float expand = max(step, 1e-6);
     if (p.x + expand < item.bounds.x || p.x - expand > item.bounds.z ||
@@ -545,7 +611,7 @@ float4 straightColor(uint argb) {
                   argb & 255, argb >> 24) / 255.0;
 }
 
-float4 gradientColor(Command item, float2 position) {
+float gradientStops(Command item, float2 position, out uint aColor, out uint bColor) {
     uint offset = item.peer;
     float4 transform = edges[offset];
     float4 translationAndRadii = edges[offset + 1];
@@ -576,7 +642,15 @@ float4 gradientColor(Command item, float2 position) {
     float2 first = edges[firstStop + lo].xy;
     float2 last = edges[firstStop + hi].xy;
     float weight = last.x > first.x ? saturate((t - first.x) / (last.x - first.x)) : (t >= last.x);
-    float4 ink = lerp(straightColor(asuint(first.y)), straightColor(asuint(last.y)), weight);
+    aColor = asuint(first.y);
+    bColor = asuint(last.y);
+    return weight;
+}
+
+float4 gradientColor(Command item, float2 position) {
+    uint aColor,bColor;
+    float weight=gradientStops(item,position,aColor,bColor);
+    float4 ink = lerp(straightColor(aColor), straightColor(bColor), weight);
     return float4(ink.rgb * ink.a, ink.a);
 }
 
@@ -584,7 +658,47 @@ float4 unpackPBGRA(uint p) {
     return float4((p >> 16) & 255u, (p >> 8) & 255u, p & 255u, p >> 24) / 255.0;
 }
 
-float4 sampleBitmapAt(uint pixelOffset, uint imgW, uint imgH, float4 m, float4 tr, float2 pos, bool bilinear, bool wrap) {
+// Four-dimensional simplex interpolation takes five profile samples.
+// Keep black independent from alpha. Masking happens in the clip stack.
+void sortInk(inout float a, inout float b, inout uint i, inout uint j) {
+    if (a < b) {
+        float f = a; a = b; b = f;
+        uint k = i; i = j; j = k;
+    }
+}
+
+float4 convertCMYK(float4 ink, uint table) {
+    float4 grid = saturate(ink) * 16.0;
+    uint4 cell = min(uint4(grid), 15u);
+    float4 f = grid - float4(cell);
+    uint4 stride = uint4(1,17,289,4913);
+    uint base = table + cell.x + 17*cell.y + 289*cell.z + 4913*cell.w;
+    sortInk(f.x,f.y,stride.x,stride.y);
+    sortInk(f.z,f.w,stride.z,stride.w);
+    sortInk(f.x,f.z,stride.x,stride.z);
+    sortInk(f.y,f.w,stride.y,stride.w);
+    sortInk(f.y,f.z,stride.y,stride.z);
+    float3 rgb = unpackPBGRA(imagePixels[base]).rgb * (1-f.x);
+    base += stride.x;
+    rgb += unpackPBGRA(imagePixels[base]).rgb * (f.x-f.y);
+    base += stride.y;
+    rgb += unpackPBGRA(imagePixels[base]).rgb * (f.y-f.z);
+    base += stride.z;
+    rgb += unpackPBGRA(imagePixels[base]).rgb * (f.z-f.w);
+    base += stride.w;
+    rgb += unpackPBGRA(imagePixels[base]).rgb * f.w;
+    return float4(rgb,1);
+}
+
+// Transform each texel before spatial filtering. Averaging ink levels
+// first changes the color of high-contrast boundaries and black text.
+float4 readInk(uint lut, uint packedColor) {
+    float4 value = unpackPBGRA(packedColor);
+    [branch] if (lut != 0) return convertCMYK(value.bgra, lut-1);
+    return value;
+}
+
+float4 sampleBitmapAt(uint lut, uint pixelOffset, uint imgW, uint imgH, float4 m, float4 tr, float2 pos, bool bilinear, bool wrap) {
     float2 uv = pos.x * m.xy + pos.y * m.zw + tr.xy;
     float2 dims = float2(imgW, imgH);
     if (wrap) {
@@ -593,10 +707,10 @@ float4 sampleBitmapAt(uint pixelOffset, uint imgW, uint imgH, float4 m, float4 t
     if (!bilinear) {
         if (wrap) {
             uint2 idx = uint2(clamp(int2(floor(uv)), int2(0, 0), int2(int(imgW) - 1, int(imgH) - 1)));
-            return unpackPBGRA(imagePixels[pixelOffset + idx.y * imgW + idx.x]);
+            return readInk(lut, imagePixels[pixelOffset + idx.y * imgW + idx.x]);
         }
         int2 idx = clamp(int2(floor(uv)), int2(0, 0), int2(int(imgW) - 1, int(imgH) - 1));
-        return unpackPBGRA(imagePixels[pixelOffset + uint(idx.y) * imgW + uint(idx.x)]);
+        return readInk(lut, imagePixels[pixelOffset + uint(idx.y) * imgW + uint(idx.x)]);
     }
     if (wrap) {
         float2 tc = uv - 0.5;
@@ -606,20 +720,20 @@ float4 sampleBitmapAt(uint pixelOffset, uint imgW, uint imgH, float4 m, float4 t
         uint2 i0 = uint2(((i0s % idims) + idims) % idims);
         uint2 i1 = (i0 + 1u) % uint2(imgW, imgH);
         float2 f = tc - fl;
-        float4 p00 = unpackPBGRA(imagePixels[pixelOffset + i0.y * imgW + i0.x]);
-        float4 p10 = unpackPBGRA(imagePixels[pixelOffset + i0.y * imgW + i1.x]);
-        float4 p01 = unpackPBGRA(imagePixels[pixelOffset + i1.y * imgW + i0.x]);
-        float4 p11 = unpackPBGRA(imagePixels[pixelOffset + i1.y * imgW + i1.x]);
+        float4 p00 = readInk(lut, imagePixels[pixelOffset + i0.y * imgW + i0.x]);
+        float4 p10 = readInk(lut, imagePixels[pixelOffset + i0.y * imgW + i1.x]);
+        float4 p01 = readInk(lut, imagePixels[pixelOffset + i1.y * imgW + i0.x]);
+        float4 p11 = readInk(lut, imagePixels[pixelOffset + i1.y * imgW + i1.x]);
         return lerp(lerp(p00, p10, f.x), lerp(p01, p11, f.x), f.y);
     }
     float2 tc = clamp(uv - 0.5, float2(0.0, 0.0), float2(float(imgW - 1), float(imgH - 1)));
     uint2 i0 = min(uint2(floor(tc)), uint2(imgW - 1, imgH - 1));
     uint2 i1 = min(i0 + 1u, uint2(imgW - 1, imgH - 1));
     float2 f = frac(tc);
-    float4 p00 = unpackPBGRA(imagePixels[pixelOffset + i0.y * imgW + i0.x]);
-    float4 p10 = unpackPBGRA(imagePixels[pixelOffset + i0.y * imgW + i1.x]);
-    float4 p01 = unpackPBGRA(imagePixels[pixelOffset + i1.y * imgW + i0.x]);
-    float4 p11 = unpackPBGRA(imagePixels[pixelOffset + i1.y * imgW + i1.x]);
+    float4 p00 = readInk(lut, imagePixels[pixelOffset + i0.y * imgW + i0.x]);
+    float4 p10 = readInk(lut, imagePixels[pixelOffset + i0.y * imgW + i1.x]);
+    float4 p01 = readInk(lut, imagePixels[pixelOffset + i1.y * imgW + i0.x]);
+    float4 p11 = readInk(lut, imagePixels[pixelOffset + i1.y * imgW + i1.x]);
     return lerp(lerp(p00, p10, f.x), lerp(p01, p11, f.x), f.y);
 }
 
@@ -637,13 +751,13 @@ float4 sampleBitmap(Command item, float2 pageCenter, float step) {
     if (bilinear && texStep > 1.5) {
         float2 d = float2(0.25 * step, 0.25 * step);
         tex = 0.25 * (
-            sampleBitmapAt(pixelOffset, imgW, imgH, m, tr, pageCenter + float2(-d.x, -d.y), true, wrap) +
-            sampleBitmapAt(pixelOffset, imgW, imgH, m, tr, pageCenter + float2( d.x, -d.y), true, wrap) +
-            sampleBitmapAt(pixelOffset, imgW, imgH, m, tr, pageCenter + float2(-d.x,  d.y), true, wrap) +
-            sampleBitmapAt(pixelOffset, imgW, imgH, m, tr, pageCenter + float2( d.x,  d.y), true, wrap)
+            sampleBitmapAt(meta.w, pixelOffset, imgW, imgH, m, tr, pageCenter + float2(-d.x, -d.y), true, wrap) +
+            sampleBitmapAt(meta.w, pixelOffset, imgW, imgH, m, tr, pageCenter + float2( d.x, -d.y), true, wrap) +
+            sampleBitmapAt(meta.w, pixelOffset, imgW, imgH, m, tr, pageCenter + float2(-d.x,  d.y), true, wrap) +
+            sampleBitmapAt(meta.w, pixelOffset, imgW, imgH, m, tr, pageCenter + float2( d.x,  d.y), true, wrap)
         );
     } else {
-        tex = sampleBitmapAt(pixelOffset, imgW, imgH, m, tr, pageCenter, bilinear, wrap);
+        tex = sampleBitmapAt(meta.w, pixelOffset, imgW, imgH, m, tr, pageCenter, bilinear, wrap);
     }
     return tex * asfloat(item.value);
 }
@@ -764,7 +878,9 @@ float4 drawAdvanced(uint start, uint count, float2 pxOrigin, float4 paper) {
         Command item = commands[tileLists[start + i]];
         if (isFill(item.kind)) {
             if (item.kind == Hairline) {
-                float cov = hairlineCoverage(item, center, step);
+                float cov;
+                [branch] if (item.evenOdd == 0x4000u) cov = strokeCoverage(item, center, step);
+                else cov = hairlineCoverage(item, center, step);
                 if (cov > 0.0) {
                     float4 ink = color(item.value);
                     if (copyActive) {
@@ -824,7 +940,12 @@ float4 drawAdvanced(uint start, uint count, float2 pxOrigin, float4 paper) {
             if (item.kind == MaskEnd) {
                 result = lerp(previous, result, masks[depth]);
             } else if (item.kind == ClipEnd) {
-                result = lerp(previous, result, pixelCoverageBox(open, pxOrigin));
+                {
+                    float clipAlpha;
+                    [branch] if (open.evenOdd == 0x4000u) clipAlpha = strokeCoverage(open, center, step);
+                    else clipAlpha = pixelCoverageBox(open, pxOrigin);
+                    result = lerp(previous, result, clipAlpha);
+                }
             } else if (open.kind == IsolatedBegin) {
                 uint mode = open.evenOdd & 0xFFu;
                 float4 scaled = result * asfloat(open.value);
@@ -997,3 +1118,5 @@ void DrawAdvancedTiles(uint3 pixel : SV_DispatchThreadID, uint3 tile : SV_GroupI
     outputPixels[pixel.y * outputStride + pixel.x] =
         bytes.b | (bytes.g << 8) | (bytes.r << 16) | (bytes.a << 24);
 }
+
+#include "ink.hlsl"

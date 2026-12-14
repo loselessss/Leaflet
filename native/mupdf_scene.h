@@ -4,6 +4,7 @@
 #include <memory>
 #include <stdexcept>
 #include <map>
+#include <unordered_map>
 #include <mutex>
 #include <chrono>
 
@@ -14,6 +15,7 @@ const fz_matrix identity={1,0,0,1,0,0};
 constexpr fz_color_params default_params={1,1,0,0};
 struct Job;
 struct Record {
+    uint32_t ink_index=0;
     uint32_t kind=0,flags=0;
     fz_path* path=nullptr; fz_text* text=nullptr; fz_stroke_state* stroke=nullptr;
     fz_image* image=nullptr; fz_shade* shade=nullptr; fz_colorspace* cs=nullptr;
@@ -36,6 +38,11 @@ struct Job {std::vector<std::unique_ptr<Record>> records;Result metadata;bool fa
     // A preparation lane borrows the normalized records and the paint state.
     // Its source is pinned by the Rust handle for the lane's entire lifetime.
     const Job* captured_source=nullptr;
+    Result ink_page;
+    // Private to a preparation lane. Cache only the last profile to bound memory.
+    fz_colorspace* lut_space=nullptr;
+    unsigned lut_params=0;
+    std::vector<unsigned char> cmyk_lut;
     struct PaintState {uint32_t index; const Record* defaults; int flags;};
     std::vector<PaintState> paint_states;
     const auto& read_records() const {return captured_source?captured_source->records:records;}
@@ -194,9 +201,13 @@ Result path_bytes(const fz_path* p) {
     Result result;const fz_path_walker walker={move,line,cubic,close,nullptr,nullptr,nullptr,nullptr};
     mupdf::ll_fz_walk_path(p,&walker,&result);if(result.failed)throw std::runtime_error("native path budget");return result;
 }
-void path_event(Result& out,const Record& r,const Result& path,fz_matrix m,bool groupable=false) {
-    Result payload;matrix(payload,m);put(payload,r.flags);put(payload,uint32_t(groupable));
-    float rgb[3]={};if(r.cs)mupdf::ll_fz_convert_color(r.cs,r.color,mupdf::ll_fz_device_rgb(),rgb,nullptr,r.params);
+void palette_token(float* rgb,uint32_t id){
+    const uint32_t packed=0x800000u|id;
+    for(int i=0;i<3;++i)rgb[i]=float((packed>>(16-i*8))&255)/255.f;
+}
+void path_event(Result& out,const Record& r,const Result& path,fz_matrix m,bool groupable=false,uint64_t reference=UINT64_MAX) {
+    Result payload;matrix(payload,m);put(payload,r.flags);put(payload,reference==UINT64_MAX?uint32_t(groupable):2u);
+    float rgb[3]={};if(r.ink_index)palette_token(rgb,r.ink_index);else if(r.cs)mupdf::ll_fz_convert_color(r.cs,r.color,mupdf::ll_fz_device_rgb(),rgb,nullptr,r.params);
     for(float x:rgb)put(payload,double(x));put(payload,double(r.alpha));
     if(r.stroke) {
         const auto& s=*r.stroke;for(int x:{int(s.start_cap),int(s.dash_cap),int(s.end_cap),int(s.linejoin)})put(payload,uint32_t(x));
@@ -204,7 +215,9 @@ void path_event(Result& out,const Record& r,const Result& path,fz_matrix m,bool 
         if(s.dash_len<0||s.dash_len>4096)throw std::runtime_error("native dash budget");
         put(payload,uint32_t(s.dash_len));for(int i=0;i<s.dash_len;++i)put(payload,double(s.dash_list[i]));
     }
-    put(payload,uint64_t(path.bytes.size()));blob(payload,path.bytes.data(),path.bytes.size());event(out,r.kind,payload);
+    if(reference!=UINT64_MAX)put(payload,reference);
+    else {put(payload,uint64_t(path.bytes.size()));blob(payload,path.bytes.data(),path.bytes.size());}
+    event(out,r.kind,payload);
 }
 struct PixDrop {void operator()(fz_pixmap* p)const{mupdf::ll_fz_drop_pixmap(p);}};
 struct DevDrop {void operator()(fz_device* d)const{mupdf::ll_fz_drop_device(d);}};
@@ -350,6 +363,18 @@ bool jpeg_image(Job& job,Result& out,const Record& r,uint32_t start,size_t fallb
 // SDK-only image decode/resampling. Rust owns packing and resource deduplication;
 // ICC conversion and independent alpha coverage are evaluated by Direct2D.
 bool color_image(Job& job,Result& out,const Record& r,uint32_t start,fz_rect local,double tw,double th,int x0,int y0,int x1,int y1) {
+    // DX12 uses the image decoder for ICC and coverage before GPU upload.
+    static const bool decoder_color = [] {
+        char value[2]{};
+        size_t length = 0;
+        return getenv_s(&length, value, sizeof(value), "LEAFLET_DX12_COLOR_IMPORT") == 0 &&
+            length == 2 && value[0] == '1';
+    }();
+    static const bool gpu_cmyk = [] {
+        char value[2]{}; size_t length=0;
+        return getenv_s(&length,value,sizeof(value),"LEAFLET_DX12_CMYK")==0 && length==2 && value[0]=='1';
+    }();
+    if (decoder_color && (!gpu_cmyk || r.image->n!=4 || job.mask_coverage)) return false;
     const uint32_t w=uint32_t(x1-x0),h=uint32_t(y1-y0);
     auto* im=r.image;
     if(r.kind!=9||im->imagemask||im->use_colorkey||im->bpc!=8||im->w<=0||im->h<=0||
@@ -366,6 +391,7 @@ bool color_image(Job& job,Result& out,const Record& r,uint32_t start,fz_rect loc
     // MuPDF normally emits an explicit clip for an image's attached mask.
     // Preserve that GPU clip and never apply the same mask a second time.
     if(mask&&image_mask_clipped(job,r,start))mask=nullptr;
+    if(decoder_color && (mask || cs->type!=FZ_COLORSPACE_CMYK || cs->n!=4))return false;
     if(mask&&(mask->n!=1||mask->mask||mask->use_colorkey||mask->w<=0||mask->h<=0||
         mask->w>8192||mask->h>8192||uint64_t(mask->w)*mask->h>16*1024*1024))return false;
     unsigned char* profile=nullptr;size_t profile_size=0;
@@ -376,9 +402,9 @@ bool color_image(Job& job,Result& out,const Record& r,uint32_t start,fz_rect loc
         if(profile_size<128||profile_size>4*1024*1024||!std::memcmp(profile+12,"spac",4)||!std::memcmp(profile+12,"nmcl",4))return false;
     }
 #endif
-    if(im->n==4&&!profile_size)return false;
+    if(im->n==4&&!profile_size&&!decoder_color)return false;
     // Already-supported opaque sRGB JPEGs stay encoded through the pipeline.
-    if(!mask&&!profile_size)return false;
+    if(!mask&&!profile_size&&!decoder_color)return false;
     const auto decode=[&](fz_image* source){
         fz_irect subset={int(std::floor(std::clamp(double(local.x0),0.,1.)*source->w)),int(std::floor(std::clamp(double(local.y0),0.,1.)*source->h)),
             int(std::ceil(std::clamp(double(local.x1),0.,1.)*source->w)),int(std::ceil(std::clamp(double(local.y1),0.,1.)*source->h))};
@@ -397,6 +423,31 @@ bool color_image(Job& job,Result& out,const Record& r,uint32_t start,fz_rect loc
         coverage=decode(mask);
         if(!coverage||coverage->n!=1)return false;
         if(!coverage||coverage->w!=int(w)||coverage->h!=int(h))return false;
+    }
+    if(decoder_color){
+        constexpr int side=17*17;
+        const unsigned key=unsigned(r.params.ri)+256u*unsigned(r.params.bp);
+        if(job.lut_space!=cs || job.lut_params!=key || job.cmyk_lut.empty()){
+            std::unique_ptr<fz_pixmap,PixDrop> grid(mupdf::ll_fz_new_pixmap(cs,side,side,nullptr,0));
+            if(!grid || grid->n!=4)return false;
+            for(int i=0;i<side*side;++i){
+                auto* dst=grid->samples+(i/side)*grid->stride+(i%side)*4;
+                int v=i;
+                for(int k=0;k<4;++k,v/=17)dst[k]=static_cast<unsigned char>(((v%17)*255+8)/16);
+            }
+            std::unique_ptr<fz_pixmap,PixDrop> rgb(mupdf::ll_fz_convert_pixmap(
+                grid.get(),mupdf::ll_fz_device_rgb(),nullptr,nullptr,r.params,0));
+            if(!rgb || rgb->n!=3)return false;
+            std::vector<unsigned char> table(8+side*side*4);
+            std::memcpy(table.data(),"LF4DLUT1",8);
+            for(int i=0;i<side*side;++i){
+                const auto* src=rgb->samples+(i/side)*rgb->stride+(i%side)*3;
+                auto* dst=table.data()+8+i*4;
+                dst[0]=src[2];dst[1]=src[1];dst[2]=src[0];dst[3]=255;
+            }
+            job.cmyk_lut.swap(table);job.lut_space=cs;job.lut_params=key;
+        }
+        profile=job.cmyk_lut.data();profile_size=job.cmyk_lut.size();
     }
     const fz_matrix crop={float(w/tw),0,0,float(h/th),float(x0/tw),float(y0/th)};
     Result p;matrix(p,mupdf::ll_fz_concat(crop,r.matrix));put(p,double(r.alpha));put(p,uint32_t(im->interpolate)|2u);
@@ -506,7 +557,9 @@ static void mesh_adaptive_triangle(fz_context*,void* opaque,fz_vertex* a,fz_vert
     try{if(state.record->shade->function_stride)mesh_subdivide(state,*a,*b,*c,0);
         else mesh_triangle(nullptr,opaque,a,b,c);}catch(...){state.failed=true;}
 }
-void materialize(Job& job,Result& out,const Record& r,fz_rect area,double scale) {
+// Outline addresses are stable in the captured/job maps. Only indices leave this batch.
+using GlyphTable=std::unordered_map<const GlyphOutline*,uint64_t>;
+void materialize(Job& job,Result& out,const Record& r,fz_rect area,double scale,GlyphTable* table=nullptr) {
     if(r.kind==21){
         Result body;const auto inverse=mupdf::ll_fz_invert_matrix(r.tile_basis);
         const auto fallback=[&](){
@@ -572,7 +625,7 @@ void materialize(Job& job,Result& out,const Record& r,fz_rect area,double scale)
         for(const auto& circle:s.u.l_or_r.coords)for(float x:circle)put(p,double(x));
         put(p,uint32_t(s.u.l_or_r.extend[0]));put(p,uint32_t(s.u.l_or_r.extend[1]));
         for(int i=0;i<256;++i) {
-            float rgb[3]={};mupdf::ll_fz_convert_color(s.colorspace,s.function+i*s.function_stride,mupdf::ll_fz_device_rgb(),rgb,nullptr,r.params);
+            float rgb[3]={};if(r.ink_index)palette_token(rgb,r.ink_index+i);else mupdf::ll_fz_convert_color(s.colorspace,s.function+i*s.function_stride,mupdf::ll_fz_device_rgb(),rgb,nullptr,r.params);
             for(float x:rgb)put(p,double(x));put(p,double(r.alpha));
         }
         event(out,8,p);return;
@@ -608,9 +661,15 @@ void materialize(Job& job,Result& out,const Record& r,fz_rect area,double scale)
         }
         if(r.kind==4)for(const auto& glyph:glyphs) {
             // A borrowed temporary record must not drop the original resources.
-            Record paint;paint.kind=0;paint.flags=uint32_t(glyph.outline->even_odd);
+            Record paint;paint.ink_index=r.ink_index;paint.kind=0;paint.flags=uint32_t(glyph.outline->even_odd);
             paint.alpha=r.alpha;paint.params=r.params;paint.cs=mupdf::ll_fz_keep_colorspace(r.cs);
-            std::copy(r.color,r.color+FZ_MAX_COLORS,paint.color);path_event(out,paint,glyph.outline->path,glyph.m,true);
+            std::copy(r.color,r.color+FZ_MAX_COLORS,paint.color);
+            uint64_t reference=UINT64_MAX;
+            if(table&&!glyph.outline->path.bytes.empty()){
+                auto [it,first]=table->try_emplace(glyph.outline,table->size());
+                if(!first)reference=it->second;
+            }
+            path_event(out,paint,glyph.outline->path,glyph.m,true,reference);
         } else {
             Result merged;
             for(const auto& glyph:glyphs) {
@@ -620,7 +679,7 @@ void materialize(Job& job,Result& out,const Record& r,fz_rect area,double scale)
                         const auto& m=glyph.m;put(merged,double(x*m.a+y*m.c+m.e));put(merged,double(x*m.b+y*m.d+m.f));}
                 }
             }
-            Record paint;paint.kind=r.kind==5?1u:r.kind==7?3u:2u;
+            Record paint;paint.ink_index=r.ink_index;paint.kind=r.kind==5?1u:r.kind==7?3u:2u;
             paint.stroke=mupdf::ll_fz_keep_stroke_state(r.stroke);paint.cs=mupdf::ll_fz_keep_colorspace(r.cs);
             paint.alpha=r.alpha;paint.params=r.params;std::copy(r.color,r.color+FZ_MAX_COLORS,paint.color);
             path_event(out,paint,merged,r.matrix);
@@ -825,6 +884,58 @@ extern "C" __declspec(dllexport) int leaflet_scene_probe(fz_page* page,uint64_t*
 
 extern "C" __declspec(dllexport) void leaflet_scene_drop(leaflet_scene::Job* job) noexcept {delete job;}
 extern "C" __declspec(dllexport) uint32_t leaflet_scene_abi() noexcept{return 5;}
+namespace leaflet_scene {
+static void prepare_ink_page(Job& job,fz_page* page){
+    char flag[2]{};size_t n=0;
+    if(getenv_s(&n,flag,2,"LEAFLET_CMYK_PAGE") || n!=2 || flag[0]!='1')return;
+    if(!getenv_s(&n,flag,2,"LEAFLET_DX12_TILES") && n==2 && flag[0]=='0')return;
+    auto* pdf=mupdf::ll_pdf_page_from_fz_page(page);
+    if(!pdf)return;
+    auto* group=mupdf::ll_pdf_dict_gets(pdf->obj,"Group");
+    const auto* name=group?mupdf::ll_pdf_to_name(mupdf::ll_pdf_dict_gets(group,"CS")):nullptr;
+    if(!name || std::strcmp(name,"DeviceCMYK"))return;
+    auto* cmyk=mupdf::ll_fz_device_cmyk();
+    auto* rgb=mupdf::ll_fz_device_rgb();
+    Result data;
+    blob(data,reinterpret_cast<const unsigned char*>("LFINKP01"),8);
+    // C is the fastest axis, followed by M,Y,K. RGB uses R,G,B.
+    for(int channels:{4,3}){
+        const int width=289,height=channels==4?289:17;
+        std::unique_ptr<fz_pixmap,PixDrop> grid(mupdf::ll_fz_new_pixmap(channels==4?cmyk:rgb,width,height,nullptr,0));
+        if(!grid || grid->n!=channels)return;
+        for(int y=0;y<height;++y)for(int x=0;x<width;++x){
+            auto* dst=grid->samples+y*grid->stride+x*channels;
+            int value=y*width+x;
+            for(int k=0;k<channels;++k,value/=17)dst[k]=static_cast<unsigned char>(((value%17)*255+8)/16);
+        }
+        std::unique_ptr<fz_pixmap,PixDrop> output(mupdf::ll_fz_convert_pixmap(grid.get(),channels==4?rgb:cmyk,nullptr,nullptr,default_params,0));
+        if(!output || output->n!=7-channels)return;
+        for(int y=0;y<height;++y)for(int x=0;x<width;++x){
+            const auto* src=output->samples+y*output->stride+x*output->n;
+            if(channels==4)put(data,uint32_t(0xff000000u|(src[0]<<16)|(src[1]<<8)|src[2]));
+            else blob(data,src,4);
+        }
+    }
+    uint32_t id=1;
+    for(auto& ptr:job.records){
+        auto& r=*ptr;
+        const bool shades=r.kind==8 && gradient(r.shade);
+        if(!shades && r.kind!=0 && r.kind!=1 && r.kind!=4 && r.kind!=5)continue;
+        auto* cs=shades?r.shade->colorspace:r.cs;
+        if(!cs)continue;
+        r.ink_index=id;
+        for(int j=0;j<(shades?256:1);++j){
+            const float* src=shades?r.shade->function+j*r.shade->function_stride:r.color;
+            float mapped[FZ_MAX_COLORS]={};
+            if(cs!=cmyk){mupdf::ll_fz_convert_color(cs,src,cmyk,mapped,nullptr,r.params);src=mapped;}
+            for(int k=0;k<4;++k)put(data,static_cast<uint8_t>(std::clamp(src[k],0.f,1.f)*255+.5f));
+            ++id;
+            if(data.bytes.size()>4*1024*1024)throw std::runtime_error("CMYK page palette limit");
+        }
+    }
+    job.ink_page=std::move(data);
+}
+}
 extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_collect(fz_page* page,double timeout,const unsigned char** data,size_t* size) noexcept {
     using namespace leaflet_scene;
     try {
@@ -837,6 +948,7 @@ extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_collect(fz_pa
         mupdf::ll_fz_run_page(page,device.get(),identity,&job->cookie);mupdf::ll_fz_close_device(device.get());
         if(job->failed)return nullptr;
         normalize_records(*job);
+        prepare_ink_page(*job,page);
         index_paint_states(*job);
         for(const auto& r:job->records){put(job->metadata,r->kind);
             const uint32_t flags=r->raster_text?0x80000000u:r->image?(uint32_t(std::min(r->image->w,65535))|(uint32_t(std::min(r->image->h,65535))<<16)):
@@ -850,6 +962,11 @@ extern "C" __declspec(dllexport) Result* leaflet_scene_materialize(leaflet_scene
     try {
         if(!job||!requests||!data||!size||length%56||length>budget)return nullptr;
         auto out=std::make_unique<Result>();const auto* p=requests;const auto* end=p+length;
+        GlyphTable glyph_table;
+        size_t flag_size=0;char flag[2]={};
+        const bool compact=!(getenv_s(&flag_size,flag,2,"LEAFLET_GLYPH_REFS")==0 && flag_size==2 && flag[0]=='0');
+        const auto& palette=(job->captured_source?job->captured_source:job)->ink_page;
+        if(!palette.bytes.empty()){event(*out,28,palette);}
         while(p<end) {
             if(std::chrono::steady_clock::now()>=job->deadline)throw std::runtime_error("GPU scene time budget exceeded");
             const auto mode=read<uint32_t>(p,end),start=read<uint32_t>(p,end),last=read<uint32_t>(p,end);(void)read<uint32_t>(p,end);
@@ -859,7 +976,7 @@ extern "C" __declspec(dllexport) Result* leaflet_scene_materialize(leaflet_scene
             else if(mode)raster(*job,*out,start,last,mode,fz_rect{float(x0),float(y0),float(x1),float(y1)},scale);
             else {
                 const auto& r=*job->read_records()[start];
-                try {materialize(*job,*out,r,fz_rect{float(x0),float(y0),float(x1),float(y1)},scale);}
+                try {materialize(*job,*out,r,fz_rect{float(x0),float(y0),float(x1),float(y1)},scale,compact?&glyph_table:nullptr);}
                 catch(const std::runtime_error& e) {
                     if(r.kind==8&&!std::strcmp(e.what(),"native mesh budget exceeded")) {
                         const double pixels=std::max(1.,(x1-x0)*(y1-y0));

@@ -2,7 +2,7 @@ use std::{ffi::c_void, mem::ManuallyDrop, ptr, slice, time::Instant};
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc, LazyLock, Mutex, OnceLock};
 use windows::core::{Error, Interface, Result, PCWSTR};
 use windows::Win32::{
-    Foundation::{CloseHandle, E_FAIL, HANDLE, LUID, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, E_FAIL, HANDLE, LUID, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Graphics::{
         Direct3D::D3D_FEATURE_LEVEL_11_0,
         Direct3D12::*,
@@ -12,7 +12,7 @@ use windows::Win32::{
             DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
         },
     },
-    System::Threading::{CreateEventW, WaitForSingleObject, INFINITE},
+    System::Threading::{CreateEventW, WaitForSingleObject},
 };
 
 use crate::{interop::SharedTarget, scene::{DrawCommand, Scene}, scratch::{self, Cache, Entry, Metadata}};
@@ -116,20 +116,34 @@ unsafe fn wait_fence_value(fence: &ID3D12Fence, value: u64, event: HANDLE) -> Re
     if value == 0 {
         return Ok(());
     }
-    let completed = fence.GetCompletedValue();
-    if completed == u64::MAX {
-        return Err(Error::from(E_FAIL));
-    }
-    if completed < value {
-        fence.SetEventOnCompletion(value, event)?;
-        if WaitForSingleObject(event, INFINITE) != WAIT_OBJECT_0 {
+    let mut done = fence.GetCompletedValue();
+    if done == u64::MAX { return Err(Error::from(E_FAIL)); }
+    if done >= value { return Ok(()); }
+    fence.SetEventOnCompletion(value, event)?;
+    // No timer thread. Only investigate a stall after the existing wait times out.
+    loop {
+        let status = WaitForSingleObject(event, 10_000);
+        let current = fence.GetCompletedValue();
+        if current == u64::MAX { return Err(Error::from(E_FAIL)); }
+        if current >= value { return Ok(()); }
+        if status == WAIT_TIMEOUT {
+            if current == done {
+                let mut device: Option<ID3D12Device> = None;
+                fence.GetDevice(&mut device)?;
+                if let Some(device) = device {
+                    device.GetDeviceRemovedReason()?;
+                    if let Ok(reset) = device.cast::<ID3D12Device5>() {
+                        reset.RemoveDevice();
+                        return Err(Error::from(E_FAIL));
+                    }
+                }
+                // Older runtimes cannot invalidate live allocations safely.
+            }
+            done = current;
+        } else if status != WAIT_OBJECT_0 {
             return Err(Error::from_win32());
         }
-        if fence.GetCompletedValue() == u64::MAX {
-            return Err(Error::from(E_FAIL));
-        }
     }
-    Ok(())
 }
 
 const RING_SLOTS: usize = 4;
@@ -302,13 +316,7 @@ impl Queue {
     }
 
     unsafe fn wait(&self) -> Result<()> {
-        if self.fence.GetCompletedValue() < self.serial {
-            self.fence.SetEventOnCompletion(self.serial, self.event.0)?;
-            if WaitForSingleObject(self.event.0, INFINITE) != WAIT_OBJECT_0 {
-                return Err(Error::from_win32());
-            }
-        }
-        if self.fence.GetCompletedValue() == u64::MAX { Err(Error::from(E_FAIL)) } else { Ok(()) }
+        wait_fence_value(&self.fence, self.serial, self.event.0)
     }
 
     unsafe fn reset(&self) -> Result<()> {
@@ -464,6 +472,7 @@ struct DevicePipelines {
     bin_fill: ID3D12PipelineState,
     draw: ID3D12PipelineState,
     scanline: ID3D12PipelineState,
+    ink_pipeline: OnceLock<Result<ID3D12PipelineState>>,
     advanced: OnceLock<Result<ID3D12PipelineState>>,
     init_dispatch: ID3D12PipelineState,
     dispatch_signature: ID3D12CommandSignature,
@@ -495,7 +504,7 @@ impl DevicePipelines {
             ByteStride: 12, NumArgumentDescs: 1, pArgumentDescs: &argument, NodeMask: 0,
         }, None, &mut dispatch_signature)?;
         let dispatch_signature = dispatch_signature.ok_or_else(|| Error::from(E_FAIL))?;
-        Ok(Self { device, signature, bin_count, bin_fill, draw, scanline, advanced: OnceLock::new(),
+        Ok(Self { device, signature, bin_count, bin_fill, draw, scanline, advanced: OnceLock::new(), ink_pipeline: OnceLock::new(),
                   init_dispatch, dispatch_signature, adapter })
     }
 }
@@ -782,6 +791,7 @@ pub struct Renderer {
     commands: ID3D12Resource,
     edges: ID3D12Resource,
     fill_blocks: ID3D12Resource,
+    ink_page: bool,
     image_pixels: ID3D12Resource,
     vector_offsets: [u64; 3],
     lists: ID3D12Resource,
@@ -1038,6 +1048,7 @@ impl Renderer {
         DX12_VRAM_BYTES.fetch_add(allocated_bytes, Ordering::Relaxed);
         Ok((Self {
             pipelines, queue, async_ring, shared_target: None,
+            ink_page: scene.is_some_and(|s| s.ink_page) || input.get(3).is_some_and(|b| b & 128 != 0),
             dispatch_args, active_tiles, tile_meta, commands, edges, fill_blocks, image_pixels,
             vector_offsets, lists, list_capacity, output, pixels, timestamps,
             query_readback, width, height, row_pitch, command_count: layout.command_count(),
@@ -1090,6 +1101,7 @@ impl Renderer {
         commands: &ID3D12Resource,
         edges: &ID3D12Resource,
         fill_blocks: &ID3D12Resource,
+        ink_page: bool,
         image_pixels: &ID3D12Resource,
         vector_offsets: [u64; 3],
         lists: &ID3D12Resource,
@@ -1144,6 +1156,10 @@ impl Renderer {
         list.EndQuery(timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 1);
         let draw = match sample_compositing {
             2 => &pipelines.scanline,
+            _ if ink_page => pipelines.ink_pipeline.get_or_init(|| pipeline(
+                &pipelines.device, &pipelines.signature,
+                include_bytes!(concat!(env!("OUT_DIR"), "/DrawInkTiles.bin")),
+            )).as_ref().map_err(|error| Error::from(error.code()))?,
             4 => pipelines.advanced.get_or_init(|| pipeline(
                 &pipelines.device, &pipelines.signature,
                 include_bytes!(concat!(env!("OUT_DIR"), "/DrawAdvancedTiles.bin")),
@@ -1203,7 +1219,7 @@ impl Renderer {
             &self.commands,
             &self.edges,
             &self.fill_blocks,
-            &self.image_pixels,
+            self.ink_page, &self.image_pixels,
             self.vector_offsets,
             &self.lists,
             &self.dispatch_args,
@@ -1322,7 +1338,7 @@ impl Renderer {
             &self.commands,
             &self.edges,
             &self.fill_blocks,
-            &self.image_pixels,
+            self.ink_page, &self.image_pixels,
             self.vector_offsets,
             &self.lists,
             &self.dispatch_args,
@@ -1423,6 +1439,7 @@ pub struct PageRenderer {
     commands: ID3D12Resource,
     edges: ID3D12Resource,
     fill_blocks: ID3D12Resource,
+    ink_page: bool,
     image_pixels: ID3D12Resource,
     vector_offsets: [u64; 3],
     command_count: u32,
@@ -1573,6 +1590,7 @@ impl PageRenderer {
             commands,
             edges,
             fill_blocks,
+            ink_page: cpu_scene.as_ref().is_some_and(|s| s.ink_page),
             image_pixels,
             vector_offsets,
             command_count: layout.command_count(),
@@ -1862,7 +1880,7 @@ impl PageRenderer {
                     &self.commands,
                     &self.edges,
                     &self.fill_blocks,
-                    &self.image_pixels,
+                    self.ink_page, &self.image_pixels,
                     self.vector_offsets,
                     &scratch.lists,
                     &scratch.dispatch_args,

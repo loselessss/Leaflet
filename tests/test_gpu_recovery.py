@@ -1,0 +1,38 @@
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from pdfeditor.reader_widget import ReaderPageView
+
+
+class GPURecoveryTests(TestCase):
+    def setUp(self):
+        self.doc = SimpleNamespace()
+        self.view = Mock(_document=self.doc, _d2d_requested=True)
+        timer = patch("pdfeditor.reader_widget.QTimer")
+        self.timer = timer.start()
+        self.addCleanup(timer.stop)
+
+    def test_recent_worker_failures_only(self):
+        with patch("pdfeditor.reader_widget.time.monotonic", side_effect=[0, 29, 30, 31]):
+            for _ in range(3):
+                ReaderPageView._gpu_job_failed(self.view, "GPU scene worker exited")
+            self.timer.singleShot.assert_not_called()
+            ReaderPageView._gpu_job_failed(self.view, "GPU scene worker exited")
+        self.timer.singleShot.assert_called_once_with(0, self.view._recover_gpu_document)
+        ReaderPageView._recover_gpu_document(self.view)
+        self.view._release_d2d_surface.assert_called_once_with(disable=True)
+
+    def test_device_loss_queued_before_document_switch(self):
+        ReaderPageView._gpu_job_failed(self.view, "HRESULT 0x887A0005")
+        self.timer.singleShot.assert_called_once_with(0, self.view._recover_gpu_document)
+        self.view._document = SimpleNamespace()
+        ReaderPageView._recover_gpu_document(self.view)
+        self.view._release_d2d_surface.assert_not_called()
+        self.assertIn("0x887A0005", self.doc._gpu_cpu_reason)
+
+    def test_cpu_does_not_retry_gpu(self):
+        self.view._d2d_requested = False
+        ReaderPageView._gpu_job_failed(self.view, "0x8007000e")
+        self.timer.singleShot.assert_not_called()
+        self.view._schedule_refine.assert_not_called()

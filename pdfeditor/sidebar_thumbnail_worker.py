@@ -1,16 +1,14 @@
 """Render reader previews and sidebar thumbnails in the headless PDF worker."""
 from concurrent.futures import ThreadPoolExecutor
-import json
 from io import BytesIO
 import os
-import subprocess
-import sys
 from tempfile import TemporaryDirectory
 
-from .ocr_page_source import renderer_command
-from .paths import is_frozen
+from .raster_pool import pool, LIMIT, _LABELS
+from .dev_trace import worker_start, worker_finish
 
-_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="leaflet-sidebar-thumb")
+THUMBNAIL_WORKERS = min(4, LIMIT)
+_executor = ThreadPoolExecutor(max_workers=THUMBNAIL_WORKERS, thread_name_prefix="leaflet-sidebar-thumb")
 _MAX_PAGE_BYTES = 16 * 1024 * 1024
 
 
@@ -43,48 +41,50 @@ def _render(directory, path, page, zoom, identity, password=None):
     with directory:
         if identity is None:
             return _rasterize(path, page, zoom, password=password)
-        from .settings import disk_cache_mb
-        if not disk_cache_mb():
-            return _rasterize(path, page, zoom)
+        return cached_thumbnail(identity, page, zoom, lambda: _rasterize(path, page, zoom),
+                                "thumbnail", preview=True)
 
-        from PIL import Image
-        from pymupdf import VersionBind
-        from . import scene_disk_cache as cache
 
-        path_key, revision = identity
-        cache_key = cache.thumbnail_key(path_key, revision, (VersionBind, page, zoom))
-        png = cache.load_reader_preview(cache_key)
-        if png is not None:
+def cached_thumbnail(identity, page, zoom, render, role, *, preview=False):
+    from .settings import disk_cache_mb
+    if not disk_cache_mb():
+        return render()
+    from PIL import Image
+    from pymupdf import VersionBind
+    from . import scene_disk_cache as cache
+
+    key = cache.thumbnail_key(*identity, (VersionBind, page, zoom) if preview else
+                              ("sidebar-rgb-v1", VersionBind, page, zoom))
+    load = cache.load_reader_preview
+    save = cache.save_reader_preview
+    token = worker_start("CPU Worker", f"{_LABELS[role]} · 캐시 · p.{page + 1}")
+    try:
+        png = load(key)
+        if png:
             try:
                 with Image.open(BytesIO(png), formats=["PNG"]) as image:
-                    width, height = image.size
-                    if image.mode == "RGB" and width * height * 3 <= _MAX_PAGE_BYTES:
-                        return width, height, width * 3, image.tobytes()
+                    w, h = image.size
+                    if image.mode == "RGB" and w * h * 3 <= _MAX_PAGE_BYTES:
+                        return w, h, w * 3, image.tobytes()
             except (OSError, ValueError, Image.DecompressionBombError):
                 pass
-        width, height, stride, pixels = _rasterize(path, page, zoom)
-        if disk_cache_mb():
-            with BytesIO() as encoded:
-                image = Image.frombytes("RGB", (width, height), pixels)
-                image.save(encoded, format="PNG", compress_level=1)
-                cache.save_reader_preview(cache_key, encoded.getvalue())
-        return width, height, stride, pixels
+    finally:
+        worker_finish(token)
+    width, height, stride, pixels = render()
+    if disk_cache_mb():
+        with BytesIO() as encoded:
+            image = Image.frombytes("RGB", (width, height), pixels)
+            image.save(encoded, format="PNG", compress_level=1)
+            save(key, encoded.getvalue())
+    return width, height, stride, pixels
 
 
 def _rasterize(path, page, zoom, *, password=None):
-    command = [sys.executable, "--ocr-render-worker"] if is_frozen() else renderer_command()
-    job = dict(path=path, password=password, max_page_bytes=_MAX_PAGE_BYTES)
-    request = (json.dumps(job) + "\n" + json.dumps(dict(page=page, zoom=zoom)) + "\n").encode()
-    result = subprocess.run(command, input=request, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, timeout=20, check=True,
-                            env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"),
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    header, separator, pixels = result.stdout.partition(b"\n")
-    if not separator or len(header) > 4096:
-        raise ValueError("Invalid sidebar thumbnail header")
-    info = json.loads(header)
-    width, height = info["width"], info["height"]
-    if (width <= 0 or height <= 0 or
-            len(pixels) != width * height * 3 or len(pixels) > _MAX_PAGE_BYTES):
-        raise ValueError("Invalid sidebar thumbnail size")
-    return width, height, width * 3, pixels
+    owner = object()
+    job = dict(path=os.path.abspath(path), password=password, max_page_bytes=_MAX_PAGE_BYTES)
+    try:
+        info, pixels = pool.render(owner, "thumbnail", job,
+                                   dict(page=page, zoom=zoom, display_list=False))
+        return info["width"], info["height"], info["width"] * 3, pixels
+    finally:
+        pool.release(owner)

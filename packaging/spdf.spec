@@ -134,7 +134,7 @@ a_gui = Analysis(
            (str(spec_root / "assets/leaflet_eps.ico"), "assets"),
            (str(spec_root / "assets/leaflet_hwpx.ico"), "assets")] + legal_datas + direct_storage_datas
           + collect_data_files("pymupdf", include_py_files=True, includes=["layout/**"]),
-    hiddenimports=["pdfeditor", "fitz", "pdfeditor.gpu_scene_worker", "pdfeditor.ocr_render_worker",
+    hiddenimports=["pdfeditor", "fitz", "pdfeditor.gpu_scene_worker", "pdfeditor.pdf_raster_worker",
                    "pdfeditor.layout_worker", "pdfeditor._path_packer", "pymupdf.features",
                    # The Rust reader imports these adapters at runtime.
                    "pdfeditor.reader_view", "pdfeditor.reader_raster", "pdfeditor.document_night",

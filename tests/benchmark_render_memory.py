@@ -113,7 +113,7 @@ def main():
                     native = view._d2d_vector_paths.get(0)
                     ready = (scene is not None and scene.supported and native is not None and
                              native[0] is scene and scene.raster_scale >= view._vector_raster_scale() and
-                             not view._image_refinement_pending(0, scene) and not view._sharp_poll_timer.isActive())
+                             not view._image_refinement_pending(0, scene) and not view._sharp_events.isActive())
                     if scene is not None and scene.viewport is not None:
                         ready = ready and view._viewport_scene_covers(0, scene)
                 else:

@@ -33,6 +33,25 @@ def pattern_pdf(*, size=128, step=(8, 8), matrix=(1, 0, 0, 1, 0, 0)):
 
 
 class ImageEffectCompilerTests(unittest.TestCase):
+    def test_dx12_cmyk_packet_keeps_black_separate_from_mask(self):
+        import os
+        import subprocess
+        import sys
+        # Native import options are fixed on the first image in a process.
+        env = dict(os.environ, LEAFLET_DX12_CMYK="1", LEAFLET_DX12_TILES="1",
+                   LEAFLET_DX12_COLOR_IMPORT="1")
+        subprocess.run([sys.executable, "-c", """
+import pymupdf
+from tests.test_gpu_image_effects import cmyk_mask_pdf
+from pdfeditor.rust_scene_compiler import compile_vector_page
+with pymupdf.open(stream=cmyk_mask_pdf(), filetype='pdf') as doc:
+    scene = compile_vector_page(doc[0])
+    assert scene.supported, scene.reason
+    assert 'gpu-image-mask' in scene.features
+    assert scene.compiled_packet.count(b'LF4DLUT1') == 1
+    assert bytes((0,255,255,0,255,0,255,0,255,255,0,0,0,0,0,128)) in scene.compiled_packet
+"""], env=env, check=True, timeout=45)
+
     def test_masked_rgb_jpeg_keeps_original_stream_and_gpu_mask(self):
         from tests.jpeg_fixtures import jpeg_bytes
         encoded = jpeg_bytes()

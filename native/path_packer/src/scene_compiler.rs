@@ -497,7 +497,9 @@ impl RustCompiledScene {
         if self.scene.commands.iter().any(|c|matches!(c.op,Operation::Mask{..})){features.push("gpu-mask".into());}
         if self.scene.commands.iter().any(|c|matches!(c.op,Operation::Mask{luminosity:true,..})){features.push("gpu-luminosity".into());}
         if self.scene.commands.iter().any(|c|matches!(c.op,Operation::CoverageBegin)){features.push("gpu-backdrop".into());}
-        if self.scene.preparation&0x8000!=0{features.push("rgb-transparency-approximation".into());}
+        if self.scene.resources.iter().any(|r|matches!(r,Resource::Profile(p) if p.starts_with(b"LFINKP01"))){
+            features.push("dx12-cmyk-page".into());
+        } else if self.scene.preparation&0x8000!=0{features.push("rgb-transparency-approximation".into());}
         if self.scene.commands.iter().any(|c|matches!(c.op,Operation::Linear{..}|Operation::Radial{..})){
             features.extend(["shading".into(),"vector-shading".into(),"gradient-primitive".into()]);
         }

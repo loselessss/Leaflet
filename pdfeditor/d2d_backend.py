@@ -26,7 +26,8 @@ _frame_timings = {}
 @lru_cache(maxsize=1)
 def start_direct_storage_probe():
     """Probe the optional runtime at standalone startup, before opening any file."""
-    if sys.platform != "win32" or os.environ.get("LEAFLET_DIRECT_STORAGE") == "0":
+    if (sys.platform != "win32" or os.environ.get("LEAFLET_DIRECT_STORAGE") == "0"
+            or os.environ.get("LEAFLET_DX12_TILES") == "0"):
         return
     from .paths import is_frozen, resource
     directory = ("native",) if is_frozen() else ("native", "bin")
@@ -292,6 +293,10 @@ def _load_library(path):
     if tile_backends is not None:
         tile_backends.argtypes = [c_void_p]
         tile_backends.restype = c_uint32
+    event = getattr(library, "spdf_d2d_sharp_event", None)
+    if event is not None:
+        event.argtypes = [c_void_p]
+        event.restype = c_void_p
     library.spdf_d2d_sharp_status.argtypes = [c_void_p]
     library.spdf_d2d_sharp_status.restype = c_int32
     margin_pending = getattr(library, "spdf_d2d_sharp_margin_pending", None)
@@ -707,6 +712,10 @@ class D2DSurface:
     def take_drawn_tile_backends(self):
         query = getattr(self._library, "spdf_d2d_take_drawn_tile_backends", None)
         return query(self._handle) if query is not None and not self.closed else 0
+
+    def take_sharp_event(self):
+        duplicate = getattr(self._library, "spdf_d2d_sharp_event", None)
+        return duplicate(self._handle) if duplicate and not self.closed else 0
 
     def sharp_status(self):
         if self.closed:

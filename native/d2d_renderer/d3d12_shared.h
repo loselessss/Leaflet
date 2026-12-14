@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <iterator>
@@ -286,13 +287,23 @@ public:
     void wait_fence_event(ID3D12Fence* fence, HANDLE evt, std::uint64_t value) noexcept {
         if (!fence || !evt || value == 0) return;
         if (FAILED(fence->SetEventOnCompletion(value, evt))) return;
+        auto progress = fence->GetCompletedValue();
         for (;;) {
             const auto done = fence->GetCompletedValue();
             if (done == UINT64_MAX || done >= value) return;
             if (device && FAILED(device->GetDeviceRemovedReason())) return;
-            const DWORD waited = WaitForSingleObject(evt, 1000);
+            const DWORD waited = WaitForSingleObject(evt, 10000);
             if (waited == WAIT_OBJECT_0) continue;
             if (waited != WAIT_TIMEOUT) return;
+            const auto current = fence->GetCompletedValue();
+            if (current == progress && current < value && device) {
+                ComPtr<ID3D12Device5> stalled;
+                if (SUCCEEDED(device.As(&stalled))) {
+                    stalled->RemoveDevice();
+                    return;
+                }
+            }
+            progress = current;
         }
     }
 
@@ -356,7 +367,8 @@ public:
         UINT32 height,
         float dpi,
         std::uint64_t pool_budget_bytes) noexcept {
-        if (!device || width == 0 || height == 0) {
+        if (!device || !width || !height || width > 1028 || height > 1028 ||
+            !(dpi > 0.f) || !std::isfinite(dpi)) {
             return nullptr;
         }
         const std::uint64_t bytes = static_cast<std::uint64_t>(width) * height * 4;
@@ -364,6 +376,7 @@ public:
                                                     (std::max)(bytes * 4, pool_budget_bytes));
         const auto completed_graphics = graphics_fence ? graphics_fence->GetCompletedValue() : 0;
         const auto completed_copy = copy_fence ? copy_fence->GetCompletedValue() : 0;
+        if (completed_graphics == UINT64_MAX || completed_copy == UINT64_MAX) return nullptr;
         const auto slot_done = [&](const SharedTileSlot& s) noexcept {
             return (completed_graphics == UINT64_MAX || completed_graphics >= s.graphics_fence_value) &&
                    (completed_copy == UINT64_MAX || completed_copy >= s.copy_fence_value);
@@ -439,6 +452,10 @@ public:
         }
         if (wait_copy > 0) {
             wait_copy_value(wait_copy);
+        }
+        if ((wait_gfx || wait_copy) && FAILED(device->GetDeviceRemovedReason())) {
+            release_tile(chosen);
+            return nullptr;
         }
 
         try {

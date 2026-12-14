@@ -82,7 +82,7 @@ impl<'py> Frame<'py> {
         if cpu_needed || self.view.call_method1("_allow_initial_cpu_preview", (page,))?.is_truthy()? {
             let kwargs = PyDict::new(self.view.py());
             kwargs.set_item("required", cpu_needed)?;
-            let result = self.view.call_method("_draw_d2d_page_preview", (page,), Some(&kwargs))?;
+            let result = self.view.call_method("_draw_gpu_page_preview", (page,), Some(&kwargs))?;
             if result.is(&self.cpu_preview) {
                 device = Some(RasterDevice::Cpu);
             }
@@ -90,7 +90,7 @@ impl<'py> Frame<'py> {
             self.view.call_method1("_draw_initial_page_without_preview", (page,))?;
         }
         if cpu_needed {
-            self.view.call_method1("_draw_d2d_tiles", (page, exposed))?;
+            self.view.call_method1("_draw_gpu_tiles", (page, exposed))?;
         }
         Ok(device)
     }
@@ -157,7 +157,7 @@ impl<'py> Frame<'py> {
 }
 
 #[pyfunction]
-fn reader_paint_d2d(view: &Object<'_>, background: &Object<'_>, cpu_preview: &Object<'_>,
+fn reader_paint_gpu(view: &Object<'_>, background: &Object<'_>, cpu_preview: &Object<'_>,
                     waiting: &Object<'_>, cpu_features: &Object<'_>) -> PyResult<()> {
     let viewport = view.call_method0("viewport")?;
     let ratio = viewport.call_method0("devicePixelRatioF")?.extract::<f64>()?.max(1.0);
@@ -196,7 +196,8 @@ fn reader_paint_d2d(view: &Object<'_>, background: &Object<'_>, cpu_preview: &Ob
                     let names: &[&str] = match flags {
                         2 => &["DX12"],
                         3 => &["D2D", "DX12"],
-                        _ => &["D2D"],
+                        1 => &["D2D"],
+                        _ => &[], // No draw flags, so the tile backend is unknown.
                     };
                     backends.set_item(&page, PyTuple::new(view.py(), names.iter().copied())?)?;
                 }
@@ -213,7 +214,7 @@ fn reader_paint_d2d(view: &Object<'_>, background: &Object<'_>, cpu_preview: &Ob
             if night {
                 active_overlays.push(page);
             } else {
-                view.call_method0("_draw_d2d_overlays")?;
+                view.call_method0("_draw_gpu_overlays")?;
             }
         }
     }
@@ -223,13 +224,13 @@ fn reader_paint_d2d(view: &Object<'_>, background: &Object<'_>, cpu_preview: &Ob
     // Selection and editing overlays keep their normal colors in document night mode.
     for page in active_overlays {
         set_page_transform(view, &page)?;
-        view.call_method0("_draw_d2d_overlays")?;
+        view.call_method0("_draw_gpu_overlays")?;
     }
     frame.finish(started, &rasterized, &backends, gpu_pages, hardware)
 }
 
 #[pyfunction]
-fn reader_draw_d2d_overlays(view: &Object<'_>, search: &Object<'_>, selection: &Object<'_>,
+fn reader_draw_gpu_overlays(view: &Object<'_>, search: &Object<'_>, selection: &Object<'_>,
                             current: &Object<'_>, edit: &Object<'_>) -> PyResult<()> {
     let surface = view.getattr("_d2d_surface")?;
     if let Some(controller) = view.getattr_opt("object_controller")? {
@@ -485,7 +486,7 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
             return Ok(none);
         }
         if allow_cpu {
-            return view.call_method1("_draw_d2d_page_preview", (page,));
+            return view.call_method1("_draw_gpu_page_preview", (page,));
         }
         if !presented.contains(page)? {
             return view.call_method1("_draw_initial_page_without_preview", (page,));
@@ -503,7 +504,7 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
             return Ok(none);
         }
         if allow_cpu {
-            return view.call_method1("_draw_d2d_page_preview", (page,));
+            return view.call_method1("_draw_gpu_page_preview", (page,));
         }
     }
     let draws = view.call_method1("_native_vector_draws", (page, scene))?;
@@ -521,7 +522,7 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
         view.getattr("_sharp_attempted")?.call_method1("get", (page,))?.ne(&key)
     };
     if !animating && ffi::draw_sharp_scene(&surface, &retained, &transform)? {
-        if !timer_active(view, "_sharp_poll_timer")? && fresh()? && !timer_active(view, "_sharp_refine_timer")? {
+        if !timer_active(view, "_sharp_events")? && fresh()? && !timer_active(view, "_sharp_refine_timer")? {
             view.getattr("_sharp_refine_timer")?.call_method1("start", (0,))?;
         }
         return Ok(none);
@@ -550,7 +551,7 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
                     }
                 }
                 if needs_preview && allow_cpu {
-                    result = view.call_method1("_draw_d2d_page_preview", (page,))?;
+                    result = view.call_method1("_draw_gpu_page_preview", (page,))?;
                     preview = true;
                 } else if needs_preview && !presented.contains(page)? {
                     result = view.call_method1("_draw_initial_page_without_preview", (page,))?;
@@ -572,15 +573,15 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
     if show_partial {
         ffi::draw_sharp_partial(&surface, &retained, &transform)?;
     }
-    if !animating && !timer_active(view, "_sharp_poll_timer")? && !timer_active(view, "_sharp_refine_timer")? {
+    if !animating && !timer_active(view, "_sharp_events")? && !timer_active(view, "_sharp_refine_timer")? {
         view.getattr("_sharp_refine_timer")?.call_method1("start", (90,))?;
     }
     Ok(if adaptive { retained } else { none })
 }
 
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(reader_paint_d2d, module)?)?;
-    module.add_function(wrap_pyfunction!(reader_draw_d2d_overlays, module)?)?;
+    module.add_function(wrap_pyfunction!(reader_paint_gpu, module)?)?;
+    module.add_function(wrap_pyfunction!(reader_draw_gpu_overlays, module)?)?;
     module.add_function(wrap_pyfunction!(reader_draw_background, module)?)?;
     module.add_function(wrap_pyfunction!(reader_draw_vector_page, module)?)?;
     module.add_function(wrap_pyfunction!(reader_first_page_background, module)?)?;

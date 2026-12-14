@@ -49,7 +49,7 @@ class ViewerMixin(NavigationMixin):
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setSingleShot(True)
         self._thumb_timer.timeout.connect(self._render_visible_thumbs)
-        self._thumb_worker = ReaderRaster(self)
+        self._thumb_worker = ReaderRaster(self, role="thumbnail")
         self._thumb_worker.ready.connect(self._finish_thumbnail_job)
         self._thumb_failed = set()
         # Continuous wheel / fine zoom events used to synchronously rasterize
@@ -472,7 +472,7 @@ class ViewerMixin(NavigationMixin):
 
     def _render_visible_thumbs(self):
         """보이는 항목 중 아직 안 그린 것만 렌더(레이지, 설계 §3.1)."""
-        if self.doc is None or not self.thumbs.isVisible() or self._thumb_worker.request is not None:
+        if self.doc is None or not self.thumbs.isVisible():
             return
         if not getattr(self, "_view_ready", True):
             self._schedule_thumbs()
@@ -490,6 +490,8 @@ class ViewerMixin(NavigationMixin):
             if selected in visible:
                 ordered = [selected, *(row for row in visible if row != selected)]
         for row in ordered:
+            if self._thumb_worker.busy:
+                break
             key = (generation, row, width, pixel_ratio, rough)
             if self.thumbs.is_rendered(row, width, allow_rough=rough) or key in self._thumb_failed:
                 continue
@@ -498,8 +500,9 @@ class ViewerMixin(NavigationMixin):
             if rough:
                 zoom = min(zoom, SEARCH_THUMB_WIDTH / max(1, pw), SEARCH_THUMB_HEIGHT / max(1, ph))
             rotation = getattr(self.view, "page_rotation", lambda _page: 0)(row)
-            self._thumb_worker.submit(self.doc, (self.doc, key, rotation), row, zoom, None)
-            break
+            token = (self.doc, key, rotation)
+            if not self._thumb_worker.pending(token):
+                self._thumb_worker.submit(self.doc, token, row, zoom, None)
         self.thumbs.trim_thumbnails(visible)
         self.update_thumbnail_viewport_marker()
 

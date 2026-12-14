@@ -138,6 +138,13 @@ def _digest_key(digest, page, scale, aggressive):
     import pymupdf
     identity = (SCENE_FORMAT_VERSION, abi_version, pymupdf.VersionBind,
                 digest, page, float(scale), bool(aggressive))
+    default_import = "0" if os.environ.get("LEAFLET_DX12_TILES") == "0" else "1"
+    if os.environ.get("LEAFLET_DX12_COLOR_IMPORT", default_import) == "1":
+        identity += ("decoder-icc-v1",)
+        if os.environ.get("LEAFLET_DX12_CMYK", default_import) == "1":
+            identity += ("dx12-cmyk-17-v1",)
+        if os.environ.get("LEAFLET_CMYK_PAGE", default_import) == "1" and default_import == "1":
+            identity += ("dx12-ink-page-v1",)
     return hashlib.sha256(repr(identity).encode()).hexdigest()
 
 

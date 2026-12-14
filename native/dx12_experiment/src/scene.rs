@@ -1,3 +1,5 @@
+#[path = "stroke.rs"]
+mod stroke;
 use std::collections::HashMap;
 
 type Point = [f32; 2];
@@ -27,6 +29,7 @@ pub struct DrawCommand {
 const _: () = assert!(std::mem::size_of::<DrawCommand>() == 40);
 
 pub struct Scene {
+    pub ink_page: bool,
     pub commands: Vec<DrawCommand>,
     pub edges: Vec<[f32; 4]>,
     pub image_pixels: Vec<u32>,
@@ -44,7 +47,7 @@ impl Scene {
     pub fn span_sample_mode(&self, start: usize, end: usize) -> u32 {
         let slice = &self.commands[start.min(self.commands.len())..end.min(self.commands.len())];
         if slice.iter().any(|c| {
-            matches!(c.kind, 6..=15) || (c.kind == 3 && ((c.even_odd & 0xFF) != 0 || (c.even_odd & 0x100) != 0))
+            (c.kind == 1 && c.even_odd == 0x4000) || matches!(c.kind, 6..=15) || (c.kind == 3 && ((c.even_odd & 0xFF) != 0 || (c.even_odd & 0x100) != 0))
         }) {
             4
         } else {
@@ -262,7 +265,7 @@ fn append_dashed_polyline(
         }
     }
     let period: f32 = pattern.iter().sum();
-    if !period.is_finite() || period <= 1e-6 {
+    if !period.is_finite() || !pattern.iter().any(|&d| d > 1e-7) || period <= 1e-6 {
         return flatten_polyline(data, matrix, edges);
     }
     let first = edges.len();
@@ -296,6 +299,7 @@ fn append_dashed_polyline(
                 }
                 let advance = rem.min(left);
                 let t1 = if advance >= left - 1e-7 { 1.0 } else { (t0 + advance / seg_len).min(1.0) };
+                if t1 <= t0 { return Err("dash precision limit"); }
                 if idx % 2 == 0 {
                     edges.push([x0 + dx * t0, y0 + dy * t0, x0 + dx * t1, y0 + dy * t1]);
                     if edges.len() > MAX_EDGES {
@@ -612,16 +616,28 @@ impl Scene {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
         let mut input = Input(bytes);
-        let count = input.u32()? as usize;
+        let header = input.u32()?;
+        let ink_page = header & 0x8000_0000 != 0;
+        let count = (header & 0x7fff_ffff) as usize;
         if !(1..=262_144).contains(&count) {
             return Err("invalid command count");
         }
         let mut scene = Self {
             commands: Vec::with_capacity(count),
             edges: Vec::new(),
+            ink_page,
             image_pixels: Vec::new(),
         };
-        let mut image_table: HashMap<u32, (u32, u32, u32)> = HashMap::new();
+        if ink_page {
+            let words = input.u32()? as usize;
+            if !(83521+4913..=1048576).contains(&words) {
+                return Err("invalid CMYK page transform");
+            }
+            scene.image_pixels.push((words-83521-4913) as u32);
+            scene.image_pixels.extend(input.take(words*4)?.chunks_exact(4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap())));
+        }
+        let mut image_table: HashMap<u32, (u32, u32, u32, u32)> = HashMap::new();
         let mut lum_lut: Option<(u32, u32)> = None;
         let mut raw_scratch: Vec<[f32; 4]> = Vec::new();
         let mut scopes = Vec::<(usize, Bounds, bool)>::new();
@@ -642,7 +658,9 @@ impl Scene {
                 color_or_opacity,
                 even_odd,
             };
-            if matches!(kind, 0 | 1 | 6 | 7 | 8) {
+            if matches!(kind, 1 | 12) && even_odd == 0x4000 {
+                stroke::prepare(&mut command, payload, matrix, &mut scene.edges)?;
+            } else if matches!(kind, 0 | 1 | 6 | 7 | 8) {
                 let mut paint = Input(payload);
                 let shape = if matches!(kind, 6 | 7) || (kind == 8 && (even_odd & 4) != 0) {
                     let path_size = paint.u32()? as usize;
@@ -760,7 +778,23 @@ impl Scene {
                 } else {
                     (left, top, right, bottom)
                 };
-                let pixel_offset = if flags == 1 {
+                // Zero denotes BGRA. Otherwise store the first LUT word plus one.
+                let mut lut = 0u32;
+                if flags == 2 {
+                    const WORDS: usize = 17 * 17 * 17 * 17;
+                    if scene.image_pixels.len() + WORDS > MAX_IMAGE_PIXELS {
+                        return Err("CMYK table exceeds image budget");
+                    }
+                    lut = scene.image_pixels.len() as u32 + 1;
+                    let table = img_in.take(WORDS * 4)?;
+                    scene.image_pixels.extend(table.chunks_exact(4).map(|c|
+                        u32::from_le_bytes(c.try_into().unwrap())));
+                } else if flags == 3 {
+                    let id = img_in.u32()?;
+                    lut = image_table.get(&id).ok_or("missing CMYK table")?.3;
+                    if lut == 0 { return Err("not a CMYK table"); }
+                }
+                let pixel_offset = if matches!(flags, 1..=3) {
                     let count_px = (w as usize).checked_mul(h as usize).ok_or("bitmap too large")?;
                     let byte_len = count_px.checked_mul(4).ok_or("bitmap too large")?;
                     if scene.image_pixels.len() + count_px > MAX_IMAGE_PIXELS {
@@ -772,10 +806,11 @@ impl Scene {
                     for chunk in px_bytes.chunks_exact(4) {
                         scene.image_pixels.push(u32::from_le_bytes(chunk.try_into().unwrap()));
                     }
-                    image_table.insert(img_id, (offset, w, h));
+                    image_table.insert(img_id, (offset, w, h, lut));
                     offset
                 } else if flags == 0 {
-                    let &(offset, ew, eh) = image_table.get(&img_id).ok_or("unknown bitmap id")?;
+                    let &(offset, ew, eh, table) = image_table.get(&img_id).ok_or("unknown bitmap id")?;
+                    lut = table;
                     if ew != w || eh != h {
                         return Err("bitmap dimension mismatch");
                     }
@@ -815,7 +850,7 @@ impl Scene {
                 scene.edges.extend([
                     [inv[0], inv[1], inv[2], inv[3]],
                     [inv[4], inv[5], w as f32, h as f32],
-                    [f32::from_bits(pixel_offset), f32::from_bits(w), f32::from_bits(h), 0.0],
+                    [f32::from_bits(pixel_offset), f32::from_bits(w), f32::from_bits(h), f32::from_bits(lut)],
                 ]);
             } else if kind == 12 {
                 if (even_odd & 1) == 0 {

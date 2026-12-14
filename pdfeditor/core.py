@@ -634,16 +634,23 @@ class Document:
             target = fitz._as_pdf_page(snapshot[0])
             mupdf.pdf_dict_puts(target.obj(), "Group", mupdf.pdf_graft_object(target.doc(), group))
 
-    def link_immutable_snapshot(self, path):
-        """Keep an unchanged private PDF alive independently of the UI document."""
+    def immutable_snapshot_path(self):
+        """Only original, unencrypted pixels may enter the shared thumbnail cache."""
         source = getattr(self, "_snapshot", None)
         if (source is not None and self._doc.name == source.path
                 and not self._doc.is_dirty
                 and not self._password and not self._doc.is_encrypted
                 and not self._doc.metadata.get("encryption")
                 and not self._has_annotation_overlay()):
+            return source.path
+        return None
+
+    def link_immutable_snapshot(self, path):
+        """Keep an unchanged private PDF alive independently of the UI document."""
+        original = self.immutable_snapshot_path()
+        if original:
             try:
-                os.link(source.path, path)
+                os.link(original, path)
                 return True
             except OSError:
                 pass

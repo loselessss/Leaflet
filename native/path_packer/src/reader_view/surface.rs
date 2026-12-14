@@ -133,7 +133,11 @@ fn reader_set_render_backend(view: &Object<'_>, mode: &Object<'_>, modes: &Objec
 fn reader_display_device(view: &Object<'_>, composition: bool) -> PyResult<&'static str> {
     let d2d = view.getattr("_d2d_surface")?;
     if !d2d.is_none() {
-        if composition { return Ok("direct2d"); }
+        if composition {
+            let dx12 = d2d.getattr("info")?.getattr_opt("is_dx12")?
+                .is_some_and(|flag| flag.is_instance_of::<pyo3::types::PyBool>() && flag.is_truthy().unwrap_or(false));
+            return Ok(if dx12 { "dx12" } else { "direct2d" });
+        }
         return Ok(if d2d.getattr("info")?.getattr("driver")?.eq("hardware")? { "gpu" } else { "cpu" });
     }
     let gl = view.getattr("_gpu_surface")?;
@@ -143,7 +147,7 @@ fn reader_display_device(view: &Object<'_>, composition: bool) -> PyResult<&'sta
 }
 
 #[pyfunction]
-fn reader_ensure_d2d(view: &Object<'_>, d2d: &Object<'_>) -> PyResult<()> {
+fn reader_ensure_gpu(view: &Object<'_>, d2d: &Object<'_>) -> PyResult<()> {
     if !view.getattr("_d2d_requested")?.is_truthy()? || !view.getattr("_d2d_surface")?.is_none()
         || !view.call_method0("isVisible")?.is_truthy()? { return Ok(()); }
     let viewport = view.call_method0("viewport")?;
@@ -342,7 +346,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(reader_apply_cpu_color, module)?)?;
     module.add_function(wrap_pyfunction!(reader_set_render_backend, module)?)?;
     module.add_function(wrap_pyfunction!(reader_display_device, module)?)?;
-    module.add_function(wrap_pyfunction!(reader_ensure_d2d, module)?)?;
+    module.add_function(wrap_pyfunction!(reader_ensure_gpu, module)?)?;
     module.add_function(wrap_pyfunction!(reader_release_d2d, module)?)?;
     module.add_function(wrap_pyfunction!(reader_bitmap_bytes, module)?)?;
     module.add_function(wrap_pyfunction!(reader_native_bitmap, module)?)?;

@@ -227,6 +227,14 @@ pub fn estimate_scene(plan: &[u8], metadata: &[u8]) -> SceneEstimate {
 }
 
 impl SceneEstimate {
+    fn lanes_for(&self, limit: usize, viewport: bool) -> usize {
+        if viewport && self.raster_requests >= 2 && self.raster_work >= 2 * MIB {
+            return self.raster_work.div_ceil(2 * MIB).clamp(2, 4)
+                .min(self.raster_requests).min(limit);
+        }
+        self.materialization_workers(limit)
+    }
+
     fn materialization_workers(&self, limit: usize) -> usize {
         if self.raster_requests < 2 || self.raster_work < 8 * MIB {
             return 1;
@@ -317,6 +325,26 @@ fn next_reserved_task<T>(pending: &VecDeque<(usize, T)>, tasks: &[Task], importe
         .map_or(0, |(position, _)| position)
 }
 
+struct FreeLanes(VecDeque<usize>);
+
+impl FreeLanes {
+    fn new(count: usize) -> Self {
+        Self((0..count).collect())
+    }
+
+    fn take(&mut self) -> usize {
+        self.0.pop_front().unwrap()
+    }
+
+    fn release(&mut self, lane: usize) {
+        self.0.push_back(lane);
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
 pub fn compile(
     args: &Args,
     start: Instant,
@@ -335,7 +363,7 @@ pub fn compile(
     } else {
         limit
     };
-    let mut count = estimate.materialization_workers(limit);
+    let mut count = estimate.lanes_for(limit, args.viewport.is_some());
     let mut bounds_workers = estimate.bounds_workers(limit);
     if count > 1 || bounds_workers > 1 {
         let capacity = pool().workers;
@@ -398,7 +426,7 @@ pub fn compile(
     let mut next = 0;
     let mut imported = 0;
     let mut active = 0;
-    let mut free: Vec<_> = (0..count).rev().collect();
+    let mut free = FreeLanes::new(count);
     let mut pending = VecDeque::new();
     let mut ready = BTreeMap::new();
     let mut import_wait = Duration::ZERO;
@@ -456,7 +484,7 @@ pub fn compile(
                     break;
                 };
                 reordered += usize::from(position != 0);
-                let lane = free.pop().unwrap();
+                let lane = free.take();
                 let task = tasks[index].clone();
                 let page = Arc::clone(&page);
                 let plan = Arc::clone(&plan);
@@ -503,7 +531,7 @@ pub fn compile(
             match receiver.recv_timeout(Duration::from_millis(2)) {
                 Ok((index, lane, result)) => {
                     active -= 1;
-                    free.push(lane);
+                    free.release(lane);
                     let completed = result?;
                     if let Some((start_ns, end_ns)) = completed.timing {
                         if end_ns > start_ns {
@@ -733,6 +761,30 @@ mod tests {
         assert_eq!(estimate.materialization_workers(4), 4);
         assert_eq!(estimate.materialization_workers(8), 8);
         assert_eq!(estimate.bounds_workers(8), 4);
+    }
+
+    #[test]
+    fn idle_lanes_rotate_in_completion_order() {
+        let mut free = FreeLanes::new(4);
+        assert_eq!([free.take(), free.take(), free.take()], [0, 1, 2]);
+        free.release(2);
+        free.release(0);
+        free.release(1);
+        assert_eq!([free.take(), free.take(), free.take(), free.take()], [3, 2, 0, 1]);
+    }
+
+    #[test]
+    fn viewport_lanes_scale_without_changing_full_page_policy() {
+        let mut e = SceneEstimate { direct: false, requests: 8, raster_requests: 8, raster_work: 0 };
+        for (mib, lanes) in [(1,1), (2,2), (5,3), (7,4), (64,4)] {
+            e.raster_work = mib * MIB;
+            assert_eq!(e.lanes_for(8, true), lanes);
+            assert_eq!(e.lanes_for(1, true), 1);
+        }
+        e.raster_work = 5 * MIB;
+        assert_eq!(e.lanes_for(8, false), 1);
+        e.raster_requests = 1;
+        assert_eq!(e.lanes_for(8, true), 1);
     }
 
     #[test]

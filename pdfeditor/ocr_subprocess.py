@@ -486,9 +486,11 @@ def main():
         _emit({"type": "error", "message": "OCR 초기화 실패: %s" % _error_message(e)})
         return 1
     try:
-        from .ocr_page_source import PageSource
+        from .ocr_page_source import PageSource, PooledPageSource
         target = VL_TARGET_LONG_PX if engine == "vl" else TARGET_LONG_PX
-        with PageSource(job, target) as source:
+        pages_source = (PooledPageSource(sys.stdin.buffer, _emit, target)
+                        if job.get("pooled_raster") else PageSource(job, target))
+        with pages_source as source:
             for i, pno in enumerate(pages):
                 img, zoom = source.read(pno)
                 if job.get("preprocess", True):

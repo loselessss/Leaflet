@@ -367,7 +367,7 @@ fn reader_wheel_flip(delta: i32, scroll: i32, minimum: i32, maximum: i32,
 }
 
 #[pyfunction]
-fn reader_draw_d2d_tiles(view: &Bound<'_, PyAny>, page: usize,
+fn reader_draw_gpu_tiles(view: &Bound<'_, PyAny>, page: usize,
                          exposed: &Bound<'_, PyAny>) -> PyResult<()> {
     let transform = view.getattr("_page_transforms")?.get_item(page)?;
     let wanted = view.getattr("_wanted")?;
@@ -410,7 +410,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(reader_zoom_frame, module)?)?;
     module.add_function(wrap_pyfunction!(reader_wheel_zoom, module)?)?;
     module.add_function(wrap_pyfunction!(reader_wheel_flip, module)?)?;
-    module.add_function(wrap_pyfunction!(reader_draw_d2d_tiles, module)?)?;
+    module.add_function(wrap_pyfunction!(reader_draw_gpu_tiles, module)?)?;
     frame::register(module)?;
     events::register(module)?;
     document::register(module)?;

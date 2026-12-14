@@ -95,7 +95,9 @@ fn reader_render_next_tile(view: &Object<'_>) -> PyResult<()> {
     let tile_size = f64::from(super::TILE_PIXELS);
     let mut dispatched = 0usize;
     let mut skipped = 0usize;
-    while dispatched < 4 && !worker_busy(&worker)? {
+    let limit = worker.getattr_opt("capacity")?
+        .and_then(|value| value.extract::<usize>().ok()).unwrap_or(4).clamp(1, 8);
+    while dispatched < limit && !worker_busy(&worker)? {
         if let Some(page) = previews.try_iter()?.next().transpose()? {
             let scale = previews.call_method1("pop", (&page,))?;
             if page_sizes.contains(&page)? && !view.getattr("_previews")?.contains(&page)? {

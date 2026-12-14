@@ -1,5 +1,6 @@
 """Bounded process-wide event buffer for the development inspector."""
 from ctypes import CDLL, POINTER, c_int, c_size_t, c_uint64
+import os
 from pathlib import Path
 from threading import Lock
 from time import perf_counter_ns
@@ -18,6 +19,8 @@ _gpu_checked = False
 
 def gpu_library():
     global _gpu, _gpu_checked
+    if os.environ.get("LEAFLET_DX12_TILES") == "0":
+        return None
     if not _gpu_checked:
         _gpu_checked = True
         dll = Path(__file__).resolve().parents[1] / "native/bin/leaflet_dx12_experiment.dll"

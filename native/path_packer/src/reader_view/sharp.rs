@@ -111,7 +111,7 @@ fn reader_settle_zoom_sharp(view: &Object<'_>) -> PyResult<()> {
             view.getattr("_sharp_attempted")?.set_item(&page, &key)?;
             if !view.getattr("_sharp_pending_key")?.is_none() {
                 view.setattr("_sharp_pending_key", (page, key))?;
-                view.getattr("_sharp_poll_timer")?.call_method0("start")?;
+                view.getattr("_sharp_events")?.call_method0("start")?;
             }
             return Ok(());
         }
@@ -122,7 +122,7 @@ fn reader_settle_zoom_sharp(view: &Object<'_>) -> PyResult<()> {
 
 #[pyfunction]
 fn reader_cancel_sharp(view: &Object<'_>) -> PyResult<()> {
-    for name in ["_sharp_refine_timer", "_sharp_poll_timer"] {
+    for name in ["_sharp_refine_timer", "_sharp_events"] {
         view.getattr(name)?.call_method0("stop")?;
     }
     for name in ["_sharp_pending_key", "_zoom_sharp_request"] {
@@ -136,7 +136,7 @@ fn reader_cancel_sharp(view: &Object<'_>) -> PyResult<()> {
 
 #[pyfunction]
 fn reader_schedule_sharp(view: &Object<'_>) -> PyResult<()> {
-    if !timer_active(view, "_sharp_poll_timer")? || pending_margin(&view.getattr("_d2d_surface")?)? {
+    if !timer_active(view, "_sharp_events")? || pending_margin(&view.getattr("_d2d_surface")?)? {
         view.getattr("_sharp_refine_timer")?.call_method1("start", (0,))?;
     }
     Ok(())
@@ -153,7 +153,7 @@ fn reader_start_sharp(view: &Object<'_>) -> PyResult<()> {
         view.call_method0("_prepare_zoom_sharp")?;
         return Ok(());
     }
-    if timer_active(view, "_sharp_poll_timer")? && !pending_margin(&surface)? { return Ok(()); }
+    if timer_active(view, "_sharp_events")? && !pending_margin(&surface)? { return Ok(()); }
     let mut visible: Vec<usize> = view.call_method1("_visible_pages", (view.call_method0("_visible_scene_rect")?,))?.extract()?;
     let attempted = PyDict::new(view.py());
     for (page, key) in view.getattr("_sharp_attempted")?.cast::<PyDict>()?.iter() {
@@ -177,7 +177,7 @@ fn reader_start_sharp(view: &Object<'_>) -> PyResult<()> {
         let key = (&retained, &transform, view.getattr("_d2d_size")?).into_pyobject(view.py())?;
         let attempted = view.getattr("_sharp_attempted")?;
         if attempted.call_method1("get", (&page,))?.eq(&key)? { continue; }
-        if timer_active(view, "_sharp_poll_timer")?
+        if timer_active(view, "_sharp_events")?
             && ffi::draw_sharp_scene(&surface, &retained, &transform)?
         { continue; }
         if view.call_method1("_request_sharp", (page, key))?.is_truthy()? { break; }
@@ -196,7 +196,7 @@ fn reader_request_sharp<'py>(view: &Object<'py>, page: &Object<'py>, key: &Objec
     if pending {
         view.setattr("_sharp_pending_key", (page, key))?;
         if !timer_active(view, "_zoom_animation_timer")? {
-            view.getattr("_sharp_poll_timer")?.call_method0("start")?;
+            view.getattr("_sharp_events")?.call_method0("start")?;
         }
     } else {
         view.call_method0("viewport")?.call_method0("update")?;
@@ -205,16 +205,21 @@ fn reader_request_sharp<'py>(view: &Object<'py>, page: &Object<'py>, key: &Objec
 }
 
 #[pyfunction]
-fn reader_poll_sharp(view: &Object<'_>) -> PyResult<()> {
+fn reader_sharp_event(view: &Object<'_>) -> PyResult<()> {
     let surface = view.getattr("_d2d_surface")?;
-    let timer = view.getattr("_sharp_poll_timer")?;
+    let timer = view.getattr("_sharp_events")?;
     if surface.is_none() {
         timer.call_method0("stop")?;
         return Ok(());
     }
     let status = match ffi::sharp_status(&surface) {
         Ok(status) => status,
-        Err(error) if native_error(&error, view.py()) => 0,
+        Err(error) if native_error(&error, view.py()) => {
+            timer.call_method0("stop")?;
+            view.setattr("_sharp_pending_key", view.py().None())?;
+            view.call_method1("_gpu_job_failed", (error.value(view.py()).str()?,))?;
+            return Ok(());
+        }
         Err(error) => return Err(error),
     };
     if matches!(status, 1 | 3) {
@@ -270,7 +275,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(reader_schedule_sharp, module)?)?;
     module.add_function(wrap_pyfunction!(reader_start_sharp, module)?)?;
     module.add_function(wrap_pyfunction!(reader_request_sharp, module)?)?;
-    module.add_function(wrap_pyfunction!(reader_poll_sharp, module)?)?;
+    module.add_function(wrap_pyfunction!(reader_sharp_event, module)?)?;
     module.add_function(wrap_pyfunction!(reader_viewport_moved, module)?)?;
     Ok(())
 }

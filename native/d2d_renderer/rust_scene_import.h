@@ -61,6 +61,7 @@ struct Program {
     void* surface;UnpackImage unpack;StagedResources* staged;std::vector<Resource> resources;
     std::vector<void*> paths,bitmaps,styles;
     std::map<uint32_t,ComPtr<ID2D1ColorContext>> profiles;
+    std::map<uint32_t,std::shared_ptr<const std::vector<uint8_t>>> cmyk_tables;
     std::map<uint32_t,std::unique_ptr<Surface::Pattern>> patterns;
     std::map<std::pair<uint32_t,bool>,Surface::Path*> path_index;
     std::map<uint32_t,void*> image_index;
@@ -127,6 +128,25 @@ struct Program {
         }
         else if(resource.kind==3)check(static_cast<Surface*>(surface)->create_jpeg(resource.bytes,resource.size,resource.w,resource.h,resource.target_w,resource.target_h,reinterpret_cast<Surface::Bitmap**>(&result)));
         else if(resource.kind==5)check(static_cast<Surface*>(surface)->create_mask_image(pixels(resource,scratch),resource.w,resource.h,reinterpret_cast<Surface::Bitmap**>(&result)));
+        else if(resource.kind==6 && dx12_only()){
+            if(resource.channels!=4 || !resource.profile || resource.mask ||
+               resource.pixel_bytes!=uint64_t(resource.w)*resource.h*4)
+                throw std::runtime_error("invalid DX12 CMYK image");
+            const auto id=*resource.profile;
+            const auto& p=get(id,4);
+            if(p.size!=8+17*17*17*17*4 || std::memcmp(p.bytes,"LF4DLUT1",8))
+                throw std::runtime_error("invalid CMYK table");
+            auto& table=cmyk_tables[id];
+            if(!table)table=std::make_shared<const std::vector<uint8_t>>(p.bytes+8,p.bytes+p.size);
+            auto cpu=std::make_shared<Surface::CpuBitmap>();
+            cpu->width=resource.w;cpu->height=resource.h;cpu->cmyk_lut=table;
+            const auto* raw=pixels(resource,scratch);
+            cpu->bgra.assign(raw,raw+resource.pixel_bytes);
+            auto bitmap=std::make_unique<Surface::Bitmap>();
+            bitmap->owner=owner;
+            bitmap->cpu_bitmap=std::move(cpu);
+            result=bitmap.release();
+        }
         else if(resource.kind==6){
             if(FAILED(owner->ensure_d2d_offscreen()))throw std::runtime_error("d2d unavailable for color image");
             ID2D1ColorContext* profile=nullptr;
@@ -200,7 +220,13 @@ struct Program {
             if(images>128*1024*1024)throw std::runtime_error("image budget");
             resources.push_back(resource);
         }
-        if(clear_page){SpdfD2DSceneCommand clear{};clear.type=1;clear.values[2]=width;clear.values[3]=height;clear.uint_values[0]=0xffffffff;commands.push_back(clear);}
+        if(clear_page){SpdfD2DSceneCommand clear{};
+            for(const auto& resource:resources)if(resource.kind==4 && resource.size>=8 && !std::memcmp(resource.bytes,"LFINKP01",8)){
+                if(!dx12_only() || clear.data || resource.size<8+(83521+4913)*4 || (resource.size&3))throw std::runtime_error("bad page palette");
+                clear.data=resource.bytes+8;
+                clear.data_count=static_cast<uint32_t>(resource.size-8);
+            }
+            clear.type=1;clear.values[2]=width;clear.values[3]=height;clear.uint_values[0]=0xffffffff;commands.push_back(clear);}
         const auto length=reader.count(1048576);commands.reserve(length*2+1);
         for(size_t i=0;i<length;++i){
             SpdfD2DSceneCommand command{};const auto operation=reader.value<uint32_t>();std::optional<uint32_t> stroke_color;uint32_t clip_id=0;bool clip_even=false;

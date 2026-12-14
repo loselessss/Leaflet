@@ -122,14 +122,16 @@ class OcrWorker(QThread):
             self.failed.emit("OCR 프로세스를 시작할 수 없습니다: %s" % e)
             return
 
-        job = {"path": self._path, "password": self._password,
+        from .raster_pool import pool
+        from .ocr_page_source import MAX_PAGE_BYTES
+        owner = object()
+        job = {"pooled_raster": True,
                "pages": self._pages, "zoom": OCR_ZOOM, "engine": self._engine}
         got_result = False   # page/error 메시지를 하나라도 받았나
         clean_done = False    # 워커가 정상 종료(done) 신호를 줬나
         try:
             self._proc.stdin.write(json.dumps(job) + "\n")
             self._proc.stdin.flush()
-            self._proc.stdin.close()
             for line in self._proc.stdout:
                 if self._cancel:
                     break
@@ -141,7 +143,25 @@ class OcrWorker(QThread):
                 except json.JSONDecodeError:
                     continue  # 자식이 찍은 로그 등 비-JSON 줄은 무시
                 t = msg.get("type")
-                if t == "page":
+                if t == "raster":
+                    stream = self._proc.stdin.buffer
+                    try:
+                        if msg["page"] not in self._pages:
+                            raise ValueError("Unexpected OCR page")
+                        spec = dict(path=os.path.abspath(self._path), password=self._password,
+                                    max_page_bytes=MAX_PAGE_BYTES, target=msg["target"], zoom=OCR_ZOOM)
+                        info, pixels = pool.render(owner, "ocr", spec, {"page": msg["page"]})
+                    except (OSError, ValueError, KeyError) as error:
+                        info, pixels = {"error": str(error)}, b""
+                    try:
+                        stream.write(json.dumps(info).encode() + b"\n")
+                        stream.write(pixels)
+                        stream.flush()
+                    except (OSError, ValueError):
+                        break
+                    finally:
+                        del pixels
+                elif t == "page":
                     got_result = True
                     self.page_done.emit(msg["page"], msg["items"])
                 elif t == "progress":
@@ -156,6 +176,12 @@ class OcrWorker(QThread):
             if self._proc.poll() is None:
                 self._proc.terminate()
             self._proc.wait()
+            pool.release(owner)
+            try:
+                self._proc.stdout.close()
+                self._proc.stdin.close()
+            except OSError:
+                pass
             # 결과도 정상종료 신호도 없이 끝났다 = 워커가 뻗었다.
             # stderr 꼬리를 붙여 원인을 알린다(취소한 경우는 제외).
             if not got_result and not clean_done and not self._cancel:

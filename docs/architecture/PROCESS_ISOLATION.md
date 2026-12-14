@@ -136,7 +136,7 @@ QtNetwork 타입을 창 생성 전에 초기화하도록 보완한 뒤 외부 �
 ## OCR page raster transport (1.38.0, unreleased)
 
 The OCR engine process receives one RGB page at a time from a separate headless
-`Leaflet.exe --ocr-render-worker` process. That helper uses the main application's
+`Leaflet.exe --pdf-raster-worker` process. That helper uses the main application's
 MuPDF runtime without importing Qt or OCR engines. The OCR executable excludes
 PyMuPDF and retains its independent Python/OCR DLL directory. Stdin/stdout carry
 bounded pixel frames; the PDF password travels through stdin, never command-line

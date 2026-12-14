@@ -143,11 +143,13 @@ fn reader_wheel_event(view: &Object<'_>, event: &Object<'_>, control: i64, alt: 
 fn reader_paint_event(view: &Object<'_>, event: &Object<'_>, qt_paint: &Object<'_>) -> PyResult<()> {
     if view.getattr("_d2d_requested")?.is_truthy()? {
         let painted = (|| -> PyResult<bool> {
-            view.call_method0("_ensure_d2d")?;
+            if view.getattr("_d2d_surface")?.is_none() {
+                view.call_method0("_ensure_gpu")?;
+            }
             if view.getattr("_d2d_surface")?.is_none() {
                 return Ok(false);
             }
-            view.call_method0("_paint_d2d")?;
+            view.call_method0("_paint_gpu")?;
             event.call_method0("accept")?;
             view.call_method0("_finish_initial_gpu_frame")?;
             Ok(true)

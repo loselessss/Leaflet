@@ -133,6 +133,8 @@ class PrintingTests(unittest.TestCase):
 
         host = FakeHost()
         printer = host._new_printer()
+        # Use a deterministic Qt print engine even without a Windows spooler.
+        printer.setOutputFormat(QPrinter.PdfFormat)
         host._prepare_print_orientation(printer, {
             "mode": "current", "orientation": "auto",
         })

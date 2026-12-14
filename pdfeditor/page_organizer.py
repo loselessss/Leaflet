@@ -260,7 +260,7 @@ class PageOrganizerPanel(QWidget):
         self._thumbnail_timer.setSingleShot(True)
         self._thumbnail_timer.timeout.connect(self._render_visible_thumbnails)
         from .reader_raster import ReaderRaster
-        self._raster_worker = ReaderRaster(self)
+        self._raster_worker = ReaderRaster(self, role="organizer")
         self._raster_worker.ready.connect(self._finish_thumbnail)
 
         layout = QVBoxLayout(self)
@@ -356,7 +356,7 @@ class PageOrganizerPanel(QWidget):
 
     def _render_visible_thumbnails(self):
         if (not self.isVisible() or not self.host.doc or self.pages.count() == 0 or
-                getattr(self.host, "_closing_doc", False) or self._raster_worker.request is not None):
+                getattr(self.host, "_closing_doc", False)):
             return
         visible = set(self.pages.visible_rows())
         for row in self._rendered_rows - visible:
@@ -366,6 +366,8 @@ class PageOrganizerPanel(QWidget):
                 item.setData(Qt.UserRole, False)
         self._rendered_rows.intersection_update(visible)
         for row in sorted(visible):
+            if self._raster_worker.busy:
+                break
             item = self.pages.item(row)
             if item is None or item.data(Qt.UserRole):
                 continue
@@ -373,12 +375,15 @@ class PageOrganizerPanel(QWidget):
             ratio = min(2.0, max(1.0, self.devicePixelRatioF()))
             zoom = min(THUMB_WIDTH / max(1.0, width),
                        self.pages.iconSize().height() / max(1.0, height))
-            self._raster_worker.submit(self.host.doc, (row, ratio), row, zoom * ratio, None)
-            break
+            token = (self.host.doc, self.host.doc.render_generation, row, ratio)
+            if not self._raster_worker.pending(token):
+                self._raster_worker.submit(self.host.doc, token, row, zoom * ratio, None)
 
     def _finish_thumbnail(self, request, pixels, error):
-        row, ratio = request
+        document, generation, row, ratio = request
         self._schedule_thumbnails()
+        if self.host.doc is not document or document.render_generation != generation:
+            return
         if row not in self.pages.visible_rows():
             return
         item = self.pages.item(row)

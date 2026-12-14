@@ -103,6 +103,12 @@ def walk_glyph(font, gid):
 def compile_page(page, scale=1., viewport=None, timeout_seconds=None, prepare_workers=1):
     """Three batch calls; PDF objects never cross into the Rust worker threads."""
     from ._path_packer import plan_native_scene, compile_native_scene
+    # Standalone compilers can run before the reader probes the device.
+    import os
+    if os.environ.get("LEAFLET_DX12_TILES") != "0":
+        os.environ.setdefault("LEAFLET_DX12_COLOR_IMPORT", "1")
+        os.environ.setdefault("LEAFLET_DX12_CMYK", "1")
+        os.environ.setdefault("LEAFLET_CMYK_PAGE", "1")
     library = _library()
     if library is None or not hasattr(library, 'leaflet_scene_collect'):
         raise RuntimeError('native MuPDF scene adapter is unavailable or has a different version')

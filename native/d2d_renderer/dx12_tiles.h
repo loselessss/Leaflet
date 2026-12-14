@@ -66,7 +66,9 @@ struct Dx12TileApi {
     LoadRasterDirect load_raster_direct = nullptr;
     StoreRaster store_raster = nullptr;
 
-    Dx12TileApi() noexcept {
+    Dx12TileApi() noexcept = default;
+    struct Load {};
+    explicit Dx12TileApi(Load) noexcept {
         HMODULE here = nullptr;
         wchar_t path[MAX_PATH]{};
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -111,9 +113,13 @@ struct Dx12TileApi {
 };
 
 const Dx12TileApi& dx12_tile_api() noexcept {
-    // Sharp queues are detached and may still be unwinding at process exit.
-    static const auto* api = new (std::nothrow) Dx12TileApi();
     static const Dx12TileApi unavailable;
+    if (tile_backend_policy() == TileBackendPolicy::d2d) {
+        ++blocked_dx12_accesses;
+        return unavailable;
+    }
+    // Sharp queues are detached and may still be unwinding at process exit.
+    static const auto* api = new (std::nothrow) Dx12TileApi(Dx12TileApi::Load{});
     return api ? *api : unavailable;
 }
 
@@ -255,9 +261,16 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
         const auto* first = reinterpret_cast<const std::uint8_t*>(&value);
         bytes.insert(bytes.end(), first, first + sizeof(value));
     };
+    if(!scene.data->ink_page.empty()){
+        if(bytes.size()!=4)return false;
+        bytes[3]|=0x80;
+        append(static_cast<uint32_t>(scene.data->ink_page.size()/4));
+        bytes.insert(bytes.end(),scene.data->ink_page.begin(),scene.data->ink_page.end());
+    }
     std::vector<bool> clip_group_is_mask;
     std::vector<bool> clip_is_mask;
     std::unordered_map<const Surface::CpuBitmap*, std::uint32_t> bitmap_ids;
+    std::unordered_map<const void*, std::uint32_t> lut_ids;
     std::size_t total_image_bytes = 0;
     const auto lut_gray = scene.owner ? scene.owner->luminosity_lut_gray() : nullptr;
     const auto lut_edge = scene.owner ? scene.owner->luminosity_lut_edge() : 0u;
@@ -412,13 +425,19 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
             kind = 5;
             break;
         }
+        // Bit 14 carries a local-space stroke, including stroked clip outlines.
+        if (item.stroke.width > 0) {
+            if (kind == 0) kind = 12;
+            if (kind != 1 && kind != 12) return false;
+            even_odd = 0x4000u;
+        }
         append(kind);
         append(value);
         append(even_odd);
         append(c.flags & SPDF_D2D_SCENE_HAS_TRANSFORM ? c.transform : identity);
         const auto offset = bytes.size();
         append(std::uint32_t{0});
-        const bool has_len_prefix = (kind == 6 || kind == 7) ||
+        const bool has_len_prefix = item.stroke.width > 0 || (kind == 6 || kind == 7) ||
             (kind == 8 && (even_odd & 4u) != 0) ||
             (kind == 12 && (even_odd & 1u) != 0);
         const auto shape_size = bytes.size();
@@ -435,7 +454,15 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
             const auto shape_length = static_cast<std::uint32_t>(bytes.size() - shape_size - sizeof(std::uint32_t));
             std::memcpy(bytes.data() + shape_size, &shape_length, sizeof(shape_length));
         }
-        if (kind == 6 || kind == 7) {
+        if (item.stroke.width > 0) {
+            const auto& st = item.stroke;
+            append(st.width);
+            append(st.miter);
+            append(st.caps_join);
+            append(st.phase);
+            append(static_cast<std::uint32_t>(st.pattern ? st.pattern->size() : 0));
+            if (st.pattern) for (float v : *st.pattern) append(v);
+        } else if (kind == 6 || kind == 7) {
             for (unsigned v = 0; v < 6; ++v) append(c.values[v]);
             for (const auto& stop : item.stops) {
                 append(stop.position);
@@ -472,6 +499,8 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
             } else {
                 img_id = found->second;
             }
+            // 2 defines a color table, 3 references a prior table in this packet.
+            if(flags && bm->cmyk_lut) flags=lut_ids.count(bm->cmyk_lut.get()) ? 3u : 2u;
             append(flags);
             append(img_id);
             append(static_cast<std::uint32_t>(bm->width));
@@ -486,7 +515,17 @@ inline bool append_dx12_commands(const Scene& scene, const std::uint32_t* indice
                 append(item.pattern->cell.right);
                 append(item.pattern->cell.bottom);
             }
-            if (flags == 1) {
+            if(flags>=2){
+                const auto& lut=*bm->cmyk_lut;
+                if(flags==2){
+                    if(total_image_bytes+lut.size()>MAX_DX12_PAGE_IMAGE_BYTES ||
+                       bytes.size()+4+lut.size()>MAX_DX12_PAGE_BYTES)return false;
+                    lut_ids.emplace(&lut,img_id);
+                    total_image_bytes+=lut.size();
+                    bytes.insert(bytes.end(),lut.begin(),lut.end());
+                }else append(lut_ids.at(&lut));
+            }
+            if (flags != 0) {
                 if (bytes.size() + bm->bgra.size() > MAX_DX12_PAGE_BYTES) return false;
                 bytes.insert(bytes.end(), bm->bgra.begin(), bm->bgra.end());
             }
@@ -605,7 +644,7 @@ inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy,
                         type == SPDF_D2D_SCENE_MASK_BEGIN || type == SPDF_D2D_SCENE_MASK_END ||
                         type == SPDF_D2D_SCENE_COMPOSITE_MASK_BEGIN || type == SPDF_D2D_SCENE_COMPOSITE_MASK_END ||
                         type == SPDF_D2D_SCENE_COVERAGE_BEGIN || type == SPDF_D2D_SCENE_COVERAGE_END ||
-                        (type == SPDF_D2D_SCENE_PATH_STROKE && item.hairline) ||
+                        item.stroke.width > 0 || (type == SPDF_D2D_SCENE_PATH_STROKE && item.hairline) ||
                         type == SPDF_D2D_SCENE_MESH) {
                     has_advanced = true;
                 }
@@ -660,7 +699,7 @@ inline Dx12PagePlan plan_dx12_page(const Scene& scene, TileBackendPolicy policy,
                 span.scene_end = count;
                 span.dx12_begin = 0;
                 span.dx12_end = static_cast<std::uint32_t>(count);
-                span.sample_mode = full.sample_mode;
+                span.sample_mode = scene.data->ink_page.empty() ? full.sample_mode : 4u;
                 span.fills = full.fills;
                 span.paths = full.paths;
                 span.scopes = full.scopes;

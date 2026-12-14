@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import time
 import unittest
+import unittest.mock
 
 import pymupdf
 from PyQt5.QtWidgets import QApplication
@@ -1462,6 +1463,168 @@ class CompositeIntegrationTests(unittest.TestCase):
             [sys.executable, "-c", script],
             capture_output=True, text=True, env=env, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_gpu_backend_initializes_only_selected_device(self):
+        s = self.surface
+        resources = s._library.spdf_gpu_backend_resources
+        resources.argtypes = [ctypes.c_void_p]
+        resources.restype = ctypes.c_uint32
+        initial = resources(s._handle)
+        if os.environ.get("LEAFLET_DX12_TILES") == "0":
+            self.assertEqual(initial, 6)
+        if not initial & 1:
+            self.assertEqual(initial, 6)
+            return
+        self.assertEqual(initial, 1)
+        s.begin_frame(0xffffffff)
+        s.fill_rect(2, 2, 40, 40, 0xffaa3311)
+        s.end_frame()
+        self.assertEqual(resources(s._handle), 1)
+        with closing(s.create_path([("move", 2, 2), ("line", 30, 4),
+                                    ("line", 30, 40), ("close",)])) as path:
+            s.begin_frame(0xffffffff)
+            s.fill_path(path, 0xff446688)
+            self.assertEqual(s.take_drawn_tile_backends(), 2)
+            s.end_frame()
+            self.assertEqual(resources(s._handle), 1)
+
+    def test_acb_dx12_color_import_keeps_d2d_device_uninitialized(self):
+        from pdfeditor.reader_widget import probe_d2d_backend
+        from pdfeditor.rust_scene_compiler import compile_vector_page
+        s = self.surface
+        flags = s._library.spdf_gpu_backend_resources
+        flags.argtypes = [ctypes.c_void_p]
+        flags.restype = ctypes.c_uint32
+        pdf = next((Path(__file__).resolve().parents[1] / "test").rglob("*ACB2015*.pdf"), None)
+        if not pdf or not flags(s._handle) & 1:
+            self.skipTest("Requires ACB2015 and native DX12")
+        with unittest.mock.patch.dict(os.environ), pymupdf.open(pdf) as doc:
+            os.environ.pop("LEAFLET_DX12_COLOR_IMPORT", None)
+            self.assertTrue(probe_d2d_backend().is_dx12)
+            self.assertEqual(os.environ.get("LEAFLET_DX12_COLOR_IMPORT"), "1")
+            page = doc[0]
+            compiled = compile_vector_page(page)
+            self.assertTrue(compiled.supported, compiled.reason)
+            with closing(s.create_rust_scene(compiled, page.rect.width, page.rect.height)) as scene:
+                s.begin_frame(0xffffffff)
+                try:
+                    s.draw_scene(scene, (.25, 0., 0., .25, -100., -320.))
+                    self.assertEqual(s.take_drawn_tile_backends(), 2)
+                finally:
+                    s.end_frame()
+                self.assertEqual(flags(s._handle), 1, "Unexpected Direct2D factory or device")
+
+    def test_dx12_reader_pan_never_references_d2d(self):
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[1]
+        pdf = next((root / "test").rglob("*ACB2015*.pdf"), None)
+        flags = self.surface._library.spdf_gpu_backend_resources
+        flags.argtypes = [ctypes.c_void_p]
+        if not pdf or flags(self.surface._handle) != 1:
+            self.skipTest("Requires ACB2015 and native DX12")
+        env = dict(os.environ, QT_QPA_PLATFORM="windows", LEAFLET_RENDER_BACKEND="gpu",
+                   LEAFLET_DX12_TILES="1", LEAFLET_SCENE_PREFETCH="0")
+        proc = subprocess.run(
+            [sys.executable, "-X", "faulthandler", "-m", "tests.dx12_reader_pan", str(pdf)],
+            cwd=root, env=env, capture_output=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, (proc.stdout + proc.stderr).decode(errors="replace"))
+
+    def test_dx12_acb_photo_zoom_after_previous_path(self):
+        from pdfeditor.rust_scene_compiler import compile_vector_page
+        pdf = next((Path(__file__).resolve().parents[1] / 'test').rglob('*ACB2015*.pdf'), None)
+        s = self.surface
+        if not pdf or s.info.feature_level < 0xC000 or os.environ.get('LEAFLET_DX12_TILES') == '0':
+            self.skipTest('Requires local ACB2015 and native DX12')
+        s.resize(800, 600, 96.)
+        with pymupdf.open(pdf) as doc:
+            pg = doc[0]
+            comp = compile_vector_page(pg)
+            self.assertTrue(comp.supported, comp.reason)
+            with closing(s.create_rust_scene(comp, pg.rect.width, pg.rect.height)) as scene, closing(
+                    s.create_path([('move', 0, 0), ('line', 8, 0), ('line', 0, 8), ('close',)])) as path:
+                for z in (.5, 1., 1.25, 2., 3., 4., 8., 16., 32.):
+                    for x in (110, 1450):
+                        xf = (z, 0., 0., z, min(0., max(800 - pg.rect.width*z, 400 - x*z)),
+                              min(0., max(600 - pg.rect.height*z, 300 - 2250*z)))
+                        with self.subTest(zoom=z, x=x):
+                            s.begin_frame(0xffffffff)
+                            try:
+                                s.fill_path(path, 0xff888888)
+                                s.take_drawn_tile_backends()
+                                s.draw_scene(scene, xf, reuse_groups=True)
+                                direct = s.take_drawn_tile_backends()
+                            finally:
+                                s.end_frame()
+                            self.assertEqual(direct, 2)
+                            self.assertTrue(s.request_sharp_scene(scene, xf))
+                            from PyQt5.QtCore import QEventLoop, QTimer, QWinEventNotifier
+                            loop = QEventLoop()
+                            timeout = QTimer(loop)
+                            timeout.setSingleShot(True)
+                            timeout.timeout.connect(loop.quit)
+                            states = []
+
+                            def consume():
+                                states.append(s.sharp_status())
+                                if states[-1] not in (1, 3):
+                                    loop.quit()
+
+                            with unittest.mock.patch.object(self.view, "_on_sharp_event", consume):
+                                events = self.view._sharp_events
+                                events.start()
+                                try:
+                                    self.assertIsInstance(events._source, QWinEventNotifier)
+                                    timeout.start(15000)
+                                    loop.exec_()
+                                    self.assertTrue(states)
+                                    self.assertEqual(states[-1], 2)
+                                finally:
+                                    events.stop()
+                                    timeout.stop()
+                            s.begin_frame(0xffffffff)
+                            try:
+                                self.assertTrue(s.draw_sharp_scene(scene, xf))
+                                self.assertEqual(s.take_drawn_tile_backends(), 2)
+                            finally:
+                                s.end_frame()
+
+    def test_dx12_wide_pan_strip_stays_on_gpu(self):
+        from pdfeditor.rust_scene_compiler import compile_vector_page
+        s = self.surface
+        flags = s._library.spdf_gpu_backend_resources
+        flags.argtypes = [ctypes.c_void_p]
+        if flags(s._handle) != 1:
+            self.skipTest("Requires native DX12")
+        blocked = s._library.spdf_gpu_blocked_d2d_accesses
+        before = blocked()
+        s.resize(1280, 800, 96.)
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=1600, height=1800)
+            # Exceed the 64-fill threshold for asynchronous sharpening.
+            for i in range(96):
+                x = 10 + i * 12
+                page.draw_rect((x, 20, x + 8, 1500), color=None, fill=(i / 96., .4, .8))
+            page.draw_line((20, 20), (1230, 1500), width=4)
+            compiled = compile_vector_page(page)
+            self.assertTrue(compiled.supported, compiled.reason)
+            with closing(s.create_rust_scene(compiled, 1600, 1800)) as scene:
+                # A vertical pan exposes a 1280 x 48 strip, wider than one DX12 slot.
+                for y in (0., -48., -96., -48.):
+                    xf = (1., 0., 0., 1., 0., y)
+                    self.assertTrue(s.request_sharp_scene(scene, xf), y)
+                    deadline = time.monotonic() + 15
+                    while s.sharp_status() in (1, 3) and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    self.assertEqual(s.sharp_status(), 2)
+                    s.begin_frame(0xffffffff)
+                    try:
+                        self.assertTrue(s.draw_sharp_scene(scene, xf))
+                        self.assertEqual(s.take_drawn_tile_backends(), 2)
+                    finally:
+                        s.end_frame()
+                    self.assertEqual(flags(s._handle), 1)
+                    self.assertEqual(blocked(), before)
 
     def test_dx12_stage6_native_compositor_without_d3d11on12(self):
         import subprocess

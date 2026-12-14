@@ -13,6 +13,13 @@ from pdfeditor.gpu_raster import VectorPage, VectorImage
 
 
 class SceneDiskCacheTests(unittest.TestCase):
+    def test_decoder_color_cache_is_separate(self):
+        args = ("sample", 0, 1.0, False)
+        with patch.dict(os.environ, LEAFLET_DX12_COLOR_IMPORT="0"):
+            legacy = cache._digest_key(*args)
+        with patch.dict(os.environ, LEAFLET_DX12_COLOR_IMPORT="1"):
+            self.assertNotEqual(cache._digest_key(*args), legacy)
+
     def test_legacy_database_gains_version_and_eviction_index(self):
         from pdfeditor import settings
 
@@ -145,6 +152,18 @@ class SceneDiskCacheTests(unittest.TestCase):
         finally:
             development.close()
             installed.close()
+
+    def test_sidebar_cache_survives_reopen_and_checks_revision(self):
+        from pdfeditor.sidebar_thumbnail_worker import cached_thumbnail
+        from unittest.mock import Mock
+
+        render = Mock(return_value=(1, 1, 3, bytes([10, 15, 20])))
+        identity = (str(self.path), (1, 2, 3, 4))
+        first = cached_thumbnail(identity, 0, .2, render, "thumbnail")
+        self.assertEqual(cached_thumbnail(identity, 0, .2, render, "organizer"), first)
+        render.assert_called_once()
+        cached_thumbnail((str(self.path), (1, 2, 3, 5)), 0, .2, render, "thumbnail")
+        self.assertEqual(render.call_count, 2)
 
     def test_reader_preview_reopens_from_disk_and_respects_cache_off(self):
         from pdfeditor.sidebar_thumbnail_worker import _render
