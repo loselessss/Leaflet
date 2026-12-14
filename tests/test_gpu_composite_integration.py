@@ -1097,7 +1097,7 @@ class CompositeIntegrationTests(unittest.TestCase):
                         surface.end_frame()
                         surface.take_drawn_tile_backends()
                         self.assertTrue(surface.request_sharp_scene(retained, transform))
-                        deadline = time.monotonic() + 20
+                        deadline = time.monotonic() + 125  # Allow slow software adapters to finish the same 8500 fills.
                         status = surface.sharp_status()
                         while status in (1, 3) and time.monotonic() < deadline:
                             time.sleep(.005)

@@ -288,6 +288,7 @@ public:
         if (!fence || !evt || value == 0) return;
         if (FAILED(fence->SetEventOnCompletion(value, evt))) return;
         auto progress = fence->GetCompletedValue();
+        unsigned stalled_intervals = 0;
         for (;;) {
             const auto done = fence->GetCompletedValue();
             if (done == UINT64_MAX || done >= value) return;
@@ -296,7 +297,9 @@ public:
             if (waited == WAIT_OBJECT_0) continue;
             if (waited != WAIT_TIMEOUT) return;
             const auto current = fence->GetCompletedValue();
-            if (current == progress && current < value && device) {
+            // A long dispatch may retire no fence until its final pixel.
+            stalled_intervals = current == progress ? stalled_intervals + 1 : 0;
+            if (stalled_intervals >= 12 && current < value && device) {
                 ComPtr<ID3D12Device5> stalled;
                 if (SUCCEEDED(device.As(&stalled))) {
                     stalled->RemoveDevice();

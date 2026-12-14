@@ -120,6 +120,7 @@ unsafe fn wait_fence_value(fence: &ID3D12Fence, value: u64, event: HANDLE) -> Re
     if done == u64::MAX { return Err(Error::from(E_FAIL)); }
     if done >= value { return Ok(()); }
     fence.SetEventOnCompletion(value, event)?;
+    let mut stalled_intervals = 0u32;
     // No timer thread. Only investigate a stall after the existing wait times out.
     loop {
         let status = WaitForSingleObject(event, 10_000);
@@ -127,7 +128,9 @@ unsafe fn wait_fence_value(fence: &ID3D12Fence, value: u64, event: HANDLE) -> Re
         if current == u64::MAX { return Err(Error::from(E_FAIL)); }
         if current >= value { return Ok(()); }
         if status == WAIT_TIMEOUT {
-            if current == done {
+            // A single long dispatch cannot signal partial progress.
+            stalled_intervals = if current == done { stalled_intervals.saturating_add(1) } else { 0 };
+            if stalled_intervals >= 12 {
                 let mut device: Option<ID3D12Device> = None;
                 fence.GetDevice(&mut device)?;
                 if let Some(device) = device {
