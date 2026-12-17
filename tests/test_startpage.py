@@ -235,7 +235,7 @@ os._exit(0)
         connection.execute.return_value.fetchall.return_value = [row]
         connection.executemany.side_effect = sqlite3.OperationalError("database is locked")
         key = (self.path, HomePreviews._revision(self.path))
-        with patch("pdfeditor.home_previews.sqlite3.connect", return_value=connection):
+        with patch("sqlite3.connect", return_value=connection):
             restored = _read_cached_previews(self.root / "cache/gpu-scenes.sqlite3", [key], _renderer_version())
         self.assertIn(key, restored)
         self.assertFalse(restored[key].isNull())

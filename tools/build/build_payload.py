@@ -6,7 +6,20 @@ from pathlib import Path, PurePosixPath
 _UNUSED_QT_LIBRARIES = {
     "qt5quick.dll", "qt5qml.dll", "qt5qmlmodels.dll",
     "qt5websockets.dll", "qt5dbus.dll",
+    "qt5multimedia.dll", "qt5multimediawidgets.dll", "qt5sql.dll",
+    "qt5xml.dll", "qt5xmlpatterns.dll", "qt5test.dll", "qt5designer.dll",
+    "qt5help.dll", "qt5location.dll", "qt5positioning.dll", "qt5sensors.dll",
+    "qt5serialport.dll", "qt5bluetooth.dll", "qt5nfc.dll",
+    "qt5webchannel.dll", "qt5remoteobjects.dll", "qt5quickwidgets.dll",
+    "qt5quicktemplates2.dll", "qt5quickcontrols2.dll", "qt5qmlworkerscript.dll",
+    "qt5opengl.dll",
     "opengl32sw.dll",  # Qt software OpenGL; CPU tiles and Direct2D WARP remain available.
+}
+
+_UNUSED_QT_PLUGIN_DIRS = {
+    "mediaservice", "audio", "playlistformats", "sqldrivers", "position",
+    "geoservices", "sensors", "sensorgestures", "texttospeech", "gamepads",
+    "webview", "qmltooling", "scenegraph", "canbus", "virtualkeyboard",
 }
 
 
@@ -32,6 +45,8 @@ def native_worker_runtime_binaries(*modules, search_paths=None):
 def keep_payload(destination, *, gui):
     path = PurePosixPath(destination.replace("\\", "/"))
     name = path.name.lower()
+    if name.endswith(".pdb"):
+        return False
     if gui and "pymupdf/layout/resources/onnx/" in str(path).lower():
         # PyMuPDF 2.1 defaults: imf+rf layout, image features, V4-EP tables.
         # Alternative model versions are never requested by Leaflet.
@@ -41,8 +56,11 @@ def keep_payload(destination, *, gui):
         # OCR uses still-image processing, never VideoCapture/VideoWriter.
         return False
     if gui and "pyqt5" in str(path).lower():
+        parts_lower = {part.lower() for part in path.parts}
         if name in _UNUSED_QT_LIBRARIES or name in (
                 "qwebgl.dll", "qxdgdesktopportal.dll"):
+            return False
+        if "plugins" in parts_lower and _UNUSED_QT_PLUGIN_DIRS.intersection(parts_lower):
             return False
         if "translations" in path.parts and name.endswith(".qm"):
             # Leaflet exposes English and Korean; retain both Qt locales.

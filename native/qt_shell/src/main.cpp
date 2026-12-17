@@ -93,6 +93,10 @@ int main(int argc, char* argv[]) {
             app.exit(1);
         });
 
+        window.setAttribute(Qt::WA_ShowWithoutActivating, true);
+        window.setWindowFlags(window.windowFlags() | Qt::Tool | Qt::WindowDoesNotAcceptFocus);
+        window.setWindowOpacity(0.0);
+        window.move(-32000, -32000);
         window.show();
         if (!window.openDocument(initialPdf)) {
             writeSmokeJson(QJsonObject{

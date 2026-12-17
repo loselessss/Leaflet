@@ -538,8 +538,7 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
             _rust.reader_start_sharp(self)
 
     def _dispatch_sharp(self):
-        if not self._sharp_refine_timer.isActive():
-            _rust.reader_start_sharp(self)
+        _rust.reader_start_sharp(self)
 
     def _request_sharp(self, page, key):
         return _rust.reader_request_sharp(self, page, key)

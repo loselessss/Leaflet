@@ -45,6 +45,7 @@ signals:
     void openFileDialogRequested();
     void openPathRequested(const QString& path);
     void backToDocumentRequested();
+    void openEditorRequested();
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -66,6 +67,7 @@ private:
 
     QVBoxLayout* rootLayout_ = nullptr;
     QPushButton* openBtn_ = nullptr;
+    QPushButton* editorBtn_ = nullptr;
     QPushButton* backBtn_ = nullptr;
     QScrollArea* fileScroll_ = nullptr;
     HomeCardList* favList_ = nullptr;

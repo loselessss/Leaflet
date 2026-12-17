@@ -410,6 +410,26 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         arc.moveTo(7.4, 6.8);
         arc.arcTo(QRectF(4.6, 5.4, 14.8, 14.8), 130.0, 280.0);
         painter->drawPath(arc);
+    } else if (name == QLatin1String("print")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(4.0, 9.0, 16.0, 8.0), 1.5, 1.5);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRoundedRect(QRectF(6.5, 4.0, 11.0, 5.0), 1.0, 1.0);
+        painter->setBrush(QColor(255, 255, 255, 210));
+        painter->drawRoundedRect(QRectF(7.0, 14.0, 10.0, 6.0), 1.0, 1.0);
+        painter->setPen(thinPen);
+        line(9.0, 16.3, 15.0, 16.3);
+        line(9.0, 18.2, 13.5, 18.2);
+    } else if (name == QLatin1String("magic_wand")) {
+        line(4.5, 19.5, 15.5, 8.5);
+        line(12.8, 11.2, 15.5, 8.5);
+        // Sparkles
+        line(17.5, 4.0, 17.5, 7.0);
+        line(16.0, 5.5, 19.0, 5.5);
+        line(8.0, 4.5, 8.0, 7.0);
+        line(6.75, 5.75, 9.25, 5.75);
+        line(19.0, 12.0, 19.0, 14.5);
+        line(17.75, 13.25, 20.25, 13.25);
     }
 
     painter->restore();

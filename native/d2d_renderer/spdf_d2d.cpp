@@ -1337,7 +1337,7 @@ public:
                         break;
                     }
                     total_commands += src->tile_path->size();
-                    if (total_commands > 131072) {
+                    if (total_commands > 524288) {
                         all_have_path = false;
                         break;
                     }
@@ -1501,7 +1501,7 @@ public:
 
     class PathCaptureSink final : public ID2D1GeometrySink {
     public:
-        static constexpr std::size_t MAX_COMMANDS = 131072;
+        static constexpr std::size_t MAX_COMMANDS = 524288;
         std::vector<SpdfD2DPathCommand> commands;
         bool overflowed = false;
         bool figure_open = false;

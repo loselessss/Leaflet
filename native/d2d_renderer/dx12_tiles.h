@@ -151,9 +151,9 @@ constexpr std::size_t DX12_MIN_FILLS = 64;
 constexpr std::size_t DX12_FLAT_PATH_FILLS = 512;
 constexpr std::size_t MAX_DX12_PAGE_COMMANDS = 262144;
 constexpr std::size_t MAX_DX12_PASSES_PER_TILE = 8;
-constexpr std::size_t MAX_DX12_PATH_SEGMENTS = 131072;
+constexpr std::size_t MAX_DX12_PATH_SEGMENTS = 524288;
 constexpr std::size_t MAX_DX12_PAGE_BYTES = 96u * 1024u * 1024u;
-constexpr std::size_t MAX_DX12_PAGE_IMAGE_BYTES = 48u * 1024u * 1024u;
+constexpr std::size_t MAX_DX12_PAGE_IMAGE_BYTES = 64u * 1024u * 1024u;
 
 struct Dx12Pass {
     std::size_t first = 0, end = 0;

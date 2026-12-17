@@ -104,8 +104,13 @@ a_ocr = Analysis(
     binaries=ocr_bins,
     datas=ocr_datas + legal_datas,
     hiddenimports=ocr_hidden,
-    excludes=["PyQt5", "pymupdf", "fitz", "tkinter", "matplotlib", "onnx", "tensorrt", "paddle",
-              "PIL.AvifImagePlugin"],
+    excludes=["PyQt5", "PySide6", "PyQt6", "qt5_applications", "qt5_tools",
+              "pymupdf", "fitz", "pymupdf4llm", "pymupdf_layout",
+              "torch", "transformers", "huggingface_hub", "scipy", "pandas",
+              "tools", "pytest", "tkinter", "matplotlib", "onnx", "tensorrt", "paddle",
+              "PIL.AvifImagePlugin", "PIL.ImageTk", "PIL.ImageQt",
+              "numpy.testing", "numpy.f2py", "numpy.distutils", "numpy.tests",
+              "idlelib", "turtle", "turtledemo", "ensurepip", "venv", "lib2to3", "doctest"],
 )
 a_ocr.binaries, a_ocr.datas = trim_payload(a_ocr.binaries, a_ocr.datas, gui=False)
 a_ocr.binaries = prefer_ocr_runtimes(a_ocr.binaries)
@@ -146,7 +151,23 @@ a_gui = Analysis(
                    "pdfeditor.sidebar_thumbnail_worker",
                    "packaging.version", "yaml"],
     excludes=["pymupdf.layout", "rapidocr", "onnxruntime", "cv2", "onnx", "tensorrt", "paddle",
-              "tkinter", "matplotlib", "PIL.AvifImagePlugin", "pdfeditor.dev_function_inspector"],
+              "tkinter", "matplotlib", "PIL.AvifImagePlugin", "pdfeditor.dev_function_inspector",
+              "tools", "pdfeditor.qt_reader", "pdfeditor.dev_profile_process",
+              "pdfeditor.dev_trace_view", "pdfeditor.ocr_subprocess",
+              "PySide6", "PyQt6", "qt5_applications", "qt5_tools", "pymupdf4llm",
+              "torch", "transformers", "huggingface_hub", "scipy", "pandas",
+              "shapely", "pyclipper", "pypdf", "pytest",
+              "idlelib", "turtle", "turtledemo", "ensurepip", "venv", "lib2to3", "doctest",
+              "PyQt5.QtBluetooth", "PyQt5.QtDBus", "PyQt5.QtDesigner", "PyQt5.QtHelp",
+              "PyQt5.QtLocation", "PyQt5.QtMultimedia", "PyQt5.QtMultimediaWidgets",
+              "PyQt5.QtNfc", "PyQt5.QtOpenGL", "PyQt5.QtPositioning",
+              "PyQt5.QtQml", "PyQt5.QtQuick", "PyQt5.QtQuick3D", "PyQt5.QtQuickWidgets",
+              "PyQt5.QtRemoteObjects", "PyQt5.QtSensors", "PyQt5.QtSerialPort",
+              "PyQt5.QtSql", "PyQt5.QtTest", "PyQt5.QtTextToSpeech",
+              "PyQt5.QtWebChannel", "PyQt5.QtWebSockets", "PyQt5.QtXml",
+              "PyQt5.QtXmlPatterns", "PyQt5.QAxContainer",
+              "PIL.ImageTk", "PIL.ImageQt", "PIL.SpiderImagePlugin", "PIL.FpxImagePlugin", "PIL.MicImagePlugin",
+              "numpy.testing", "numpy.f2py", "numpy.distutils", "numpy.tests", "numpy._pyinstaller"],
 )
 a_gui.binaries, a_gui.datas = trim_payload(a_gui.binaries, a_gui.datas, gui=True)
 # Headless layout jobs reuse ORT from the OCR directory. Both executables need

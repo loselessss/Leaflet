@@ -299,6 +299,92 @@ void SettingsStore::setThumbnailWidth(int width) {
     save(obj);
 }
 
+QString SettingsStore::pageScrollMode() const {
+    const QString v = load().value(QStringLiteral("page_scroll_mode")).toString(QStringLiteral("continuous")).toLower();
+    return (v == QStringLiteral("single")) ? QStringLiteral("single") : QStringLiteral("continuous");
+}
+
+void SettingsStore::setPageScrollMode(const QString& mode) {
+    const QString normalized = (mode.toLower() == QStringLiteral("single"))
+                                   ? QStringLiteral("single")
+                                   : QStringLiteral("continuous");
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("page_scroll_mode"), normalized);
+    save(obj);
+}
+
+int SettingsStore::renderCacheMb() const {
+    const int v = load().value(QStringLiteral("render_cache_mb")).toInt(0);
+    if (v == 0 || v == 256 || v == 512 || v == 1024 || v == 2048) {
+        return v;
+    }
+    return 0;
+}
+
+void SettingsStore::setRenderCacheMb(int mb) {
+    if (mb != 0 && mb != 256 && mb != 512 && mb != 1024 && mb != 2048) {
+        return;
+    }
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("render_cache_mb"), mb);
+    save(obj);
+}
+
+int SettingsStore::diskCacheMb() const {
+    const int v = load().value(QStringLiteral("disk_cache_mb")).toInt(1024);
+    if (v == 0 || v == 50 || v == 100 || v == 250 || v == 500 || v == 1024 || v == 2048) {
+        return v;
+    }
+    return 1024;
+}
+
+void SettingsStore::setDiskCacheMb(int mb) {
+    if (mb != 0 && mb != 50 && mb != 100 && mb != 250 && mb != 500 && mb != 1024 && mb != 2048) {
+        return;
+    }
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("disk_cache_mb"), mb);
+    save(obj);
+}
+
+QString SettingsStore::startupWorkspace() const {
+    const QString v = load().value(QStringLiteral("startup_workspace")).toString(QStringLiteral("reader")).toLower();
+    return (v == QStringLiteral("editor")) ? QStringLiteral("editor") : QStringLiteral("reader");
+}
+
+void SettingsStore::setStartupWorkspace(const QString& mode) {
+    const QString normalized = (mode.toLower() == QStringLiteral("editor"))
+                                   ? QStringLiteral("editor")
+                                   : QStringLiteral("reader");
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("startup_workspace"), normalized);
+    save(obj);
+}
+
+QString SettingsStore::uiLanguage() const {
+    const QString v = load().value(QStringLiteral("ui_language")).toString(QStringLiteral("en")).toLower();
+    return (v == QStringLiteral("ko")) ? QStringLiteral("ko") : QStringLiteral("en");
+}
+
+void SettingsStore::setUiLanguage(const QString& lang) {
+    const QString normalized = (lang.toLower() == QStringLiteral("ko"))
+                                   ? QStringLiteral("ko")
+                                   : QStringLiteral("en");
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("ui_language"), normalized);
+    save(obj);
+}
+
+bool SettingsStore::silentInstallEnabled() const {
+    return load().value(QStringLiteral("silent_install")).toBool(false);
+}
+
+void SettingsStore::setSilentInstallEnabled(bool enabled) {
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("silent_install"), enabled);
+    save(obj);
+}
+
 bool SettingsStore::isSystemDarkTheme() {
     QSettings reg(
         QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),

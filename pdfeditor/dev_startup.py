@@ -55,11 +55,20 @@ _LEGACY_PYTHON_FLAGS = frozenset({
     "--prefer-dx12",
     "--adaptive-lod",
     "--no-resident",
+    "--pdf-layout-worker",
+    "--home-preview-worker",
+    "--session-worker",
+    "--pdf-raster-worker",
+    "--gpu-scene-worker",
+    "--ocr-worker",
+    "--peer",
 })
 
 
 def maybe_launch_native_qt(entry_script, *, default=False, windowless=False):
     """Launch the native C++ Qt 6 DX12 shell when selected or enabled by default."""
+    if getattr(sys, "frozen", False):
+        return
     args = sys.argv[1:]
     explicit = "--native-qt" in args
     if not explicit and ("--pyqt" in args or "--legacy-pyqt" in args):
@@ -86,7 +95,14 @@ def maybe_launch_native_qt(entry_script, *, default=False, windowless=False):
     import importlib.util
 
     env = dict(os.environ)
+    if (
+        env.get("QT_QPA_PLATFORM", "").lower() == "offscreen"
+        and not (exe.parent / "platforms" / "qoffscreen.dll").is_file()
+    ):
+        env.pop("QT_QPA_PLATFORM", None)
     env.setdefault("LEAFLET_NATIVE_BIN", str(native_bin))
+    env.setdefault("LEAFLET_PYTHON_EXE", str(Path(sys.executable).resolve()))
+    env.setdefault("LEAFLET_REPO_ROOT", str(root))
     spec = importlib.util.find_spec("pymupdf")
     if spec and spec.origin:
         env.setdefault("LEAFLET_MUPDF_DIR", str(Path(spec.origin).parent))

@@ -592,8 +592,17 @@ QRectF Dx12Canvas::pageRectToViewport(const PageRect& r, const QRectF& pageRect)
 
 double Dx12Canvas::totalContentHeight() const {
     if (pageSizes_.isEmpty()) return 0.0;
-    double h = kCanvasMargin;
     const int n = pageSizes_.size();
+    if (!continuousScroll_) {
+        const int idx = std::clamp(currentPage_, 0, n - 1);
+        const int rowStart = twoPageMode_ ? (idx - (idx % 2)) : idx;
+        double rowH = displayPageSize(rowStart).height() * zoom_;
+        if (twoPageMode_ && rowStart + 1 < n) {
+            rowH = std::max(rowH, displayPageSize(rowStart + 1).height() * zoom_);
+        }
+        return rowH + 2.0 * kCanvasMargin;
+    }
+    double h = kCanvasMargin;
     if (twoPageMode_) {
         for (int i = 0; i < n; i += 2) {
             double rowH = displayPageSize(i).height() * zoom_;
@@ -616,6 +625,16 @@ double Dx12Canvas::totalContentHeight() const {
 double Dx12Canvas::maxContentWidth() const {
     double maxW = 0.0;
     const int n = pageSizes_.size();
+    if (n <= 0) return 2.0 * kCanvasMargin;
+    if (!continuousScroll_) {
+        const int idx = std::clamp(currentPage_, 0, n - 1);
+        const int rowStart = twoPageMode_ ? (idx - (idx % 2)) : idx;
+        double rowW = displayPageSize(rowStart).width() * zoom_;
+        if (twoPageMode_ && rowStart + 1 < n) {
+            rowW += kPageGap + displayPageSize(rowStart + 1).width() * zoom_;
+        }
+        return rowW + 2.0 * kCanvasMargin;
+    }
     if (twoPageMode_) {
         for (int i = 0; i < n; i += 2) {
             double rowW = displayPageSize(i).width() * zoom_;
@@ -703,6 +722,9 @@ void Dx12Canvas::centerOnPageFraction(int pageIndex, const QPointF& normCenter) 
     const double fx = std::clamp(normCenter.x(), 0.0, 1.0);
     const double fy = std::clamp(normCenter.y(), 0.0, 1.0);
 
+    const bool pageChangedNow = (currentPage_ != page);
+    currentPage_ = page;
+
     const double prevScrollX = scrollX_;
     const double prevScrollY = scrollY_;
     scrollX_ = 0.0;
@@ -724,11 +746,14 @@ void Dx12Canvas::centerOnPageFraction(int pageIndex, const QPointF& normCenter) 
         break;
     }
 
-    currentPage_ = page;
     clampScroll();
     sharpRequested_ = false;
     markMotion();
-    emit pageChanged(currentPage_);
+    if (pageChangedNow) {
+        emit pageChanged(currentPage_);
+    } else {
+        emit pageChanged(currentPage_);
+    }
     emitScrollMetrics();
     update();
 }
@@ -736,8 +761,41 @@ void Dx12Canvas::centerOnPageFraction(int pageIndex, const QPointF& normCenter) 
 QVector<Dx12Canvas::PageRect> Dx12Canvas::computeLayout() const {
     QVector<PageRect> out;
     const int n = pageSizes_.size();
-    out.reserve(n);
+    if (n <= 0) return out;
     const double viewW = static_cast<double>(width());
+    const double viewH = static_cast<double>(height());
+    if (!continuousScroll_) {
+        const int idx = std::clamp(currentPage_, 0, n - 1);
+        const int rowStart = twoPageMode_ ? (idx - (idx % 2)) : idx;
+        const QSizeF s0 = displayPageSize(rowStart);
+        const double w0 = s0.width() * zoom_;
+        const double h0 = s0.height() * zoom_;
+        if (twoPageMode_ && rowStart + 1 < n) {
+            const QSizeF s1 = displayPageSize(rowStart + 1);
+            const double w1 = s1.width() * zoom_;
+            const double h1 = s1.height() * zoom_;
+            const double rowW = w0 + kPageGap + w1;
+            const double rowH = std::max(h0, h1);
+            const double rowLeft = (rowW + 2.0 * kCanvasMargin <= viewW)
+                                       ? (viewW - rowW) * 0.5
+                                       : kCanvasMargin - scrollX_;
+            const double y = (rowH + 2.0 * kCanvasMargin <= viewH)
+                                 ? (viewH - rowH) * 0.5
+                                 : kCanvasMargin - scrollY_;
+            out.append(PageRect{rowStart, rowLeft, y + (rowH - h0) * 0.5, w0, h0});
+            out.append(PageRect{rowStart + 1, rowLeft + w0 + kPageGap, y + (rowH - h1) * 0.5, w1, h1});
+        } else {
+            const double left = (w0 + 2.0 * kCanvasMargin <= viewW)
+                                    ? (viewW - w0) * 0.5
+                                    : kCanvasMargin - scrollX_;
+            const double y = (h0 + 2.0 * kCanvasMargin <= viewH)
+                                 ? (viewH - h0) * 0.5
+                                 : kCanvasMargin - scrollY_;
+            out.append(PageRect{rowStart, left, y, w0, h0});
+        }
+        return out;
+    }
+    out.reserve(n);
     double y = kCanvasMargin - scrollY_;
     if (twoPageMode_) {
         for (int i = 0; i < n; i += 2) {
@@ -916,6 +974,19 @@ void Dx12Canvas::setTwoPageMode(bool enabled) {
     update();
 }
 
+void Dx12Canvas::setContinuousScroll(bool enabled) {
+    if (continuousScroll_ == enabled) return;
+    continuousScroll_ = enabled;
+    if (!pageSizes_.isEmpty()) {
+        goToPage(currentPage_);
+    } else {
+        scrollX_ = 0.0;
+        scrollY_ = 0.0;
+        emitScrollMetrics();
+        update();
+    }
+}
+
 void Dx12Canvas::setPresentationMode(bool enabled) {
     if (presentationMode_ == enabled) return;
     presentationMode_ = enabled;
@@ -1018,6 +1089,20 @@ void Dx12Canvas::actualSize() {
 void Dx12Canvas::goToPage(int pageIndex) {
     if (pageSizes_.isEmpty()) return;
     const int idx = std::clamp(pageIndex, 0, static_cast<int>(pageSizes_.size()) - 1);
+    if (!continuousScroll_) {
+        scrollY_ = 0.0;
+        const bool pageChangedNow = (currentPage_ != idx);
+        currentPage_ = idx;
+        clampScroll();
+        if (pageChangedNow) {
+            emit pageChanged(currentPage_);
+        }
+        sharpRequested_ = false;
+        markMotion();
+        emitScrollMetrics();
+        update();
+        return;
+    }
     double y = kCanvasMargin;
     if (twoPageMode_) {
         const int targetRow = idx / 2;
@@ -1106,6 +1191,11 @@ void Dx12Canvas::scrollToSearchHit(int index) {
     const SearchHit& hit = searchHits_[index];
     if (hit.pageIndex < 0 || hit.pageIndex >= pageSizes_.size()) return;
 
+    if (!continuousScroll_ && currentPage_ != hit.pageIndex) {
+        currentPage_ = hit.pageIndex;
+        emit pageChanged(currentPage_);
+    }
+
     const double prevScrollY = scrollY_;
     const double prevScrollX = scrollX_;
     scrollY_ = 0.0;
@@ -1153,11 +1243,45 @@ void Dx12Canvas::onSharpSignaled() {
     }
 }
 
-void Dx12Canvas::requestGpuPage(int pageIndex, double scale, bool foreground) {
+void Dx12Canvas::requestGpuPage(int pageIndex, double scale, bool foreground, const QRectF& viewport) {
     if (!isVisible() || !service_ || pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
     if (gpuUnsupportedPages_.contains(pageIndex) || pendingGpu_.contains(pageIndex)) return;
     pendingGpu_.insert(pageIndex);
-    service_->requestScene(generation_, pdfPath_, pageIndex, scale, foreground);
+    service_->requestScene(generation_, pdfPath_, pageIndex, scale, foreground, viewport);
+}
+
+QRectF Dx12Canvas::visiblePageRectFor(const PageRect& r) const {
+    if (r.index < 0 || r.index >= pageSizes_.size()) {
+        return QRectF();
+    }
+    const double pw = pageSizes_[r.index].width();
+    const double ph = pageSizes_[r.index].height();
+    const QRectF visVp = QRectF(r.left, r.top, r.width, r.height)
+                             .intersected(QRectF(0.0, 0.0, width(), height()));
+    if (visVp.isEmpty()) {
+        return QRectF();
+    }
+    const QPointF corners[4] = {
+        viewportToPage(r, visVp.topLeft()),
+        viewportToPage(r, visVp.topRight()),
+        viewportToPage(r, visVp.bottomLeft()),
+        viewportToPage(r, visVp.bottomRight()),
+    };
+    double minX = corners[0].x();
+    double maxX = corners[0].x();
+    double minY = corners[0].y();
+    double maxY = corners[0].y();
+    for (int ci = 1; ci < 4; ++ci) {
+        minX = std::min(minX, corners[ci].x());
+        maxX = std::max(maxX, corners[ci].x());
+        minY = std::min(minY, corners[ci].y());
+        maxY = std::max(maxY, corners[ci].y());
+    }
+    minX = std::clamp(minX, 0.0, pw);
+    maxX = std::clamp(maxX, 0.0, pw);
+    minY = std::clamp(minY, 0.0, ph);
+    maxY = std::clamp(maxY, 0.0, ph);
+    return QRectF(QPointF(minX, minY), QPointF(maxX, maxY));
 }
 
 void Dx12Canvas::requestCpuPage(int pageIndex, double scale) {
@@ -1297,7 +1421,8 @@ void Dx12Canvas::handleCpuSharpRendered(
 }
 
 void Dx12Canvas::onSceneReady(
-    int generation, int pageIndex, double scale, const QByteArray& lfsc, quint32 /*commands*/) {
+    int generation, int pageIndex, double scale, const QRectF& viewport,
+    bool hasImageDownsample, const QByteArray& lfsc, quint32 /*commands*/) {
     pendingGpu_.remove(pageIndex);
     if (!isVisible() || generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size()) {
         return;
@@ -1318,6 +1443,10 @@ void Dx12Canvas::onSceneReady(
                                       surface_, lfsc.constData(), static_cast<std::size_t>(lfsc.size()),
                                       pw, ph, &scene);
     if (hr < 0 || !scene) {
+        if (sceneCache_.contains(pageIndex)) {
+            sceneCache_[pageIndex].failedRefineScale = scale;
+            return;
+        }
         const quint32 code = static_cast<quint32>(hr);
         QString reason;
         if (code == 0x887A0004u) {
@@ -1342,7 +1471,9 @@ void Dx12Canvas::onSceneReady(
         SceneEntry old = sceneCache_.take(pageIndex);
         if (old.scene) api.destroy_scene(old.scene);
     }
-    sceneCache_.insert(pageIndex, SceneEntry{scene, scale, pw, ph, ++useTick_});
+    sceneCache_.insert(
+        pageIndex,
+        SceneEntry{scene, scale, pw, ph, ++useTick_, hasImageDownsample, viewport, 0.0});
     evictScenesIfNeeded(6);
     sharpRequested_ = false;
     emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
@@ -1352,9 +1483,13 @@ void Dx12Canvas::onSceneReady(
     update();
 }
 
-void Dx12Canvas::onSceneFailed(int generation, int pageIndex, const QString& reason) {
+void Dx12Canvas::onSceneFailed(int generation, int pageIndex, double scale, const QString& reason) {
     pendingGpu_.remove(pageIndex);
     if (!isVisible() || generation != generation_) return;
+    if (sceneCache_.contains(pageIndex)) {
+        sceneCache_[pageIndex].failedRefineScale = scale;
+        return;
+    }
     gpuUnsupportedPages_.insert(pageIndex);
     gpuFallbackReasons_.insert(pageIndex, reason);
     emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
@@ -1385,8 +1520,10 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
     bool drewGpuScene = false;
     if (!pageSizes_.isEmpty()) {
         const QVector<PageRect> rects = computeLayout();
-        const int primary = primaryVisiblePage(rects);
-        if (primary != currentPage_) {
+        const int primary = continuousScroll_
+                                ? primaryVisiblePage(rects)
+                                : std::clamp(currentPage_, 0, static_cast<int>(pageSizes_.size()) - 1);
+        if (continuousScroll_ && primary != currentPage_) {
             currentPage_ = primary;
             emit pageChanged(currentPage_);
             emit viewportFractionChanged(currentPage_, currentPageVisibleFraction());
@@ -1451,11 +1588,41 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                 }
                 drewPage = (drew >= 0);
                 drewPageGpu = drewPage;
-                if (entry.compiledScale * 1.45 < desiredGpuScale && desiredGpuScale > 1.5) {
-                    requestGpuPage(r.index, desiredGpuScale, r.index == primary);
+                if (!inMotion_ && entry.hasImageDownsample && desiredGpuScale > 1.5 &&
+                    (entry.failedRefineScale <= 0.0 || desiredGpuScale < entry.failedRefineScale * 0.95)) {
+                    const QRectF strictVisPage = visiblePageRectFor(r);
+                    if (strictVisPage.width() > 0.5 && strictVisPage.height() > 0.5) {
+                        const double epsX = std::min(1.5, strictVisPage.width() * 0.25);
+                        const double epsY = std::min(1.5, strictVisPage.height() * 0.25);
+                        const QRectF innerCheck = strictVisPage.adjusted(epsX, epsY, -epsX, -epsY);
+                        const bool needScale = entry.compiledScale * 1.45 < desiredGpuScale;
+                        const bool needPan = entry.compiledViewport.isValid() && innerCheck.isValid() &&
+                                             !entry.compiledViewport.contains(innerCheck);
+                        if (needScale || needPan) {
+                            const double pw = pageSizes_[r.index].width();
+                            const double ph = pageSizes_[r.index].height();
+                            const double padX = std::max(64.0 / desiredGpuScale, strictVisPage.width() * 0.15);
+                            const double padY = std::max(64.0 / desiredGpuScale, strictVisPage.height() * 0.15);
+                            const QRectF paddedVisPage(
+                                QPointF(std::max(0.0, strictVisPage.left() - padX),
+                                        std::max(0.0, strictVisPage.top() - padY)),
+                                QPointF(std::min(pw, strictVisPage.right() + padX),
+                                        std::min(ph, strictVisPage.bottom() + padY)));
+                            const double pageArea = std::max(1.0, pw * ph);
+                            const double vpArea = paddedVisPage.width() * paddedVisPage.height();
+                            if (vpArea >= pageArea * 0.85) {
+                                const double clampedScale = std::min(desiredGpuScale, 2.0);
+                                if (entry.compiledScale * 1.25 < clampedScale) {
+                                    requestGpuPage(r.index, clampedScale, r.index == primary, QRectF());
+                                }
+                            } else {
+                                requestGpuPage(r.index, desiredGpuScale, r.index == primary, paddedVisPage);
+                            }
+                        }
+                    }
                 }
             } else if (useGpu) {
-                requestGpuPage(r.index, desiredGpuScale, r.index == primary);
+                requestGpuPage(r.index, 1.0, r.index == primary, QRectF());
             }
 
             if (!drewPage) {
@@ -1490,30 +1657,8 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                 if (!useGpu) {
                     const double pw = pageSizes_[r.index].width();
                     const double ph = pageSizes_[r.index].height();
-                    const QRectF visVp = QRectF(r.left, r.top, r.width, r.height)
-                                             .intersected(QRectF(0.0, 0.0, width(), height()));
-                    if (!visVp.isEmpty()) {
-                        const QPointF corners[4] = {
-                            viewportToPage(r, visVp.topLeft()),
-                            viewportToPage(r, visVp.topRight()),
-                            viewportToPage(r, visVp.bottomLeft()),
-                            viewportToPage(r, visVp.bottomRight()),
-                        };
-                        double minX = corners[0].x();
-                        double maxX = corners[0].x();
-                        double minY = corners[0].y();
-                        double maxY = corners[0].y();
-                        for (int ci = 1; ci < 4; ++ci) {
-                            minX = std::min(minX, corners[ci].x());
-                            maxX = std::max(maxX, corners[ci].x());
-                            minY = std::min(minY, corners[ci].y());
-                            maxY = std::max(maxY, corners[ci].y());
-                        }
-                        minX = std::clamp(minX, 0.0, pw);
-                        maxX = std::clamp(maxX, 0.0, pw);
-                        minY = std::clamp(minY, 0.0, ph);
-                        maxY = std::clamp(maxY, 0.0, ph);
-                        const QRectF strictVisPage(QPointF(minX, minY), QPointF(maxX, maxY));
+                    const QRectF strictVisPage = visiblePageRectFor(r);
+                    if (!strictVisPage.isEmpty()) {
 
                         if (cpuSharpCache_.contains(r.index)) {
                             CpuSharpEntry& s = cpuSharpCache_[r.index];
@@ -1775,6 +1920,39 @@ void Dx12Canvas::wheelEvent(QWheelEvent* event) {
     }
     if (event->modifiers() & Qt::ShiftModifier || (numDeg.y() == 0 && numDeg.x() != 0)) {
         scrollX_ -= delta * 0.5;
+    } else if (!continuousScroll_) {
+        const double maxY = std::max(0.0, totalContentHeight() - static_cast<double>(height()));
+        const int step = twoPageMode_ ? 2 : 1;
+        if (numDeg.y() < 0 && (maxY <= 0.5 || scrollY_ >= maxY - 0.5)) {
+            if (!singlePageWheelTimer_.isValid() || singlePageWheelTimer_.elapsed() >= 140) {
+                const int nextIdx = std::min(static_cast<int>(pageSizes_.size()) - 1, currentPage_ + step);
+                if (nextIdx != currentPage_) {
+                    goToPage(nextIdx);
+                    singlePageWheelTimer_.restart();
+                }
+            }
+            event->accept();
+            return;
+        }
+        if (numDeg.y() > 0 && (maxY <= 0.5 || scrollY_ <= 0.5)) {
+            if (!singlePageWheelTimer_.isValid() || singlePageWheelTimer_.elapsed() >= 140) {
+                const int prevIdx = std::max(0, currentPage_ - step);
+                if (prevIdx != currentPage_) {
+                    goToPage(prevIdx);
+                    const double newMaxY = std::max(0.0, totalContentHeight() - static_cast<double>(height()));
+                    if (newMaxY > 0.5) {
+                        scrollY_ = newMaxY;
+                        clampScroll();
+                        emitScrollMetrics();
+                        update();
+                    }
+                    singlePageWheelTimer_.restart();
+                }
+            }
+            event->accept();
+            return;
+        }
+        scrollY_ -= delta * 0.6;
     } else {
         scrollY_ -= delta * 0.6;
     }
@@ -1930,13 +2108,21 @@ void Dx12Canvas::keyPressEvent(QKeyEvent* event) {
         event->accept();
         return;
     case Qt::Key_PageUp:
-        setScrollY(scrollY_ - height() * 0.88);
-        emitScrollMetrics();
+        if (!continuousScroll_) {
+            goToPage(std::max(0, currentPage_ - (twoPageMode_ ? 2 : 1)));
+        } else {
+            setScrollY(scrollY_ - height() * 0.88);
+            emitScrollMetrics();
+        }
         event->accept();
         return;
     case Qt::Key_PageDown:
-        setScrollY(scrollY_ + height() * 0.88);
-        emitScrollMetrics();
+        if (!continuousScroll_) {
+            goToPage(std::min(static_cast<int>(pageSizes_.size()) - 1, currentPage_ + (twoPageMode_ ? 2 : 1)));
+        } else {
+            setScrollY(scrollY_ + height() * 0.88);
+            emitScrollMetrics();
+        }
         event->accept();
         return;
     case Qt::Key_Up:

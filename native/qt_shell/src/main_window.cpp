@@ -10,13 +10,20 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QCoreApplication>
 #include <QDesktopServices>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QGridLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QIcon>
@@ -29,15 +36,21 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPageLayout>
 #include <QPainter>
 #include <QPalette>
 #include <QPen>
 #include <QPixmap>
 #include <QPointer>
+#include <QPrintDialog>
+#include <QPrinter>
 #include <QProcess>
+#include <QProgressDialog>
+#include <QPushButton>
 #include <QRectF>
 #include <QResizeEvent>
 #include <QRunnable>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QShowEvent>
@@ -1230,6 +1243,23 @@ void MainWindow::setupUi() {
     newTabAct_->setShortcutContext(Qt::WindowShortcut);
     connect(newTabAct_, &QAction::triggered, this, &MainWindow::onOpenDialog);
 
+    printAct_ = new QAction(fluentIcon(QStringLiteral("print")), QStringLiteral("인쇄..."), this);
+    printAct_->setShortcut(QKeySequence::Print);
+    printAct_->setShortcutContext(Qt::WindowShortcut);
+    printAct_->setToolTip(QStringLiteral("인쇄... (Ctrl+P)"));
+    connect(printAct_, &QAction::triggered, this, &MainWindow::printCurrentDocument);
+
+    openEditorAct_ = new QAction(fluentIcon(QStringLiteral("magic_wand")), QStringLiteral("편집 창에서 열기"), this);
+    openEditorAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
+    openEditorAct_->setShortcutContext(Qt::WindowShortcut);
+    openEditorAct_->setToolTip(QStringLiteral("PyQt5 편집 작업 공간에서 문서를 편집합니다 (Ctrl+E)"));
+    connect(openEditorAct_, &QAction::triggered, this, [this]() {
+        const QString docPath = (stack_->currentWidget() == tabs_ && currentTab())
+                                    ? currentTab()->displayPath()
+                                    : QString();
+        openInPyQtEditor(docPath);
+    });
+
     homeAct_ = new QAction(fluentIcon(QStringLiteral("home")), QStringLiteral("홈 화면"), this);
     connect(homeAct_, &QAction::triggered, this, &MainWindow::showHome);
 
@@ -1242,6 +1272,12 @@ void MainWindow::setupUi() {
             }
         }
     });
+
+    preferencesAct_ = new QAction(fluentIcon(QStringLiteral("settings")), QStringLiteral("환경설정..."), this);
+    preferencesAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma));
+    preferencesAct_->setShortcutContext(Qt::WindowShortcut);
+    preferencesAct_->setToolTip(QStringLiteral("환경설정 (Ctrl+,)"));
+    connect(preferencesAct_, &QAction::triggered, this, &MainWindow::showPreferencesDialog);
 
     closeTabAct_ = new QAction(fluentIcon(QStringLiteral("close")), QStringLiteral("탭 닫기"), this);
     closeTabAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_W));
@@ -1530,6 +1566,7 @@ void MainWindow::setupUi() {
 
     // PyQt5 Reader command bar exact layout (pdfeditor/app.py:784-833)
     commandBar_->addAction(openAct_);
+    commandBar_->addAction(printAct_);
 
     themeRibbonBtn_ = new QToolButton(commandBar_);
     themeRibbonBtn_->setObjectName(QStringLiteral("themeRibbonButton"));
@@ -1585,12 +1622,17 @@ void MainWindow::setupUi() {
     commandBar_->addSeparator();
     commandBar_->addAction(presentationAct_);
     commandBar_->addAction(fullAct_);
+    commandBar_->addSeparator();
+    commandBar_->addAction(openEditorAct_);
 
     stack_ = new QStackedWidget(this);
     homePage_ = new HomePage(&settings_, smokeMode_, stack_);
     connect(homePage_, &HomePage::openFileDialogRequested, this, &MainWindow::onOpenDialog);
     connect(homePage_, &HomePage::openPathRequested, this, &MainWindow::openDocument);
     connect(homePage_, &HomePage::backToDocumentRequested, this, &MainWindow::showTabs);
+    connect(homePage_, &HomePage::openEditorRequested, this, [this]() {
+        openInPyQtEditor();
+    });
 
     tabs_ = new DocumentTabs(captionTabBar_, stack_);
     tabs_->setTabsClosable(true);
@@ -1668,20 +1710,26 @@ void MainWindow::buildMenus() {
     fileMenu->addAction(reopenTabAct_);
     fileMenu->addAction(openAct_);
     fileMenu->addAction(newTabAct_);
+    fileMenu->addAction(printAct_);
+    fileMenu->addSeparator();
     recentMenu_ = fileMenu->addMenu(fluentIcon(QStringLiteral("recent")), QStringLiteral("최근 파일"));
     recentMenu_->setToolTipsVisible(true);
     connect(recentMenu_, &QMenu::aboutToShow, this, &MainWindow::rebuildRecentMenu);
     favMenu_ = fileMenu->addMenu(fluentIcon(QStringLiteral("star")), QStringLiteral("즐겨찾기"));
     favMenu_->setToolTipsVisible(true);
     connect(favMenu_, &QMenu::aboutToShow, this, &MainWindow::rebuildFavMenu);
+    fileMenu->addAction(openEditorAct_);
     fileMenu->addAction(homeAct_);
     fileMenu->addSeparator();
     fileMenu->addAction(openLocationAct_);
+    fileMenu->addAction(preferencesAct_);
     fileMenu->addSeparator();
     fileMenu->addAction(closeTabAct_);
     fileMenu->addAction(quitAct_);
 
     QMenu* editMenu = menuBar_->addMenu(QStringLiteral("편집(&E)"));
+    editMenu->addAction(openEditorAct_);
+    editMenu->addSeparator();
     editMenu->addAction(copyAct_);
     editMenu->addAction(selectAllAct_);
     editMenu->addSeparator();
@@ -1770,6 +1818,23 @@ void MainWindow::buildMenus() {
         badgeNoneAct_->setChecked(mode == QStringLiteral("none"));
     });
 
+    QMenu* scrollModeMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("pages")), QStringLiteral("페이지 넘김 방식"));
+    scrollModeGroup_ = new QActionGroup(scrollModeMenu);
+    scrollModeGroup_->setExclusive(true);
+    scrollContinuousAct_ = scrollModeMenu->addAction(QStringLiteral("연속 스크롤 (부드럽게 연결)"));
+    scrollSingleAct_ = scrollModeMenu->addAction(QStringLiteral("페이지별 보기 (한 페이지씩)"));
+    for (QAction* act : {scrollContinuousAct_, scrollSingleAct_}) {
+        act->setCheckable(true);
+        scrollModeGroup_->addAction(act);
+    }
+    connect(scrollContinuousAct_, &QAction::triggered, this, [this]() { selectPageScrollMode(QStringLiteral("continuous")); });
+    connect(scrollSingleAct_, &QAction::triggered, this, [this]() { selectPageScrollMode(QStringLiteral("single")); });
+    connect(scrollModeMenu, &QMenu::aboutToShow, this, [this]() {
+        const QString mode = settings_.pageScrollMode();
+        scrollContinuousAct_->setChecked(mode != QStringLiteral("single"));
+        scrollSingleAct_->setChecked(mode == QStringLiteral("single"));
+    });
+
     viewMenu->addSeparator();
     viewMenu->addAction(rotateCcwAct_);
     viewMenu->addAction(rotateCwAct_);
@@ -1835,6 +1900,7 @@ void MainWindow::buildMenus() {
 
     QMenu* helpMenu = menuBar_->addMenu(QStringLiteral("도움말(&H)"));
     helpMenu->addAction(helpAct_);
+    helpMenu->addAction(preferencesAct_);
     helpMenu->addAction(aboutAct_);
 
     chrome_->setMenuBar(menuBar_);
@@ -1948,6 +2014,22 @@ void MainWindow::selectTabBadgeMode(const QString& mode) {
     }
 }
 
+void MainWindow::selectPageScrollMode(const QString& mode) {
+    const QString normalized = (mode.toLower() == QStringLiteral("single"))
+                                   ? QStringLiteral("single")
+                                   : QStringLiteral("continuous");
+    if (!smokeMode_) {
+        settings_.setPageScrollMode(normalized);
+    }
+    const bool continuous = (normalized != QStringLiteral("single"));
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
+            tab->canvas()->setContinuousScroll(continuous);
+        }
+    }
+    syncToolbar();
+}
+
 void MainWindow::selectSidebarMode(const QString& mode, bool persist) {
     if (persist && !smokeMode_ && mode != QStringLiteral("search")) {
         settings_.setSidebarMode(mode);
@@ -2037,6 +2119,382 @@ void MainWindow::revealInExplorer(const QString& path) {
     } else {
         QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(native).absolutePath()));
     }
+}
+
+void MainWindow::showPreferencesDialog() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Leaflet 환경설정"));
+    dlg.resize(560, 560);
+
+    auto* outer = new QVBoxLayout(&dlg);
+    outer->setContentsMargins(16, 16, 16, 14);
+    outer->setSpacing(12);
+
+    auto* scroll = new QScrollArea(&dlg);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+
+    auto* body = new QWidget(scroll);
+    auto* bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(0, 0, 8, 0);
+    bodyLayout->setSpacing(12);
+
+    // 1. 보기 및 읽기
+    auto* viewGroup = new QGroupBox(QStringLiteral("보기 및 읽기"), body);
+    auto* viewForm = new QFormLayout(viewGroup);
+    viewForm->setSpacing(10);
+
+    auto* themeCombo = new QComboBox(viewGroup);
+    themeCombo->addItem(QStringLiteral("Windows 설정 따름"), QStringLiteral("system"));
+    themeCombo->addItem(QStringLiteral("라이트 모드"), QStringLiteral("light"));
+    themeCombo->addItem(QStringLiteral("다크 모드 (문서 포함)"), QStringLiteral("dark"));
+    themeCombo->addItem(QStringLiteral("다크 모드 (문서 제외)"), QStringLiteral("dark_ui"));
+    const QString curTheme = settings_.themeMode();
+    const QString curThemeChoice = (curTheme == QStringLiteral("dark") && !settings_.documentNight())
+                                       ? QStringLiteral("dark_ui")
+                                       : curTheme;
+    const int themeIdx = themeCombo->findData(curThemeChoice);
+    themeCombo->setCurrentIndex(themeIdx >= 0 ? themeIdx : 0);
+    viewForm->addRow(QStringLiteral("테마"), themeCombo);
+
+    auto* scrollCombo = new QComboBox(viewGroup);
+    scrollCombo->addItem(QStringLiteral("연속 스크롤 (부드럽게 연결)"), QStringLiteral("continuous"));
+    scrollCombo->addItem(QStringLiteral("페이지별 보기 (한 페이지씩)"), QStringLiteral("single"));
+    scrollCombo->setCurrentIndex(settings_.pageScrollMode() == QStringLiteral("single") ? 1 : 0);
+    viewForm->addRow(QStringLiteral("페이지 넘김 방식"), scrollCombo);
+
+    auto* sidebarCombo = new QComboBox(viewGroup);
+    sidebarCombo->addItem(QStringLiteral("페이지 미리보기"), QStringLiteral("thumbnails"));
+    sidebarCombo->addItem(QStringLiteral("책갈피"), QStringLiteral("bookmarks"));
+    sidebarCombo->addItem(QStringLiteral("표시 안 함"), QStringLiteral("none"));
+    const int sbIdx = sidebarCombo->findData(settings_.sidebarMode());
+    sidebarCombo->setCurrentIndex(sbIdx >= 0 ? sbIdx : 0);
+    viewForm->addRow(QStringLiteral("왼쪽 패널 기본값"), sidebarCombo);
+
+    auto* badgeCombo = new QComboBox(viewGroup);
+    badgeCombo->addItem(QStringLiteral("색 공간 / 렌더러 (RGB/GPU, CMYK/GPU)"), QStringLiteral("color_device"));
+    badgeCombo->addItem(QStringLiteral("색 공간만 (RGB, CMYK)"), QStringLiteral("color"));
+    badgeCombo->addItem(QStringLiteral("렌더러만 (GPU, CPU)"), QStringLiteral("device"));
+    badgeCombo->addItem(QStringLiteral("모드 / 렌더러 (읽기/GPU)"), QStringLiteral("mode_device"));
+    badgeCombo->addItem(QStringLiteral("끄기"), QStringLiteral("none"));
+    const int badgeIdx = badgeCombo->findData(settings_.tabBadgeMode());
+    badgeCombo->setCurrentIndex(badgeIdx >= 0 ? badgeIdx : 0);
+    viewForm->addRow(QStringLiteral("탭 상태 표시"), badgeCombo);
+    bodyLayout->addWidget(viewGroup);
+
+    // 2. 화면 렌더러 및 성능
+    auto* perfGroup = new QGroupBox(QStringLiteral("화면 렌더러 및 성능"), body);
+    auto* perfForm = new QFormLayout(perfGroup);
+    perfForm->setSpacing(10);
+
+    auto* backendCombo = new QComboBox(perfGroup);
+    backendCombo->addItem(QStringLiteral("자동 (권장)"), QStringLiteral("auto"));
+    backendCombo->addItem(QStringLiteral("GPU (DirectX 12)"), QStringLiteral("gpu"));
+    backendCombo->addItem(QStringLiteral("CPU (MuPDF)"), QStringLiteral("cpu"));
+    const int beIdx = backendCombo->findData(settings_.renderBackend());
+    backendCombo->setCurrentIndex(beIdx >= 0 ? beIdx : 0);
+    perfForm->addRow(QStringLiteral("화면 렌더러"), backendCombo);
+
+    auto* diagCheck = new QCheckBox(QStringLiteral("상태 표시줄에 렌더링 경로 및 폴백 사유 표시"), perfGroup);
+    diagCheck->setChecked(settings_.renderDiagnostics());
+    perfForm->addRow(QStringLiteral("렌더링 진단"), diagCheck);
+
+    auto* renderCacheCombo = new QComboBox(perfGroup);
+    renderCacheCombo->addItem(QStringLiteral("자동 (기본값)"), 0);
+    renderCacheCombo->addItem(QStringLiteral("256 MB"), 256);
+    renderCacheCombo->addItem(QStringLiteral("512 MB"), 512);
+    renderCacheCombo->addItem(QStringLiteral("1024 MB"), 1024);
+    renderCacheCombo->addItem(QStringLiteral("2048 MB"), 2048);
+    const int rcIdx = renderCacheCombo->findData(settings_.renderCacheMb());
+    renderCacheCombo->setCurrentIndex(rcIdx >= 0 ? rcIdx : 0);
+    perfForm->addRow(QStringLiteral("렌더 메모리 캐시"), renderCacheCombo);
+
+    auto* diskCacheCombo = new QComboBox(perfGroup);
+    diskCacheCombo->addItem(QStringLiteral("사용 안 함"), 0);
+    diskCacheCombo->addItem(QStringLiteral("50 MB"), 50);
+    diskCacheCombo->addItem(QStringLiteral("100 MB"), 100);
+    diskCacheCombo->addItem(QStringLiteral("250 MB"), 250);
+    diskCacheCombo->addItem(QStringLiteral("500 MB"), 500);
+    diskCacheCombo->addItem(QStringLiteral("1024 MB (기본값)"), 1024);
+    diskCacheCombo->addItem(QStringLiteral("2048 MB"), 2048);
+    const int dcIdx = diskCacheCombo->findData(settings_.diskCacheMb());
+    diskCacheCombo->setCurrentIndex(dcIdx >= 0 ? dcIdx : 5);
+    perfForm->addRow(QStringLiteral("홈 미리보기 캐시"), diskCacheCombo);
+    bodyLayout->addWidget(perfGroup);
+
+    // 3. 시작 및 언어
+    auto* startupGroup = new QGroupBox(QStringLiteral("시작 및 언어"), body);
+    auto* startupForm = new QFormLayout(startupGroup);
+    startupForm->setSpacing(10);
+
+    auto* workspaceCombo = new QComboBox(startupGroup);
+    workspaceCombo->addItem(QStringLiteral("리더 모드 (Native Qt 6 + DX12)"), QStringLiteral("reader"));
+    workspaceCombo->addItem(QStringLiteral("편집기 모드 (PyQt5 편집 창)"), QStringLiteral("editor"));
+    const int wsIdx = workspaceCombo->findData(settings_.startupWorkspace());
+    workspaceCombo->setCurrentIndex(wsIdx >= 0 ? wsIdx : 0);
+    startupForm->addRow(QStringLiteral("기본 시작 작업 공간"), workspaceCombo);
+
+    auto* langCombo = new QComboBox(startupGroup);
+    langCombo->addItem(QStringLiteral("한국어"), QStringLiteral("ko"));
+    langCombo->addItem(QStringLiteral("English"), QStringLiteral("en"));
+    const int langIdx = langCombo->findData(settings_.uiLanguage());
+    langCombo->setCurrentIndex(langIdx >= 0 ? langIdx : 0);
+    startupForm->addRow(QStringLiteral("언어 (편집기/재시작 후 반영)"), langCombo);
+    bodyLayout->addWidget(startupGroup);
+
+    // 4. 업데이트
+    auto* updateGroup = new QGroupBox(QStringLiteral("업데이트 및 시스템"), body);
+    auto* updateForm = new QFormLayout(updateGroup);
+    updateForm->setSpacing(10);
+    auto* silentCheck = new QCheckBox(QStringLiteral("업데이트 설치 시 추가 확인 없이 진행"), updateGroup);
+    silentCheck->setChecked(settings_.silentInstallEnabled());
+    updateForm->addRow(QStringLiteral("자동 업데이트"), silentCheck);
+    bodyLayout->addWidget(updateGroup);
+
+    bodyLayout->addStretch(1);
+    scroll->setWidget(body);
+    outer->addWidget(scroll, 1);
+
+    auto* btnRow = new QHBoxLayout();
+    auto* resetBtn = new QPushButton(QStringLiteral("기본값 복원"), &dlg);
+    connect(resetBtn, &QPushButton::clicked, &dlg, [&]() {
+        themeCombo->setCurrentIndex(0);
+        scrollCombo->setCurrentIndex(0);
+        sidebarCombo->setCurrentIndex(0);
+        badgeCombo->setCurrentIndex(0);
+        backendCombo->setCurrentIndex(0);
+        diagCheck->setChecked(false);
+        renderCacheCombo->setCurrentIndex(0);
+        diskCacheCombo->setCurrentIndex(5);
+        workspaceCombo->setCurrentIndex(0);
+        silentCheck->setChecked(false);
+    });
+
+    auto* okBtn = new QPushButton(QStringLiteral("확인"), &dlg);
+    okBtn->setProperty("accent", true);
+    okBtn->setDefault(true);
+    auto* cancelBtn = new QPushButton(QStringLiteral("취소"), &dlg);
+    connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+    btnRow->addWidget(resetBtn);
+    btnRow->addStretch(1);
+    btnRow->addWidget(cancelBtn);
+    btnRow->addWidget(okBtn);
+    outer->addLayout(btnRow);
+
+    applyWindowDarkTitleBar(&dlg, darkTheme_);
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    if (!smokeMode_) {
+        settings_.setRenderDiagnostics(diagCheck->isChecked());
+        settings_.setRenderCacheMb(renderCacheCombo->currentData().toInt());
+        settings_.setDiskCacheMb(diskCacheCombo->currentData().toInt());
+        settings_.setStartupWorkspace(workspaceCombo->currentData().toString());
+        settings_.setUiLanguage(langCombo->currentData().toString());
+        settings_.setSilentInstallEnabled(silentCheck->isChecked());
+    }
+    applyAppearanceChoice(themeCombo->currentData().toString());
+    selectPageScrollMode(scrollCombo->currentData().toString());
+    selectSidebarMode(sidebarCombo->currentData().toString(), !smokeMode_);
+    selectTabBadgeMode(badgeCombo->currentData().toString());
+    selectRenderBackend(backendCombo->currentData().toString());
+    if (renderDiagAct_) {
+        renderDiagAct_->blockSignals(true);
+        renderDiagAct_->setChecked(diagCheck->isChecked());
+        renderDiagAct_->blockSignals(false);
+    }
+    syncToolbar();
+    statusBar()->showMessage(QStringLiteral("환경설정을 저장했습니다."), 3000);
+}
+
+void MainWindow::printCurrentDocument() {
+    ReaderTab* tab = currentTab();
+    if (!tab || !tab->canvas()->hasDocument()) {
+        statusBar()->showMessage(QStringLiteral("인쇄할 문서가 열려 있지 않습니다."), 3000);
+        return;
+    }
+    const QString pdfPath = tab->canvas()->pdfPath();
+    const int pageCount = tab->canvas()->pageCount();
+    if (pdfPath.isEmpty() || pageCount <= 0) {
+        QMessageBox::warning(this, QStringLiteral("인쇄 오류"), QStringLiteral("인쇄할 PDF 데이터를 찾을 수 없습니다."));
+        return;
+    }
+
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setDocName(QFileInfo(tab->displayPath()).completeBaseName());
+
+    QPrintDialog dlg(&printer, this);
+    dlg.setWindowTitle(QStringLiteral("문서 인쇄"));
+    dlg.setMinMax(1, pageCount);
+    dlg.setFromTo(1, pageCount);
+    dlg.setOption(QAbstractPrintDialog::PrintPageRange, true);
+    dlg.setOption(QAbstractPrintDialog::PrintCurrentPage, true);
+    dlg.setOption(QAbstractPrintDialog::PrintCollateCopies, true);
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    QVector<int> pages;
+    if (dlg.printRange() == QAbstractPrintDialog::CurrentPage) {
+        pages.append(std::clamp(tab->canvas()->currentPage(), 0, pageCount - 1));
+    } else if (dlg.printRange() == QAbstractPrintDialog::PageRange) {
+        const int fromIdx = std::clamp(dlg.fromPage() - 1, 0, pageCount - 1);
+        const int toIdx = std::clamp(dlg.toPage() - 1, fromIdx, pageCount - 1);
+        for (int p = fromIdx; p <= toIdx; ++p) {
+            pages.append(p);
+        }
+    } else {
+        for (int p = 0; p < pageCount; ++p) {
+            pages.append(p);
+        }
+    }
+    if (printer.pageOrder() == QPrinter::LastPageFirst) {
+        std::reverse(pages.begin(), pages.end());
+    }
+    if (pages.isEmpty()) {
+        return;
+    }
+
+    const QSizeF firstSz = tab->canvas()->pageSize(pages.first());
+    printer.setPageOrientation(
+        firstSz.width() > firstSz.height() ? QPageLayout::Landscape : QPageLayout::Portrait);
+
+    QPainter painter;
+    if (!painter.begin(&printer)) {
+        QMessageBox::warning(this, QStringLiteral("인쇄 오류"), QStringLiteral("프린터 인쇄를 시작할 수 없습니다."));
+        return;
+    }
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    const float renderScale = std::clamp(static_cast<float>(printer.resolution()) / 72.0f, 2.0f, 4.2f);
+    QProgressDialog progress(
+        QStringLiteral("인쇄 페이지를 렌더링하는 중..."), QStringLiteral("취소"), 0, pages.size(), this);
+    progress.setWindowTitle(QStringLiteral("문서 인쇄"));
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(150);
+
+    bool canceled = false;
+    for (int i = 0; i < pages.size(); ++i) {
+        if (progress.wasCanceled()) {
+            canceled = true;
+            break;
+        }
+        const int pageIdx = pages[i];
+        progress.setValue(i);
+        progress.setLabelText(
+            QStringLiteral("인쇄 중 (%1 / %2 페이지)...").arg(i + 1).arg(pages.size()));
+        QApplication::processEvents();
+
+        if (i > 0) {
+            const QSizeF ps = tab->canvas()->pageSize(pageIdx);
+            printer.setPageOrientation(
+                ps.width() > ps.height() ? QPageLayout::Landscape : QPageLayout::Portrait);
+            if (!printer.newPage()) {
+                canceled = true;
+                break;
+            }
+        }
+
+        const QImage img = PdfBridge::instance().renderBgra(pdfPath, pageIdx, renderScale, 8192);
+        if (!img.isNull()) {
+            const QRectF targetViewport(painter.viewport());
+            QSizeF scaledSz = QSizeF(img.size()).scaled(targetViewport.size(), Qt::KeepAspectRatio);
+            const QRectF destRect(
+                targetViewport.left() + (targetViewport.width() - scaledSz.width()) * 0.5,
+                targetViewport.top() + (targetViewport.height() - scaledSz.height()) * 0.5,
+                scaledSz.width(),
+                scaledSz.height());
+            painter.drawImage(destRect, img);
+        }
+    }
+
+    if (canceled) {
+        painter.end();
+        printer.abort();
+        statusBar()->showMessage(QStringLiteral("인쇄가 취소되었습니다."), 3000);
+        return;
+    }
+
+    progress.setValue(pages.size());
+    painter.end();
+    statusBar()->showMessage(
+        QStringLiteral("인쇄 작업을 전송했습니다 (%1페이지).").arg(pages.size()), 4000);
+}
+
+void MainWindow::openInPyQtEditor(const QString& pdfPath) {
+    QStringList args;
+    args << QStringLiteral("--pyqt")
+         << QStringLiteral("--workspace") << QStringLiteral("editor")
+         << QStringLiteral("--no-resident");
+    if (!pdfPath.isEmpty()) {
+        args << pdfPath;
+    }
+
+    const QString appDir = QCoreApplication::applicationDirPath();
+    QString repoRoot = qEnvironmentVariable("LEAFLET_REPO_ROOT");
+    QString pyExe = qEnvironmentVariable("LEAFLET_PYTHON_EXE");
+    if (repoRoot.isEmpty()) {
+        const QString guessRoot = QDir::cleanPath(appDir + QStringLiteral("/../../.."));
+        if (QFileInfo::exists(guessRoot + QStringLiteral("/run.pyw"))) {
+            repoRoot = guessRoot;
+        }
+    }
+
+    QString program;
+    QStringList launchArgs;
+    QString workDir = appDir;
+
+    if (!repoRoot.isEmpty() && QFileInfo::exists(repoRoot + QStringLiteral("/run.pyw"))) {
+        if (pyExe.isEmpty()) {
+            const QString venvPyw = repoRoot + QStringLiteral("/.venv/Scripts/pythonw.exe");
+            const QString venvPy = repoRoot + QStringLiteral("/.venv/Scripts/python.exe");
+            if (QFileInfo::exists(venvPyw)) {
+                pyExe = venvPyw;
+            } else if (QFileInfo::exists(venvPy)) {
+                pyExe = venvPy;
+            }
+        }
+        if (pyExe.endsWith(QStringLiteral("python.exe"), Qt::CaseInsensitive)) {
+            const QString candidatePyw = pyExe.left(pyExe.size() - 10) + QStringLiteral("pythonw.exe");
+            if (QFileInfo::exists(candidatePyw)) {
+                pyExe = candidatePyw;
+            }
+        }
+        if (!pyExe.isEmpty() && QFileInfo::exists(pyExe)) {
+            program = pyExe;
+            launchArgs << (repoRoot + QStringLiteral("/run.pyw"));
+            launchArgs << args;
+            workDir = repoRoot;
+        }
+    }
+
+    if (program.isEmpty()) {
+        const QStringList candidates = {
+            QDir::cleanPath(appDir + QStringLiteral("/../../Leaflet.exe")),
+            QDir::cleanPath(appDir + QStringLiteral("/../Leaflet.exe")),
+            QDir::cleanPath(appDir + QStringLiteral("/Leaflet.exe")),
+        };
+        for (const QString& cand : candidates) {
+            if (QFileInfo::exists(cand)) {
+                program = cand;
+                launchArgs = args;
+                workDir = QFileInfo(cand).absolutePath();
+                break;
+            }
+        }
+    }
+
+    if (program.isEmpty() || !QProcess::startDetached(program, launchArgs, workDir)) {
+        QMessageBox::warning(
+            this,
+            QStringLiteral("편집기 실행 실패"),
+            QStringLiteral("PyQt5 편집 작업 공간을 실행할 수 없습니다."));
+        return;
+    }
+    statusBar()->showMessage(QStringLiteral("PyQt5 편집 창을 여는 중..."), 3000);
 }
 
 void MainWindow::showHelpDialog() {
@@ -2186,6 +2644,7 @@ bool MainWindow::openDocument(const QString& path) {
     const bool docNight = darkTheme_ && settings_.documentNight();
     auto* tab = new ReaderTab(
         sceneService_, settings_.thumbnailWidth(), cpuDefault_, darkTheme_, docNight, tabs_);
+    tab->canvas()->setContinuousScroll(settings_.pageScrollMode() != QStringLiteral("single"));
     tab->setSidebarMode(settings_.sidebarMode());
 
     QString err;
@@ -2331,6 +2790,9 @@ void MainWindow::syncToolbar() {
 
     openLocationAct_->setEnabled(tab && !tab->displayPath().isEmpty());
     closeTabAct_->setEnabled(onDoc && tabs_->count() > 0);
+    if (printAct_) {
+        printAct_->setEnabled(hasDoc);
+    }
     copyAct_->setEnabled(hasDoc || qobject_cast<QLineEdit*>(QApplication::focusWidget()) != nullptr);
     selectAllAct_->setEnabled(hasDoc);
     rotateCcwAct_->setEnabled(hasDoc);

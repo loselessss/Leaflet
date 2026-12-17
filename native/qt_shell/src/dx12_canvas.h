@@ -51,6 +51,7 @@ public:
     double zoom() const { return zoom_; }
     int viewRotation() const { return viewRotation_; }
     bool isTwoPageMode() const { return twoPageMode_; }
+    bool isContinuousScroll() const { return continuousScroll_; }
     bool isPresentationMode() const { return presentationMode_; }
     bool isCpuMode() const { return cpuMode_; }
     bool isCmyk() const { return isCmyk_; }
@@ -73,6 +74,7 @@ public:
     void rotateViewCw();
     void rotateViewCcw();
     void setTwoPageMode(bool enabled);
+    void setContinuousScroll(bool enabled);
     void setPresentationMode(bool enabled);
     void selectAllOnCurrentPage();
 
@@ -124,8 +126,10 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override;
 
 private slots:
-    void onSceneReady(int generation, int pageIndex, double scale, const QByteArray& lfsc, quint32 commands);
-    void onSceneFailed(int generation, int pageIndex, const QString& reason);
+    void onSceneReady(
+        int generation, int pageIndex, double scale, const QRectF& viewport,
+        bool hasImageDownsample, const QByteArray& lfsc, quint32 commands);
+    void onSceneFailed(int generation, int pageIndex, double scale, const QString& reason);
     void onSharpSignaled();
     void onSettleTimeout();
 
@@ -144,6 +148,9 @@ private:
         double pageWidth = 0.0;
         double pageHeight = 0.0;
         qint64 lastUsed = 0;
+        bool hasImageDownsample = false;
+        QRectF compiledViewport;
+        double failedRefineScale = 0.0;
     };
 
     struct BitmapEntry {
@@ -181,7 +188,9 @@ private:
     int primaryVisiblePage(const QVector<PageRect>& rects) const;
     void requestCpuPage(int pageIndex, double scale);
     void requestCpuSharp(int pageIndex, double scale, const QRectF& pageClip);
-    void requestGpuPage(int pageIndex, double scale, bool foreground);
+    void requestGpuPage(
+        int pageIndex, double scale, bool foreground, const QRectF& viewport = QRectF());
+    QRectF visiblePageRectFor(const PageRect& r) const;
     void requestNightMask(int pageIndex);
     void markMotion();
     void emitScrollMetrics();
@@ -213,6 +222,7 @@ private:
     bool nightLutUploaded_ = false;
     int viewRotation_ = 0;
     bool twoPageMode_ = false;
+    bool continuousScroll_ = true;
     bool presentationMode_ = false;
 
     int generation_ = 1;
@@ -235,6 +245,7 @@ private:
     QVector<QRectF> selectionRects_;
     QString selectedText_;
     QElapsedTimer selectThrottle_;
+    QElapsedTimer singlePageWheelTimer_;
 
     QVector<SearchHit> searchHits_;
     int activeSearchIndex_ = -1;

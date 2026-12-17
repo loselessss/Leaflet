@@ -178,11 +178,15 @@ private:
     void syncAppearanceActions();
     void selectRenderBackend(const QString& mode);
     void selectTabBadgeMode(const QString& mode);
+    void selectPageScrollMode(const QString& mode);
     void selectSidebarMode(const QString& mode, bool persist = true);
     void cycleSidebarMode();
     void toggleFullScreenMode();
     void togglePresentationMode();
     void revealInExplorer(const QString& path);
+    void printCurrentDocument();
+    void openInPyQtEditor(const QString& pdfPath = QString());
+    void showPreferencesDialog();
     void showHelpDialog();
     void updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc);
     void showHome();
@@ -217,8 +221,11 @@ private:
     QAction* reopenTabAct_ = nullptr;
     QAction* openAct_ = nullptr;
     QAction* newTabAct_ = nullptr;
+    QAction* printAct_ = nullptr;
+    QAction* openEditorAct_ = nullptr;
     QAction* homeAct_ = nullptr;
     QAction* openLocationAct_ = nullptr;
+    QAction* preferencesAct_ = nullptr;
     QAction* closeTabAct_ = nullptr;
     QAction* quitAct_ = nullptr;
 
@@ -246,6 +253,10 @@ private:
     QAction* badgeDeviceAct_ = nullptr;
     QAction* badgeModeDeviceAct_ = nullptr;
     QAction* badgeNoneAct_ = nullptr;
+
+    QActionGroup* scrollModeGroup_ = nullptr;
+    QAction* scrollContinuousAct_ = nullptr;
+    QAction* scrollSingleAct_ = nullptr;
 
     QAction* rotateCcwAct_ = nullptr;
     QAction* rotateCwAct_ = nullptr;

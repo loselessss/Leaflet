@@ -229,7 +229,7 @@ struct Program {
             clear.type=1;clear.values[2]=width;clear.values[3]=height;clear.uint_values[0]=0xffffffff;commands.push_back(clear);}
         const auto length=reader.count(1048576);commands.reserve(length*2+1);
         for(size_t i=0;i<length;++i){
-            SpdfD2DSceneCommand command{};const auto operation=reader.value<uint32_t>();std::optional<uint32_t> stroke_color;uint32_t clip_id=0;bool clip_even=false;
+            SpdfD2DSceneCommand command{};const auto operation=reader.value<uint32_t>();std::optional<uint32_t> stroke_color;uint32_t clip_id=0;bool clip_even=false;std::vector<void*> extra_groups;
             switch(operation){
             case 0:{const auto id=reader.value<uint32_t>();const bool fill=reader.boolean();if(fill)command.uint_values[0]=reader.value<uint32_t>();
                 if(reader.boolean())stroke_color=reader.value<uint32_t>();command.values[0]=reader.number();command.stroke_style=style(reader);
@@ -255,11 +255,39 @@ struct Program {
                 }
                 if(!group){
                     auto* owner=static_cast<Surface*>(surface);
-                    for(size_t j=0;j<n;++j)sources[j]=path(indices[j],even);
-                    check(owner->create_geometry_group(
-                        reinterpret_cast<Surface::Path* const*>(sources.data()),
-                        matrices.data(),static_cast<uint32_t>(n),even,
-                        reinterpret_cast<Surface::Path**>(&group),owner->dx12_lazy_d2d()));
+                    size_t total_segments=0;
+                    for(size_t j=0;j<n;++j){
+                        auto* sp=path(indices[j],even);
+                        sources[j]=sp;
+                        if(sp && sp->tile_path)total_segments+=sp->tile_path->size();
+                    }
+                    if(dx12_only() && (command.uint_values[0]>>24)==255 && total_segments>524288){
+                        size_t start=0;
+                        while(start<n){
+                            size_t chunk_segs=0;
+                            size_t end=start;
+                            while(end<n){
+                                auto* sp=static_cast<Surface::Path*>(sources[end]);
+                                const size_t segs=sp && sp->tile_path ? sp->tile_path->size() : 0;
+                                if(end>start && chunk_segs+segs>262144)break;
+                                chunk_segs+=segs;
+                                ++end;
+                            }
+                            void* chunk_group=nullptr;
+                            check(owner->create_geometry_group(
+                                reinterpret_cast<Surface::Path* const*>(sources.data()+start),
+                                matrices.data()+start,static_cast<uint32_t>(end-start),even,
+                                reinterpret_cast<Surface::Path**>(&chunk_group),owner->dx12_lazy_d2d()));
+                            if(!group){group=chunk_group;}
+                            else{paths.push_back(chunk_group);extra_groups.push_back(chunk_group);}
+                            start=end;
+                        }
+                    }else{
+                        check(owner->create_geometry_group(
+                            reinterpret_cast<Surface::Path* const*>(sources.data()),
+                            matrices.data(),static_cast<uint32_t>(n),even,
+                            reinterpret_cast<Surface::Path**>(&group),owner->dx12_lazy_d2d()));
+                    }
                 }
                 paths.push_back(group);command.resource=group;command.type=15;break;}
             case 12:{command.resource=bitmap(reader.value<uint32_t>());command.type=22;command.values[2]=1;command.values[3]=1;
@@ -289,7 +317,10 @@ struct Program {
                 const bool valid=operation==6?(opcode==4||opcode==6):operation==7?(opcode==5||opcode==7):(opcode==3||opcode==9||opcode==20);
                 if(!valid)throw std::runtime_error("invalid scope opcode");command.type=opcode;
             }
-            if(command.type)commands.push_back(command);
+            if(command.type){
+                commands.push_back(command);
+                for(void* extra:extra_groups){command.resource=extra;commands.push_back(command);}
+            }
             if(stroke_color){command.type=16;command.uint_values[0]=*stroke_color;commands.push_back(command);}
         }
         if(reader.value<uint64_t>()!=total||reader.value<uint64_t>()!=images)throw std::runtime_error("invalid resource totals");
@@ -309,6 +340,10 @@ static int32_t import_rust_scene(
         if(std::memcmp(reader.take(8),"LFSC\x04\0\0\0",8)!=0)return static_cast<int32_t>(E_INVALIDARG);
         leaflet_rust_upload::Program program(surface,unpack,staged);program.load(reader,width,height);
         return spdf_d2d_create_scene(surface,program.commands.data(),static_cast<uint32_t>(program.commands.size()),output);
+    } catch(const std::exception& e){
+        if(GetEnvironmentVariableW(L"LEAFLET_DX12_TRACE",nullptr,0))
+            std::fprintf(stderr,"import_rust_scene failed: %s\n",e.what());
+        return static_cast<int32_t>(E_INVALIDARG);
     } catch(...){return static_cast<int32_t>(E_INVALIDARG);}
 }
 

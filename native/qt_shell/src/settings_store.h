@@ -37,6 +37,24 @@ public:
     int thumbnailWidth() const;
     void setThumbnailWidth(int width);
 
+    QString pageScrollMode() const;
+    void setPageScrollMode(const QString& mode);
+
+    int renderCacheMb() const;
+    void setRenderCacheMb(int mb);
+
+    int diskCacheMb() const;
+    void setDiskCacheMb(int mb);
+
+    QString startupWorkspace() const;
+    void setStartupWorkspace(const QString& mode);
+
+    QString uiLanguage() const;
+    void setUiLanguage(const QString& lang);
+
+    bool silentInstallEnabled() const;
+    void setSilentInstallEnabled(bool enabled);
+
     static bool isSystemDarkTheme();
 
 private:

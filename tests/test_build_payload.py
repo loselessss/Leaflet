@@ -88,10 +88,15 @@ class BuildPayloadTests(unittest.TestCase):
             "cv2/opencv_videoio_ffmpeg500_64.dll",
             "PyQt5/Qt5/plugins/platforms/qwebgl.dll",
             "PyQt5/Qt5/bin/Qt5Quick.dll",
+            "PyQt5/Qt5/bin/Qt5Multimedia.dll",
+            "PyQt5/Qt5/plugins/sqldrivers/qsqlite.dll",
+            "PyQt5/Qt5/plugins/mediaservice/dsengine.dll",
+            "native/spdf_d2d_renderer.pdb",
             "PyQt5/Qt5/translations/qtbase_de.qm",
         ):
             self.assertFalse(keep_payload(name, gui=True), name)
         self.assertFalse(keep_payload(r"cv2\opencv_videoio_ffmpeg500_64.dll", gui=False))
+        self.assertFalse(keep_payload("native/spdf_d2d_renderer.pdb", gui=False))
 
     @unittest.skipUnless(sys.platform == "win32" and importlib.util.find_spec("pefile"),
                          "Windows PE reader required")

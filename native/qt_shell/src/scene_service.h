@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QObject>
 #include <QProcess>
+#include <QRectF>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -17,13 +18,17 @@ public:
     bool isAvailable() const { return !workerExe_.isEmpty(); }
     QString unavailableReason() const { return unavailableReason_; }
 
-    void requestScene(int generation, const QString& pdfPath, int pageIndex, double scale, bool foreground);
+    void requestScene(
+        int generation, const QString& pdfPath, int pageIndex, double scale,
+        bool foreground, const QRectF& viewport = QRectF());
     void cancelGeneration(int generation);
     void cancelAll();
 
 signals:
-    void sceneReady(int generation, int pageIndex, double scale, const QByteArray& lfscBytes, quint32 commands);
-    void sceneFailed(int generation, int pageIndex, const QString& reason);
+    void sceneReady(
+        int generation, int pageIndex, double scale, const QRectF& viewport,
+        bool hasImageDownsample, const QByteArray& lfscBytes, quint32 commands);
+    void sceneFailed(int generation, int pageIndex, double scale, const QString& reason);
 
 private slots:
     void pollRequests();
@@ -34,11 +39,14 @@ private:
         int generation = 0;
         int pageIndex = 0;
         double scale = 1.0;
+        QRectF viewport;
         QString resultPath;
     };
 
     bool ensureWorkerRunning();
-    bool parseResultFile(const QString& path, QByteArray& outLfsc, quint32& outCommands, QString& outError) const;
+    bool parseResultFile(
+        const QString& path, QByteArray& outLfsc, quint32& outCommands,
+        bool& outHasImageDownsample, QString& outError) const;
 
     QString workerExe_;
     QString unavailableReason_;

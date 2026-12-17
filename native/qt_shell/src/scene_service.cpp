@@ -48,7 +48,7 @@ SceneService::SceneService(QObject* parent)
             pending_.clear();
             pollTimer_->stop();
             for (const PendingJob& job : copy) {
-                emit sceneFailed(job.generation, job.pageIndex,
+                emit sceneFailed(job.generation, job.pageIndex, job.scale,
                                  QStringLiteral("GPU scene worker exited unexpectedly"));
             }
         }
@@ -83,27 +83,29 @@ bool SceneService::ensureWorkerRunning() {
     return process_->waitForStarted(3000);
 }
 
-void SceneService::requestScene(int generation, const QString& pdfPath, int pageIndex, double scale, bool foreground) {
+void SceneService::requestScene(
+    int generation, const QString& pdfPath, int pageIndex, double scale,
+    bool foreground, const QRectF& viewport) {
+    const double clampedScale = std::clamp(scale, 1.0, 64.0);
     const auto& bridge = PdfBridge::instance();
     if (!bridge.isLoaded()) {
-        emit sceneFailed(generation, pageIndex, bridge.loadError());
+        emit sceneFailed(generation, pageIndex, clampedScale, bridge.loadError());
         return;
     }
     if (!ensureWorkerRunning()) {
-        emit sceneFailed(generation, pageIndex,
+        emit sceneFailed(generation, pageIndex, clampedScale,
                          unavailableReason_.isEmpty()
                              ? QStringLiteral("Failed to start GPU scene worker")
                              : unavailableReason_);
         return;
     }
 
-    const double clampedScale = std::clamp(scale, 1.0, 64.0);
     const QString id = QStringLiteral("%1_%2")
                            .arg(foreground ? 0 : 1)
                            .arg(nextSeq_++, 8, 10, QLatin1Char('0'));
     const QString outPath = QDir(serviceDir_.path()).filePath(id + QStringLiteral(".lfsw"));
 
-    const QStringList argv{
+    QStringList argv{
         QDir::toNativeSeparators(pdfPath),
         QDir::toNativeSeparators(outPath),
         QStringLiteral("--bridge"), QDir::toNativeSeparators(bridge.bridgeDllPath()),
@@ -114,6 +116,14 @@ void SceneService::requestScene(int generation, const QString& pdfPath, int page
         QStringLiteral("--timeout"), QStringLiteral("30"),
         QStringLiteral("--transfer-workers"), QStringLiteral("0"),
     };
+    const bool useViewport = viewport.isValid() && !viewport.isEmpty();
+    if (useViewport) {
+        argv << QStringLiteral("--viewport")
+             << QString::number(viewport.left(), 'g', 8)
+             << QString::number(viewport.top(), 'g', 8)
+             << QString::number(viewport.right(), 'g', 8)
+             << QString::number(viewport.bottom(), 'g', 8);
+    }
     QByteArray reqPayload;
     for (int i = 0; i < argv.size(); ++i) {
         if (i > 0) reqPayload.append('\0');
@@ -124,14 +134,14 @@ void SceneService::requestScene(int generation, const QString& pdfPath, int page
     const QString finalReq = QDir(serviceDir_.path()).filePath(id + QStringLiteral(".req"));
     QFile file(tmpReq);
     if (!file.open(QIODevice::WriteOnly)) {
-        emit sceneFailed(generation, pageIndex, QStringLiteral("Failed to write scene worker request"));
+        emit sceneFailed(generation, pageIndex, clampedScale, QStringLiteral("Failed to write scene worker request"));
         return;
     }
     file.write(reqPayload);
     file.close();
     if (!QFile::rename(tmpReq, finalReq)) {
         QFile::remove(tmpReq);
-        emit sceneFailed(generation, pageIndex, QStringLiteral("Failed to submit scene worker request"));
+        emit sceneFailed(generation, pageIndex, clampedScale, QStringLiteral("Failed to submit scene worker request"));
         return;
     }
 
@@ -140,6 +150,7 @@ void SceneService::requestScene(int generation, const QString& pdfPath, int page
     job.generation = generation;
     job.pageIndex = pageIndex;
     job.scale = clampedScale;
+    job.viewport = useViewport ? viewport : QRectF();
     job.resultPath = outPath;
     pending_.insert(id, job);
     if (!pollTimer_->isActive()) {
@@ -195,13 +206,16 @@ void SceneService::pollRequests() {
 
         QByteArray lfsc;
         quint32 commands = 0;
+        bool hasImageDownsample = false;
         QString err;
-        const bool ok = parseResultFile(job.resultPath, lfsc, commands, err);
+        const bool ok = parseResultFile(job.resultPath, lfsc, commands, hasImageDownsample, err);
         QFile::remove(job.resultPath);
         if (ok) {
-            emit sceneReady(job.generation, job.pageIndex, job.scale, lfsc, commands);
+            emit sceneReady(
+                job.generation, job.pageIndex, job.scale, job.viewport,
+                hasImageDownsample, lfsc, commands);
         } else {
-            emit sceneFailed(job.generation, job.pageIndex, err);
+            emit sceneFailed(job.generation, job.pageIndex, job.scale, err);
         }
     }
     if (pending_.isEmpty()) {
@@ -210,7 +224,9 @@ void SceneService::pollRequests() {
 }
 
 bool SceneService::parseResultFile(
-    const QString& path, QByteArray& outLfsc, quint32& outCommands, QString& outError) const {
+    const QString& path, QByteArray& outLfsc, quint32& outCommands,
+    bool& outHasImageDownsample, QString& outError) const {
+    outHasImageDownsample = false;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         outError = QStringLiteral("Missing scene worker result");
@@ -271,6 +287,9 @@ bool SceneService::parseResultFile(
         if (!readLe(payload, p, flen) || p + flen > payload.size()) {
             outError = QStringLiteral("Invalid LFDC feature table");
             return false;
+        }
+        if (flen == 16 && std::memcmp(payload.constData() + p, "image-downsample", 16) == 0) {
+            outHasImageDownsample = true;
         }
         p += flen;
     }

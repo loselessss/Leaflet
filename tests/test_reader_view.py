@@ -1888,30 +1888,31 @@ class ReaderViewTests(unittest.TestCase):
     def test_gpu_page_stays_on_gpu_when_zoom_has_no_cached_bitmap(self):
         from pdfeditor.gpu_raster import VectorPage
 
-        view = self.view
-        view.set_gpu_cpu_preview(True)
-        surface = Mock()
-        surface.info.driver = "hardware"
-        surface.draw_sharp_scene.return_value = False
-        surface.draw_scene_preview.return_value = False
-        view._d2d_surface = surface
-        scene = VectorPage(True, features=("rgb-transparency-approximation",))
-        retained = Mock(closed=False)
-        view._vector_pages[0] = scene
-        view._d2d_vector_paths[0] = (scene, range(300), (), retained)
+        with patch.dict(os.environ, {"LEAFLET_DX12_TILES": "0"}):
+            view = self.view
+            view.set_gpu_cpu_preview(True)
+            surface = Mock()
+            surface.info.driver = "hardware"
+            surface.draw_sharp_scene.return_value = False
+            surface.draw_scene_preview.return_value = False
+            view._d2d_surface = surface
+            scene = VectorPage(True, features=("rgb-transparency-approximation",))
+            retained = Mock(closed=False)
+            view._vector_pages[0] = scene
+            view._d2d_vector_paths[0] = (scene, range(300), (), retained)
 
-        # The worker completes the first frame after the CPU preview.
-        view._paint_gpu()
-        surface.draw_bitmap.assert_called_once()
-        self.assertNotIn(0, view._gpu_presented_pages)
-        surface.draw_sharp_scene.return_value = True
-        view._paint_gpu()
-        self.assertIn(0, view._gpu_presented_pages)
+            # The worker completes the first frame after the CPU preview.
+            view._paint_gpu()
+            surface.draw_bitmap.assert_called_once()
+            self.assertNotIn(0, view._gpu_presented_pages)
+            surface.draw_sharp_scene.return_value = True
+            view._paint_gpu()
+            self.assertIn(0, view._gpu_presented_pages)
 
-        view._zoom_animation_timer.start(1000)
-        view._paint_gpu()
-        surface.draw_bitmap.assert_called_once()
-        surface.draw_scene.assert_called_once()
+            view._zoom_animation_timer.start(1000)
+            view._paint_gpu()
+            surface.draw_bitmap.assert_called_once()
+            surface.draw_scene.assert_called_once()
 
     def test_animated_zoom_draws_small_retained_vector_scene_directly(self):
         from pdfeditor.gpu_raster import VectorPage
@@ -1944,26 +1945,27 @@ class ReaderViewTests(unittest.TestCase):
     def test_larger_vector_zoom_requires_a_fast_frame_and_backs_off(self):
         from pdfeditor.gpu_raster import VectorPage
 
-        view = self.view
-        scene = VectorPage(True, features=("rust-compiler",),
-                           compiled_packet=b"scene", command_count=1200)
-        retained = Mock(closed=False)
-        surface = Mock()
-        surface.info.driver = "hardware"
-        surface.draw_scene_preview.return_value = True
-        view._d2d_surface = surface
-        view._d2d_size = (view.viewport().size(), 1.0)
-        view._d2d_vector_paths[0] = (scene, range(1200), (), retained)
-        view._zoom_animation_timer.start(1000)
+        with patch.dict(os.environ, {"LEAFLET_DX12_TILES": "0"}):
+            view = self.view
+            scene = VectorPage(True, features=("rust-compiler",),
+                               compiled_packet=b"scene", command_count=1200)
+            retained = Mock(closed=False)
+            surface = Mock()
+            surface.info.driver = "hardware"
+            surface.draw_scene_preview.return_value = True
+            view._d2d_surface = surface
+            view._d2d_size = (view.viewport().size(), 1.0)
+            view._d2d_vector_paths[0] = (scene, range(1200), (), retained)
+            view._zoom_animation_timer.start(1000)
 
-        view._draw_vector_page(0, scene)
-        surface.draw_scene_preview.assert_called_once()
-        view._record_zoom_vector_frame((retained,), .008)
-        self.assertIs(view._draw_vector_page(0, scene), retained)
-        surface.draw_scene.assert_called_once()
-        view._record_zoom_vector_frame((retained,), .018)
-        view._draw_vector_page(0, scene)
-        self.assertEqual(surface.draw_scene_preview.call_count, 2)
+            view._draw_vector_page(0, scene)
+            surface.draw_scene_preview.assert_called_once()
+            view._record_zoom_vector_frame((retained,), .008)
+            self.assertIs(view._draw_vector_page(0, scene), retained)
+            surface.draw_scene.assert_called_once()
+            view._record_zoom_vector_frame((retained,), .018)
+            view._draw_vector_page(0, scene)
+            self.assertEqual(surface.draw_scene_preview.call_count, 2)
 
     def test_gpu_preparation_status_tracks_open_and_navigation_only(self):
         from pdfeditor.gpu_raster import VectorPage

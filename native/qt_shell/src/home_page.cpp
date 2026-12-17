@@ -389,6 +389,13 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     openBtn_->setCursor(Qt::PointingHandCursor);
     connect(openBtn_, &QPushButton::clicked, this, &HomePage::openFileDialogRequested);
 
+    editorBtn_ = new QPushButton(QStringLiteral("편집기 열기"), this);
+    editorBtn_->setIcon(fluentIcon(QStringLiteral("magic_wand"), QColor(), 18));
+    editorBtn_->setIconSize(QSize(18, 18));
+    editorBtn_->setToolTip(QStringLiteral("PyQt5 편집 작업 공간에서 문서를 편집합니다 (Ctrl+E)"));
+    editorBtn_->setCursor(Qt::PointingHandCursor);
+    connect(editorBtn_, &QPushButton::clicked, this, &HomePage::openEditorRequested);
+
     backBtn_ = new QPushButton(QStringLiteral("열어둔 문서로 돌아가기"), this);
     backBtn_->setIcon(fluentIcon(QStringLiteral("back"), QColor(), 18));
     backBtn_->setVisible(false);
@@ -396,6 +403,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
 
     auto* btnRow = new QHBoxLayout();
     btnRow->addWidget(openBtn_);
+    btnRow->addWidget(editorBtn_);
     btnRow->addWidget(backBtn_);
     btnRow->addStretch(1);
     rootLayout_->addLayout(btnRow);

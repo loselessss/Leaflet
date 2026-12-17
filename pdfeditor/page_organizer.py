@@ -248,6 +248,7 @@ class PageOrganizerList(QListWidget):
 
 
 class PageOrganizerPanel(QWidget):
+    _MAX_RENDERED_ROWS = 128
     page_activated = pyqtSignal(int)
     close_requested = pyqtSignal()
 
@@ -366,7 +367,7 @@ class PageOrganizerPanel(QWidget):
             if row in self._rendered_rows:
                 self._rendered_rows[row] = self._rendered_rows.pop(row)
         for row in tuple(self._rendered_rows):
-            if len(self._rendered_rows) <= 128:
+            if len(self._rendered_rows) <= self._MAX_RENDERED_ROWS:
                 break
             if row in visible:
                 continue

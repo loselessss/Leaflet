@@ -302,6 +302,7 @@ class NativeQtShellTests(unittest.TestCase):
             LEAFLET_NATIVE_BIN=str(NATIVE_BIN),
             LEAFLET_MUPDF_DIR=str(Path(pymupdf.__file__).parent),
         )
+        env.pop("QT_QPA_PLATFORM", None)
         res = subprocess.run(
             [str(QT_SHELL_EXE), "--smoke", str(self.pdf_path)],
             env=env,
@@ -320,11 +321,14 @@ class NativeQtShellTests(unittest.TestCase):
     def test_run_py_native_qt_flag_launches_shell_smoke(self):
         if not QT_SHELL_EXE.is_file():
             self.skipTest("leaflet-qt.exe not built")
+        env = dict(os.environ)
+        env.pop("QT_QPA_PLATFORM", None)
         for launcher in ("run.py", "run.pyw", "run_profile.pyw"):
             for extra_args in ([], ["--native-qt"]):
                 with self.subTest(launcher=launcher, extra_args=extra_args):
                     res = subprocess.run(
                         [sys.executable, str(ROOT / launcher), *extra_args, "--smoke", str(self.pdf_path)],
+                        env=env,
                         capture_output=True,
                         text=True,
                         timeout=20,
@@ -351,6 +355,7 @@ class NativeQtShellTests(unittest.TestCase):
             LEAFLET_NATIVE_BIN=str(NATIVE_BIN),
             LEAFLET_MUPDF_DIR=str(Path(pymupdf.__file__).parent),
         )
+        base_env.pop("QT_QPA_PLATFORM", None)
         res_gpu = subprocess.run(
             [str(QT_SHELL_EXE), "--smoke", str(img_pdf)],
             env=base_env,
