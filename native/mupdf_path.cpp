@@ -531,3 +531,60 @@ extern "C" __declspec(dllexport) int leaflet_pdf_outline(
         return 0;
     }
 }
+
+extern "C" __declspec(dllexport) int leaflet_pdf_luminosity_lut(
+    int edge,
+    unsigned char** out_rgba,
+    int* out_size
+) noexcept {
+    if (!out_rgba || !out_size || edge < 2 || edge > 65) return 0;
+    *out_rgba = nullptr;
+    *out_size = 0;
+    try {
+        std::vector<unsigned char> levels(static_cast<size_t>(edge), 0);
+        for (int i = 0; i < edge; ++i) {
+            levels[static_cast<size_t>(i)] = static_cast<unsigned char>(
+                (i * 255 + (edge - 1) / 2) / (edge - 1));
+        }
+        std::unique_ptr<fz_pixmap, leaflet_scene::PixDrop> src(
+            mupdf::ll_fz_new_pixmap(mupdf::ll_fz_device_rgb(), edge, edge * edge, nullptr, 0));
+        if (!src || src->n != 3 || src->w != edge || src->h != edge * edge) return 0;
+        for (int r = 0; r < edge; ++r) {
+            for (int g = 0; g < edge; ++g) {
+                const int y = r * edge + g;
+                unsigned char* dstRow = src->samples + static_cast<size_t>(y) * src->stride;
+                for (int b = 0; b < edge; ++b) {
+                    dstRow[b * 3 + 0] = levels[static_cast<size_t>(r)];
+                    dstRow[b * 3 + 1] = levels[static_cast<size_t>(g)];
+                    dstRow[b * 3 + 2] = levels[static_cast<size_t>(b)];
+                }
+            }
+        }
+        fz_color_params params{0, 0, 0, 0};
+        params.ri |= FZ_RI_IN_SOFTMASK;
+        std::unique_ptr<fz_pixmap, leaflet_scene::PixDrop> gray(
+            mupdf::ll_fz_convert_pixmap(
+                src.get(), mupdf::ll_fz_device_gray(), nullptr, nullptr, params, 0));
+        if (!gray || gray->n < 1 || gray->w != edge || gray->h != edge * edge) return 0;
+
+        const size_t texels = static_cast<size_t>(edge) * static_cast<size_t>(edge) * static_cast<size_t>(edge);
+        const size_t totalBytes = texels * 4;
+        auto buf = std::make_unique<unsigned char[]>(totalBytes);
+        for (int y = 0; y < edge * edge; ++y) {
+            const unsigned char* srcRow = gray->samples + static_cast<size_t>(y) * gray->stride;
+            unsigned char* dstRow = buf.get() + static_cast<size_t>(y * edge) * 4;
+            for (int x = 0; x < edge; ++x) {
+                const unsigned char v = srcRow[x * gray->n];
+                dstRow[x * 4 + 0] = v;
+                dstRow[x * 4 + 1] = v;
+                dstRow[x * 4 + 2] = v;
+                dstRow[x * 4 + 3] = 255;
+            }
+        }
+        *out_rgba = buf.release();
+        *out_size = static_cast<int>(totalBytes);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}

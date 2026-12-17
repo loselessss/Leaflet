@@ -14,6 +14,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QVector>
+#include <atomic>
 #include <memory>
 
 class DocumentTabs;
@@ -36,6 +37,7 @@ class QToolBar;
 class QToolButton;
 class QTreeWidget;
 class SceneService;
+class ThumbnailList;
 class WindowChrome;
 
 class ReaderTab : public QWidget {
@@ -76,6 +78,10 @@ public:
     void applyOutline(int gen, const QVector<PdfOutlineItem>& items);
     void applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>& hits);
 
+protected:
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+
 signals:
     void tabUpdated();
     void openFailed(const QString& message);
@@ -99,7 +105,7 @@ private:
     QToolButton* sidebarTitleBtn_ = nullptr;
     QToolButton* sidebarCloseBtn_ = nullptr;
     QStackedWidget* sidebarStack_ = nullptr;
-    QListWidget* thumbs_ = nullptr;
+    ThumbnailList* thumbs_ = nullptr;
     QTreeWidget* outlineTree_ = nullptr;
     QListWidget* searchResultList_ = nullptr;
     Dx12Canvas* canvas_ = nullptr;
@@ -128,6 +134,7 @@ private:
     bool navigatingHistory_ = false;
 
     int thumbGen_ = 0;
+    std::shared_ptr<std::atomic<int>> thumbGenToken_;
     QSet<int> requestedThumbs_;
     int outlineGen_ = 0;
     int searchGen_ = 0;

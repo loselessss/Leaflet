@@ -20,6 +20,17 @@ void writeSmokeJson(const QJsonObject& obj) {
 } // namespace
 
 int main(int argc, char* argv[]) {
+    if (qEnvironmentVariable("LEAFLET_DX12_TILES") != QStringLiteral("0")) {
+        if (!qEnvironmentVariableIsSet("LEAFLET_DX12_COLOR_IMPORT")) {
+            qputenv("LEAFLET_DX12_COLOR_IMPORT", "1");
+        }
+        if (!qEnvironmentVariableIsSet("LEAFLET_DX12_CMYK")) {
+            qputenv("LEAFLET_DX12_CMYK", "1");
+        }
+        if (!qEnvironmentVariableIsSet("LEAFLET_CMYK_PAGE")) {
+            qputenv("LEAFLET_CMYK_PAGE", "1");
+        }
+    }
     QApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication app(argc, argv);

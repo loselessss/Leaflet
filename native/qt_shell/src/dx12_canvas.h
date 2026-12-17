@@ -14,6 +14,8 @@
 #include <QVector>
 #include <QWidget>
 #include <QWinEventNotifier>
+#include <atomic>
+#include <memory>
 
 class SceneService;
 
@@ -81,6 +83,8 @@ public:
     void goToPage(int pageIndex);
     void setScrollX(double x);
     void setScrollY(double y);
+    QRectF currentPageVisibleFraction() const;
+    void centerOnPageFraction(int pageIndex, const QPointF& normCenter);
 
     void copySelection();
     void clearSelection();
@@ -99,6 +103,7 @@ signals:
     void toolModeChanged(ToolMode mode);
     void selectionChanged(const QString& text);
     void scrollMetricsChanged(int maxX, int valX, int pageX, int maxY, int valY, int pageY);
+    void viewportFractionChanged(int pageIndex, const QRectF& normRect);
     void diagnosticsChanged(const QString& backend, const QString& adapter, bool isDx12);
     void firstFrameRendered(
         const QString& backend, const QString& adapter, bool isDx12,
@@ -109,6 +114,7 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -162,6 +168,7 @@ private:
 
     void ensureSurface();
     void releaseSurface();
+    void releaseSurfaceResources();
     void releaseDocumentResources();
     void evictScenesIfNeeded(int maxKeep = 6);
     void evictBitmapsIfNeeded(int maxKeep = 6);
@@ -209,6 +216,7 @@ private:
     bool presentationMode_ = false;
 
     int generation_ = 1;
+    std::shared_ptr<std::atomic<int>> genToken_;
     int currentPage_ = 0;
     double zoom_ = 1.0;
     double scrollX_ = 0.0;

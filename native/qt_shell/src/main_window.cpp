@@ -18,6 +18,7 @@
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QIcon>
 #include <QKeySequence>
 #include <QLabel>
@@ -27,6 +28,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
 #include <QPen>
@@ -54,6 +56,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <functional>
 #include <stack>
 
 namespace {
@@ -63,14 +66,35 @@ bool isSupportedDocument(const QString& path) {
            path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive);
 }
 
+QString formatMainWindowTitle(const QString& docName = QString()) {
+    const QString qaVer = qEnvironmentVariable("LEAFLET_QA_VERSION");
+    const QString base = qaVer.isEmpty()
+                             ? QStringLiteral("Leaflet [Native Qt]")
+                             : QStringLiteral("Leaflet [QA %1]").arg(qaVer);
+    return docName.isEmpty() ? base : QStringLiteral("%1 — %2").arg(docName, base);
+}
+
 class ThumbTask : public QRunnable {
 public:
-    ThumbTask(QPointer<ReaderTab> tab, int gen, QString path, int page, int maxDim)
-        : tab_(std::move(tab)), gen_(gen), path_(std::move(path)), page_(page), maxDim_(maxDim) {}
+    ThumbTask(
+        QPointer<ReaderTab> tab,
+        std::shared_ptr<std::atomic<int>> token,
+        int gen,
+        QString path,
+        int page,
+        int maxDim
+    )
+        : tab_(std::move(tab))
+        , token_(std::move(token))
+        , gen_(gen)
+        , path_(std::move(path))
+        , page_(page)
+        , maxDim_(maxDim) {}
 
     void run() override {
+        if (!token_ || token_->load(std::memory_order_relaxed) != gen_) return;
         QImage img = PdfBridge::instance().renderBgra(path_, page_, 0.8f, maxDim_);
-        if (img.isNull()) return;
+        if (img.isNull() || !token_ || token_->load(std::memory_order_relaxed) != gen_) return;
         QPointer<ReaderTab> tab = tab_;
         const int gen = gen_;
         const int page = page_;
@@ -87,6 +111,7 @@ public:
 
 private:
     QPointer<ReaderTab> tab_;
+    std::shared_ptr<std::atomic<int>> token_;
     int gen_;
     QString path_;
     int page_;
@@ -102,104 +127,14 @@ public:
     static constexpr int kPadBottom = 3;
     static constexpr int kExtraVertical = kPadTop + kLabelGap + kLabelH + kPadBottom;
 
-    explicit ThumbnailDelegate(QObject* parent = nullptr) : QStyledItemDelegate(parent) {}
+    explicit ThumbnailDelegate(const ThumbnailList* list, QObject* parent = nullptr)
+        : QStyledItemDelegate(parent), list_(list) {}
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option,
-               const QModelIndex& index) const override {
-        painter->save();
-        painter->setRenderHint(QPainter::Antialiasing, true);
-        painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+               const QModelIndex& index) const override;
 
-        const QPalette pal = option.palette;
-        const bool selected = (option.state & QStyle::State_Selected) != 0;
-        const bool hovered = (option.state & QStyle::State_MouseOver) != 0;
-
-        if (selected || hovered) {
-            QColor bg = pal.color(QPalette::Highlight);
-            bg.setAlpha(selected ? 45 : 22);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(bg);
-            painter->drawRoundedRect(QRectF(option.rect.adjusted(2, 1, -2, -1)), 6.0, 6.0);
-        }
-
-        const int imgW = std::max(24, option.rect.width() - kPadX * 2);
-        const int imgH = std::max(24, option.rect.height() - kExtraVertical);
-        const QRect imgRect(option.rect.left() + kPadX, option.rect.top() + kPadTop, imgW, imgH);
-
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(QColor(QStringLiteral("#ffffff")));
-        painter->drawRect(imgRect);
-
-        const QImage thumb = index.data(Qt::UserRole).value<QImage>();
-        if (!thumb.isNull()) {
-            painter->drawImage(imgRect, thumb);
-        }
-
-        painter->setBrush(Qt::NoBrush);
-        painter->setPen(QPen(pal.color(selected ? QPalette::Highlight : QPalette::Mid),
-                             selected ? 1.5 : 1.0));
-        painter->drawRect(QRectF(imgRect).adjusted(0.5, 0.5, -0.5, -0.5));
-
-        const QRect labelRect(
-            option.rect.left() + 4,
-            imgRect.bottom() + 1 + kLabelGap,
-            option.rect.width() - 8,
-            kLabelH);
-        QFont font = option.font;
-        font.setPointSizeF(std::max(8.0, font.pointSizeF() - 0.5));
-        if (selected) font.setBold(true);
-        painter->setFont(font);
-        painter->setPen(pal.color(selected ? QPalette::Highlight : QPalette::Text));
-        painter->drawText(labelRect, Qt::AlignHCenter | Qt::AlignVCenter,
-                          index.data(Qt::DisplayRole).toString());
-
-        painter->restore();
-    }
-};
-
-class ThumbnailList : public QListWidget {
-public:
-    explicit ThumbnailList(QWidget* parent = nullptr) : QListWidget(parent) {
-        setObjectName(QStringLiteral("thumbnailRail"));
-        setViewMode(QListView::ListMode);
-        setFlow(QListView::TopToBottom);
-        setWrapping(false);
-        setSpacing(0);
-        setUniformItemSizes(false);
-        setResizeMode(QListView::Adjust);
-        setMovement(QListView::Static);
-        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-        setMouseTracking(true);
-        setItemDelegate(new ThumbnailDelegate(this));
-    }
-
-    void updateItemSizes() {
-        const int vpW = std::max(80, viewport()->width());
-        const int imgW = std::max(40, vpW - ThumbnailDelegate::kPadX * 2);
-        bool changed = false;
-        for (int row = 0; row < count(); ++row) {
-            if (QListWidgetItem* it = item(row)) {
-                const double aspectRaw = it->data(Qt::UserRole + 1).toDouble();
-                const double aspect = (aspectRaw > 0.05) ? aspectRaw : 1.414;
-                const int imgH = std::clamp(qRound(imgW * aspect), 32, qRound(imgW * 2.2));
-                const QSize nextHint(vpW, imgH + ThumbnailDelegate::kExtraVertical);
-                if (it->sizeHint() != nextHint) {
-                    it->setSizeHint(nextHint);
-                    changed = true;
-                }
-            }
-        }
-        if (changed) {
-            doItemsLayout();
-        }
-    }
-
-protected:
-    void resizeEvent(QResizeEvent* event) override {
-        QListWidget::resizeEvent(event);
-        updateItemSizes();
-    }
+private:
+    const ThumbnailList* list_ = nullptr;
 };
 
 class OutlineTask : public QRunnable {
@@ -270,10 +205,245 @@ private:
 
 } // namespace
 
+class ThumbnailList : public QListWidget {
+public:
+    std::function<void(int, QPointF)> onNavigateFraction;
+
+    explicit ThumbnailList(QWidget* parent = nullptr) : QListWidget(parent) {
+        setObjectName(QStringLiteral("thumbnailRail"));
+        setViewMode(QListView::ListMode);
+        setFlow(QListView::TopToBottom);
+        setWrapping(false);
+        setSpacing(0);
+        setUniformItemSizes(false);
+        setResizeMode(QListView::Adjust);
+        setMovement(QListView::Static);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        setMouseTracking(true);
+        setItemDelegate(new ThumbnailDelegate(this, this));
+    }
+
+    int viewportPage() const { return viewportPage_; }
+    QRectF viewportRect() const { return viewportRect_; }
+
+    void setViewportMarker(int page, const QRectF& frac) {
+        const QRectF next = (!frac.isValid() || frac.isEmpty()) ? QRectF() : frac;
+        if (viewportPage_ == page && viewportRect_ == next) {
+            return;
+        }
+        const int prevPage = viewportPage_;
+        viewportPage_ = page;
+        viewportRect_ = next;
+        if (prevPage >= 0 && prevPage < count()) {
+            if (QListWidgetItem* it = item(prevPage)) {
+                viewport()->update(visualItemRect(it));
+            }
+        }
+        if (page >= 0 && page < count()) {
+            if (QListWidgetItem* it = item(page)) {
+                viewport()->update(visualItemRect(it));
+            }
+        }
+    }
+
+    QRectF imageRectForRow(int row) const {
+        QListWidgetItem* it = (row >= 0 && row < count()) ? item(row) : nullptr;
+        if (!it) return {};
+        const QRect r = visualItemRect(it);
+        if (r.isEmpty()) return {};
+        const int imgW = std::max(24, r.width() - ThumbnailDelegate::kPadX * 2);
+        const int imgH = std::max(24, r.height() - ThumbnailDelegate::kExtraVertical);
+        return QRectF(r.left() + ThumbnailDelegate::kPadX, r.top() + ThumbnailDelegate::kPadTop, imgW, imgH);
+    }
+
+    void updateItemSizes() {
+        const int vpW = std::max(80, viewport()->width());
+        const int imgW = std::max(40, vpW - ThumbnailDelegate::kPadX * 2);
+        bool changed = false;
+        for (int row = 0; row < count(); ++row) {
+            if (QListWidgetItem* it = item(row)) {
+                const double aspectRaw = it->data(Qt::UserRole + 1).toDouble();
+                const double aspect = (aspectRaw > 0.05) ? aspectRaw : 1.414;
+                const int imgH = std::clamp(qRound(imgW * aspect), 32, qRound(imgW * 2.2));
+                const QSize nextHint(vpW, imgH + ThumbnailDelegate::kExtraVertical);
+                if (it->sizeHint() != nextHint) {
+                    it->setSizeHint(nextHint);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            doItemsLayout();
+        }
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QListWidget::resizeEvent(event);
+        updateItemSizes();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && !viewportRect_.isEmpty() && viewportPage_ >= 0) {
+            const QRectF marker = markerRect();
+            const QRectF imgRect = imageRectForRow(viewportPage_);
+            if (!marker.isEmpty() && !imgRect.isEmpty() && marker.contains(event->position())) {
+                draggingMarker_ = true;
+                const double fx = (event->position().x() - imgRect.left()) / imgRect.width();
+                const double fy = (event->position().y() - imgRect.top()) / imgRect.height();
+                dragOffset_ = QPointF(fx - viewportRect_.x(), fy - viewportRect_.y());
+                setCursor(Qt::ClosedHandCursor);
+                event->accept();
+                return;
+            }
+            if (!imgRect.isEmpty() && imgRect.contains(event->position()) && onNavigateFraction) {
+                draggingMarker_ = true;
+                const double w = std::clamp(viewportRect_.width(), 0.0, 1.0);
+                const double h = std::clamp(viewportRect_.height(), 0.0, 1.0);
+                dragOffset_ = QPointF(w * 0.5, h * 0.5);
+                navigateMarkerTo(event->position(), imgRect);
+                setCursor(Qt::ClosedHandCursor);
+                event->accept();
+                return;
+            }
+        }
+        QListWidget::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (draggingMarker_ && viewportPage_ >= 0) {
+            const QRectF imgRect = imageRectForRow(viewportPage_);
+            if (!imgRect.isEmpty()) {
+                navigateMarkerTo(event->position(), imgRect);
+            }
+            event->accept();
+            return;
+        }
+        if (!viewportRect_.isEmpty() && viewportPage_ >= 0 && markerRect().contains(event->position())) {
+            setCursor(Qt::OpenHandCursor);
+        } else if (cursor().shape() == Qt::OpenHandCursor) {
+            unsetCursor();
+        }
+        QListWidget::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (draggingMarker_ && event->button() == Qt::LeftButton) {
+            draggingMarker_ = false;
+            unsetCursor();
+            event->accept();
+            return;
+        }
+        QListWidget::mouseReleaseEvent(event);
+    }
+
+private:
+    QRectF markerRect() const {
+        if (viewportPage_ < 0 || viewportRect_.isEmpty()) return {};
+        const QRectF imgRect = imageRectForRow(viewportPage_);
+        if (imgRect.isEmpty()) return {};
+        const double mw = std::max(4.0, viewportRect_.width() * imgRect.width());
+        const double mh = std::max(4.0, viewportRect_.height() * imgRect.height());
+        return QRectF(
+            imgRect.left() + viewportRect_.x() * imgRect.width(),
+            imgRect.top() + viewportRect_.y() * imgRect.height(),
+            mw,
+            mh);
+    }
+
+    void navigateMarkerTo(const QPointF& pos, const QRectF& imgRect) {
+        if (!onNavigateFraction || viewportRect_.isEmpty()) return;
+        const double fx = (pos.x() - imgRect.left()) / std::max(1.0, imgRect.width());
+        const double fy = (pos.y() - imgRect.top()) / std::max(1.0, imgRect.height());
+        const double w = std::clamp(viewportRect_.width(), 0.0, 1.0);
+        const double h = std::clamp(viewportRect_.height(), 0.0, 1.0);
+        const double left = std::clamp(fx - dragOffset_.x(), 0.0, 1.0 - w);
+        const double top = std::clamp(fy - dragOffset_.y(), 0.0, 1.0 - h);
+        onNavigateFraction(viewportPage_, QPointF(left + w * 0.5, top + h * 0.5));
+    }
+
+    int viewportPage_ = -1;
+    QRectF viewportRect_;
+    bool draggingMarker_ = false;
+    QPointF dragOffset_;
+};
+
+void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
+                              const QModelIndex& index) const {
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    const QPalette pal = option.palette;
+    const bool selected = (option.state & QStyle::State_Selected) != 0;
+    const bool hovered = (option.state & QStyle::State_MouseOver) != 0;
+
+    if (selected || hovered) {
+        QColor bg = pal.color(QPalette::Highlight);
+        bg.setAlpha(selected ? 45 : 22);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(bg);
+        painter->drawRoundedRect(QRectF(option.rect.adjusted(2, 1, -2, -1)), 6.0, 6.0);
+    }
+
+    const int imgW = std::max(24, option.rect.width() - kPadX * 2);
+    const int imgH = std::max(24, option.rect.height() - kExtraVertical);
+    const QRect imgRect(option.rect.left() + kPadX, option.rect.top() + kPadTop, imgW, imgH);
+
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(QStringLiteral("#ffffff")));
+    painter->drawRect(imgRect);
+
+    const QImage thumb = index.data(Qt::UserRole).value<QImage>();
+    if (!thumb.isNull()) {
+        painter->drawImage(imgRect, thumb);
+    }
+
+    painter->setBrush(Qt::NoBrush);
+    painter->setPen(QPen(pal.color(selected ? QPalette::Highlight : QPalette::Mid),
+                         selected ? 1.5 : 1.0));
+    painter->drawRect(QRectF(imgRect).adjusted(0.5, 0.5, -0.5, -0.5));
+
+    if (list_ && list_->viewportPage() == index.row() && !list_->viewportRect().isEmpty()) {
+        const QRectF vf = list_->viewportRect();
+        const double mw = std::max(4.0, vf.width() * imgRect.width());
+        const double mh = std::max(4.0, vf.height() * imgRect.height());
+        const QRectF marker(
+            imgRect.left() + vf.x() * imgRect.width(),
+            imgRect.top() + vf.y() * imgRect.height(),
+            std::min(static_cast<double>(imgRect.width()), mw),
+            std::min(static_cast<double>(imgRect.height()), mh));
+        painter->save();
+        painter->setClipRect(imgRect);
+        painter->setRenderHint(QPainter::Antialiasing, false);
+        painter->setBrush(QColor(0, 120, 215, 45));
+        painter->setPen(QPen(QColor(0, 100, 210), 2.0));
+        painter->drawRect(marker.adjusted(0.5, 0.5, -0.5, -0.5));
+        painter->restore();
+    }
+
+    const QRect labelRect(
+        option.rect.left() + 4,
+        imgRect.bottom() + 1 + kLabelGap,
+        option.rect.width() - 8,
+        kLabelH);
+    QFont font = option.font;
+    font.setPointSizeF(std::max(8.0, font.pointSizeF() - 0.5));
+    if (selected) font.setBold(true);
+    painter->setFont(font);
+    painter->setPen(pal.color(selected ? QPalette::Highlight : QPalette::Text));
+    painter->drawText(labelRect, Qt::AlignHCenter | Qt::AlignVCenter,
+                      index.data(Qt::DisplayRole).toString());
+
+    painter->restore();
+}
+
 ReaderTab::ReaderTab(
     SceneService* service, int sidebarWidth, bool cpuDefault, bool darkTheme, bool docNight,
     QWidget* parent)
-    : QWidget(parent) {
+    : QWidget(parent)
+    , thumbGenToken_(std::make_shared<std::atomic<int>>(0)) {
     auto* layout = new QHBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -485,16 +655,55 @@ ReaderTab::ReaderTab(
     connect(canvas_, &Dx12Canvas::zoomChanged, this, &ReaderTab::tabUpdated);
     connect(canvas_, &Dx12Canvas::toolModeChanged, this, [this]() { emit tabUpdated(); });
     connect(canvas_, &Dx12Canvas::selectionChanged, this, [this]() { emit tabUpdated(); });
+    connect(canvas_, &Dx12Canvas::viewportFractionChanged, this, [this](int page, const QRectF& frac) {
+        if (thumbs_) {
+            thumbs_->setViewportMarker(page, frac);
+        }
+    });
+    thumbs_->onNavigateFraction = [this](int page, QPointF normCenter) {
+        if (page != canvas_->currentPage()) {
+            recordHistory(page);
+        }
+        canvas_->centerOnPageFraction(page, normCenter);
+    };
 }
 
 ReaderTab::~ReaderTab() {
     ++thumbGen_;
+    if (thumbGenToken_) {
+        thumbGenToken_->store(thumbGen_, std::memory_order_relaxed);
+    }
     ++outlineGen_;
     ++searchGen_;
     if (rhwpProcess_ && rhwpProcess_->state() != QProcess::NotRunning) {
         rhwpProcess_->kill();
         rhwpProcess_->waitForFinished(1500);
     }
+}
+
+void ReaderTab::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    requestVisibleThumbnails();
+    if (thumbs_ && canvas_) {
+        thumbs_->setViewportMarker(canvas_->currentPage(), canvas_->currentPageVisibleFraction());
+    }
+}
+
+void ReaderTab::hideEvent(QHideEvent* event) {
+    ++thumbGen_;
+    if (thumbGenToken_) {
+        thumbGenToken_->store(thumbGen_, std::memory_order_relaxed);
+    }
+    if (thumbs_) {
+        for (int row = 0; row < thumbs_->count(); ++row) {
+            if (QListWidgetItem* it = thumbs_->item(row)) {
+                if (it->data(Qt::UserRole).isNull()) {
+                    requestedThumbs_.remove(row);
+                }
+            }
+        }
+    }
+    QWidget::hideEvent(event);
 }
 
 bool ReaderTab::openPath(const QString& path, QString* errorOut) {
@@ -580,7 +789,11 @@ bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) 
 
 void ReaderTab::populateThumbnails() {
     ++thumbGen_;
+    if (thumbGenToken_) {
+        thumbGenToken_->store(thumbGen_, std::memory_order_relaxed);
+    }
     requestedThumbs_.clear();
+    thumbs_->setViewportMarker(-1, QRectF());
     thumbs_->blockSignals(true);
     thumbs_->clear();
     const int n = canvas_->pageCount();
@@ -592,16 +805,17 @@ void ReaderTab::populateThumbnails() {
         thumbs_->addItem(item);
     }
     if (n > 0) thumbs_->setCurrentRow(0);
-    if (auto* thumbList = static_cast<ThumbnailList*>(thumbs_)) {
-        thumbList->updateItemSizes();
-    }
+    thumbs_->updateItemSizes();
     thumbs_->blockSignals(false);
     requestVisibleThumbnails();
 }
 
 void ReaderTab::requestVisibleThumbnails() {
     const int n = canvas_->pageCount();
-    if (n <= 0 || renderPdfPath_.isEmpty()) return;
+    if (n <= 0 || renderPdfPath_.isEmpty() || !isVisible() ||
+        !sidebarContainer_->isVisible() || sidebarMode_ != QStringLiteral("thumbnails")) {
+        return;
+    }
 
     int firstRow = std::max(0, canvas_->currentPage() - 4);
     int lastRow = std::min(n - 1, canvas_->currentPage() + 8);
@@ -626,7 +840,7 @@ void ReaderTab::requestVisibleThumbnails() {
         if (!requestedThumbs_.contains(i)) {
             requestedThumbs_.insert(i);
             QThreadPool::globalInstance()->start(
-                new ThumbTask(QPointer<ReaderTab>(this), thumbGen_, renderPdfPath_, i, maxDim));
+                new ThumbTask(QPointer<ReaderTab>(this), thumbGenToken_, thumbGen_, renderPdfPath_, i, maxDim));
         }
     }
 }
@@ -946,7 +1160,7 @@ MainWindow::MainWindow(bool smokeMode, QWidget* parent)
                  (themePref == QStringLiteral("system") && SettingsStore::isSystemDarkTheme());
     cpuDefault_ = (settings_.renderBackend() == QStringLiteral("cpu"));
 
-    setWindowTitle(QStringLiteral("Leaflet [Native Qt]"));
+    setWindowTitle(formatMainWindowTitle());
     resize(1240, 840);
     setMinimumSize(720, 480);
     setAcceptDrops(true);
@@ -2156,7 +2370,7 @@ void MainWindow::syncToolbar() {
     }
 
     if (!tab) {
-        setWindowTitle(QStringLiteral("Leaflet [Native Qt]"));
+        setWindowTitle(formatMainWindowTitle());
         pageStatusLabel_->setText(QString());
         zoomSpin_->blockSignals(true);
         zoomSpin_->setValue(100);
@@ -2172,8 +2386,7 @@ void MainWindow::syncToolbar() {
         tabs_->setTabToolTip(idx, QDir::toNativeSeparators(tab->displayPath()));
     }
 
-    setWindowTitle(
-        QStringLiteral("%1 — Leaflet [Native Qt]").arg(QFileInfo(tab->displayPath()).fileName()));
+    setWindowTitle(formatMainWindowTitle(QFileInfo(tab->displayPath()).fileName()));
 
     const bool isFav = settings_.isFavorite(tab->displayPath());
     favAct_->setIcon(isFav

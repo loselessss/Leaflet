@@ -358,7 +358,11 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     mf.setBold(true);
     modeLabel->setFont(mf);
 
-    auto* ver = new QLabel(QStringLiteral("v1.41.4 · Native Qt 6 + DX12"), this);
+    const QString qaVer = qEnvironmentVariable("LEAFLET_QA_VERSION");
+    const QString verText = qaVer.isEmpty()
+                                ? QStringLiteral("v1.41.4 · Native Qt 6 + DX12")
+                                : QStringLiteral("v%1 [QA %1] · Native Qt 6 + DX12").arg(qaVer);
+    auto* ver = new QLabel(verText, this);
     ver->setObjectName(QStringLiteral("subtitle"));
 
     auto* titleRow = new QHBoxLayout();

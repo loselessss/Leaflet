@@ -10,8 +10,10 @@
 
 - 네이티브 Qt 6 GPU 셸(`native/qt_shell`)의 GPU 장면 임포트와 CPU 폴백·확대 렌더링 오류를 수정했습니다.
   - GPU 장면 워커 결과 파서의 64바이트 `LFSW` 헤더 오프셋(`Invalid LFDC header`) 및 `LFZ1` 청크·LZ4 압축 이미지 임포트(`spdf_d2d_import_packed_rust_scene`)를 지원하고, 실패 시 정확한 HRESULT/DX12 미지원 사유를 표시합니다.
+  - CMYK/ICC 색상 관리 문서와 휘도(Luminosity) 소프트 마스크가 포함된 PDF도 DX12 GPU 장면으로 바로 임포트되도록 색상·CMYK 환경 변수(`LEAFLET_DX12_COLOR_IMPORT`·`LEAFLET_DX12_CMYK`·`LEAFLET_CMYK_PAGE`)와 65×65×65 3D LUT(`spdf_d2d_set_luminosity_lut`) 업로드를 적용했습니다.
   - 페이지가 CPU 폴백으로 전환되거나 보이는 페이지에 CPU 폴백이 포함될 때 탭 제목 배지(`CPU` / `CPU+GPU`)가 실제 렌더링 경로와 일치하도록 동기화했습니다.
   - CPU 렌더링 및 CPU 폴백 페이지에서 확대 시 전체 페이지 저해상도 비트맵에 머무르지 않고, `leaflet_pdf_render_clip_bgra`로 화면에 보이는 영역만 최대 3200% 배율까지 고해상도로 다시 렌더링하도록 개선했습니다.
+  - 여러 탭을 빠르게 오갈 때 숨겨진 탭의 DX12 표면과 대기 작업을 세대별로 즉시 정리해 화면 멈춤 현상을 수정했고, 확대 시 왼쪽 썸네일 패널에 파란색 현재 보기 영역 상자(클릭·드래그 이동 지원)를 복원했습니다.
 - 고해상도 화면에서 3200% 확대 시 DX12 배율 제한으로 CPU 렌더링으로 전환되는 문제를 수정했습니다. GPU 오류로 CPU 렌더링으로 전환할 때 화면을 다시 구성해 확대·축소 결과가 표시되도록 했습니다.
 - DX12에서 큰 내부 좌표를 사용하는 PDF의 선을 페이지 좌표로 변환한 뒤 검사하도록 수정했습니다.
 

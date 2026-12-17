@@ -84,6 +84,7 @@ PdfBridge::PdfBridge() {
     fnSearch_ = reinterpret_cast<SearchPageFn>(GetProcAddress(mod, "leaflet_pdf_search_page"));
     fnSelect_ = reinterpret_cast<SelectTextFn>(GetProcAddress(mod, "leaflet_pdf_select_text"));
     fnOutline_ = reinterpret_cast<OutlineFn>(GetProcAddress(mod, "leaflet_pdf_outline"));
+    fnLuminosityLut_ = reinterpret_cast<LuminosityLutFn>(GetProcAddress(mod, "leaflet_pdf_luminosity_lut"));
 
     if (!fnVersion_ || !fnFree_ || !fnInspect_ || !fnRender_) {
         loadError_ = QStringLiteral("Missing PDF exports in %1").arg(bridgeDll_);
@@ -333,4 +334,27 @@ QVector<PdfOutlineItem> PdfBridge::outline(const QString& pdfPath) const {
         items.append(item);
     }
     return items;
+}
+
+const QByteArray& PdfBridge::luminosityLut(int* outEdge) const {
+    QMutexLocker locker(&mu_);
+    if (!lutBuilt_) {
+        lutBuilt_ = true;
+        if (loaded_ && fnLuminosityLut_) {
+            constexpr int kEdge = 65;
+            unsigned char* raw = nullptr;
+            int size = 0;
+            if (fnLuminosityLut_(kEdge, &raw, &size) && raw && size > 0) {
+                lutBytes_ = QByteArray(reinterpret_cast<const char*>(raw), size);
+                lutEdge_ = kEdge;
+            }
+            if (raw) {
+                fnFree_(raw);
+            }
+        }
+    }
+    if (outEdge) {
+        *outEdge = lutEdge_;
+    }
+    return lutBytes_;
 }

@@ -147,6 +147,24 @@ void SceneService::requestScene(int generation, const QString& pdfPath, int page
     }
 }
 
+void SceneService::cancelGeneration(int generation) {
+    for (auto it = pending_.begin(); it != pending_.end();) {
+        if (it.value().generation == generation) {
+            QFile cancelFile(QDir(serviceDir_.path()).filePath(it.value().id + QStringLiteral(".cancel")));
+            if (cancelFile.open(QIODevice::WriteOnly)) {
+                cancelFile.close();
+            }
+            QFile::remove(it.value().resultPath);
+            it = pending_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (pending_.isEmpty() && pollTimer_) {
+        pollTimer_->stop();
+    }
+}
+
 void SceneService::cancelAll() {
     if (pollTimer_) {
         pollTimer_->stop();

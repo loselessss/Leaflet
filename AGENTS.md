@@ -56,7 +56,7 @@
 
 ## Windows builds
 
-- The user runs `run.py` for local QA. For native renderer changes, build and install the updated DLLs into native/bin before handing off. Verify that the app launched by `run.py` loads those DLLs without a path override. Before replacing an existing renderer build, keep the previous matching DLLs available together for local rollback.
+- The user primarily runs `run_profile.pyw` (and `run.py`) for local QA. For native renderer or native Qt shell changes, build and install the updated DLLs into `native/bin` (and deploy `native/bin/qt_shell/leaflet-qt.exe` via `native/build_qt_shell.bat`) before handing off or committing so `run_profile.pyw` and `run.py` immediately load the latest build. Verify that the app launched by `run_profile.pyw` / `run.py` loads those binaries without a path override. Before replacing an existing renderer build, keep the previous matching DLLs available together for local rollback.
 
 - Run `tools/build/build_exe.bat` first. It generates icons and builds the application with PyInstaller.
 - Run `tools/build/build_installer.bat` only after the executable and OCR worker outputs exist.

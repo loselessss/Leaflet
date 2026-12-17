@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QImage>
 #include <QMutex>
 #include <QPointF>
@@ -50,6 +51,7 @@ public:
     QVector<QRectF> searchPage(const QString& pdfPath, int pageIndex, const QString& query) const;
     PdfSelection selectText(const QString& pdfPath, int pageIndex, QPointF a, QPointF b) const;
     QVector<PdfOutlineItem> outline(const QString& pdfPath) const;
+    const QByteArray& luminosityLut(int* outEdge = nullptr) const;
 
 private:
     PdfBridge();
@@ -67,6 +69,7 @@ private:
     using SelectTextFn = int(*)(
         const char*, int, float, float, float, float, float*, int, int*, char**) noexcept;
     using OutlineFn = int(*)(const char*, char**) noexcept;
+    using LuminosityLutFn = int(*)(int, unsigned char**, int*) noexcept;
 
     mutable QMutex mu_;
     bool loaded_ = false;
@@ -74,6 +77,10 @@ private:
     QString bridgeDll_;
     QString mupdfDll_;
     QString mupdfVersion_;
+
+    mutable bool lutBuilt_ = false;
+    mutable int lutEdge_ = 0;
+    mutable QByteArray lutBytes_;
 
     VersionFn fnVersion_ = nullptr;
     FreeFn fnFree_ = nullptr;
@@ -83,4 +90,5 @@ private:
     SearchPageFn fnSearch_ = nullptr;
     SelectTextFn fnSelect_ = nullptr;
     OutlineFn fnOutline_ = nullptr;
+    LuminosityLutFn fnLuminosityLut_ = nullptr;
 };

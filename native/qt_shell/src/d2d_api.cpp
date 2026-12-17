@@ -106,6 +106,7 @@ const D2dApi& loadD2dApi() {
     resolveOptional(mod, "spdf_d2d_draw_scene_motion", api.draw_scene_motion);
     resolveOptional(mod, "spdf_d2d_stroke_rect", api.stroke_rect);
     resolveOptional(mod, "spdf_d2d_set_document_night_lut", api.set_document_night_lut);
+    resolveOptional(mod, "spdf_d2d_set_luminosity_lut", api.set_luminosity_lut);
     resolveOptional(mod, "spdf_d2d_apply_document_night", api.apply_document_night);
     resolveOptional(mod, "spdf_document_night_mask", api.document_night_mask);
     resolveOptional(mod, "spdf_d2d_sharp_event", api.sharp_event);

@@ -23,6 +23,8 @@ struct D2dApi {
         void*, float, float, float, float, std::uint32_t, float) noexcept;
     using SetDocumentNightLutFn = std::int32_t(*)(
         void*, const unsigned char*, std::uint32_t, std::uint32_t) noexcept;
+    using SetLuminosityLutFn = std::int32_t(*)(
+        void*, const unsigned char*, std::uint32_t, std::uint32_t) noexcept;
     using ApplyDocumentNightFn = std::int32_t(*)(
         void*, const SpdfD2DNightPage*, std::uint32_t) noexcept;
     using DocumentNightMaskFn = std::int32_t(*)(
@@ -56,6 +58,7 @@ struct D2dApi {
     FillRectFn fill_rect = nullptr;
     StrokeRectFn stroke_rect = nullptr;
     SetDocumentNightLutFn set_document_night_lut = nullptr;
+    SetLuminosityLutFn set_luminosity_lut = nullptr;
     ApplyDocumentNightFn apply_document_night = nullptr;
     DocumentNightMaskFn document_night_mask = nullptr;
     CreateBitmapFn create_bitmap = nullptr;

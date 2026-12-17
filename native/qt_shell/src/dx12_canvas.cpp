@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QHideEvent>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMetaObject>
@@ -29,6 +30,12 @@ constexpr double kCanvasMargin = 20.0;
 constexpr double kMinZoom = 0.25;
 constexpr double kMaxZoom = 32.0;
 
+std::atomic<int> gNextCanvasGeneration{1};
+
+int nextCanvasGeneration() {
+    return gNextCanvasGeneration.fetch_add(1, std::memory_order_relaxed);
+}
+
 QString utf16ZString(const wchar_t* buf, size_t maxLen) {
     size_t len = 0;
     while (len < maxLen && buf[len] != L'\0') {
@@ -41,20 +48,28 @@ class CpuRenderTask : public QRunnable {
 public:
     CpuRenderTask(
         QPointer<Dx12Canvas> target,
+        std::shared_ptr<std::atomic<int>> genToken,
         int generation,
         QString pdfPath,
         int pageIndex,
         double scale
     )
         : target_(std::move(target))
+        , genToken_(std::move(genToken))
         , generation_(generation)
         , pdfPath_(std::move(pdfPath))
         , pageIndex_(pageIndex)
         , scale_(scale) {}
 
     void run() override {
+        if (!genToken_ || genToken_->load(std::memory_order_relaxed) != generation_) {
+            return;
+        }
         QImage image = PdfBridge::instance().renderBgra(
             pdfPath_, pageIndex_, static_cast<float>(scale_), 2048);
+        if (!genToken_ || genToken_->load(std::memory_order_relaxed) != generation_) {
+            return;
+        }
         QPointer<Dx12Canvas> target = target_;
         const int gen = generation_;
         const int page = pageIndex_;
@@ -72,6 +87,7 @@ public:
 
 private:
     QPointer<Dx12Canvas> target_;
+    std::shared_ptr<std::atomic<int>> genToken_;
     int generation_;
     QString pdfPath_;
     int pageIndex_;
@@ -82,6 +98,7 @@ class CpuSharpTask : public QRunnable {
 public:
     CpuSharpTask(
         QPointer<Dx12Canvas> target,
+        std::shared_ptr<std::atomic<int>> genToken,
         int generation,
         QString pdfPath,
         int pageIndex,
@@ -89,6 +106,7 @@ public:
         QRectF pageClip
     )
         : target_(std::move(target))
+        , genToken_(std::move(genToken))
         , generation_(generation)
         , pdfPath_(std::move(pdfPath))
         , pageIndex_(pageIndex)
@@ -96,8 +114,14 @@ public:
         , pageClip_(pageClip) {}
 
     void run() override {
+        if (!genToken_ || genToken_->load(std::memory_order_relaxed) != generation_) {
+            return;
+        }
         PdfClipRender rendered = PdfBridge::instance().renderClipBgra(
             pdfPath_, pageIndex_, static_cast<float>(scale_), pageClip_, 4096);
+        if (!genToken_ || genToken_->load(std::memory_order_relaxed) != generation_) {
+            return;
+        }
         QPointer<Dx12Canvas> target = target_;
         const int gen = generation_;
         const int page = pageIndex_;
@@ -115,6 +139,7 @@ public:
 
 private:
     QPointer<Dx12Canvas> target_;
+    std::shared_ptr<std::atomic<int>> genToken_;
     int generation_;
     QString pdfPath_;
     int pageIndex_;
@@ -126,22 +151,30 @@ class NightMaskTask : public QRunnable {
 public:
     NightMaskTask(
         QPointer<Dx12Canvas> target,
+        std::shared_ptr<std::atomic<int>> genToken,
         int generation,
         QString pdfPath,
         int pageIndex
     )
         : target_(std::move(target))
+        , genToken_(std::move(genToken))
         , generation_(generation)
         , pdfPath_(std::move(pdfPath))
         , pageIndex_(pageIndex) {}
 
     void run() override {
+        if (!genToken_ || genToken_->load(std::memory_order_relaxed) != generation_) {
+            return;
+        }
         const auto& api = loadD2dApi();
         bool skipped = true;
         QImage maskImg;
 
         if (api.isLoaded() && api.document_night_mask) {
             QImage preview = PdfBridge::instance().renderBgra(pdfPath_, pageIndex_, 0.6f, 512);
+            if (!genToken_ || genToken_->load(std::memory_order_relaxed) != generation_) {
+                return;
+            }
             if (!preview.isNull()) {
                 const QImage src = (preview.format() == QImage::Format_ARGB32)
                                        ? preview
@@ -170,6 +203,9 @@ public:
             }
         }
 
+        if (!genToken_ || genToken_->load(std::memory_order_relaxed) != generation_) {
+            return;
+        }
         QPointer<Dx12Canvas> target = target_;
         const int gen = generation_;
         const int page = pageIndex_;
@@ -186,6 +222,7 @@ public:
 
 private:
     QPointer<Dx12Canvas> target_;
+    std::shared_ptr<std::atomic<int>> genToken_;
     int generation_;
     QString pdfPath_;
     int pageIndex_;
@@ -195,7 +232,9 @@ private:
 
 Dx12Canvas::Dx12Canvas(SceneService* service, QWidget* parent)
     : QWidget(parent)
-    , service_(service) {
+    , service_(service)
+    , generation_(nextCanvasGeneration())
+    , genToken_(std::make_shared<std::atomic<int>>(generation_)) {
     setAttribute(Qt::WA_NativeWindow, true);
     setAttribute(Qt::WA_PaintOnScreen, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
@@ -215,13 +254,26 @@ Dx12Canvas::Dx12Canvas(SceneService* service, QWidget* parent)
 }
 
 Dx12Canvas::~Dx12Canvas() {
+    if (service_) {
+        service_->cancelGeneration(generation_);
+    }
+    generation_ = nextCanvasGeneration();
+    if (genToken_) {
+        genToken_->store(generation_, std::memory_order_relaxed);
+    }
     releaseDocumentResources();
     releaseSurface();
 }
 
 void Dx12Canvas::setDocument(const QString& path, const PdfInfo& info) {
+    if (service_) {
+        service_->cancelGeneration(generation_);
+    }
+    generation_ = nextCanvasGeneration();
+    if (genToken_) {
+        genToken_->store(generation_, std::memory_order_relaxed);
+    }
     releaseDocumentResources();
-    ++generation_;
     pdfPath_ = path;
     pageSizes_ = info.pageSizes;
     isCmyk_ = info.isCmyk;
@@ -248,8 +300,14 @@ void Dx12Canvas::setDocument(const QString& path, const PdfInfo& info) {
 }
 
 void Dx12Canvas::clearDocument() {
+    if (service_) {
+        service_->cancelGeneration(generation_);
+    }
+    generation_ = nextCanvasGeneration();
+    if (genToken_) {
+        genToken_->store(generation_, std::memory_order_relaxed);
+    }
     releaseDocumentResources();
-    ++generation_;
     pendingInitialFitWidth_ = false;
     pdfPath_.clear();
     pageSizes_.clear();
@@ -265,7 +323,7 @@ void Dx12Canvas::clearDocument() {
     update();
 }
 
-void Dx12Canvas::releaseDocumentResources() {
+void Dx12Canvas::releaseSurfaceResources() {
     const auto& api = loadD2dApi();
     if (api.isLoaded()) {
         if (surface_ && api.cancel_sharp) {
@@ -300,11 +358,18 @@ void Dx12Canvas::releaseDocumentResources() {
     pendingCpu_.clear();
     pendingCpuSharp_.clear();
     pendingNight_.clear();
+}
+
+void Dx12Canvas::releaseDocumentResources() {
+    releaseSurfaceResources();
     gpuUnsupportedPages_.clear();
     gpuFallbackReasons_.clear();
 }
 
 void Dx12Canvas::ensureSurface() {
+    if (!isVisible()) {
+        return;
+    }
     const auto& api = loadD2dApi();
     if (!api.isLoaded()) {
         return;
@@ -329,6 +394,17 @@ void Dx12Canvas::ensureSurface() {
         surfaceH_ = physH;
         surfaceDpi_ = dpi;
         nightLutUploaded_ = false;
+        if (api.set_luminosity_lut) {
+            int lutEdge = 0;
+            const QByteArray& lut = PdfBridge::instance().luminosityLut(&lutEdge);
+            if (!lut.isEmpty() && lutEdge >= 2) {
+                api.set_luminosity_lut(
+                    surface_,
+                    reinterpret_cast<const unsigned char*>(lut.constData()),
+                    static_cast<std::uint32_t>(lut.size()),
+                    static_cast<std::uint32_t>(lutEdge));
+            }
+        }
         adapterName_ = utf16ZString(info_.adapter_name, SPDF_D2D_ADAPTER_NAME_LENGTH);
         const std::uint32_t res = api.gpu_backend_resources ? api.gpu_backend_resources(surface_) : 0u;
         isDx12_ = (res & 1u) != 0u;
@@ -571,6 +647,90 @@ void Dx12Canvas::emitScrollMetrics() {
     const int valX = std::clamp(static_cast<int>(std::lround(scrollX_)), 0, maxX);
     const int valY = std::clamp(static_cast<int>(std::lround(scrollY_)), 0, maxY);
     emit scrollMetricsChanged(maxX, valX, pageX, maxY, valY, pageY);
+    if (!pageSizes_.isEmpty()) {
+        emit viewportFractionChanged(currentPage_, currentPageVisibleFraction());
+    }
+}
+
+QRectF Dx12Canvas::currentPageVisibleFraction() const {
+    if (pageSizes_.isEmpty() || width() <= 0 || height() <= 0) {
+        return {};
+    }
+    const int page = std::clamp(currentPage_, 0, static_cast<int>(pageSizes_.size()) - 1);
+    const QVector<PageRect> rects = computeLayout();
+    for (const PageRect& r : rects) {
+        if (r.index != page) continue;
+        const QRectF visVp = QRectF(r.left, r.top, r.width, r.height)
+                                 .intersected(QRectF(0.0, 0.0, width(), height()));
+        if (visVp.isEmpty()) {
+            return {};
+        }
+        const double pw = std::max(1.0, pageSizes_[page].width());
+        const double ph = std::max(1.0, pageSizes_[page].height());
+        const QPointF corners[4] = {
+            viewportToPage(r, visVp.topLeft()),
+            viewportToPage(r, visVp.topRight()),
+            viewportToPage(r, visVp.bottomLeft()),
+            viewportToPage(r, visVp.bottomRight()),
+        };
+        double minX = corners[0].x();
+        double maxX = corners[0].x();
+        double minY = corners[0].y();
+        double maxY = corners[0].y();
+        for (int i = 1; i < 4; ++i) {
+            minX = std::min(minX, corners[i].x());
+            maxX = std::max(maxX, corners[i].x());
+            minY = std::min(minY, corners[i].y());
+            maxY = std::max(maxY, corners[i].y());
+        }
+        minX = std::clamp(minX / pw, 0.0, 1.0);
+        maxX = std::clamp(maxX / pw, 0.0, 1.0);
+        minY = std::clamp(minY / ph, 0.0, 1.0);
+        maxY = std::clamp(maxY / ph, 0.0, 1.0);
+        const double fw = maxX - minX;
+        const double fh = maxY - minY;
+        if (fw <= 0.0 || fh <= 0.0 || (fw >= 0.995 && fh >= 0.995)) {
+            return {};
+        }
+        return QRectF(minX, minY, fw, fh);
+    }
+    return {};
+}
+
+void Dx12Canvas::centerOnPageFraction(int pageIndex, const QPointF& normCenter) {
+    if (pageSizes_.isEmpty()) return;
+    const int page = std::clamp(pageIndex, 0, static_cast<int>(pageSizes_.size()) - 1);
+    const double fx = std::clamp(normCenter.x(), 0.0, 1.0);
+    const double fy = std::clamp(normCenter.y(), 0.0, 1.0);
+
+    const double prevScrollX = scrollX_;
+    const double prevScrollY = scrollY_;
+    scrollX_ = 0.0;
+    scrollY_ = 0.0;
+    const QVector<PageRect> rects = computeLayout();
+    scrollX_ = prevScrollX;
+    scrollY_ = prevScrollY;
+    for (const PageRect& r : rects) {
+        if (r.index != page) continue;
+        const QSizeF sz = pageSizes_[page];
+        const QPointF docPt = pageToViewport(r, QPointF(fx * sz.width(), fy * sz.height()));
+        const double viewW = static_cast<double>(width());
+        if (maxContentWidth() > viewW) {
+            scrollX_ = docPt.x() - viewW * 0.5;
+        } else {
+            scrollX_ = 0.0;
+        }
+        scrollY_ = docPt.y() - static_cast<double>(height()) * 0.5;
+        break;
+    }
+
+    currentPage_ = page;
+    clampScroll();
+    sharpRequested_ = false;
+    markMotion();
+    emit pageChanged(currentPage_);
+    emitScrollMetrics();
+    update();
 }
 
 QVector<Dx12Canvas::PageRect> Dx12Canvas::computeLayout() const {
@@ -977,13 +1137,14 @@ void Dx12Canvas::markMotion() {
 }
 
 void Dx12Canvas::onSettleTimeout() {
+    if (!isVisible()) return;
     inMotion_ = false;
     sharpRequested_ = false;
     update();
 }
 
 void Dx12Canvas::onSharpSignaled() {
-    if (!surface_) return;
+    if (!isVisible() || !surface_) return;
     const auto& api = loadD2dApi();
     if (!api.isLoaded()) return;
     const std::int32_t st = api.sharp_status(surface_);
@@ -993,39 +1154,39 @@ void Dx12Canvas::onSharpSignaled() {
 }
 
 void Dx12Canvas::requestGpuPage(int pageIndex, double scale, bool foreground) {
-    if (!service_ || pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
+    if (!isVisible() || !service_ || pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
     if (gpuUnsupportedPages_.contains(pageIndex) || pendingGpu_.contains(pageIndex)) return;
     pendingGpu_.insert(pageIndex);
     service_->requestScene(generation_, pdfPath_, pageIndex, scale, foreground);
 }
 
 void Dx12Canvas::requestCpuPage(int pageIndex, double scale) {
-    if (pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
+    if (!isVisible() || pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
     if (pendingCpu_.contains(pageIndex)) return;
     pendingCpu_.insert(pageIndex);
     QThreadPool::globalInstance()->start(
-        new CpuRenderTask(QPointer<Dx12Canvas>(this), generation_, pdfPath_, pageIndex, scale));
+        new CpuRenderTask(QPointer<Dx12Canvas>(this), genToken_, generation_, pdfPath_, pageIndex, scale));
 }
 
 void Dx12Canvas::requestCpuSharp(int pageIndex, double scale, const QRectF& pageClip) {
-    if (pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
+    if (!isVisible() || pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
     if (pendingCpuSharp_.contains(pageIndex) || !pageClip.isValid() || pageClip.isEmpty()) return;
     pendingCpuSharp_.insert(pageIndex);
     QThreadPool::globalInstance()->start(
-        new CpuSharpTask(QPointer<Dx12Canvas>(this), generation_, pdfPath_, pageIndex, scale, pageClip));
+        new CpuSharpTask(QPointer<Dx12Canvas>(this), genToken_, generation_, pdfPath_, pageIndex, scale, pageClip));
 }
 
 void Dx12Canvas::requestNightMask(int pageIndex) {
-    if (pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
+    if (!isVisible() || pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
     if (nightMaskCache_.contains(pageIndex) || pendingNight_.contains(pageIndex)) return;
     pendingNight_.insert(pageIndex);
     QThreadPool::globalInstance()->start(
-        new NightMaskTask(QPointer<Dx12Canvas>(this), generation_, pdfPath_, pageIndex));
+        new NightMaskTask(QPointer<Dx12Canvas>(this), genToken_, generation_, pdfPath_, pageIndex));
 }
 
 void Dx12Canvas::handleNightMaskReady(int generation, int pageIndex, bool skipped, const QImage& mask) {
     pendingNight_.remove(pageIndex);
-    if (generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size()) {
+    if (!isVisible() || generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size()) {
         return;
     }
     if (skipped || mask.isNull()) {
@@ -1064,7 +1225,7 @@ void Dx12Canvas::handleNightMaskReady(int generation, int pageIndex, bool skippe
 
 void Dx12Canvas::handleCpuRendered(int generation, int pageIndex, double scale, const QImage& image) {
     pendingCpu_.remove(pageIndex);
-    if (generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size() || image.isNull()) {
+    if (!isVisible() || generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size() || image.isNull()) {
         return;
     }
     ensureSurface();
@@ -1100,7 +1261,7 @@ void Dx12Canvas::handleCpuRendered(int generation, int pageIndex, double scale, 
 void Dx12Canvas::handleCpuSharpRendered(
     int generation, int pageIndex, double scale, const QRectF& actualPageRect, const QImage& image) {
     pendingCpuSharp_.remove(pageIndex);
-    if (generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size() ||
+    if (!isVisible() || generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size() ||
         image.isNull() || !actualPageRect.isValid() || actualPageRect.isEmpty()) {
         return;
     }
@@ -1138,7 +1299,7 @@ void Dx12Canvas::handleCpuSharpRendered(
 void Dx12Canvas::onSceneReady(
     int generation, int pageIndex, double scale, const QByteArray& lfsc, quint32 /*commands*/) {
     pendingGpu_.remove(pageIndex);
-    if (generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size()) {
+    if (!isVisible() || generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size()) {
         return;
     }
     ensureSurface();
@@ -1193,7 +1354,7 @@ void Dx12Canvas::onSceneReady(
 
 void Dx12Canvas::onSceneFailed(int generation, int pageIndex, const QString& reason) {
     pendingGpu_.remove(pageIndex);
-    if (generation != generation_) return;
+    if (!isVisible() || generation != generation_) return;
     gpuUnsupportedPages_.insert(pageIndex);
     gpuFallbackReasons_.insert(pageIndex, reason);
     emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
@@ -1203,6 +1364,7 @@ void Dx12Canvas::onSceneFailed(int generation, int pageIndex, const QString& rea
 }
 
 void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
+    if (!isVisible()) return;
     if (pendingInitialFitWidth_ && !pageSizes_.isEmpty() && width() > 200) {
         pendingInitialFitWidth_ = false;
         fitWidth();
@@ -1227,6 +1389,7 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
         if (primary != currentPage_) {
             currentPage_ = primary;
             emit pageChanged(currentPage_);
+            emit viewportFractionChanged(currentPage_, currentPageVisibleFraction());
         }
 
         const double viewH = static_cast<double>(height());
@@ -1576,6 +1739,24 @@ void Dx12Canvas::showEvent(QShowEvent* event) {
     ensureSurface();
     emitScrollMetrics();
     update();
+}
+
+void Dx12Canvas::hideEvent(QHideEvent* event) {
+    settleTimer_.stop();
+    panning_ = false;
+    selecting_ = false;
+    inMotion_ = false;
+    sharpRequested_ = false;
+    if (service_) {
+        service_->cancelGeneration(generation_);
+    }
+    generation_ = nextCanvasGeneration();
+    if (genToken_) {
+        genToken_->store(generation_, std::memory_order_relaxed);
+    }
+    releaseSurfaceResources();
+    releaseSurface();
+    QWidget::hideEvent(event);
 }
 
 void Dx12Canvas::wheelEvent(QWheelEvent* event) {

@@ -18,6 +18,7 @@ public:
     QString unavailableReason() const { return unavailableReason_; }
 
     void requestScene(int generation, const QString& pdfPath, int pageIndex, double scale, bool foreground);
+    void cancelGeneration(int generation);
     void cancelAll();
 
 signals:
