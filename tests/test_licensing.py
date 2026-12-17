@@ -64,12 +64,19 @@ class LicensingTests(unittest.TestCase):
                 "info": {"name": "mystery", "version": "1"}, "urls": []})
 
     def test_qt_mapping_is_version_specific(self):
-        def fetch(url):
+        def fetch_qt5(url):
             return {"info": {"name": "PyQt5-Qt5", "version": url.split("/")[-2]}, "urls": []}
         self.assertIn("qt-everywhere-src-5.15.2.tar.xz", source_record(
-            {"name": "PyQt5-Qt5", "version": "5.15.2"}, fetch)["url"])
+            {"name": "PyQt5-Qt5", "version": "5.15.2"}, fetch_qt5)["url"])
         with self.assertRaises(ValueError):
-            source_record({"name": "PyQt5-Qt5", "version": "5.99.0"}, fetch)
+            source_record({"name": "PyQt5-Qt5", "version": "5.99.0"}, fetch_qt5)
+
+        def fetch_qt_apps(url):
+            return {"info": {"name": "qt5-applications", "version": url.split("/")[-2]}, "urls": []}
+        self.assertIn("qt-everywhere-src-5.15.2.tar.xz", source_record(
+            {"name": "qt5-applications", "version": "5.15.2.3.1"}, fetch_qt_apps)["url"])
+        with self.assertRaises(ValueError):
+            source_record({"name": "qt5-applications", "version": "5.15.2.9.9"}, fetch_qt_apps)
 
     def test_empty_layout_and_4llm_packages_use_matching_pymupdf_source(self):
         def fetch(url):

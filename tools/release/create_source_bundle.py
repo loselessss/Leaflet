@@ -89,7 +89,10 @@ def source_record(package, fetch=read_json):
         # https://pypi.org/project/pymupdf4llm/2.1/
         core = source_record({"name": "pymupdf", "version": version}, fetch)
         url, digest = core["url"], core["sha256"]
-    elif canonical == "pyqt5-qt5" and version == "5.15.2":
+    elif ((canonical == "pyqt5-qt5" and version == "5.15.2")
+            or (canonical == "qt5-applications" and version == "5.15.2.3.1")):
+        # Build-time Qt 5.15.2 tools (lrelease) and runtime Qt 5.15.2 libraries
+        # come from the same upstream Qt 5.15.2 source release.
         url = "https://download.qt.io/archive/qt/5.15/5.15.2/single/qt-everywhere-src-5.15.2.tar.xz"
         digest = None
     elif canonical == "onnxruntime" and version == "1.31.1":
