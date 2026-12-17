@@ -22,6 +22,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -43,9 +44,17 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QPrintDialog>
+#include <QPrintPreviewWidget>
 #include <QPrinter>
+#include <QPrinterInfo>
 #include <QProcess>
 #include <QProgressDialog>
+#include <QPushButton>
+#include <QRectF>
+#include <QResizeEvent>
+#include <QRunnable>
+#include <QScrollArea>
+#include <QTabBar>
 #include <QPushButton>
 #include <QRectF>
 #include <QResizeEvent>
@@ -1473,6 +1482,14 @@ void MainWindow::setupUi() {
         }
     });
 
+    scrollModeRibbonAct_ = new QAction(
+        fluentIcon(QStringLiteral("scroll_continuous")), QStringLiteral("페이지 넘김 방식"), this);
+    scrollModeRibbonAct_->setCheckable(true);
+    connect(scrollModeRibbonAct_, &QAction::triggered, this, [this]() {
+        const bool isSingle = (settings_.pageScrollMode() == QStringLiteral("single"));
+        selectPageScrollMode(isSingle ? QStringLiteral("continuous") : QStringLiteral("single"));
+    });
+
     sidebarCycleAct_ = new QAction(fluentIcon(QStringLiteral("sidebar_left")), QStringLiteral("왼쪽 패널 전환"), this);
     sidebarCycleAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_B));
     sidebarCycleAct_->setShortcutContext(Qt::WindowShortcut);
@@ -1619,6 +1636,7 @@ void MainWindow::setupUi() {
     commandBar_->addAction(fitWidthAct_);
     commandBar_->addAction(fitPageAct_);
     commandBar_->addAction(twoPageAct_);
+    commandBar_->addAction(scrollModeRibbonAct_);
     commandBar_->addSeparator();
     commandBar_->addAction(presentationAct_);
     commandBar_->addAction(fullAct_);
@@ -2318,110 +2336,382 @@ void MainWindow::printCurrentDocument() {
     }
     const QString pdfPath = tab->canvas()->pdfPath();
     const int pageCount = tab->canvas()->pageCount();
+    const int curPage = tab->canvas()->currentPage();
     if (pdfPath.isEmpty() || pageCount <= 0) {
         QMessageBox::warning(this, QStringLiteral("인쇄 오류"), QStringLiteral("인쇄할 PDF 데이터를 찾을 수 없습니다."));
         return;
     }
 
-    QPrinter printer(QPrinter::HighResolution);
-    printer.setDocName(QFileInfo(tab->displayPath()).completeBaseName());
+    const QString docName = QFileInfo(tab->displayPath()).completeBaseName();
 
-    QPrintDialog dlg(&printer, this);
-    dlg.setWindowTitle(QStringLiteral("문서 인쇄"));
-    dlg.setMinMax(1, pageCount);
-    dlg.setFromTo(1, pageCount);
-    dlg.setOption(QAbstractPrintDialog::PrintPageRange, true);
-    dlg.setOption(QAbstractPrintDialog::PrintCurrentPage, true);
-    dlg.setOption(QAbstractPrintDialog::PrintCollateCopies, true);
+    auto initPrinter = [&](QPrinter* pr, const QString& duplexMode) {
+        pr->setDocName(docName);
+        if (duplexMode == QStringLiteral("long")) {
+            pr->setDuplex(QPrinter::DuplexLongSide);
+        } else if (duplexMode == QStringLiteral("short")) {
+            pr->setDuplex(QPrinter::DuplexShortSide);
+        } else {
+            pr->setDuplex(QPrinter::DuplexNone);
+        }
+    };
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("인쇄"));
+    dlg.resize(1050, 720);
+
+    auto* layout = new QHBoxLayout(&dlg);
+    auto* controls = new QFrame(&dlg);
+    controls->setObjectName(QStringLiteral("printSettingsCard"));
+    controls->setMinimumWidth(270);
+    controls->setMaximumWidth(340);
+    auto* side = new QVBoxLayout(controls);
+    side->setContentsMargins(18, 18, 18, 18);
+    side->setSpacing(12);
+
+    auto* settingsHeader = new QHBoxLayout();
+    auto* settingsIcon = new QLabel(controls);
+    settingsIcon->setPixmap(fluentIcon(QStringLiteral("print"), QColor(), 20).pixmap(20, 20));
+    auto* settingsTitle = new QLabel(QStringLiteral("인쇄 설정"), controls);
+    settingsTitle->setProperty("role", QStringLiteral("cardTitle"));
+    settingsHeader->addWidget(settingsIcon);
+    settingsHeader->addWidget(settingsTitle);
+    settingsHeader->addStretch(1);
+    side->addLayout(settingsHeader);
+
+    auto* desc = new QLabel(QStringLiteral("미리보기를 확인하면서 출력 옵션을 선택하세요."), controls);
+    desc->setProperty("role", QStringLiteral("secondary"));
+    desc->setWordWrap(true);
+    side->addWidget(desc);
+
+    auto* form = new QFormLayout();
+    form->setVerticalSpacing(10);
+
+    QPrinter previewPrinter(QPrinter::HighResolution);
+    initPrinter(&previewPrinter, settings_.printDuplexMode());
+
+    auto* printerCombo = new QComboBox(controls);
+    const QList<QPrinterInfo> printers = QPrinterInfo::availablePrinters();
+    for (const QPrinterInfo& info : printers) {
+        printerCombo->addItem(info.printerName(), info.printerName());
+    }
+    const QString defaultPrinterName = previewPrinter.printerName();
+    const int defIdx = printerCombo->findData(defaultPrinterName);
+    if (defIdx >= 0) {
+        printerCombo->setCurrentIndex(defIdx);
+    } else if (!defaultPrinterName.isEmpty()) {
+        printerCombo->insertItem(0, defaultPrinterName, defaultPrinterName);
+        printerCombo->setCurrentIndex(0);
+    }
+    if (printerCombo->count() == 0) {
+        printerCombo->addItem(QStringLiteral("기본 프린터"), QString());
+        printerCombo->setEnabled(false);
+    }
+    form->addRow(QStringLiteral("프린터:"), printerCombo);
+
+    auto* modeCombo = new QComboBox(controls);
+    modeCombo->addItem(QStringLiteral("전체 페이지"), QStringLiteral("all"));
+    modeCombo->addItem(QStringLiteral("현재 페이지"), QStringLiteral("current"));
+    modeCombo->addItem(QStringLiteral("지정한 페이지"), QStringLiteral("range"));
+    form->addRow(QStringLiteral("인쇄 범위:"), modeCombo);
+
+    auto* rangeBox = new QWidget(controls);
+    auto* rangeLayout = new QHBoxLayout(rangeBox);
+    rangeLayout->setContentsMargins(0, 0, 0, 0);
+    auto* fromSpin = new QSpinBox(rangeBox);
+    auto* toSpin = new QSpinBox(rangeBox);
+    fromSpin->setRange(1, pageCount);
+    toSpin->setRange(1, pageCount);
+    fromSpin->setValue(1);
+    toSpin->setValue(pageCount);
+    rangeLayout->addWidget(fromSpin);
+    rangeLayout->addWidget(new QLabel(QStringLiteral("–"), rangeBox));
+    rangeLayout->addWidget(toSpin);
+    form->addRow(QStringLiteral("쪽 지정:"), rangeBox);
+
+    auto* reverseCheck = new QCheckBox(QStringLiteral("역순 인쇄"), controls);
+    form->addRow(QString(), reverseCheck);
+
+    auto* orientationCombo = new QComboBox(controls);
+    orientationCombo->addItem(QStringLiteral("자동 (문서 방향)"), QStringLiteral("auto"));
+    orientationCombo->addItem(QStringLiteral("세로"), QStringLiteral("portrait"));
+    orientationCombo->addItem(QStringLiteral("가로"), QStringLiteral("landscape"));
+    form->addRow(QStringLiteral("용지 방향:"), orientationCombo);
+
+    auto* duplexCombo = new QComboBox(controls);
+    duplexCombo->addItem(QStringLiteral("단면 인쇄"), QStringLiteral("simplex"));
+    duplexCombo->addItem(QStringLiteral("양면 인쇄 (긴 쪽 넘김)"), QStringLiteral("long"));
+    duplexCombo->addItem(QStringLiteral("양면 인쇄 (짧은 쪽 넘김)"), QStringLiteral("short"));
+    const int duplexIdx = duplexCombo->findData(settings_.printDuplexMode());
+    duplexCombo->setCurrentIndex(std::max(0, duplexIdx));
+    form->addRow(QStringLiteral("인쇄 방식:"), duplexCombo);
+
+    auto* copiesSpin = new QSpinBox(controls);
+    copiesSpin->setRange(1, 999);
+    copiesSpin->setValue(1);
+    form->addRow(QStringLiteral("매수:"), copiesSpin);
+    side->addLayout(form);
+    side->addStretch(1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, controls);
+    QPushButton* printBtn = buttons->addButton(QStringLiteral("인쇄"), QDialogButtonBox::AcceptRole);
+    printBtn->setIcon(fluentIcon(QStringLiteral("print")));
+    printBtn->setProperty("accent", true);
+    printBtn->setDefault(true);
+    if (auto* cancelBtn = buttons->button(QDialogButtonBox::Cancel)) {
+        cancelBtn->setText(QStringLiteral("취소"));
+    }
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    side->addWidget(buttons);
+
+    auto* previewCard = new QFrame(&dlg);
+    previewCard->setObjectName(QStringLiteral("printPreviewCard"));
+    auto* previewColumn = new QVBoxLayout(previewCard);
+    previewColumn->setContentsMargins(14, 14, 14, 14);
+    previewColumn->setSpacing(10);
+
+    auto* previewTitle = new QLabel(QStringLiteral("인쇄 미리보기"), previewCard);
+    previewTitle->setProperty("role", QStringLiteral("cardTitle"));
+    previewColumn->addWidget(previewTitle);
+
+    auto* previewModeTabs = new QTabBar(previewCard);
+    previewModeTabs->addTab(QStringLiteral("표준"));
+    previewModeTabs->addTab(QStringLiteral("오버프린트"));
+    previewColumn->addWidget(previewModeTabs);
+
+    auto* previewWidget = new QPrintPreviewWidget(&previewPrinter, previewCard);
+    previewWidget->setObjectName(QStringLiteral("printPreviewWidget"));
+    previewWidget->setZoomMode(QPrintPreviewWidget::FitInView);
+    previewColumn->addWidget(previewWidget, 1);
+
+    layout->addWidget(controls);
+    layout->addWidget(previewCard, 1);
+
+    auto selectedPages = [&]() -> QVector<int> {
+        QVector<int> pages;
+        const QString mode = modeCombo->currentData().toString();
+        if (mode == QStringLiteral("current")) {
+            pages.append(std::clamp(curPage, 0, pageCount - 1));
+        } else if (mode == QStringLiteral("range")) {
+            const int start = std::clamp(fromSpin->value() - 1, 0, pageCount - 1);
+            const int end = std::clamp(toSpin->value() - 1, start, pageCount - 1);
+            for (int p = start; p <= end; ++p) {
+                pages.append(p);
+            }
+        } else {
+            for (int p = 0; p < pageCount; ++p) {
+                pages.append(p);
+            }
+        }
+        if (reverseCheck->isChecked()) {
+            std::reverse(pages.begin(), pages.end());
+        }
+        return pages;
+    };
+
+    auto applyOptionsToPrinter = [&](QPrinter* pr, int copies) {
+        const QString pName = printerCombo->currentData().toString();
+        if (!pName.isEmpty()) {
+            pr->setPrinterName(pName);
+        }
+        const QString mode = modeCombo->currentData().toString();
+        if (mode == QStringLiteral("current")) {
+            pr->setPrintRange(QPrinter::CurrentPage);
+        } else if (mode == QStringLiteral("range")) {
+            pr->setPrintRange(QPrinter::PageRange);
+        } else {
+            pr->setPrintRange(QPrinter::AllPages);
+        }
+        pr->setFromTo(fromSpin->value(), toSpin->value());
+        pr->setPageOrder(reverseCheck->isChecked() ? QPrinter::LastPageFirst : QPrinter::FirstPageFirst);
+        const QString duplex = duplexCombo->currentData().toString();
+        if (duplex == QStringLiteral("long")) {
+            pr->setDuplex(QPrinter::DuplexLongSide);
+        } else if (duplex == QStringLiteral("short")) {
+            pr->setDuplex(QPrinter::DuplexShortSide);
+        } else {
+            pr->setDuplex(QPrinter::DuplexNone);
+        }
+        pr->setCopyCount(std::max(1, copies));
+
+        const QString orient = orientationCombo->currentData().toString();
+        if (orient == QStringLiteral("landscape")) {
+            pr->setPageOrientation(QPageLayout::Landscape);
+        } else if (orient == QStringLiteral("portrait")) {
+            pr->setPageOrientation(QPageLayout::Portrait);
+        } else {
+            const QVector<int> pages = selectedPages();
+            if (!pages.isEmpty()) {
+                const QSizeF sz = tab->canvas()->pageSize(pages.first());
+                pr->setPageOrientation(
+                    sz.width() > sz.height() ? QPageLayout::Landscape : QPageLayout::Portrait);
+            }
+        }
+    };
+
+    auto paintDocument = [&](QPrinter* targetPrinter, bool showProgress, bool overprintPreview) -> bool {
+        const QVector<int> pages = selectedPages();
+        if (pages.isEmpty()) {
+            return false;
+        }
+        const QString orient = orientationCombo->currentData().toString();
+
+        std::unique_ptr<QProgressDialog> progress;
+        if (showProgress) {
+            progress = std::make_unique<QProgressDialog>(
+                QStringLiteral("인쇄용 페이지를 준비하는 중입니다…"),
+                QStringLiteral("취소"),
+                0,
+                pages.size(),
+                this);
+            progress->setWindowTitle(QStringLiteral("인쇄"));
+            progress->setMinimumDuration(0);
+            progress->setWindowModality(Qt::WindowModal);
+        }
+
+        QPainter painter;
+        if (!painter.begin(targetPrinter)) {
+            if (progress) {
+                progress->close();
+            }
+            QMessageBox::warning(
+                this,
+                QStringLiteral("인쇄 실패"),
+                QStringLiteral("선택한 프린터에서 인쇄를 시작할 수 없습니다."));
+            return false;
+        }
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+        bool canceled = false;
+        const bool doOverprint = overprintPreview && !showProgress;
+        for (int i = 0; i < pages.size(); ++i) {
+            if (progress) {
+                if (progress->wasCanceled()) {
+                    canceled = true;
+                    break;
+                }
+                progress->setValue(i);
+                progress->setLabelText(
+                    QStringLiteral("인쇄 중 (%1 / %2 페이지)...").arg(i + 1).arg(pages.size()));
+                QApplication::processEvents();
+            }
+
+            const int pageIdx = pages[i];
+            const QSizeF ps = tab->canvas()->pageSize(pageIdx);
+            const double pw = std::max(1.0, ps.width());
+            const double ph = std::max(1.0, ps.height());
+
+            if (i > 0) {
+                if (orient == QStringLiteral("auto")) {
+                    targetPrinter->setPageOrientation(
+                        pw > ph ? QPageLayout::Landscape : QPageLayout::Portrait);
+                }
+                if (!targetPrinter->newPage()) {
+                    canceled = true;
+                    break;
+                }
+            }
+
+            const QRectF printable(targetPrinter->pageRect(QPrinter::DevicePixel));
+            const QRectF vp(painter.viewport());
+            const QRectF targetArea = (vp.width() > 0.0 && vp.height() > 0.0)
+                                          ? vp
+                                          : QRectF(0.0, 0.0, printable.width(), printable.height());
+            const double renderZoom = std::min({
+                300.0 / 72.0,
+                targetArea.width() / pw,
+                targetArea.height() / ph,
+            });
+            QImage img;
+            if (doOverprint) {
+                const double ovZoom = std::min({renderZoom, 1.5, 1400.0 / std::max(pw, ph)});
+                img = PdfBridge::instance().renderOverprintBgra(
+                    pdfPath, pageIdx, static_cast<float>(std::max(0.2, ovZoom)), 1400);
+            } else {
+                img = PdfBridge::instance().renderBgra(
+                    pdfPath,
+                    pageIdx,
+                    static_cast<float>(std::max(0.2, renderZoom)),
+                    showProgress ? 4096 : 1600);
+            }
+            if (!img.isNull()) {
+                const QSizeF scaledSz = QSizeF(img.size()).scaled(targetArea.size(), Qt::KeepAspectRatio);
+                const QRectF destRect(
+                    targetArea.left() + (targetArea.width() - scaledSz.width()) * 0.5,
+                    targetArea.top() + (targetArea.height() - scaledSz.height()) * 0.5,
+                    scaledSz.width(),
+                    scaledSz.height());
+                painter.drawImage(destRect, img);
+            }
+        }
+
+        if (canceled) {
+            painter.end();
+            targetPrinter->abort();
+            return false;
+        }
+        if (progress) {
+            progress->setValue(pages.size());
+        }
+        painter.end();
+        return true;
+    };
+
+    connect(previewWidget, &QPrintPreviewWidget::paintRequested, &dlg, [&](QPrinter* pr) {
+        paintDocument(pr, false, previewModeTabs->currentIndex() == 1);
+    });
+
+    auto updateRangeState = [&]() {
+        rangeBox->setEnabled(modeCombo->currentData().toString() == QStringLiteral("range"));
+    };
+    connect(modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dlg, [&](int) {
+        updateRangeState();
+    });
+    connect(fromSpin, qOverload<int>(&QSpinBox::valueChanged), &dlg, [&](int val) {
+        toSpin->setMinimum(val);
+    });
+
+    QTimer previewTimer(&dlg);
+    previewTimer.setSingleShot(true);
+    previewTimer.setInterval(80);
+    connect(&previewTimer, &QTimer::timeout, &dlg, [&]() {
+        applyOptionsToPrinter(&previewPrinter, 1);
+        previewWidget->updatePreview();
+    });
+    auto schedulePreview = [&]() { previewTimer.start(); };
+
+    connect(printerCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dlg, schedulePreview);
+    connect(modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dlg, schedulePreview);
+    connect(fromSpin, qOverload<int>(&QSpinBox::valueChanged), &dlg, schedulePreview);
+    connect(toSpin, qOverload<int>(&QSpinBox::valueChanged), &dlg, schedulePreview);
+    connect(reverseCheck, &QCheckBox::toggled, &dlg, schedulePreview);
+    connect(orientationCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dlg, schedulePreview);
+    connect(duplexCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dlg, schedulePreview);
+    connect(previewModeTabs, &QTabBar::currentChanged, &dlg, schedulePreview);
+    connect(copiesSpin, qOverload<int>(&QSpinBox::valueChanged), &dlg, schedulePreview);
+
+    updateRangeState();
+    previewTimer.start(0);
+
+    applyWindowDarkTitleBar(&dlg, darkTheme_);
     if (dlg.exec() != QDialog::Accepted) {
         return;
     }
 
-    QVector<int> pages;
-    if (dlg.printRange() == QAbstractPrintDialog::CurrentPage) {
-        pages.append(std::clamp(tab->canvas()->currentPage(), 0, pageCount - 1));
-    } else if (dlg.printRange() == QAbstractPrintDialog::PageRange) {
-        const int fromIdx = std::clamp(dlg.fromPage() - 1, 0, pageCount - 1);
-        const int toIdx = std::clamp(dlg.toPage() - 1, fromIdx, pageCount - 1);
-        for (int p = fromIdx; p <= toIdx; ++p) {
-            pages.append(p);
-        }
+    const QString chosenDuplex = duplexCombo->currentData().toString();
+    if (!smokeMode_) {
+        settings_.setPrintDuplexMode(chosenDuplex);
+    }
+
+    QPrinter finalPrinter(QPrinter::HighResolution);
+    initPrinter(&finalPrinter, chosenDuplex);
+    applyOptionsToPrinter(&finalPrinter, copiesSpin->value());
+    if (paintDocument(&finalPrinter, true, false)) {
+        statusBar()->showMessage(
+            QStringLiteral("인쇄 작업을 전송했습니다 (%1페이지).").arg(selectedPages().size()), 4000);
     } else {
-        for (int p = 0; p < pageCount; ++p) {
-            pages.append(p);
-        }
-    }
-    if (printer.pageOrder() == QPrinter::LastPageFirst) {
-        std::reverse(pages.begin(), pages.end());
-    }
-    if (pages.isEmpty()) {
-        return;
-    }
-
-    const QSizeF firstSz = tab->canvas()->pageSize(pages.first());
-    printer.setPageOrientation(
-        firstSz.width() > firstSz.height() ? QPageLayout::Landscape : QPageLayout::Portrait);
-
-    QPainter painter;
-    if (!painter.begin(&printer)) {
-        QMessageBox::warning(this, QStringLiteral("인쇄 오류"), QStringLiteral("프린터 인쇄를 시작할 수 없습니다."));
-        return;
-    }
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-
-    const float renderScale = std::clamp(static_cast<float>(printer.resolution()) / 72.0f, 2.0f, 4.2f);
-    QProgressDialog progress(
-        QStringLiteral("인쇄 페이지를 렌더링하는 중..."), QStringLiteral("취소"), 0, pages.size(), this);
-    progress.setWindowTitle(QStringLiteral("문서 인쇄"));
-    progress.setWindowModality(Qt::WindowModal);
-    progress.setMinimumDuration(150);
-
-    bool canceled = false;
-    for (int i = 0; i < pages.size(); ++i) {
-        if (progress.wasCanceled()) {
-            canceled = true;
-            break;
-        }
-        const int pageIdx = pages[i];
-        progress.setValue(i);
-        progress.setLabelText(
-            QStringLiteral("인쇄 중 (%1 / %2 페이지)...").arg(i + 1).arg(pages.size()));
-        QApplication::processEvents();
-
-        if (i > 0) {
-            const QSizeF ps = tab->canvas()->pageSize(pageIdx);
-            printer.setPageOrientation(
-                ps.width() > ps.height() ? QPageLayout::Landscape : QPageLayout::Portrait);
-            if (!printer.newPage()) {
-                canceled = true;
-                break;
-            }
-        }
-
-        const QImage img = PdfBridge::instance().renderBgra(pdfPath, pageIdx, renderScale, 8192);
-        if (!img.isNull()) {
-            const QRectF targetViewport(painter.viewport());
-            QSizeF scaledSz = QSizeF(img.size()).scaled(targetViewport.size(), Qt::KeepAspectRatio);
-            const QRectF destRect(
-                targetViewport.left() + (targetViewport.width() - scaledSz.width()) * 0.5,
-                targetViewport.top() + (targetViewport.height() - scaledSz.height()) * 0.5,
-                scaledSz.width(),
-                scaledSz.height());
-            painter.drawImage(destRect, img);
-        }
-    }
-
-    if (canceled) {
-        painter.end();
-        printer.abort();
         statusBar()->showMessage(QStringLiteral("인쇄가 취소되었습니다."), 3000);
-        return;
     }
-
-    progress.setValue(pages.size());
-    painter.end();
-    statusBar()->showMessage(
-        QStringLiteral("인쇄 작업을 전송했습니다 (%1페이지).").arg(pages.size()), 4000);
 }
 
 void MainWindow::openInPyQtEditor(const QString& pdfPath) {
@@ -2810,6 +3100,19 @@ void MainWindow::syncToolbar() {
     fitPageAct_->setEnabled(hasDoc);
     actualSizeAct_->setEnabled(hasDoc);
     twoPageAct_->setEnabled(hasDoc);
+    if (scrollModeRibbonAct_) {
+        const bool singleMode = (settings_.pageScrollMode() == QStringLiteral("single"));
+        scrollModeRibbonAct_->setEnabled(hasDoc);
+        scrollModeRibbonAct_->blockSignals(true);
+        scrollModeRibbonAct_->setChecked(singleMode);
+        scrollModeRibbonAct_->blockSignals(false);
+        scrollModeRibbonAct_->setIcon(fluentIcon(
+            singleMode ? QStringLiteral("scroll_single") : QStringLiteral("scroll_continuous")));
+        scrollModeRibbonAct_->setToolTip(
+            singleMode
+                ? QStringLiteral("페이지별 보기 (한 페이지씩) — 클릭하여 연속 스크롤로 전환")
+                : QStringLiteral("연속 스크롤 (부드럽게 연결) — 클릭하여 페이지별 보기로 전환"));
+    }
     selectToolAct_->setEnabled(hasDoc);
     handAct_->setEnabled(hasDoc);
     searchAct_->setEnabled(hasDoc);

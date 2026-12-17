@@ -419,8 +419,8 @@ class PrintMixin:
                     target_height = printable.height()
                     target_width = target_height * image_aspect
                 target = QRectF(
-                    printable.center().x() - target_width / 2,
-                    printable.center().y() - target_height / 2,
+                    (printable.width() - target_width) / 2,
+                    (printable.height() - target_height) / 2,
                     target_width,
                     target_height,
                 )

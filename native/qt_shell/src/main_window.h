@@ -257,6 +257,7 @@ private:
     QActionGroup* scrollModeGroup_ = nullptr;
     QAction* scrollContinuousAct_ = nullptr;
     QAction* scrollSingleAct_ = nullptr;
+    QAction* scrollModeRibbonAct_ = nullptr;
 
     QAction* rotateCcwAct_ = nullptr;
     QAction* rotateCwAct_ = nullptr;

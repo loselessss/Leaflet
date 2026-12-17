@@ -430,6 +430,27 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         line(6.75, 5.75, 9.25, 5.75);
         line(19.0, 12.0, 19.0, 14.5);
         line(17.75, 13.25, 20.25, 13.25);
+    } else if (name == QLatin1String("scroll_continuous")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(6.0, 3.0, 12.0, 7.0), 1.4, 1.4);
+        painter->drawRoundedRect(QRectF(6.0, 14.0, 12.0, 7.0), 1.4, 1.4);
+        painter->setBrush(Qt::NoBrush);
+        line(12.0, 10.0, 12.0, 14.0);
+        line(9.8, 12.2, 12.0, 14.0);
+        line(14.2, 12.2, 12.0, 14.0);
+    } else if (name == QLatin1String("scroll_single")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(6.5, 4.5, 11.0, 15.0), 1.5, 1.5);
+        painter->setBrush(Qt::NoBrush);
+        painter->setPen(thinPen);
+        line(9.0, 9.5, 15.0, 9.5);
+        line(9.0, 12.5, 15.0, 12.5);
+        line(9.0, 15.5, 13.0, 15.5);
+        // Subtle page step chevrons
+        line(3.8, 10.2, 2.4, 12.0);
+        line(2.4, 12.0, 3.8, 13.8);
+        line(20.2, 10.2, 21.6, 12.0);
+        line(21.6, 12.0, 20.2, 13.8);
     }
 
     painter->restore();

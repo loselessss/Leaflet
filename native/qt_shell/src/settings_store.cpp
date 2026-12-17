@@ -385,6 +385,24 @@ void SettingsStore::setSilentInstallEnabled(bool enabled) {
     save(obj);
 }
 
+QString SettingsStore::printDuplexMode() const {
+    const QString v = load().value(QStringLiteral("print_duplex_mode")).toString(QStringLiteral("simplex")).toLower();
+    if (v == QStringLiteral("long") || v == QStringLiteral("short")) {
+        return v;
+    }
+    return QStringLiteral("simplex");
+}
+
+void SettingsStore::setPrintDuplexMode(const QString& mode) {
+    const QString v = mode.toLower();
+    const QString normalized = (v == QStringLiteral("long") || v == QStringLiteral("short"))
+                                   ? v
+                                   : QStringLiteral("simplex");
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("print_duplex_mode"), normalized);
+    save(obj);
+}
+
 bool SettingsStore::isSystemDarkTheme() {
     QSettings reg(
         QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),

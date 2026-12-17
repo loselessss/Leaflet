@@ -55,6 +55,9 @@ public:
     bool silentInstallEnabled() const;
     void setSilentInstallEnabled(bool enabled);
 
+    QString printDuplexMode() const;
+    void setPrintDuplexMode(const QString& mode);
+
     static bool isSystemDarkTheme();
 
 private:

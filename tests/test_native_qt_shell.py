@@ -103,6 +103,17 @@ class NativeQtShellTests(unittest.TestCase):
             ctypes.POINTER(ctypes.c_void_p),
         ]
         lib.leaflet_pdf_render_bgra.restype = ctypes.c_int
+        lib.leaflet_pdf_render_overprint_bgra.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_float,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        lib.leaflet_pdf_render_overprint_bgra.restype = ctypes.c_int
         lib.leaflet_pdf_render_clip_bgra.argtypes = [
             ctypes.c_char_p,
             ctypes.c_int,
@@ -189,6 +200,27 @@ class NativeQtShellTests(unittest.TestCase):
         finally:
             if pixels.value:
                 lib.leaflet_pdf_free(pixels)
+
+        ow, oh, ostride = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        opixels = ctypes.c_void_p()
+        ok = lib.leaflet_pdf_render_overprint_bgra(
+            str(self.pdf_path).encode("utf-8"),
+            0,
+            ctypes.c_float(0.5),
+            512,
+            ctypes.byref(ow),
+            ctypes.byref(oh),
+            ctypes.byref(ostride),
+            ctypes.byref(opixels),
+        )
+        try:
+            self.assertEqual(ok, 1)
+            self.assertEqual((ow.value, oh.value), (210, 290))
+            self.assertEqual(ostride.value, ow.value * 4)
+            self.assertTrue(opixels.value)
+        finally:
+            if opixels.value:
+                lib.leaflet_pdf_free(opixels)
 
         # Clipped high-DPI CPU render at 16x zoom stays crisp on sub-region
         actual = (ctypes.c_float * 4)()

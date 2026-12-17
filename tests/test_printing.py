@@ -280,6 +280,88 @@ class PrintingTests(unittest.TestCase):
             finally:
                 printed.close()
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("PyQt5"),
+        "PyQt5가 설치된 환경에서 실행",
+    )
+    def test_paint_document_centers_within_printable_origin_without_double_margin(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtCore import QRect, QRectF
+        from PyQt5.QtGui import QImage
+        from PyQt5.QtPrintSupport import QPrinter
+        from PyQt5.QtWidgets import QApplication, QWidget
+        from pdfeditor.printing import PrintMixin
+
+        app = QApplication.instance() or QApplication([])
+        drawn_rects = []
+
+        class FakePainter:
+            def begin(self, _printer):
+                return True
+
+            def setRenderHint(self, *_args):
+                pass
+
+            def drawImage(self, target, _image):
+                drawn_rects.append(QRectF(target))
+
+            def end(self):
+                pass
+
+        class FakePrinter:
+            def printRange(self):
+                return QPrinter.AllPages
+
+            def fromPage(self):
+                return 1
+
+            def toPage(self):
+                return 1
+
+            def pageOrder(self):
+                return QPrinter.FirstPageFirst
+
+            def orientation(self):
+                return QPrinter.Portrait
+
+            def setOrientation(self, _orient):
+                pass
+
+            def pageRect(self, _unit):
+                return QRect(167, 167, 1000, 1400)
+
+        class FakeDoc:
+            page_count = 1
+            path = "margin-test.pdf"
+
+            @staticmethod
+            def page_size(_idx):
+                return (500.0, 500.0)
+
+            @staticmethod
+            def render(_idx, _zoom):
+                return (100, 100, 400, bytes(100 * 400))
+
+        class FakeHost(QWidget, PrintMixin):
+            page_index = 0
+            doc = FakeDoc()
+
+        host = FakeHost()
+        fake_img = QImage(100, 100, QImage.Format_ARGB32)
+        with mock.patch("PyQt5.QtGui.QPainter", FakePainter), \
+                mock.patch("pdfeditor.widgets.qimage_from_render", return_value=fake_img):
+            ok = host._paint_document(FakePrinter(), show_progress=False)
+
+        self.assertTrue(ok)
+        self.assertEqual(len(drawn_rects), 1)
+        rect = drawn_rects[0]
+        self.assertAlmostEqual(rect.left(), 0.0, delta=0.5)
+        self.assertAlmostEqual(rect.top(), 200.0, delta=0.5)
+        self.assertAlmostEqual(rect.center().x(), 500.0, delta=0.5)
+        self.assertAlmostEqual(rect.center().y(), 700.0, delta=0.5)
+        host.close()
+        app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

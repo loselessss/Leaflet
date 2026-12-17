@@ -46,6 +46,7 @@ public:
 
     PdfInfo inspect(const QString& pdfPath) const;
     QImage renderBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
+    QImage renderOverprintBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
     PdfClipRender renderClipBgra(
         const QString& pdfPath, int pageIndex, float scale, const QRectF& pageClip, int maxDim) const;
     QVector<QRectF> searchPage(const QString& pdfPath, int pageIndex, const QString& query) const;
@@ -62,6 +63,8 @@ private:
     using InspectFn = int(*)(const char*, int*, double*, int, int*, int*) noexcept;
     using RenderFn = int(*)(
         const char*, int, float, int, int*, int*, int*, unsigned char**) noexcept;
+
+    QImage renderWithFn(RenderFn fn, const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
     using RenderClipFn = int(*)(
         const char*, int, float, float, float, float, float, int,
         float*, int*, int*, int*, unsigned char**) noexcept;
@@ -86,6 +89,7 @@ private:
     FreeFn fnFree_ = nullptr;
     InspectFn fnInspect_ = nullptr;
     RenderFn fnRender_ = nullptr;
+    RenderFn fnRenderOverprint_ = nullptr;
     RenderClipFn fnRenderClip_ = nullptr;
     SearchPageFn fnSearch_ = nullptr;
     SelectTextFn fnSelect_ = nullptr;

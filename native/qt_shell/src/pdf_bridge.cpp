@@ -80,6 +80,7 @@ PdfBridge::PdfBridge() {
     fnFree_ = reinterpret_cast<FreeFn>(GetProcAddress(mod, "leaflet_pdf_free"));
     fnInspect_ = reinterpret_cast<InspectFn>(GetProcAddress(mod, "leaflet_pdf_inspect"));
     fnRender_ = reinterpret_cast<RenderFn>(GetProcAddress(mod, "leaflet_pdf_render_bgra"));
+    fnRenderOverprint_ = reinterpret_cast<RenderFn>(GetProcAddress(mod, "leaflet_pdf_render_overprint_bgra"));
     fnRenderClip_ = reinterpret_cast<RenderClipFn>(GetProcAddress(mod, "leaflet_pdf_render_clip_bgra"));
     fnSearch_ = reinterpret_cast<SearchPageFn>(GetProcAddress(mod, "leaflet_pdf_search_page"));
     fnSelect_ = reinterpret_cast<SelectTextFn>(GetProcAddress(mod, "leaflet_pdf_select_text"));
@@ -146,8 +147,9 @@ PdfInfo PdfBridge::inspect(const QString& pdfPath) const {
     return info;
 }
 
-QImage PdfBridge::renderBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const {
-    if (!loaded_ || pageIndex < 0) {
+QImage PdfBridge::renderWithFn(
+    RenderFn fn, const QString& pdfPath, int pageIndex, float scale, int maxDim) const {
+    if (!loaded_ || !fn || pageIndex < 0) {
         return {};
     }
     const QByteArray utf8 = QDir::toNativeSeparators(pdfPath).toUtf8();
@@ -157,7 +159,7 @@ QImage PdfBridge::renderBgra(const QString& pdfPath, int pageIndex, float scale,
     unsigned char* pixels = nullptr;
     {
         QMutexLocker locker(&mu_);
-        if (!fnRender_(utf8.constData(), pageIndex, scale, maxDim, &w, &h, &stride, &pixels) || !pixels) {
+        if (!fn(utf8.constData(), pageIndex, scale, maxDim, &w, &h, &stride, &pixels) || !pixels) {
             return {};
         }
     }
@@ -170,6 +172,14 @@ QImage PdfBridge::renderBgra(const QString& pdfPath, int pageIndex, float scale,
     }
     fnFree_(pixels);
     return image;
+}
+
+QImage PdfBridge::renderBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const {
+    return renderWithFn(fnRender_, pdfPath, pageIndex, scale, maxDim);
+}
+
+QImage PdfBridge::renderOverprintBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const {
+    return renderWithFn(fnRenderOverprint_ ? fnRenderOverprint_ : fnRender_, pdfPath, pageIndex, scale, maxDim);
 }
 
 PdfClipRender PdfBridge::renderClipBgra(

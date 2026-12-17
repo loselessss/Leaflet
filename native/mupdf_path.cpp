@@ -101,6 +101,7 @@ struct DocDrop { void operator()(fz_document* d) const { mupdf::ll_fz_drop_docum
 struct PageDrop { void operator()(fz_page* p) const { mupdf::ll_fz_drop_page(p); } };
 struct StextDrop { void operator()(fz_stext_page* s) const { mupdf::ll_fz_drop_stext_page(s); } };
 struct OutlineDrop { void operator()(fz_outline* o) const { mupdf::ll_fz_drop_outline(o); } };
+struct SepDrop { void operator()(fz_separations* s) const { mupdf::ll_fz_drop_separations(s); } };
 
 void appendJsonEscaped(std::string& out, const char* s) {
     out.push_back('"');
@@ -298,6 +299,90 @@ extern "C" __declspec(dllexport) int leaflet_pdf_render_bgra(
             float(-double(r.x0) * eff_scale), float(-double(r.y0) * eff_scale)
         };
         return renderPageToBgraBuffer(page.get(), ctm, w, h, out_w, out_h, out_stride, out_pixels);
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) int leaflet_pdf_render_overprint_bgra(
+    const char* filename,
+    int page_index,
+    float scale,
+    int max_dim,
+    int* out_w,
+    int* out_h,
+    int* out_stride,
+    unsigned char** out_pixels
+) noexcept {
+    if (!filename || page_index < 0 || !out_w || !out_h || !out_stride || !out_pixels ||
+            !std::isfinite(scale) || scale <= 0.0f) {
+        return 0;
+    }
+    *out_w = 0;
+    *out_h = 0;
+    *out_stride = 0;
+    *out_pixels = nullptr;
+    try {
+        mupdf::ll_fz_register_document_handlers();
+        mupdf::ll_fz_set_aa_level(8);
+        std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
+        if (!doc || mupdf::ll_fz_needs_password(doc.get())) return 0;
+        const int count = mupdf::ll_fz_count_pages(doc.get());
+        if (page_index >= count) return 0;
+        std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
+        if (!page) return 0;
+        const fz_rect r = mupdf::ll_fz_bound_page(page.get());
+        const double pw = std::max(1.0, double(r.x1) - double(r.x0));
+        const double ph = std::max(1.0, double(r.y1) - double(r.y0));
+        const int clamped_max = std::clamp(max_dim, 64, 4096);
+        double eff_scale = double(scale);
+        eff_scale = std::min(eff_scale, double(clamped_max) / std::max(pw, ph));
+        eff_scale = std::min(eff_scale, std::sqrt(16000000.0 / (pw * ph)));
+        eff_scale = std::max(eff_scale, 1.0 / std::max(pw, ph));
+
+        std::unique_ptr<fz_separations, SepDrop> seps(mupdf::ll_fz_page_separations(page.get()));
+        if (!seps) {
+            seps.reset(mupdf::ll_fz_new_separations(0));
+        } else {
+            const int numSeps = mupdf::ll_fz_count_separations(seps.get());
+            for (int i = 0; i < numSeps; ++i) {
+                mupdf::ll_fz_set_separation_behavior(seps.get(), i, FZ_SEPARATION_COMPOSITE);
+            }
+        }
+        const fz_matrix ctm{float(eff_scale), 0.0f, 0.0f, float(eff_scale), 0.0f, 0.0f};
+        std::unique_ptr<fz_pixmap, leaflet_scene::PixDrop> cmyk(
+            mupdf::ll_fz_new_pixmap_from_page_with_separations(
+                page.get(), ctm, mupdf::ll_fz_device_cmyk(), seps.get(), 0));
+        if (!cmyk || cmyk->w <= 0 || cmyk->h <= 0) return 0;
+
+        const fz_color_params params{0, 0, 0, 0};
+        std::unique_ptr<fz_pixmap, leaflet_scene::PixDrop> bgr(
+            mupdf::ll_fz_convert_pixmap(
+                cmyk.get(), mupdf::ll_fz_device_bgr(), nullptr, nullptr, params, 0));
+        if (!bgr || bgr->n < 3 || bgr->w <= 0 || bgr->h <= 0) return 0;
+
+        const int w = bgr->w;
+        const int h = bgr->h;
+        const int row_bytes = w * 4;
+        const size_t total = static_cast<size_t>(row_bytes) * static_cast<size_t>(h);
+        auto buf = std::make_unique<unsigned char[]>(total);
+        for (int y = 0; y < h; ++y) {
+            const unsigned char* srcRow = bgr->samples + static_cast<size_t>(y) * bgr->stride;
+            unsigned char* dstRow = buf.get() + static_cast<size_t>(y) * row_bytes;
+            for (int x = 0; x < w; ++x) {
+                const unsigned char* sp = srcRow + static_cast<size_t>(x) * bgr->n;
+                unsigned char* dp = dstRow + static_cast<size_t>(x) * 4;
+                dp[0] = sp[0];
+                dp[1] = sp[1];
+                dp[2] = sp[2];
+                dp[3] = 255;
+            }
+        }
+        *out_w = w;
+        *out_h = h;
+        *out_stride = row_bytes;
+        *out_pixels = buf.release();
+        return 1;
     } catch (...) {
         return 0;
     }
