@@ -119,3 +119,36 @@ jobs:
               --notes-file release-notes.md
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retire older installer aliases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $api = "repos/$env:GITHUB_REPOSITORY/releases"
+          $latest = gh api "$api/latest" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($latest.tag_name -ne $env:GITHUB_REF_NAME) { return }
+          $version = $latest.tag_name.TrimStart('v')
+          $aliasName = 'Leaflet_Setup_latest.exe'
+          $expected = 'sha256:' + (Get-FileHash "Output/Leaflet_Setup_$version.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          foreach ($name in @($aliasName, "Leaflet_Setup_$version.exe")) {
+            $asset = @($latest.assets | Where-Object name -CEQ $name)
+            if ($asset.Count -ne 1 -or $asset[0].digest -ne $expected) { throw "Unverified asset $name" }
+          }
+          $pages = gh api --paginate --slurp "$api`?per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($page in $pages) {
+            foreach ($old in $page) {
+              if ($old.draft -or $old.prerelease -or $old.tag_name -notmatch '^v\d+\.\d+\.\d+$') { continue }
+              $v = $old.tag_name.TrimStart('v')
+              if ([version]$v -ge [version]$version) { continue }
+              if ($old.assets.name -cnotcontains "Leaflet_Setup_$v.exe") { continue }
+              foreach ($asset in $old.assets) {
+                if ($asset.name -cne $aliasName) { continue }
+                $current = gh api "$api/latest" --jq '.id'
+                if ($LASTEXITCODE -ne 0 -or $current -ne "$($latest.id)") { throw "Latest release changed" }
+                gh api --method DELETE "$api/assets/$($asset.id)"
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              }
+            }
+          }

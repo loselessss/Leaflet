@@ -1,0 +1,284 @@
+#pragma once
+
+#include "dx12_canvas.h"
+#include "pdf_bridge.h"
+#include "settings_store.h"
+
+#include <QByteArray>
+#include <QImage>
+#include <QMainWindow>
+#include <QProcess>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QVector>
+#include <memory>
+
+class DocumentTabs;
+class HomePage;
+class QAction;
+class QActionGroup;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QListWidgetItem;
+class QMenu;
+class QMenuBar;
+class QScrollBar;
+class QShortcut;
+class QSpinBox;
+class QSplitter;
+class QStackedWidget;
+class QTabBar;
+class QToolBar;
+class QToolButton;
+class QTreeWidget;
+class SceneService;
+class WindowChrome;
+
+class ReaderTab : public QWidget {
+    Q_OBJECT
+public:
+    explicit ReaderTab(
+        SceneService* service, int sidebarWidth, bool cpuDefault, bool darkTheme, bool docNight,
+        QWidget* parent = nullptr);
+    ~ReaderTab() override;
+
+    bool openPath(const QString& path, QString* errorOut = nullptr);
+    Dx12Canvas* canvas() const { return canvas_; }
+    QString displayPath() const { return displayPath_; }
+    QString renderPdfPath() const { return renderPdfPath_; }
+    bool isHwpx() const { return isHwpx_; }
+    bool isPreparing() const { return preparing_; }
+    QString tabTitle(const QString& badgeMode = QStringLiteral("color_device")) const;
+
+    void setSidebarVisible(bool visible);
+    bool isSidebarVisible() const;
+    QString sidebarMode() const { return sidebarMode_; }
+    void setSidebarMode(const QString& mode);
+    void setPresentationChromeHidden(bool hidden);
+    void applyTheme(bool dark, bool docNight);
+
+    void goToPageWithHistory(int pageIndex);
+    void navigateHistory(bool back);
+    bool canNavigateBack() const { return navHistoryIdx_ > 0; }
+    bool canNavigateForward() const { return navHistoryIdx_ + 1 < navHistory_.size(); }
+
+    void openSearch();
+    void closeSearch();
+    bool isSearchOpen() const { return sidebarMode_ == QStringLiteral("search"); }
+    void nextSearchHit();
+    void prevSearchHit();
+
+    void applyThumbnail(int gen, int page, const QImage& image);
+    void applyOutline(int gen, const QVector<PdfOutlineItem>& items);
+    void applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>& hits);
+
+signals:
+    void tabUpdated();
+    void openFailed(const QString& message);
+    void sidebarModeChanged(const QString& mode);
+    void sidebarWidthChanged(int width);
+
+private:
+    bool openPdfInternal(const QString& pdfPath, QString* errorOut);
+    bool startHwpxConversion(const QString& hwpxPath, QString* errorOut);
+    void populateThumbnails();
+    void requestVisibleThumbnails();
+    void startOutlineLoad();
+    void runSearch();
+    void updateSearchCountLabel();
+    void recordHistory(int pageIndex);
+    void syncScrollbars(int maxX, int valX, int pageX, int maxY, int valY, int pageY);
+
+    QSplitter* splitter_ = nullptr;
+    QWidget* sidebarContainer_ = nullptr;
+    QWidget* sidebarHeader_ = nullptr;
+    QToolButton* sidebarTitleBtn_ = nullptr;
+    QToolButton* sidebarCloseBtn_ = nullptr;
+    QStackedWidget* sidebarStack_ = nullptr;
+    QListWidget* thumbs_ = nullptr;
+    QTreeWidget* outlineTree_ = nullptr;
+    QListWidget* searchResultList_ = nullptr;
+    Dx12Canvas* canvas_ = nullptr;
+    QScrollBar* vScroll_ = nullptr;
+    QScrollBar* hScroll_ = nullptr;
+
+    QWidget* searchBar_ = nullptr;
+    QLineEdit* searchEdit_ = nullptr;
+    QLabel* searchCountLabel_ = nullptr;
+    QToolButton* searchPrevBtn_ = nullptr;
+    QToolButton* searchNextBtn_ = nullptr;
+    QTimer searchDebounce_;
+
+    QString displayPath_;
+    QString renderPdfPath_;
+    QString sidebarMode_ = QStringLiteral("thumbnails");
+    QString preSearchSidebarMode_ = QStringLiteral("thumbnails");
+    bool presentationHidden_ = false;
+    bool isHwpx_ = false;
+    bool preparing_ = false;
+    std::unique_ptr<QTemporaryDir> hwpxTempDir_;
+    QProcess* rhwpProcess_ = nullptr;
+
+    QVector<int> navHistory_;
+    int navHistoryIdx_ = -1;
+    bool navigatingHistory_ = false;
+
+    int thumbGen_ = 0;
+    QSet<int> requestedThumbs_;
+    int outlineGen_ = 0;
+    int searchGen_ = 0;
+    QVector<Dx12Canvas::SearchHit> searchHits_;
+    int currentHitIndex_ = -1;
+};
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    explicit MainWindow(bool smokeMode = false, QWidget* parent = nullptr);
+    ~MainWindow() override = default;
+
+    bool openDocument(const QString& path);
+
+signals:
+    void smokeFrameReady(
+        int pages, const QString& backend, const QString& adapter, bool isDx12,
+        bool gpuScene, const QString& fallbackReason);
+
+protected:
+    void showEvent(QShowEvent* event) override;
+    bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
+
+private slots:
+    void onOpenDialog();
+    void onCloseTab(int index);
+    void onCurrentTabChanged(int index);
+    void onTabBarContextMenu(const QPoint& pos);
+    void syncToolbar();
+
+private:
+    ReaderTab* currentTab() const;
+    void setupUi();
+    void buildMenus();
+    void rebuildRecentMenu();
+    void rebuildFavMenu();
+    void applyAppearanceChoice(const QString& choice);
+    void syncAppearanceActions();
+    void selectRenderBackend(const QString& mode);
+    void selectTabBadgeMode(const QString& mode);
+    void selectSidebarMode(const QString& mode, bool persist = true);
+    void cycleSidebarMode();
+    void toggleFullScreenMode();
+    void togglePresentationMode();
+    void revealInExplorer(const QString& path);
+    void showHelpDialog();
+    void updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc);
+    void showHome();
+    void showTabs();
+
+    SettingsStore settings_;
+    bool smokeMode_ = false;
+    bool darkTheme_ = false;
+    bool cpuDefault_ = false;
+    bool commandBarUserHidden_ = false;
+    bool presentationActive_ = false;
+    bool presentationPrevFullscreen_ = false;
+    double presentationPrevZoom_ = 1.0;
+    QString presentationPrevSidebar_ = QStringLiteral("thumbnails");
+    QStringList closedTabPaths_;
+
+    SceneService* sceneService_ = nullptr;
+    QTabBar* captionTabBar_ = nullptr;
+    WindowChrome* chrome_ = nullptr;
+    QMenuBar* menuBar_ = nullptr;
+    QMenu* recentMenu_ = nullptr;
+    QMenu* favMenu_ = nullptr;
+    QMenu* appearanceMenu_ = nullptr;
+    QMenu* sidebarMenu_ = nullptr;
+    QToolBar* commandBar_ = nullptr;
+    QToolButton* themeRibbonBtn_ = nullptr;
+    QToolButton* sidebarRibbonBtn_ = nullptr;
+    QStackedWidget* stack_ = nullptr;
+    HomePage* homePage_ = nullptr;
+    DocumentTabs* tabs_ = nullptr;
+
+    QAction* reopenTabAct_ = nullptr;
+    QAction* openAct_ = nullptr;
+    QAction* newTabAct_ = nullptr;
+    QAction* homeAct_ = nullptr;
+    QAction* openLocationAct_ = nullptr;
+    QAction* closeTabAct_ = nullptr;
+    QAction* quitAct_ = nullptr;
+
+    QAction* copyAct_ = nullptr;
+    QAction* selectAllAct_ = nullptr;
+    QAction* searchAct_ = nullptr;
+    QAction* findNextAct_ = nullptr;
+    QAction* findPrevAct_ = nullptr;
+
+    QActionGroup* themeGroup_ = nullptr;
+    QAction* themeSystemAct_ = nullptr;
+    QAction* themeLightAct_ = nullptr;
+    QAction* themeDarkDocAct_ = nullptr;
+    QAction* themeDarkUiAct_ = nullptr;
+
+    QActionGroup* rendererGroup_ = nullptr;
+    QAction* renderAutoAct_ = nullptr;
+    QAction* renderGpuAct_ = nullptr;
+    QAction* renderCpuAct_ = nullptr;
+    QAction* renderDiagAct_ = nullptr;
+
+    QActionGroup* tabBadgeGroup_ = nullptr;
+    QAction* badgeColorDeviceAct_ = nullptr;
+    QAction* badgeColorAct_ = nullptr;
+    QAction* badgeDeviceAct_ = nullptr;
+    QAction* badgeModeDeviceAct_ = nullptr;
+    QAction* badgeNoneAct_ = nullptr;
+
+    QAction* rotateCcwAct_ = nullptr;
+    QAction* rotateCwAct_ = nullptr;
+    QAction* backViewAct_ = nullptr;
+    QAction* forwardViewAct_ = nullptr;
+
+    QAction* zoomInAct_ = nullptr;
+    QAction* zoomOutAct_ = nullptr;
+    QAction* zoomInFineAct_ = nullptr;
+    QAction* zoomOutFineAct_ = nullptr;
+    QAction* fitWidthAct_ = nullptr;
+    QAction* fitPageAct_ = nullptr;
+    QAction* actualSizeAct_ = nullptr;
+    QAction* twoPageAct_ = nullptr;
+
+    QActionGroup* sidebarGroup_ = nullptr;
+    QAction* sidebarNoneAct_ = nullptr;
+    QAction* sidebarThumbAct_ = nullptr;
+    QAction* sidebarBookmarkAct_ = nullptr;
+    QAction* sidebarSearchAct_ = nullptr;
+    QAction* sidebarCycleAct_ = nullptr;
+    QAction* commandBarToggleAct_ = nullptr;
+
+    QAction* presentationAct_ = nullptr;
+    QAction* fullAct_ = nullptr;
+    QAction* nextAct_ = nullptr;
+    QAction* prevAct_ = nullptr;
+
+    QActionGroup* toolGroup_ = nullptr;
+    QAction* selectToolAct_ = nullptr;
+    QAction* handAct_ = nullptr;
+    QAction* favAct_ = nullptr;
+
+    QAction* helpAct_ = nullptr;
+    QAction* aboutAct_ = nullptr;
+
+    QShortcut* fullscreenExitShortcut_ = nullptr;
+    QShortcut* presentationExitShortcut_ = nullptr;
+
+    QLabel* renderDiagLabel_ = nullptr;
+    QLabel* pageStatusLabel_ = nullptr;
+    QSpinBox* zoomSpin_ = nullptr;
+};

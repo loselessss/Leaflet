@@ -58,6 +58,26 @@ fn reset_stale_document<'py>(view: &Object<'py>, previous: &Object<'py>, documen
 }
 
 fn promote_prefetch(view: &Object<'_>, document: &Object<'_>, pages: &Bound<'_, PyList>) -> PyResult<()> {
+    let same_generation = document.is(&view.getattr("_document")?)
+        && view.getattr_opt("_document_generation")?.map(|g| g.eq(document.getattr("render_generation")?)).transpose()?.unwrap_or(false);
+    let active = view.getattr("_vector_refine_job")?;
+    if same_generation && active.is_truthy()? && !pages.contains(active.get_item("page")?)?
+        && active.get_item("document")?.is(document)
+        && active.get_item("generation")?.eq(document.getattr("render_generation")?)?
+        && !view.getattr("_vector_refine_process")?.is_none()
+    {
+        // Park in-flight work in the existing budgeted queue. A return to the
+        // page promotes the same process, including any pending GPU upload.
+        let jobs = view.getattr("_prefetch_jobs")?;
+        let page = active.get_item("page")?;
+        if !jobs.contains(&page)? && view.call_method0("_prefetch_worker_room")?.is_truthy()? {
+            active.set_item("process", view.getattr("_vector_refine_process")?)?;
+            active.set_item("reservation", super::prefetch::PREFETCH_WORKER_RESERVE)?;
+            jobs.set_item(page, &active)?;
+            view.setattr("_vector_refine_process", view.py().None())?;
+            view.setattr("_vector_refine_job", view.py().None())?;
+        }
+    }
     if view.getattr("_vector_refine_process")?.is_none() {
         let jobs = view.getattr("_prefetch_jobs")?;
         for page in pages.iter() {
@@ -77,7 +97,7 @@ fn promote_prefetch(view: &Object<'_>, document: &Object<'_>, pages: &Bound<'_, 
         && job.call_method1("get", ("generation",))?.eq(document.getattr("render_generation")?)?
         && pages.contains(job.call_method1("get", ("page",))?)?;
     let kwargs = PyDict::new(view.py());
-    kwargs.set_item("keep_vector_refine_worker", promote)?;
+    kwargs.set_item("keep_vector_refine_worker", promote || same_generation)?;
     view.call_method("stop_rendering", (), Some(&kwargs))?;
     if promote {
         job.set_item("speculative", false)?;
@@ -171,7 +191,6 @@ fn reader_stop_rendering(view: &Object<'_>, keep_zoom_animation: bool,
     for name in ["_refine_timer", "_tile_timer", "_vector_refine_timer"] {
         view.getattr(name)?.call_method0("stop")?;
     }
-    view.call_method0("_stop_prefetch_workers")?;
     if !keep_vector_refine_worker {
         view.call_method0("_stop_vector_refine_worker")?;
     }

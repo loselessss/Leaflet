@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import (QApplication, QHBoxLayout, QStackedWidget, QStyle,
                              QToolButton, QVBoxLayout, QWidget)
 
 from .i18n import localize
-from .meta import APP_NAME
+from .meta import APP_NAME, qa_suffix
 from .paths import app_icon
 
 
@@ -163,12 +163,12 @@ class WindowChrome(QWidget):
         row.setContentsMargins(8, 4, 0, 0)
         row.setSpacing(0)
         self.brand = QToolButton(self.caption)
-        self.brand.setText(APP_NAME)
+        self.brand.setText(APP_NAME + qa_suffix())
         self.brand.setIcon(QIcon(app_icon()))
         self.brand.setIconSize(QSize(16, 16))
         self.brand.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.brand.setObjectName("captionBrand")
-        home = localize("Home", "홈 화면")
+        home = localize('Home', context='window_chrome')
         self.brand.setToolTip(home)
         self.brand.setAccessibleName(home)
         self.brand.clicked.connect(self.home_requested)
@@ -185,11 +185,11 @@ class WindowChrome(QWidget):
         self.drag_space.setFixedWidth(48)
         row.addWidget(self.drag_space)
         self.minimize = self._button("minimize",
-                                    localize("Minimize", "최소화"), window.showMinimized)
+                                    localize('Minimize', context='window_chrome'), window.showMinimized)
         self.maximize = self._button("maximize",
-                                    localize("Maximize", "최대화"), self.toggle_maximized)
+                                    localize('Maximize', context='window_chrome'), self.toggle_maximized)
         self.close_button = self._button("close",
-                                        localize("Close", "닫기"), window.close)
+                                        localize('Close', context='window_chrome'), window.close)
         self.close_button.setObjectName("captionClose")
         for button in (self.minimize, self.maximize, self.close_button):
             row.addWidget(button)
@@ -311,8 +311,8 @@ class WindowChrome(QWidget):
             maximized = self.owner.isMaximized()
             self.maximize.kind = "restore" if maximized else "maximize"
             self.maximize.update()
-            self.maximize.setToolTip(localize("Restore", "이전 크기로") if maximized
-                                     else localize("Maximize", "최대화"))
+            self.maximize.setToolTip(localize('Restore', context='window_chrome') if maximized
+                                     else localize('Maximize', context='window_chrome'))
         if watched in (self.caption, self.drag_space, self.bar):
             empty = watched is not self.bar or (
                 hasattr(event, "pos") and self.bar.tabAt(event.pos()) < 0)

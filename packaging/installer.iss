@@ -5,7 +5,7 @@
 ; 아래 MyAppVersion을 함께 맞출 것(자동 동기화 안 됨).
 
 #define MyAppName "Leaflet"
-#define MyAppVersion "1.41.3"
+#define MyAppVersion "1.41.4"
 #define MyAppPublisher "Leaflet"
 #define MyAppExeName "Leaflet.exe"
 #define MyProgId "sPDF.Document"
@@ -172,4 +172,31 @@ begin
     Result := 'ko'
   else
     Result := 'en';
+end;
+
+function OpenProcess(Access: LongWord; Inherit: Boolean; PID: LongWord): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: LongWord): LongWord;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  PID: Integer;
+  Parent: THandle;
+begin
+  Result := '';
+  PID := StrToIntDef(ExpandConstant('{param:LEAFLETPID|0}'), 0);
+  if (PID <= 0) or not WizardSilent then exit;
+  Parent := OpenProcess($00100000, False, PID);
+  if Parent <> 0 then
+  begin
+    try
+      if WaitForSingleObject(Parent, 60000) <> 0 then
+        Result := 'Leaflet is still running. Update deferred.';
+    finally
+      CloseHandle(Parent);
+    end;
+  end;
 end;

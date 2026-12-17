@@ -31,30 +31,28 @@ class ObjectController:
         self.hovered = None
         self._temporary_mode = None
         self._ratios = {}
-        self.action = QAction(localize("Arrange objects", "그림·개체 배치"), tab)
+        self.action = QAction(localize('Arrange objects', context='editor_object_ui'), tab)
         self.action.setIcon(fluent_icon("object_select"))
         self.action.setCheckable(True)
         self.action.triggered.connect(self.activate)
-        self.rectangle_action = QAction(localize("Add rectangle", "사각형 추가"), tab)
+        self.rectangle_action = QAction(localize('Add rectangle', context='editor_object_ui'), tab)
         self.rectangle_action.setIcon(fluent_icon("rectangle"))
         self.rectangle_action.triggered.connect(lambda: self.add("rectangle"))
-        self.image_action = QAction(localize("Place image…", "이미지 배치…"), tab)
+        self.image_action = QAction(localize('Place image…', context='editor_object_ui'), tab)
         self.image_action.setIcon(fluent_icon("image"))
         self.image_action.triggered.connect(self.add_image)
-        self.snap_action = QAction(localize("Magnetic alignment", "자석 정렬"), tab)
+        self.snap_action = QAction(localize('Magnetic alignment', context='editor_object_ui'), tab)
         self.snap_action.setIcon(fluent_icon("magnet"))
         self.snap_action.setCheckable(True)
         self.snap_action.setChecked(settings.object_snapping())
-        self.snap_action.setToolTip(localize(
-            "Snap to page and object edges/centers. Hold Ctrl for guides without snapping.",
-            "페이지와 개체의 가장자리·중심에 맞춥니다. Ctrl을 누르면 안내선만 표시합니다."))
+        self.snap_action.setToolTip(localize('Snap to page and object edges/centers. Hold Ctrl for guides without snapping.', context='editor_object_ui'))
         self.snap_action.toggled.connect(self._set_snapping)
-        self.dock = QDockWidget(localize("Object properties", "개체 속성"), tab)
+        self.dock = QDockWidget(localize('Object properties', context='editor_object_ui'), tab)
         self.dock.setObjectName("editorObjectProperties")
         self.dock.setAllowedAreas(Qt.RightDockWidgetArea)
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        self.label = QLabel(localize("Select an image or a Leaflet object.", "이미지 또는 Leaflet에서 추가한 개체를 선택하세요."))
+        self.label = QLabel(localize('Select an image or a Leaflet object.', context='editor_object_ui'))
         self.label.setWordWrap(True)
         self.label.setStyleSheet("font-weight: 600;")
         layout.addWidget(self.label)
@@ -64,17 +62,15 @@ class ObjectController:
         self.snap_check.toggled.connect(self.snap_action.setChecked)
         self.snap_action.toggled.connect(self.snap_check.setChecked)
         layout.addWidget(self.snap_check)
-        hint = QLabel(localize(
-            "Drag to align · Ctrl: guides only · Shift: straight movement",
-            "드래그로 정렬 · Ctrl: 안내선만 · Shift: 직선 이동"))
+        hint = QLabel(localize('Drag to align · Ctrl: guides only · Shift: straight movement', context='editor_object_ui'))
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        self.geometry_group = QGroupBox(localize("Position and size", "위치와 크기"))
+        self.geometry_group = QGroupBox(localize('Position and size', context='editor_object_ui'))
         geometry = QFormLayout(self.geometry_group)
         layout.addWidget(self.geometry_group)
         self.fields = []
-        for title in ("X (mm)", "Y (mm)", localize("Width (mm)", "너비 (mm)"),
-                      localize("Height (mm)", "높이 (mm)")):
+        for title in ("X (mm)", "Y (mm)", localize('Width (mm)', context='editor_object_ui'),
+                      localize('Height (mm)', context='editor_object_ui')):
             field = QDoubleSpinBox()
             field.setDecimals(3)
             field.setRange(-100000, 100000)
@@ -83,7 +79,7 @@ class ObjectController:
             self.fields.append(field)
         for field in self.fields[2:]:
             field.setMinimum(.1)
-        self.ratio_lock = QCheckBox(localize("Keep image proportions", "이미지 비율 유지"))
+        self.ratio_lock = QCheckBox(localize('Keep image proportions', context='editor_object_ui'))
         self.ratio_lock.toggled.connect(self._set_ratio_lock)
         geometry.addRow(self.ratio_lock)
         self.measurement = QLabel()
@@ -91,10 +87,10 @@ class ObjectController:
         layout.addWidget(self.measurement)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
-        self.apply_button = QPushButton(localize("Apply", "적용"))
+        self.apply_button = QPushButton(localize('Apply', context='editor_object_ui'))
         self.apply_button.clicked.connect(self.apply)
         buttons.addWidget(self.apply_button)
-        self.delete_button = QPushButton(localize("Delete object", "개체 삭제"))
+        self.delete_button = QPushButton(localize('Delete object', context='editor_object_ui'))
         self.delete_button.clicked.connect(self.delete)
         buttons.addWidget(self.delete_button)
         layout.addStretch()
@@ -154,8 +150,8 @@ class ObjectController:
             widget.setEnabled(editable and item is not None)
         if item:
             rect = fitz.Rect(item["rect"])
-            self.label.setText(localize("Rectangle", "사각형") if item["kind"] == "rectangle"
-                               else localize("Image", "이미지"))
+            self.label.setText(localize('Rectangle', context='editor_object_ui') if item["kind"] == "rectangle"
+                               else localize('Image', context='editor_object_ui'))
             for field, value in zip(self.fields, (rect.x0, rect.y0, rect.width, rect.height)):
                 field.setValue(value * 25.4 / 72)
             self.ratio_lock.blockSignals(True)
@@ -163,12 +159,12 @@ class ObjectController:
             self.ratio_lock.blockSignals(False)
             self._show_measurement(rect)
         else:
-            self.label.setText(localize("Click an image or object. Click text to edit it with the text palette.", "이미지나 개체를 클릭하세요. 글자를 클릭하면 문자 팔레트로 편집합니다."))
+            self.label.setText(localize('Click an image or object. Click text to edit it with the text palette.', context='editor_object_ui'))
             if tab.doc is None:
                 self.measurement.clear()
             else:
                 page_rect = tab.doc._doc[tab.page_index].rect
-                self.measurement.setText(localize("Page", "페이지") + " %d / %d\n%.2f × %.2f mm" %
+                self.measurement.setText(localize('Page', context='editor_object_ui') + " %d / %d\n%.2f × %.2f mm" %
                                          (tab.page_index + 1, tab.doc.page_count,
                                           page_rect.width * 25.4 / 72, page_rect.height * 25.4 / 72))
         self.geometry_group.setVisible(item is not None)
@@ -211,7 +207,7 @@ class ObjectController:
     def add_image(self):
         if self.tab.doc is None or self.tab.read_only:
             return
-        path, _ = QFileDialog.getOpenFileName(self.tab, localize("Place image", "이미지 배치"),
+        path, _ = QFileDialog.getOpenFileName(self.tab, localize('Place image', context='editor_object_ui'),
                                              "", "Images (*.png *.jpg *.jpeg *.bmp)")
         if not path:
             return
@@ -219,15 +215,15 @@ class ObjectController:
         try:
             import os
             if os.path.getsize(path) > 32 * 1024 * 1024:
-                raise ValueError(localize("Choose an image smaller than 32 MB.", "32 MB보다 작은 이미지를 선택하세요."))
+                raise ValueError(localize('Choose an image smaller than 32 MB.', context='editor_object_ui'))
             with open(path, "rb") as source:
                 data = source.read()
             info = fitz.image_profile(data)
             if not info or info["width"] * info["height"] > 40_000_000:
-                raise ValueError(localize("Image is invalid or too large.", "이미지가 올바르지 않거나 너무 큽니다."))
+                raise ValueError(localize('Image is invalid or too large.', context='editor_object_ui'))
             self.add("image", data, info["width"] / info["height"])
         except (OSError, ValueError, RuntimeError) as error:
-            QMessageBox.warning(self.tab, localize("Image error", "이미지 오류"), str(error))
+            QMessageBox.warning(self.tab, localize('Image error', context='editor_object_ui'), str(error))
 
     def apply(self):
         item = self.current()

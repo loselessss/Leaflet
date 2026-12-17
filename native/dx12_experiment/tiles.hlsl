@@ -28,8 +28,10 @@ cbuffer Frame : register(b0) {
     float inv12;
     float inv21;
     float inv22;
-    uint transformFlags;
+    uint packedTransformFlags;
 };
+
+#define transformFlags (packedTransformFlags & 255u)
 
 float2 pagePos(float2 px) {
     return float2(pageLeft + px.x * inv11 + px.y * inv21,
@@ -71,6 +73,13 @@ static const uint SpatialGridFlag = 0x10000u;
 bool isFill(uint kind) {
     return kind == Fill || kind == LinearGradient || kind == RadialGradient ||
            kind == BitmapImage || kind == Hairline || kind == Mesh;
+}
+// Count and scatter must make exactly the same decision for each tile.
+bool skipPreviewFill(Command item) {
+    uint level = packedTransformFlags >> 8;
+    float2 size = item.bounds.zw - item.bounds.xy;
+    return level != 0 && item.kind == Fill && item.peer == 1 &&
+           all(size > 0) && all(size * zoom < 0.25f * level);
 }
 static const uint TileSize = 8;
 static const uint CullBlock = 32;
@@ -126,6 +135,10 @@ void BinCountTiles(uint3 tile : SV_DispatchThreadID) {
             }
         }
         Command item = commands[index];
+        if (skipPreviewFill(item)) {
+            ++index;
+            continue;
+        }
         float2 pad = item.kind == Hairline ? hairPad : 0.0;
         if (item.kind != ClipEnd && item.kind != GroupEnd &&
             item.kind != MaskReady && item.kind != MaskEnd && item.kind != CoverageEnd &&
@@ -191,6 +204,10 @@ void BinFillTiles(uint3 tile : SV_DispatchThreadID) {
             }
         }
         Command item = commands[index];
+        if (skipPreviewFill(item)) {
+            ++index;
+            continue;
+        }
         float2 pad = item.kind == Hairline ? hairPad : 0.0;
         if (item.kind != ClipEnd && item.kind != GroupEnd &&
             item.kind != MaskReady && item.kind != MaskEnd && item.kind != CoverageEnd &&

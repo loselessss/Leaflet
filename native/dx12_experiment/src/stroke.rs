@@ -71,7 +71,8 @@ pub(super) fn prepare(
         lines.clear();
         let local = append_dashed_polyline(
             shape,
-            [1., 0., 0., 1., 0., 0.],
+            matrix,
+            true,
             phase,
             width,
             &pattern,

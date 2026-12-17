@@ -40,26 +40,20 @@ class AnnotationPersistenceMixin:
         try:
             self.doc.save_annotations()
         except Exception as error:
-            message = localize(
-                "Annotations could not be saved. Your changes are still open. "
-                "Retry saving or export an annotated PDF.\n\n",
-                "주석을 저장하지 못했습니다. 변경 내용은 현재 창에 남아 있습니다. "
-                "저장을 다시 시도하거나 주석 포함 PDF로 내보내세요.\n\n") + str(error)
+            message = localize('Annotations could not be saved. Your changes are still open. Retry saving or export an annotated PDF.\n\n', context='annotation_ui') + str(error)
             self.statusBar().showMessage(message)
             if show_error:
                 QMessageBox.warning(self, tr("저장 실패"), message)
             return False
         self._dirty = False
         self._update_title()
-        self.statusBar().showMessage(localize(
-            "Annotations saved separately. The original PDF is unchanged.",
-            "주석을 별도로 저장했습니다. 원본 PDF는 변경하지 않았습니다."), 4000)
+        self.statusBar().showMessage(localize('Annotations saved separately. The original PDF is unchanged.', context='annotation_ui'), 4000)
         return True
 
     def _export_annotations_dialog(self):
         stem = os.path.splitext(self.doc.path)[0]
         path, _ = QFileDialog.getSaveFileName(
-            self, localize("Save PDF with annotations", "주석 포함 PDF 저장"),
+            self, localize('Save PDF with annotations', context='annotation_ui'),
             stem + ".annotated.pdf", "PDF (*.pdf)")
         if not path:
             return False
@@ -78,8 +72,7 @@ class AnnotationPersistenceMixin:
         except Exception as error:
             QMessageBox.warning(self, tr("저장 실패"), str(error))
             return False
-        self.statusBar().showMessage(localize(
-            "Annotated PDF exported: ", "주석 포함 PDF 저장됨: ") + path, 4000)
+        self.statusBar().showMessage(localize('Annotated PDF exported: ', context='annotation_ui') + path, 4000)
         return True
 
     def _sync_annotation_access(self):
@@ -92,9 +85,8 @@ class AnnotationPersistenceMixin:
                 action.setEnabled(allowed)
         self._update_edit_actions()
         if self.doc.annotation_error:
-            QMessageBox.warning(self, localize("Annotations unavailable", "주석 사용 불가"),
-                                localize("The PDF is open for viewing only.\n\n",
-                                         "PDF 보기만 가능합니다.\n\n") + self.doc.annotation_error)
+            QMessageBox.warning(self, localize('Annotations unavailable', context='annotation_ui'),
+                                localize('The PDF is open for viewing only.\n\n', context='annotation_ui') + self.doc.annotation_error)
 
     def _step_annotation_history(self, forward=False):
         try:

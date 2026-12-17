@@ -1,0 +1,648 @@
+#include "home_page.h"
+
+#include "fluent_icons.h"
+#include "fluent_theme.h"
+#include "pdf_bridge.h"
+#include "settings_store.h"
+
+#include <QApplication>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
+#include <QFont>
+#include <QFontMetrics>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QIcon>
+#include <QLabel>
+#include <QListWidget>
+#include <QMenu>
+#include <QMetaObject>
+#include <QPainter>
+#include <QPalette>
+#include <QPen>
+#include <QPointer>
+#include <QProcess>
+#include <QPushButton>
+#include <QRect>
+#include <QRectF>
+#include <QResizeEvent>
+#include <QRunnable>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QShowEvent>
+#include <QSize>
+#include <QSizePolicy>
+#include <QStyle>
+#include <QStyledItemDelegate>
+#include <QThreadPool>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <QWheelEvent>
+#include <algorithm>
+
+namespace {
+
+constexpr int kPreviewHeight = 116;
+constexpr int kCellHeight = 198;
+constexpr int kMinCellWidth = 196;
+
+bool isHwpxFile(const QString& path) {
+    return path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive);
+}
+
+class HomePreviewTask : public QRunnable {
+public:
+    HomePreviewTask(QPointer<HomePage> page, QString key, QString path)
+        : page_(std::move(page)), key_(std::move(key)), path_(std::move(path)) {}
+
+    void run() override {
+        HomePage::PreviewStatus status = HomePage::PreviewStatus::Unavailable;
+        QImage image;
+        const QFileInfo fi(path_);
+        if (!fi.exists() || !fi.isFile()) {
+            status = HomePage::PreviewStatus::Missing;
+        } else if (!isHwpxFile(path_)) {
+            image = PdfBridge::instance().renderBgra(path_, 0, 0.35f, 240);
+            status = image.isNull() ? HomePage::PreviewStatus::Unavailable
+                                    : HomePage::PreviewStatus::Ready;
+        }
+
+        QPointer<HomePage> target = page_;
+        const QString key = key_;
+        QMetaObject::invokeMethod(
+            qApp,
+            [target, key, status, image = std::move(image)]() {
+                if (target) {
+                    target->onPreviewReady(key, status, image);
+                }
+            },
+            Qt::QueuedConnection
+        );
+    }
+
+private:
+    QPointer<HomePage> page_;
+    QString key_;
+    QString path_;
+};
+
+class PreviewCardDelegate : public QStyledItemDelegate {
+public:
+    explicit PreviewCardDelegate(HomePage* home, QObject* parent = nullptr)
+        : QStyledItemDelegate(parent)
+        , home_(home) {
+        const QString hwpxIco = findAssetPath(QStringLiteral("assets/leaflet_hwpx.ico"));
+        if (!hwpxIco.isEmpty()) {
+            hwpxIcon_ = QIcon(hwpxIco);
+        }
+        favStarIcon_ = fluentIcon(QStringLiteral("star_filled"), QColor(QStringLiteral("#0f6cbd")), 16);
+    }
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        const QString path = index.data(Qt::UserRole).toString();
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+        const QPalette palette = QApplication::palette();
+
+        if (path.isEmpty()) {
+            painter->setPen(palette.color(QPalette::Disabled, QPalette::Text));
+            painter->drawText(option.rect.adjusted(12, 0, -12, 0),
+                              Qt::AlignVCenter | Qt::TextWordWrap,
+                              index.data(Qt::DisplayRole).toString());
+            painter->restore();
+            return;
+        }
+
+        const bool selected = (option.state & QStyle::State_Selected) != 0;
+        const bool hovered = (option.state & QStyle::State_MouseOver) != 0;
+        const QRect card = option.rect.adjusted(9, 9, -9, -9);
+
+        painter->setPen(QPen(palette.color(selected ? QPalette::Highlight : QPalette::Mid), 1));
+        QColor bg = palette.color(QPalette::Base);
+        if (selected || hovered) {
+            bg = palette.color(QPalette::Highlight);
+            bg.setAlpha(selected ? 35 : 18);
+        }
+        painter->setBrush(bg);
+        painter->drawRoundedRect(QRectF(card), 8.0, 8.0);
+
+        QRect preview = card.adjusted(9, 8, -9, 0);
+        preview.setHeight(kPreviewHeight);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(palette.color(QPalette::AlternateBase));
+        painter->drawRoundedRect(QRectF(preview), 4.0, 4.0);
+
+        const HomePage::PreviewEntry entry = home_ ? home_->lookupPreview(path) : HomePage::PreviewEntry{};
+        if (entry.status == HomePage::PreviewStatus::Ready && !entry.image.isNull()) {
+            const QSize avail = preview.size() - QSize(8, 8);
+            const QSize scaled = entry.image.size().scaled(avail, Qt::KeepAspectRatio);
+            const QRect target(
+                preview.center().x() - scaled.width() / 2,
+                preview.center().y() - scaled.height() / 2,
+                scaled.width(),
+                scaled.height()
+            );
+            painter->drawImage(target, entry.image);
+            painter->setPen(QPen(palette.color(QPalette::Mid), 1));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawRect(target);
+        } else if (isHwpxFile(path) && !hwpxIcon_.isNull()) {
+            constexpr int iconSize = 64;
+            hwpxIcon_.paint(painter, QRect(
+                preview.center().x() - iconSize / 2,
+                preview.center().y() - iconSize / 2,
+                iconSize,
+                iconSize
+            ));
+        } else {
+            const QRect paper(preview.center().x() - 19, preview.top() + 17, 38, 49);
+            painter->setPen(QPen(palette.color(QPalette::Mid), 1));
+            painter->setBrush(palette.color(QPalette::Base));
+            painter->drawRoundedRect(QRectF(paper), 2.0, 2.0);
+            painter->setPen(palette.color(QPalette::Text));
+            painter->drawText(paper, Qt::AlignCenter,
+                              isHwpxFile(path) ? QStringLiteral("HWPX") : QStringLiteral("PDF"));
+            painter->setPen(palette.color(QPalette::Disabled, QPalette::Text));
+            QString statusText = QStringLiteral("미리보기 준비 중…");
+            if (entry.status == HomePage::PreviewStatus::Missing) {
+                statusText = QStringLiteral("파일 없음");
+            } else if (entry.status == HomePage::PreviewStatus::Unavailable) {
+                statusText = QStringLiteral("미리보기 없음");
+            }
+            painter->drawText(preview.adjusted(0, 75, 0, 0), Qt::AlignCenter, statusText);
+        }
+
+        if (home_ && home_->isFavoritePath(path)) {
+            const QRect starRect(preview.right() - 20, preview.top() + 4, 16, 16);
+            favStarIcon_.paint(painter, starRect);
+        }
+
+        const QRect titleRect(card.left() + 10, preview.bottom() + 8, card.width() - 20, 20);
+        const QFileInfo fi(path);
+        QFont font = option.font;
+        font.setBold(true);
+        painter->setFont(font);
+        painter->setPen(palette.color(QPalette::Text));
+        const QFontMetrics fmTitle(font);
+        painter->drawText(titleRect, Qt::AlignVCenter,
+                          fmTitle.elidedText(fi.fileName(), Qt::ElideMiddle, titleRect.width()));
+
+        font.setBold(false);
+        font.setPointSizeF(std::max(8.0, font.pointSizeF() - 1.0));
+        painter->setFont(font);
+        painter->setPen(palette.color(QPalette::Disabled, QPalette::Text));
+        const QFontMetrics fmDir(font);
+        painter->drawText(titleRect.translated(0, 20), Qt::AlignVCenter,
+                          fmDir.elidedText(QDir::toNativeSeparators(fi.path()),
+                                           Qt::ElideMiddle, titleRect.width()));
+
+        if (option.state & QStyle::State_HasFocus) {
+            painter->setBrush(Qt::NoBrush);
+            painter->setPen(QPen(palette.color(QPalette::Highlight), 2, Qt::DotLine));
+            painter->drawRoundedRect(QRectF(card.adjusted(2, 2, -2, -2)), 7.0, 7.0);
+        }
+
+        painter->restore();
+    }
+
+private:
+    HomePage* home_ = nullptr;
+    QIcon hwpxIcon_;
+    QIcon favStarIcon_;
+};
+
+} // namespace
+
+class HomeCardList : public QListWidget {
+    Q_OBJECT
+public:
+    HomeCardList(QString emptyText, HomePage* home, QWidget* parent = nullptr)
+        : QListWidget(parent)
+        , emptyText_(std::move(emptyText)) {
+        setObjectName(QStringLiteral("startFileList"));
+        setViewMode(QListView::IconMode);
+        setResizeMode(QListView::Adjust);
+        setMovement(QListView::Static);
+        setWrapping(true);
+        setSpacing(0);
+        setUniformItemSizes(true);
+        setSelectionMode(QAbstractItemView::SingleSelection);
+        setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        setMouseTracking(true);
+        setItemDelegate(new PreviewCardDelegate(home, this));
+        setMinimumHeight(56);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setContextMenuPolicy(Qt::CustomContextMenu);
+
+        connect(this, &QListWidget::itemClicked, this, [this](QListWidgetItem* it) {
+            if (!it) return;
+            const QString p = it->data(Qt::UserRole).toString();
+            if (!p.isEmpty()) emit openRequested(p);
+        });
+        connect(this, &QListWidget::itemActivated, this, [this](QListWidgetItem* it) {
+            if (!it) return;
+            const QString p = it->data(Qt::UserRole).toString();
+            if (!p.isEmpty()) emit openRequested(p);
+        });
+    }
+
+    int columns() const { return columns_; }
+
+    void populate(const QStringList& paths) {
+        clear();
+        if (paths.isEmpty()) {
+            auto* it = new QListWidgetItem(emptyText_);
+            it->setFlags(Qt::NoItemFlags);
+            addItem(it);
+        } else {
+            for (const QString& p : paths) {
+                const QFileInfo fi(p);
+                auto* it = new QListWidgetItem(fi.fileName());
+                it->setToolTip(QDir::toNativeSeparators(p));
+                it->setData(Qt::UserRole, p);
+                addItem(it);
+            }
+        }
+        updateGrid();
+        emit layoutChanged();
+    }
+
+    QStringList visiblePaths(QScrollArea* scrollArea) const {
+        QStringList out;
+        QRect vp = viewport()->rect();
+        if (scrollArea && scrollArea->viewport()) {
+            const QRect clip(viewport()->mapFrom(scrollArea->viewport(), QPoint(0, 0)),
+                             scrollArea->viewport()->size());
+            vp = vp.intersected(clip);
+        }
+        for (int row = 0; row < count(); ++row) {
+            QListWidgetItem* it = item(row);
+            if (!it || it->isHidden()) continue;
+            const QString p = it->data(Qt::UserRole).toString();
+            if (p.isEmpty()) continue;
+            if (visualItemRect(it).intersects(vp)) {
+                out.append(p);
+            }
+        }
+        return out;
+    }
+
+signals:
+    void openRequested(const QString& path);
+    void layoutChanged();
+
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QListWidget::resizeEvent(event);
+        updateGrid();
+    }
+
+    void wheelEvent(QWheelEvent* event) override {
+        event->ignore();
+    }
+
+private:
+    void updateGrid() {
+        const int w = std::max(1, viewport()->width() - 2);
+        const int cols = std::max(1, w / kMinCellWidth);
+        const bool empty = (count() == 0) || item(0)->data(Qt::UserRole).toString().isEmpty();
+        const QSize cellSize = empty ? QSize(w, 56) : QSize(std::max(1, w / cols), kCellHeight);
+        bool changed = (gridSize() != cellSize);
+        columns_ = cols;
+        if (changed) {
+            setGridSize(cellSize);
+        }
+        const QSize hint = cellSize - QSize(2, 2);
+        for (int row = 0; row < count(); ++row) {
+            if (QListWidgetItem* it = item(row)) {
+                if (it->sizeHint() != hint) {
+                    it->setSizeHint(hint);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            doItemsLayout();
+            emit layoutChanged();
+        }
+    }
+
+    QString emptyText_;
+    int columns_ = 1;
+};
+
+HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
+    : QWidget(parent)
+    , settings_(settings)
+    , smokeMode_(smokeMode) {
+    setObjectName(QStringLiteral("startPage"));
+
+    rootLayout_ = new QVBoxLayout(this);
+    rootLayout_->setContentsMargins(48, 34, 48, 38);
+    rootLayout_->setSpacing(12);
+
+    auto* title = new QLabel(QStringLiteral("Leaflet"), this);
+    title->setObjectName(QStringLiteral("heroTitle"));
+    QFont tf = title->font();
+    tf.setPointSize(22);
+    tf.setBold(true);
+    title->setFont(tf);
+
+    auto* modeLabel = new QLabel(QStringLiteral("리더 모드"), this);
+    QFont mf = modeLabel->font();
+    mf.setPointSize(14);
+    mf.setBold(true);
+    modeLabel->setFont(mf);
+
+    auto* ver = new QLabel(QStringLiteral("v1.41.4 · Native Qt 6 + DX12"), this);
+    ver->setObjectName(QStringLiteral("subtitle"));
+
+    auto* titleRow = new QHBoxLayout();
+    titleRow->addWidget(title);
+    titleRow->addSpacing(16);
+    titleRow->addWidget(modeLabel);
+    titleRow->addSpacing(8);
+    titleRow->addWidget(ver);
+    titleRow->addStretch(1);
+    rootLayout_->addLayout(titleRow);
+
+    auto* purpose = new QLabel(
+        QStringLiteral("리더 모드에서 PDF·HWPX 문서를 빠르게 읽고 검색할 수 있습니다."), this);
+    purpose->setObjectName(QStringLiteral("subtitle"));
+    purpose->setWordWrap(true);
+    rootLayout_->addWidget(purpose);
+    rootLayout_->addSpacing(8);
+
+    openBtn_ = new QPushButton(QStringLiteral("PDF / HWPX 파일 열기..."), this);
+    openBtn_->setProperty("accent", true);
+    openBtn_->setIcon(fluentIcon(QStringLiteral("open"), QColor(QStringLiteral("#ffffff")), 18));
+    openBtn_->setIconSize(QSize(18, 18));
+    openBtn_->setMinimumWidth(148);
+    openBtn_->setCursor(Qt::PointingHandCursor);
+    connect(openBtn_, &QPushButton::clicked, this, &HomePage::openFileDialogRequested);
+
+    backBtn_ = new QPushButton(QStringLiteral("열어둔 문서로 돌아가기"), this);
+    backBtn_->setIcon(fluentIcon(QStringLiteral("back"), QColor(), 18));
+    backBtn_->setVisible(false);
+    connect(backBtn_, &QPushButton::clicked, this, &HomePage::backToDocumentRequested);
+
+    auto* btnRow = new QHBoxLayout();
+    btnRow->addWidget(openBtn_);
+    btnRow->addWidget(backBtn_);
+    btnRow->addStretch(1);
+    rootLayout_->addLayout(btnRow);
+    rootLayout_->addSpacing(8);
+
+    fileScroll_ = new QScrollArea(this);
+    fileScroll_->setObjectName(QStringLiteral("startFilesScroll"));
+    fileScroll_->setFrameShape(QFrame::NoFrame);
+    fileScroll_->setWidgetResizable(true);
+    fileScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    connect(fileScroll_->verticalScrollBar(), &QScrollBar::valueChanged,
+            this, [this]() { scheduleVisiblePreviews(); });
+
+    auto* files = new QWidget(fileScroll_);
+    files->setObjectName(QStringLiteral("startFilesContent"));
+    files->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    auto* filesLayout = new QVBoxLayout(files);
+    filesLayout->setContentsMargins(0, 0, 0, 0);
+    filesLayout->setSpacing(10);
+    filesLayout->setSizeConstraint(QLayout::SetMinimumSize);
+    fileScroll_->setWidget(files);
+    rootLayout_->addWidget(fileScroll_, 1);
+
+    favList_ = new HomeCardList(
+        QStringLiteral("아직 즐겨찾기가 없습니다 — 최근 파일 카드를 우클릭해 추가하세요."),
+        this, files);
+    recentList_ = new HomeCardList(
+        QStringLiteral("최근 연 파일이 없습니다."),
+        this, files);
+
+    auto* favHeading = new QHBoxLayout();
+    auto* favTitle = new QLabel(QStringLiteral("★ 즐겨찾기"), files);
+    favTitle->setProperty("role", QStringLiteral("cardTitle"));
+    QFont hf = favTitle->font();
+    hf.setBold(true);
+    favTitle->setFont(hf);
+    moreFavoritesBtn_ = new QPushButton(files);
+    moreFavoritesBtn_->setVisible(false);
+    connect(moreFavoritesBtn_, &QPushButton::clicked, this, &HomePage::toggleFavoritesExpanded);
+    favHeading->addWidget(favTitle);
+    favHeading->addStretch(1);
+    favHeading->addWidget(moreFavoritesBtn_);
+    filesLayout->addLayout(favHeading);
+    filesLayout->addWidget(favList_);
+
+    filesLayout->addSpacing(18);
+    auto* recentTitle = new QLabel(QStringLiteral("최근 파일"), files);
+    recentTitle->setProperty("role", QStringLiteral("cardTitle"));
+    recentTitle->setFont(hf);
+    filesLayout->addWidget(recentTitle);
+    filesLayout->addWidget(recentList_);
+    filesLayout->addStretch(1);
+
+    layoutTimer_.setSingleShot(true);
+    layoutTimer_.setInterval(0);
+    connect(&layoutTimer_, &QTimer::timeout, this, &HomePage::fitFavorites);
+
+    previewTimer_.setSingleShot(true);
+    previewTimer_.setInterval(30);
+    connect(&previewTimer_, &QTimer::timeout, this, [this]() {
+        if (smokeMode_ || !isVisible()) return;
+        QStringList targets;
+        targets.append(favList_->visiblePaths(fileScroll_));
+        targets.append(recentList_->visiblePaths(fileScroll_));
+        QSet<QString> seen;
+        for (const QString& p : targets) {
+            const QString k = pathKey(p);
+            if (seen.contains(k) || previews_.contains(k)) continue;
+            seen.insert(k);
+            previews_.insert(k, PreviewEntry{PreviewStatus::Pending, QImage()});
+            QThreadPool::globalInstance()->start(new HomePreviewTask(QPointer<HomePage>(this), k, p));
+        }
+    });
+
+    connect(favList_, &HomeCardList::layoutChanged, this, [this]() {
+        layoutTimer_.start();
+        scheduleVisiblePreviews();
+    });
+    connect(recentList_, &HomeCardList::layoutChanged, this, [this]() {
+        layoutTimer_.start();
+        scheduleVisiblePreviews();
+    });
+
+    connect(favList_, &HomeCardList::openRequested, this, &HomePage::openPathRequested);
+    connect(recentList_, &HomeCardList::openRequested, this, &HomePage::openPathRequested);
+    connect(favList_, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        showContextMenu(favList_, pos, true);
+    });
+    connect(recentList_, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        showContextMenu(recentList_, pos, false);
+    });
+
+    refresh();
+}
+
+QString HomePage::pathKey(const QString& path) {
+    return QDir::cleanPath(QFileInfo(path).absoluteFilePath()).toLower();
+}
+
+HomePage::PreviewEntry HomePage::lookupPreview(const QString& path) const {
+    return previews_.value(pathKey(path));
+}
+
+bool HomePage::isFavoritePath(const QString& path) const {
+    return settings_ && settings_->isFavorite(path);
+}
+
+void HomePage::setHasOpenTabs(bool hasTabs) {
+    if (backBtn_) {
+        if (!hasTabs) {
+            backBtn_->setVisible(false);
+        } else {
+            backBtn_->setVisible(true);
+        }
+    }
+}
+
+void HomePage::setCurrentDocName(const QString& docName) {
+    if (!backBtn_) return;
+    if (docName.isEmpty()) {
+        backBtn_->setVisible(false);
+    } else {
+        backBtn_->setText(QStringLiteral("← %1(으)로 돌아가기").arg(docName));
+        backBtn_->setIcon(fluentIcon(QStringLiteral("back"), QColor(), 16));
+        backBtn_->setVisible(true);
+    }
+}
+
+void HomePage::applyTheme(bool dark) {
+    dark_ = dark;
+    favList_->viewport()->update();
+    recentList_->viewport()->update();
+}
+
+void HomePage::refresh() {
+    if (!settings_ || smokeMode_) return;
+    QStringList favs = settings_->favorites();
+    std::reverse(favs.begin(), favs.end());
+    favList_->populate(favs);
+    recentList_->populate(settings_->recentFiles());
+    fitFavorites();
+    scheduleVisiblePreviews();
+}
+
+void HomePage::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    const bool compact = height() < 520;
+    const int side = (width() < 720) ? 24 : 48;
+    rootLayout_->setContentsMargins(side, compact ? 18 : 34, side, compact ? 18 : 38);
+    rootLayout_->setSpacing(compact ? 8 : 12);
+    fitFavorites();
+    scheduleVisiblePreviews();
+}
+
+void HomePage::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    scheduleVisiblePreviews();
+}
+
+void HomePage::fitFavorites() {
+    int favCount = 0;
+    for (int row = 0; row < favList_->count(); ++row) {
+        if (!favList_->item(row)->data(Qt::UserRole).toString().isEmpty()) {
+            ++favCount;
+        }
+    }
+    const int cols = std::max(1, favList_->columns());
+    const int totalRows = (favCount + cols - 1) / cols;
+    const int defaultRows = (height() < 780) ? 1 : 2;
+    const int rows = favoritesExpanded_ ? totalRows : std::min(defaultRows, totalRows);
+    for (int row = 0; row < favList_->count(); ++row) {
+        QListWidgetItem* it = favList_->item(row);
+        const bool hidden = (favCount > 0) && (row >= rows * cols);
+        if (it->isHidden() != hidden) {
+            it->setHidden(hidden);
+        }
+    }
+    favList_->setFixedHeight(rows > 0 ? (rows * kCellHeight + 2) : 56);
+    moreFavoritesBtn_->setVisible(totalRows > defaultRows);
+    moreFavoritesBtn_->setText(
+        favoritesExpanded_ ? QStringLiteral("접기")
+                           : QStringLiteral("모두 보기 (%1)").arg(favCount));
+
+    const int recentCols = std::max(1, recentList_->columns());
+    const int recentCount = recentList_->count();
+    const bool empty = (recentCount == 0) || recentList_->item(0)->data(Qt::UserRole).toString().isEmpty();
+    const int recentRows = (recentCount + recentCols - 1) / recentCols;
+    recentList_->setFixedHeight(empty ? 56 : (recentRows * kCellHeight + 2));
+}
+
+void HomePage::toggleFavoritesExpanded() {
+    favoritesExpanded_ = !favoritesExpanded_;
+    fitFavorites();
+    scheduleVisiblePreviews();
+}
+
+void HomePage::scheduleVisiblePreviews() {
+    if (!smokeMode_ && isVisible()) {
+        previewTimer_.start();
+    }
+}
+
+void HomePage::onPreviewReady(const QString& key, PreviewStatus status, const QImage& image) {
+    previews_.insert(key, PreviewEntry{status, image});
+    favList_->viewport()->update();
+    recentList_->viewport()->update();
+}
+
+void HomePage::showContextMenu(HomeCardList* list, const QPoint& pos, bool isFavoritesList) {
+    QListWidgetItem* item = list->itemAt(pos);
+    if (!item) return;
+    const QString path = item->data(Qt::UserRole).toString();
+    if (path.isEmpty()) return;
+
+    QMenu menu(this);
+    QAction* openAct = menu.addAction(fluentIcon(QStringLiteral("open")), QStringLiteral("열기"));
+    const bool isFav = isFavoritePath(path);
+    QAction* favAct = menu.addAction(
+        fluentIcon(isFav ? QStringLiteral("star_filled") : QStringLiteral("star")),
+        isFav ? QStringLiteral("즐겨찾기 해제") : QStringLiteral("즐겨찾기 추가"));
+    QAction* revealAct = menu.addAction(QStringLiteral("폴더에서 보기"));
+    QAction* removeAct = menu.addAction(
+        fluentIcon(QStringLiteral("delete")),
+        isFavoritesList ? QStringLiteral("즐겨찾기에서 제거") : QStringLiteral("최근 목록에서 제거"));
+
+    QAction* chosen = menu.exec(list->viewport()->mapToGlobal(pos));
+    if (chosen == openAct) {
+        emit openPathRequested(path);
+    } else if (chosen == favAct) {
+        settings_->toggleFavorite(path);
+        refresh();
+    } else if (chosen == revealAct) {
+        revealInExplorer(path);
+    } else if (chosen == removeAct) {
+        if (isFavoritesList) {
+            if (isFavoritePath(path)) settings_->toggleFavorite(path);
+        } else {
+            settings_->removeRecent(path);
+        }
+        refresh();
+    }
+}
+
+void HomePage::revealInExplorer(const QString& path) {
+    const QString native = QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
+    if (QFileInfo::exists(native)) {
+        QProcess::startDetached(QStringLiteral("explorer.exe"),
+                                {QStringLiteral("/select,"), native});
+    } else {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(native).absolutePath()));
+    }
+}
+
+#include "home_page.moc"

@@ -20,11 +20,8 @@ def _lock(path):
 
 def ask_cpu():
     return QMessageBox.question(
-        None, localize("Rendering recovery", "렌더링 복구"),
-        localize("Leaflet closed unexpectedly while GPU rendering was active. "
-                 "Use CPU rendering for this session?",
-                 "GPU 렌더링을 사용하던 중 Leaflet이 비정상 종료되었습니다.\n"
-                 "이번에는 CPU 렌더링으로 실행할까요?"),
+        None, localize('Rendering recovery', context='gpu_recovery'),
+        localize('Leaflet closed unexpectedly while GPU rendering was active. Use CPU rendering for this session?', context='gpu_recovery'),
         QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes
 
 

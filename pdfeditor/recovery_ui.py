@@ -52,17 +52,13 @@ class TabRecovery(QObject):
         if self.worker is not None and self.worker.is_alive():
             return
         if self.error is not None:
-            tab.statusBar().showMessage(localize(
-                "Recovery copy could not be saved; save your work manually.",
-                "복구용 사본을 저장하지 못했습니다. 작업을 직접 저장하세요."), 8000)
+            tab.statusBar().showMessage(localize('Recovery copy could not be saved; save your work manually.', context='recovery_ui'), 8000)
             self.error = None
         if self.saved_revision == self.revision:
             return
         if tab.doc.password_protected:
             self.timer.stop()
-            tab.statusBar().showMessage(localize(
-                "Automatic recovery is disabled for protected PDFs. Save manually.",
-                "보호된 PDF는 자동 복구 사본을 만들지 않습니다. 직접 저장하세요."), 8000)
+            tab.statusBar().showMessage(localize('Automatic recovery is disabled for protected PDFs. Save manually.', context='recovery_ui'), 8000)
             return
         try:
             if (os.path.exists(tab.doc.path) and
@@ -95,9 +91,7 @@ class TabRecovery(QObject):
 
     def _too_large(self):
         self.timer.stop()
-        self.tab.statusBar().showMessage(localize(
-            "Automatic recovery is limited to 512 MB per document. Save manually.",
-            "자동 복구는 문서당 512 MB까지 지원합니다. 직접 저장하세요."), 8000)
+        self.tab.statusBar().showMessage(localize('Automatic recovery is limited to 512 MB per document. Save manually.', context='recovery_ui'), 8000)
 
     def clear(self):
         self.timer.stop()
@@ -121,21 +115,13 @@ def show_recovery_dialog(shell, automatic=False):
         return
     if not entries:
         if not automatic:
-            QMessageBox.information(shell, tr("미저장 작업 복구"), localize(
-                "There are no recovery copies from interrupted sessions.",
-                "이전 실행에서 남은 복구용 사본이 없습니다."))
+            QMessageBox.information(shell, tr("미저장 작업 복구"), localize('There are no recovery copies from interrupted sessions.', context='recovery_ui'))
         return
     dialog = QDialog(shell)
     dialog.setWindowTitle(tr("미저장 작업 복구"))
     dialog.resize(620, 380)
     layout = QVBoxLayout(dialog)
-    label = QLabel(localize(
-        "Recovery copies from an interrupted session were found.\n"
-        "Restore selected files, discard their copies, or decide later.\n"
-        "Recovered documents use Save As to protect the originals.",
-        "이전 실행에서 남은 복구용 사본이 있습니다.\n"
-        "선택한 파일을 복구하거나 사본을 삭제할 수 있습니다. 취소하면 보관합니다.\n"
-        "복구한 문서는 원본 보호를 위해 다른 이름으로 저장합니다."))
+    label = QLabel(localize('Recovery copies from an interrupted session were found.\nRestore selected files, discard their copies, or decide later.\nRecovered documents use Save As to protect the originals.', context='recovery_ui'))
     label.setWordWrap(True)
     layout.addWidget(label)
     listing = QListWidget()
@@ -166,9 +152,7 @@ def show_recovery_dialog(shell, automatic=False):
                 store.discard_entry(entry)
                 continue
             if shell._find_open_tab(entry["path"]) is not None:
-                QMessageBox.information(shell, tr("미저장 작업 복구"), localize(
-                    "Close the already-open original tab before recovering:\n%s",
-                    "이미 열린 원본 탭을 닫은 뒤 복구하세요:\n%s") % entry["path"])
+                QMessageBox.information(shell, tr("미저장 작업 복구"), localize('Close the already-open original tab before recovering:\n%s', context='recovery_ui') % entry["path"])
                 continue
             from .app import DocumentTab
             tab = DocumentTab(shell)

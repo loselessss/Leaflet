@@ -70,6 +70,17 @@ class EmbeddedModeTests(unittest.TestCase):
                     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
                     self.app.processEvents()
                     gc.collect()
+                    # Windows can keep the test database locked while the
+                    # scene worker exits asynchronously after window close.
+                    database = root / "cache" / "gpu-scenes.sqlite3"
+                    for attempt in range(81):
+                        try:
+                            database.unlink(missing_ok=True)
+                            break
+                        except PermissionError as error:
+                            if getattr(error, "winerror", None) != 32 or attempt == 80:
+                                raise
+                            QTest.qWait(25)
 
     def test_reader_closes_with_legacy_resident_preference(self):
         import json
@@ -685,6 +696,7 @@ class EmbeddedModeTests(unittest.TestCase):
             target = source.with_name("copy.pdf")
             with patch("pdfeditor.annots.QFileDialog.getSaveFileName",
                        return_value=(str(target), "PDF (*.pdf)")), \
+                    patch("pdfeditor.annots.choose_save_options", return_value=(False, False, None, None)), \
                     patch("pdfeditor.process_workspace.application_bridge"):
                 self.assertTrue(tab.save_as_dialog())
             self.assertEqual(tab.doc.path, str(target))

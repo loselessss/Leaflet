@@ -12,18 +12,16 @@ from .icons import fluent_icon
 class EditorWorkspaceMixin:
     def build_editor_command_bar(self):
         """Compact, grouped editor commands using the existing document actions."""
-        bar = QToolBar(localize("Editor tools", "편집 도구"), self)
+        bar = QToolBar(localize('Editor tools', context='editor_workspace'), self)
         bar.setObjectName("editorCommandBar")
         bar.setMovable(False)
         bar.setFloatable(False)
         bar.setIconSize(QSize(20, 20))
         bar.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self._reader_mode_button = self._mode_button(
-            localize("Back to reader", "리더로 돌아가기"), "back")
+            localize('Back to reader', context='editor_workspace'), "back")
         self._reader_mode_button.setObjectName("backToReaderButton")
-        self._reader_mode_button.setToolTip(localize(
-            "Return to the reader; unsaved changes are checked before switching.",
-            "미저장 변경을 확인한 뒤 현재 문서를 리더로 전환합니다."))
+        self._reader_mode_button.setToolTip(localize('Return to the reader; unsaved changes are checked before switching.', context='editor_workspace'))
         self._reader_mode_button.clicked.connect(self._shell.open_reader)
         bar.addWidget(self._reader_mode_button)
         bar.addSeparator()
@@ -35,7 +33,7 @@ class EditorWorkspaceMixin:
         bar.addSeparator()
         controller = getattr(self, "_object_controller", None)
         if controller is not None:
-            menu = self.menuBar().addMenu(localize("Object", "개체"))
+            menu = self.menuBar().addMenu(localize('Object', context='editor_workspace'))
             for action in (controller.action, controller.rectangle_action, controller.image_action):
                 menu.addAction(action)
                 bar.addAction(action)
@@ -55,9 +53,9 @@ class EditorWorkspaceMixin:
         bar.addAction(self._artboard_act)
         bar.addAction(self._pages_act)
         for action, label in (
-                (self._artboard_act, localize("Artboards", "아트보드")),
-                (self._edit_act, localize("Edit text", "텍스트 편집")),
-                (self._pages_act, localize("Pages", "페이지 구성"))):
+                (self._artboard_act, localize('Artboards', context='editor_workspace')),
+                (self._edit_act, localize('Edit text', context='editor_workspace')),
+                (self._pages_act, localize('Pages', context='editor_workspace'))):
             button = bar.widgetForAction(action)
             button.setProperty("editorLabeled", True)
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -126,17 +124,17 @@ class EditorWorkspaceMixin:
         self._artboard_label = QLabel()
         header.addWidget(self._artboard_label)
         header.addStretch()
-        for label, slot in ((localize("Edit page", "페이지 편집"), lambda: self.open_page_editor()),
-                            (localize("Fit all", "전체 맞춤"), lambda: self._artboard_view.fit_all())):
+        for label, slot in ((localize('Edit page', context='editor_workspace'), lambda: self.open_page_editor()),
+                            (localize('Fit all', context='editor_workspace'), lambda: self._artboard_view.fit_all())):
             button = QPushButton(label)
             button.clicked.connect(lambda _checked=False, action=slot: action())
             header.addWidget(button)
-        header.addWidget(QLabel(localize("Columns", "열")))
+        header.addWidget(QLabel(localize('Columns', context='editor_workspace')))
         columns = QSpinBox()
         columns.setRange(1, 8)
         columns.setValue(3)
         header.addWidget(columns)
-        arrange = QPushButton(localize("Arrange", "정렬"))
+        arrange = QPushButton(localize('Arrange', context='editor_workspace'))
         arrange.clicked.connect(lambda: self._artboard_view.arrange(columns.value()))
         header.addWidget(arrange)
         layout.addLayout(header)
@@ -146,15 +144,14 @@ class EditorWorkspaceMixin:
         view.page_activated.connect(lambda page: self.open_page_editor(page))
         view.context_requested.connect(self._artboard_context_menu)
         view.zoom_changed.connect(lambda _zoom: self._update_page_label())
-        view.render_failed.connect(lambda _error: self.statusBar().showMessage(localize(
-            "Could not prepare a page preview.", "페이지 미리보기를 준비하지 못했습니다."), 4000))
+        view.render_failed.connect(lambda _error: self.statusBar().showMessage(localize('Could not prepare a page preview.', context='editor_workspace'), 4000))
         self._artboard_panel = panel
         self._editor_canvas_stack.addWidget(panel)
 
     def _artboard_context_menu(self, page, position):
         menu = QMenu(self)
-        menu.addAction(localize("Edit page", "페이지 편집"), lambda: self.open_page_editor(page))
-        menu.addAction(localize("Page size", "페이지 크기"), self.edit_canvas_size)
+        menu.addAction(localize('Edit page', context='editor_workspace'), lambda: self.open_page_editor(page))
+        menu.addAction(localize('Page size', context='editor_workspace'), self.edit_canvas_size)
         menu.addAction(self._pages_act)
         menu.exec_(position)
 
@@ -168,7 +165,7 @@ class EditorWorkspaceMixin:
             view.set_document(self.doc, self.page_index, reset=reset)
             if changed:
                 view.select_page(self.page_index, ensure_visible=True)
-            self._artboard_label.setText(localize("Page %d / %d", "페이지 %d / %d") % (
+            self._artboard_label.setText(localize('Page %d / %d', context='editor_workspace') % (
                 self.page_index + 1, self.doc.page_count))
             return
         controller = getattr(self, "_object_controller", None)
@@ -234,8 +231,6 @@ class EditorWorkspaceMixin:
             action.setChecked(self.is_editor_overview())
         if hasattr(self, "_pages_act"):
             self._pages_act.setCheckable(False)
-            self._pages_act.setToolTip(localize(
-                "Open page organization in a separate window (Ctrl+Shift+P)",
-                "페이지 구성을 별도 창으로 열기 (Ctrl+Shift+P)"))
+            self._pages_act.setToolTip(localize('Open page organization in a separate window (Ctrl+Shift+P)', context='editor_workspace'))
         if hasattr(self, "_zoom_input"):
             self._zoom_input.setVisible(True)

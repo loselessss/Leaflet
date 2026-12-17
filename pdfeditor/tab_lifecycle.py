@@ -12,7 +12,7 @@ class TabLifecycleMixin:
         self._closed_tabs = deque(maxlen=20)
         self._reopening_tab = False
         self._reopen_tab_action = QAction(
-            localize("Reopen closed tab", "닫은 탭 다시 열기"), self)
+            localize('Reopen closed tab', context='tab_lifecycle'), self)
         self._reopen_tab_action.setShortcut("Ctrl+Shift+T")
         self._reopen_tab_action.triggered.connect(self.reopen_closed_tab)
         self.addAction(self._reopen_tab_action)

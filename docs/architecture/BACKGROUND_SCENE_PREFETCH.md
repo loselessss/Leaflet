@@ -1,6 +1,6 @@
 # Background scene prefetch
 
-## Leaflet 1.41.0 development version
+## Reader prefetch and cache budgets
 
 - Rust plans nearby pages in navigation order and checks page membership without scanning the candidate list. The Qt reader retains the plan until the visible range, direction, or cache estimates change.
 - Rust allows one speculative page per two available logical CPUs, up to four, while honoring the RAM budget. Each new job reserves 128 MiB. The reader samples worker memory, and Rust selects which jobs to drop when the reservation exceeds the budget.
@@ -11,6 +11,6 @@
 
 ## Diagnostics
 
-`ReaderPageView.prefetch_diagnostic()` reports preparation latency, prefetch hits, first paint after a page switch, cache bytes and worker cancellations. First paint can be a preview. The development function inspector reports GUI-thread timings, Direct2D submission, DXGI presentation, and resident RAM per worker process. Threads in the persistent GPU scene service share one process total. See the [prefetch and clipping benchmark](../benchmarks/README.md).
+`ReaderPageView.prefetch_diagnostic()` reports preparation latency, prefetch hits, first paint after a page switch, cache bytes and worker cancellations. First paint can be a preview. The development function inspector reports GUI-thread timings, tile rendering, active compositor, DXGI presentation, and resident RAM per worker process. Threads in the persistent GPU scene service share one process total. See the [rendering benchmark](../benchmarks/README.md).
 
 Set `LEAFLET_SCENE_PREFETCH=0` before launching the reader to disable speculative page preparation for a diagnostic run.

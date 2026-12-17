@@ -35,6 +35,40 @@ class GpuWorkerInputTests(unittest.TestCase):
             self.assertEqual(expected[:3], (pix.width, pix.height, pix.stride))
             self.assertTrue(expected[3] == pix.samples, "worker snapshot pixels differ")
 
+    def test_service_reuses_private_copy_until_last_job_finishes(self):
+        from pdfeditor.native_scene_service import SceneService, scene_launch
+        from unittest.mock import Mock
+        import threading
+        service = SceneService.__new__(SceneService)
+        service.lock = threading.RLock()
+        service.directory = self.root
+        service.jobs = {}
+        service._used_slots = set()
+        service.process = Mock()
+        service.process.poll.return_value = None
+        doc = Document(str(self.source), read_only=True, isolated=True)
+        source = Path(doc._snapshot.path)
+        jobs = []
+        try:
+            with patch("pdfeditor.paths.gpu_scene_worker_command", return_value=["worker", "--bridge"]), \
+                    patch("pdfeditor.core.os.link", side_effect=PermissionError), \
+                    patch.dict(os.environ, MUPDF_MT="1", LEAFLET_SCENE_SERVICE="1"):
+                for i in range(2):
+                    with scene_launch():
+                        dest = str(self.root / f"page{i}.pdf")
+                        self.assertEqual(doc.write_gpu_page_snapshot(1, dest), 1)
+                        job = service.submit(["worker", dest, "--page", "1"])
+                        jobs.append(job)
+                        request = self.root / (job.identifier + ".req")
+                        self.assertEqual(request.read_text().split("\0")[0], str(source))
+        finally:
+            doc.close()
+        self.assertTrue(source.exists())
+        service._complete(jobs[0], 1)
+        self.assertTrue(source.exists())
+        service._complete(jobs[1], 1)
+        self.assertFalse(source.exists())
+
     def test_private_input_survives_document_close_and_preserves_page(self):
         doc = Document(str(self.source), read_only=True, isolated=True)
         target = self.root / "worker.pdf"

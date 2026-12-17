@@ -662,6 +662,9 @@ class Document:
 
     def write_gpu_page_snapshot(self, index, path):
         """Return the page number in a linked snapshot or a single-page worker export."""
+        from .native_scene_service import reuse_snapshot
+        if 0 <= index < self._doc.page_count and reuse_snapshot(self, path):
+            return index
         self._doc[index]  # Validate before handing the page number to a worker.
         if self.link_immutable_snapshot(path):
             return index
@@ -801,7 +804,7 @@ class Document:
             raise ValueError("Separate annotation saving requires a read-only annotation window.")
         self._annotation_store.save()
 
-    def save_reader_pdf(self, out_path, *, illustrator_compatible=None):
+    def save_reader_pdf(self, out_path, *, remove_metadata=False, illustrator_compatible=None):
         """Save reader annotations atomically, retaining the replay baseline.
 
         Body edits and the general save_as API remain blocked in read-only mode.
@@ -812,9 +815,48 @@ class Document:
             raise PermissionError("PDF saving is disabled for this annotation window.")
         if is_illustrator_document(out_path):
             raise ValueError("Save Illustrator annotations as a PDF instead.")
-        revision = self._save_as_file(out_path, True, False, False, illustrator_compatible)
+        revision = self._save_as_file(
+            out_path, True, remove_metadata, False, illustrator_compatible
+        )
         self._annotation_store.saved_revision = self._annotation_store.revision
         return revision
+
+    def export_image_pdf(self, out_path, *, dpi=200, remove_metadata=False, progress=None):
+        """Export an uneditable rasterized copy without modifying the open document."""
+        if self.password_protected:
+            raise PermissionError(
+                "Password-protected PDFs cannot be saved as images because their security settings must be preserved."
+            )
+        out_path = os.path.abspath(os.fspath(out_path))
+        if is_eps_document(out_path):
+            raise ValueError("EPS 원본에 덮어쓸 수 없습니다. PDF로 저장해 주세요.")
+        same_path = (
+            os.path.normcase(os.path.realpath(out_path))
+            == os.path.normcase(os.path.realpath(self.path))
+        )
+        if same_path or (os.path.exists(out_path) and os.path.samefile(out_path, self.path)):
+            raise ValueError("Choose a different file; the original PDF must be preserved.")
+        from .save_options_core import rasterize_pdf_document
+        folder = os.path.dirname(out_path)
+        fd, temporary = tempfile.mkstemp(prefix=".spdf-image-", suffix=".pdf", dir=folder)
+        os.close(fd)
+        try:
+            rasterize_pdf_document(
+                self._doc, temporary, dpi=dpi,
+                remove_metadata=remove_metadata, progress=progress,
+            )
+            probe = fitz.open(temporary)
+            try:
+                if probe.page_count != self.page_count or probe.page_count < 1:
+                    raise OSError("Saved PDF validation failed")
+            finally:
+                probe.close()
+            with open(temporary, "rb+") as stream:
+                os.fsync(stream.fileno())
+            os.replace(temporary, out_path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
     def export_annotated_pdf(self, out_path, *, illustrator_compatible=None):
         """Export a separate PDF without switching the source or sidecar."""
@@ -1487,12 +1529,21 @@ class Document:
 
     @document_write
     def save_as(self, out_path, backup=True, *, remove_metadata=False, remove_editing_data=False,
-                illustrator_compatible=None):
-        """Save atomically with independent cleanup options.
+                illustrator_compatible=None, rasterize_dpi=None, progress=None):
+        """Save atomically with independent cleanup or flat image rasterization options.
 
         Illustrator compatibility: True removes private round-trip data, False
         preserves it, and None retains the API's automatic cleanup after edits.
         """
+        if rasterize_dpi is not None:
+            if self.password_protected:
+                raise PermissionError(
+                    "Password-protected PDFs cannot be saved as images because their security settings must be preserved."
+                )
+            return self._save_as_file(
+                out_path, backup, remove_metadata, False, None,
+                rasterize_dpi=rasterize_dpi, progress=progress,
+            )
         result = self._save_as_file(out_path, backup, remove_metadata, remove_editing_data,
                                     illustrator_compatible)
         if remove_metadata or remove_editing_data:
@@ -1503,7 +1554,15 @@ class Document:
                 self.invalidate_render()
         return result
 
-    def _write_save_file(self, path, remove_metadata, remove_editing_data, illustrator_compatible=None):
+    def _write_save_file(self, path, remove_metadata, remove_editing_data, illustrator_compatible=None,
+                         rasterize_dpi=None, progress=None):
+        if rasterize_dpi is not None:
+            from .save_options_core import rasterize_pdf_document
+            rasterize_pdf_document(
+                self._doc, path, dpi=rasterize_dpi,
+                remove_metadata=remove_metadata, progress=progress,
+            )
+            return False
         from .save_options_core import has_illustrator_editing_data, strip_save_information
         # MuPDF serialization can clear is_dirty even if replacing the target
         # subsequently fails. Keep session edit state for retries and undo.
@@ -1537,7 +1596,7 @@ class Document:
         return True
 
     def _save_as_file(self, out_path, backup, remove_metadata, remove_editing_data,
-                      illustrator_compatible=None):
+                      illustrator_compatible=None, rasterize_dpi=None, progress=None):
         """항상 새 파일로 쓴 뒤 교체한다(설계 §4) — 저장 중 죽어도 원본이 남는다.
 
         incremental save는 쓰지 않는다: 원본 파일에 직접 덧쓰기 때문에
@@ -1553,10 +1612,14 @@ class Document:
             raise ValueError("EPS 원본에 덮어쓸 수 없습니다. PDF로 저장해 주세요.")
         from .save_options_core import strip_illustrator_editing_data
         edited = self._doc.is_dirty or getattr(self, "_edited_since_open", False)
-        clean_illustrator = illustrator_compatible is True or (illustrator_compatible is None and edited)
+        clean_illustrator = (
+            rasterize_dpi is None
+            and (illustrator_compatible is True or (illustrator_compatible is None and edited))
+        )
         if getattr(self, "_snapshot", None) is not None:
             result = self._save_isolated(out_path, backup, remove_metadata, remove_editing_data,
-                                         illustrator_compatible)
+                                         illustrator_compatible,
+                                         rasterize_dpi=rasterize_dpi, progress=progress)
             if clean_illustrator:
                 strip_illustrator_editing_data(self._doc)
             return result
@@ -1569,12 +1632,13 @@ class Document:
         pending = None
         try:
             cleaned = self._write_save_file(tmp, remove_metadata, remove_editing_data,
-                                           illustrator_compatible)
+                                           illustrator_compatible,
+                                           rasterize_dpi=rasterize_dpi, progress=progress)
             if backup and os.path.exists(out_path):
                 shutil.copy2(out_path, out_path + ".bak")
                 backup_created = True
             if same_path:
-                if remove_metadata or remove_editing_data or cleaned:
+                if rasterize_dpi is None and (remove_metadata or remove_editing_data or cleaned):
                     fd, pending = tempfile.mkstemp(prefix=".leaflet-pending-", suffix=".pdf",
                                                   dir=os.path.dirname(os.path.abspath(out_path)))
                     os.close(fd)
@@ -1600,8 +1664,11 @@ class Document:
                         self._edited_since_open = True
                 raise
             if same_path:
-                self._doc = self._open(out_path, self._password)
+                self._doc = self._open(out_path, None if rasterize_dpi is not None else self._password)
                 self.path = out_path
+                if rasterize_dpi is not None:
+                    self._edited_since_open = False
+                    self.invalidate_render()
             if backup_created:
                 from .save_transaction import discard_backup
                 discard_backup(out_path)
@@ -1614,14 +1681,14 @@ class Document:
                 os.unlink(pending)
 
     def _save_isolated(self, out_path, backup, remove_metadata=False, remove_editing_data=False,
-                        illustrator_compatible=None):
+                        illustrator_compatible=None, rasterize_dpi=None, progress=None):
         """No source handle release, no reader handshake, no in-place writes.
 
         Cooperating writers use a nonblocking OS lock. A changed source is a
         conflict, never silently overwritten by a stale editor. External locks
         simply fail the save, leaving both the document and pending edits intact.
         """
-        from .document_snapshot import file_revision
+        from .document_snapshot import DocumentSnapshot, file_revision
         from .save_transaction import destination_lock, atomic_backup, discard_backup
         same = os.path.normcase(os.path.realpath(out_path)) == os.path.normcase(os.path.realpath(self.path))
         expected = self._source_revision if same else file_revision(out_path)
@@ -1630,9 +1697,10 @@ class Document:
         os.close(fd)
         try:
             self._write_save_file(temporary, remove_metadata, remove_editing_data,
-                                  illustrator_compatible)
+                                  illustrator_compatible,
+                                  rasterize_dpi=rasterize_dpi, progress=progress)
             # Validate and flush the completed file before touching the target.
-            probe = self._open(temporary, self._password)
+            probe = fitz.open(temporary) if rasterize_dpi is not None else self._open(temporary, self._password)
             try:
                 if probe.page_count != self.page_count or probe.page_count < 1:
                     raise OSError("Saved PDF validation failed")
@@ -1648,10 +1716,34 @@ class Document:
                 if file_revision(out_path) != expected:
                     raise OSError("The PDF changed during backup. Use Save As.")
                 os.replace(temporary, out_path)
-                self._source_revision = file_revision(out_path)
+                revision = file_revision(out_path)
                 if backup and expected is not None:
                     discard_backup(out_path)
+            if rasterize_dpi is not None:
+                if same:
+                    new_snapshot = DocumentSnapshot(out_path)
+                    try:
+                        new_doc = self._open(new_snapshot.path, None)
+                    except Exception:
+                        new_snapshot.close()
+                        raise
+                    old_snapshot = self._snapshot
+                    self._clear_packed_gpu_scenes()
+                    self._display_cache.clear()
+                    self._gpu_vector_cache.clear()
+                    self._gpu_vector_cache_bytes = 0
+                    self._doc.close()
+                    self._doc = new_doc
+                    self._snapshot = new_snapshot
+                    if old_snapshot is not None:
+                        old_snapshot.close()
+                    self._source_revision = revision
+                    self.path = out_path
+                    self._edited_since_open = False
+                    self.invalidate_render()
+                return revision
             # Keep editing the private copy; source handles are never reopened.
+            self._source_revision = revision
             self.path = out_path
             return self._source_revision
         finally:

@@ -42,13 +42,11 @@ class WatermarkDialog(QDialog, _PageScopeMixin):
         self.setWindowTitle(tr("워터마크 추가"))
         self.setMinimumWidth(460)
         layout = QVBoxLayout(self)
-        help_label = QLabel(localize(
-            "Add centered text over the selected pages. Ctrl+Z undoes it.",
-            "선택한 페이지 중앙에 글자를 올립니다. Ctrl+Z로 되돌립니다."))
+        help_label = QLabel(localize('Add centered text over the selected pages. Ctrl+Z undoes it.', context='tool_dialogs'))
         help_label.setWordWrap(True)
         layout.addWidget(help_label)
         form = QFormLayout()
-        self.text = QLineEdit(localize("CONFIDENTIAL", "대외비"))
+        self.text = QLineEdit(localize('CONFIDENTIAL', context='tool_dialogs'))
         form.addRow(tr("워터마크 문구:"), self.text)
         self.font_size = QSpinBox()
         self.font_size.setRange(8, 240)
@@ -75,8 +73,7 @@ class WatermarkDialog(QDialog, _PageScopeMixin):
     def accept(self):
         try:
             if not self.text.text().strip():
-                raise ValueError(localize(
-                    "Enter watermark text.", "워터마크 문구를 입력하세요."))
+                raise ValueError(localize('Enter watermark text.', context='tool_dialogs'))
             self.pages = self.selected_pages(self.page_count)
         except ValueError as error:
             QMessageBox.warning(self, tr("워터마크 추가"), str(error))

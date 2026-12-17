@@ -17,7 +17,7 @@ class BindingGuideDialog(QDialog):
     def __init__(self, document, page, parent=None):
         super().__init__(parent)
         self.document, self.page = document, page
-        self.setWindowTitle(localize('Binding / folding guide', '제본·접기 안내선'))
+        self.setWindowTitle(localize('Binding / folding guide', context='binding_guide_dialog'))
         layout = QVBoxLayout(self)
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignCenter)
@@ -28,40 +28,39 @@ class BindingGuideDialog(QDialog):
         self.preview.setMinimumSize(round(self.page_width * scale), round(self.page_height * scale))
         form = QFormLayout()
         self.edge = QComboBox()
-        for en, ko, value in [('Left', '왼쪽에서', 'left'), ('Right', '오른쪽에서', 'right'),
-                ('Top', '위에서', 'top'), ('Bottom', '아래에서', 'bottom'),
-                ('Vertical center', '세로 중앙 (접기)', 'vertical-center'),
-                ('Horizontal center', '가로 중앙 (접기)', 'horizontal-center')]:
-            self.edge.addItem(localize(en, ko), value)
-        form.addRow(localize('Position', '위치'), self.edge)
+        for en, value in [('Left', 'left'), ('Right', 'right'),
+                ('Top', 'top'), ('Bottom', 'bottom'),
+                ('Vertical center', 'vertical-center'),
+                ('Horizontal center', 'horizontal-center')]:
+            self.edge.addItem(localize(en, context="binding_guide_dialog"), value)
+        form.addRow(localize('Position', context='binding_guide_dialog'), self.edge)
         self.offset = self.spin(15, 0, 5000, ' mm')
-        form.addRow(localize('Distance from edge', '가장자리에서 거리'), self.offset)
+        form.addRow(localize('Distance from edge', context='binding_guide_dialog'), self.offset)
         self.inset = self.spin(5, 0, 5000, ' mm')
-        form.addRow(localize('Line end inset', '선 끝 여백'), self.inset)
+        form.addRow(localize('Line end inset', context='binding_guide_dialog'), self.inset)
         self.width = self.spin(.5, .1, 10, ' pt')
-        form.addRow(localize('Line width', '선 두께'), self.width)
+        form.addRow(localize('Line width', context='binding_guide_dialog'), self.width)
         self.style = QComboBox()
-        self.style.addItems([localize('Dashed', '점선'), localize('Solid', '실선')])
-        form.addRow(localize('Line style', '선 모양'), self.style)
+        self.style.addItems([localize('Dashed', context='binding_guide_dialog'), localize('Solid', context='binding_guide_dialog')])
+        form.addRow(localize('Line style', context='binding_guide_dialog'), self.style)
         self.color = QComboBox()
-        self.color.addItem(localize('Gray', '회색'), .45)
-        self.color.addItem(localize('Black', '검정'), 0.)
-        form.addRow(localize('Color', '색상'), self.color)
+        self.color.addItem(localize('Gray', context='binding_guide_dialog'), .45)
+        self.color.addItem(localize('Black', context='binding_guide_dialog'), 0.)
+        form.addRow(localize('Color', context='binding_guide_dialog'), self.color)
         self.range = QLineEdit('1-%d' % document.page_count)
-        form.addRow(localize('Pages (e.g. 1,3-5)', '페이지 (예: 1,3-5)'), self.range)
+        form.addRow(localize('Pages (e.g. 1,3-5)', context='binding_guide_dialog'), self.range)
         layout.addLayout(form)
-        self.mirror = QCheckBox(localize('Mirror left/right on even pages', '짝수 페이지에서 좌우 반전'))
+        self.mirror = QCheckBox(localize('Mirror left/right on even pages', context='binding_guide_dialog'))
         layout.addWidget(self.mirror)
-        self.save_copy = QCheckBox(localize('Save as PDF after adding', '추가 후 PDF로 다른 이름으로 저장'))
+        self.save_copy = QCheckBox(localize('Save as PDF after adding', context='binding_guide_dialog'))
         self.save_copy.setChecked(True)
         layout.addWidget(self.save_copy)
-        self.note = QLabel(localize('Preview: current page. Guides will be printed.',
-                                    '미리보기: 현재 페이지. 안내선은 인쇄에도 포함됩니다.'))
+        self.note = QLabel(localize('Preview: current page. Guides will be printed.', context='binding_guide_dialog'))
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText(localize('Add guides', '안내선 추가'))
-        buttons.button(QDialogButtonBox.Cancel).setText(localize('Cancel', '취소'))
+        buttons.button(QDialogButtonBox.Ok).setText(localize('Add guides', context='binding_guide_dialog'))
+        buttons.button(QDialogButtonBox.Cancel).setText(localize('Cancel', context='binding_guide_dialog'))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -131,6 +130,6 @@ class BindingGuideDialog(QDialog):
                 guide_points(*self.document.page_size(page), v['edge'], v['offset'],
                              v['inset'], v['mirror'], page)
         except ValueError as error:
-            QMessageBox.warning(self, localize('Guide settings', '안내선 설정'), str(error))
+            QMessageBox.warning(self, localize('Guide settings', context='binding_guide_dialog'), str(error))
             return
         super().accept()

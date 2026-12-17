@@ -115,6 +115,16 @@ fn reader_refresh_next_vector_page(view: &Object<'_>, pending_reasons: &Object<'
     let scene = view.getattr("_vector_pages")?.call_method1("get", (&page,))?;
     let gpu = gpu_mode(view)?;
     let timer = view.getattr("_vector_refine_timer")?;
+    if gpu && scale.ge(4.0)? && super::frame::motion_enabled(view)? && !scene.is_none()
+        && scene.getattr("supported")?.is_truthy()? {
+        let idle = view.getattr("_gpu_pan_idle_timer")?;
+        let remaining: i32 = idle.call_method0("remainingTime")?.extract()?;
+        if remaining >= 0 {
+            pages.call_method1("insert", (0, page))?;
+            timer.call_method1("start", (remaining + 1,))?;
+            return Ok(());
+        }
+    }
     if gpu && scale.ge(4.0)? {
         let visible = view.call_method1("_gpu_visible_region", (&page,))?;
         let current = view.getattr("_vector_viewport_pages")?.call_method1("get", (&page,))?;
@@ -243,9 +253,8 @@ fn finish_prefetch(view: &Object<'_>, job: &Object<'_>, scene: &Object<'_>, vect
     let document = job.get_item("document")?;
     let generation = job.get_item("generation")?;
     let page = job.get_item("page")?;
-    let nearby = view.call_method0("_nearby_prefetch_window")?;
     if document.is(&view.getattr("_document")?) && generation.eq(document.getattr("render_generation")?)?
-        && !nearby.is_none() && nearby.contains(&page)? && scene.is_instance(vector_page)?
+        && scene.is_instance(vector_page)?
     {
         if scene.getattr("supported")?.is_truthy()? {
             document.call_method1("reserve_gpu_scene_memory", (scene_cost.call1((scene,))?, view.getattr("_page_sizes")?))?;
@@ -287,8 +296,8 @@ fn install_result(view: &Object<'_>, job: &Object<'_>, stage: &Object<'_>, scene
         Some(value) => value,
         None => 0_i32.into_pyobject(py)?.into_any(),
     };
-    let current = document.is(&view.getattr("_document")?) && generation.eq(document_generation)?
-        && view.getattr("_page_sizes")?.contains(&page)?;
+    let valid_document = document.is(&view.getattr("_document")?) && generation.eq(document_generation)?;
+    let current = valid_document && view.getattr("_page_sizes")?.contains(&page)?;
     let valid_scene = scene.is_instance(vector_page)?;
     let usable = valid_scene && scene.getattr("supported")?.is_truthy()?;
     let scale_matches = scale.eq(view.call_method0("_vector_raster_scale")?)?
@@ -299,8 +308,9 @@ fn install_result(view: &Object<'_>, job: &Object<'_>, stage: &Object<'_>, scene
         view.getattr("_vector_refine_attempted")?.call_method1("discard", ((generation, &page, scale, &region),))?;
     }
     let cropped = scene.getattr_opt("viewport")?.is_some_and(|value| !value.is_none());
-    if current && usable && !cropped {
+    if valid_document && usable && !cropped {
         let kwargs = PyDict::new(py);
+        if !current { kwargs.set_item("speculative", true)?; }
         kwargs.set_item("persist", !job.call_method1("get", ("disk_cache_key",))?.is_truthy()?)?;
         kwargs.set_item("background", true)?;
         document.call_method("install_gpu_vector_page", (&page, scene), Some(&kwargs))?;

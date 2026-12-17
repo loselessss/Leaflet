@@ -1,14 +1,11 @@
 """Visible-first, bounded RAM previews; PDF work never runs on the GUI thread."""
 import base64
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
 import sys
-import sqlite3
 import struct
 import tempfile
 
@@ -17,13 +14,22 @@ from PyQt5.QtGui import QImage
 
 from .home_preview_worker import MAX_EDGE, MAX_HEIGHT, MAX_REPLY
 
-_disk_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="leaflet-home-cache")
+_disk_reader = None
+
+
+def _submit_disk_read(database, keys):
+    global _disk_reader
+    if _disk_reader is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _disk_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="leaflet-home-cache")
+    return _disk_reader.submit(_read_cached_previews, database, keys, _renderer_version())
 
 
 def _renderer_version():
     module = sys.modules.get("pymupdf")
     if module is not None:
         return module.VersionBind
+    from importlib.metadata import PackageNotFoundError, version
     try:
         return version("PyMuPDF")
     except PackageNotFoundError:
@@ -32,6 +38,7 @@ def _renderer_version():
 
 def _read_cached_previews(database, keys, renderer):
     """Read/decode saved PNGs only; never import MuPDF or open a PDF here."""
+    import sqlite3
     from .scene_disk_cache import thumbnail_key
     images = {}
     if renderer is None or not database.is_file():
@@ -202,7 +209,7 @@ class HomePreviews(QObject):
                 from .paths import user_data_dir
                 self._disk_keys = keys
                 database = (Path(user_data_dir()) / "cache" / "gpu-scenes.sqlite3").resolve()
-                self._disk_future = _disk_reader.submit(_read_cached_previews, database, keys, _renderer_version())
+                self._disk_future = _submit_disk_read(database, keys)
                 self._disk_poll.start()
         self._pending = [key for key in unresolved if key in self._disk_checked and key != self._active]
         if self._active is not None or self._stopping:

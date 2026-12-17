@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="526" viewBox="0 0 960 526" role="img" aria-label="Leaflet 문서 렌더링 경로">
+<title>Leaflet 문서 렌더링 경로</title>
+<style>text{font-family:'Malgun Gothic','Noto Sans KR',sans-serif;fill:#192f47;font-size:17px} .b{font-weight:700}.sub{font-size:15px;fill:#456078}.title{font-weight:700;font-size:23px}</style>
+<rect width="960" height="526" rx="16" fill="#f6f9fc"/>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#526e85"/></marker></defs>
+<text x="26" y="36" class="title" text-anchor="start">Leaflet  /  문서 렌더링</text>
+<rect x="330" y="55" width="300" height="66" rx="10" fill="#dceaff"/><text x="480" y="82" class="b" text-anchor="middle">PyQt5 창 · Rust 리더</text><text x="480" y="105" class="sub" text-anchor="middle">페이지 선택 · 배율 · 표시 영역</text>
+<rect x="30" y="163" width="240" height="66" rx="10" fill="#e6e9f8"/><text x="150" y="190" class="b" text-anchor="middle">장면 캐시</text><text x="150" y="213" class="sub" text-anchor="middle">RAM · 디스크 스크래치</text>
+<rect x="330" y="163" width="300" height="66" rx="10" fill="#dceaff"/><text x="480" y="190" class="b" text-anchor="middle">MuPDF · Rust 장면 워커</text><text x="480" y="213" class="sub" text-anchor="middle">자원 변환 · 작업 배정 · 장면 컴파일</text>
+<rect x="690" y="163" width="240" height="66" rx="10" fill="#d7f2ea"/><text x="810" y="190" class="b" text-anchor="middle">상주 CPU 워커 풀</text><text x="810" y="213" class="sub" text-anchor="middle">MuPDF 페이지 래스터화</text>
+<path d="M480 121V161" fill="none" stroke="#526e85" stroke-width="2"  marker-end="url(#arr)"/><path d="M630 88H810V161" fill="none" stroke="#526e85" stroke-width="2"  marker-end="url(#arr)"/><text x="820" y="136" class="sub" text-anchor="start">CPU 모드</text>
+<path d="M330 182H272" fill="none" stroke="#526e85" stroke-width="2"  marker-end="url(#arr)"/><path d="M270 211H328" fill="none" stroke="#526e85" stroke-width="2"  marker-end="url(#arr)"/><path d="M630 196H688" fill="none" stroke="#526e85" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arr)"/>
+<text x="659" y="219" class="sub" text-anchor="middle">전환</text>
+<rect x="30" y="286" width="260" height="66" rx="10" fill="#dceaff"/><text x="160" y="313" class="b" text-anchor="middle">DirectX 12</text><text x="160" y="336" class="sub" text-anchor="middle">기본 GPU 경로 · 화면 합성</text>
+<rect x="330" y="286" width="300" height="66" rx="10" fill="#dceaff"/><text x="480" y="313" class="b" text-anchor="middle">Direct2D</text><text x="480" y="336" class="sub" text-anchor="middle">전용 GPU 경로</text>
+<rect x="690" y="286" width="240" height="66" rx="10" fill="#d7f2ea"/><text x="810" y="313" class="b" text-anchor="middle">CPU 타일</text><text x="810" y="336" class="sub" text-anchor="middle">페이지 이미지 · 썸네일</text>
+<path d="M405 229V256H160V284" fill="none" stroke="#526e85" stroke-width="2"  marker-end="url(#arr)"/><path d="M480 229V284" fill="none" stroke="#526e85" stroke-width="2"  marker-end="url(#arr)"/><path d="M810 229V284" fill="none" stroke="#526e85" stroke-width="2"  marker-end="url(#arr)"/>
+<path d="M160 352V384H390V411" fill="none" stroke="#526e85" stroke-width="2"  marker-end="url(#arr)"/><path d="M480 352V411" fill="none" stroke="#526e85" stroke-width="2"  marker-end="url(#arr)"/><path d="M810 352V384H570V411" fill="none" stroke="#526e85" stroke-width="2"  marker-end="url(#arr)"/>
+<rect x="330" y="413" width="300" height="66" rx="10" fill="#cde8f7"/><text x="480" y="440" class="b" text-anchor="middle">화면 표시</text><text x="480" y="463" class="sub" text-anchor="middle">선택한 경로의 결과를 표시</text>
+<text x="480" y="508" class="sub" text-anchor="middle">점선은 GPU 렌더링 실패가 반복된 문서의 CPU 전환을 나타냅니다.</text>
+</svg>

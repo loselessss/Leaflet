@@ -1060,6 +1060,62 @@ class CompositeIntegrationTests(unittest.TestCase):
             clip.close()
             box.close()
 
+    def test_dx12_high_dpi_zoom_keeps_visible_stroke_on_gpu(self):
+        s = self.surface
+        if s.info.driver != "hardware" or os.environ.get("LEAFLET_DX12_TILES") in ("0", "auto"):
+            self.skipTest("DX12 hardware required")
+        with closing(s.create_path((("move", 0, 0), ("line", .5, 0),
+                                    ("line", .5, .5), ("line", 0, .5), ("close",)))) as path:
+            draws = [("path", path, 0xff000000, None, 0, None, None)]
+            with closing(s.create_scene(64, 64, draws)) as scene:
+                for scale in (64, 80, 96, 64):
+                    s.begin_frame(0xffffffff)
+                    try:
+                        s.draw_scene(scene, (scale, 0, 0, scale, 0, 0), reuse_groups=False)
+                        pixels = s.read_pixels_bgra(64, 64)
+                    finally:
+                        s.end_frame()
+                    self.assertEqual(s.take_drawn_tile_backends(), 2)
+                    self.assertEqual(pixels[4 * (16 * 64 + 16)], 0)
+                    self.assertEqual(pixels[4 * (56 * 64 + 56)], 255)
+
+    def test_dx12_motion_lod_keeps_lines_and_restores_full_detail(self):
+        from pdfeditor.d2d_backend import _Transform
+
+        s = self.surface
+        if s.info.driver != "hardware" or os.environ.get("LEAFLET_DX12_TILES") == "0":
+            self.skipTest("DX12 hardware required")
+
+        def rect(x, y, w, h):
+            return s.create_path((("move", x, y), ("line", x+w, y), ("line", x+w, y+h),
+                                  ("line", x, y+h), ("close",)))
+
+        paths = [rect(x+.1, y+.1, .4, .4) for x in range(2, 42, 2) for y in range(2, 42, 2)]
+        paths += [rect(50, 2, .3, 50), rect(55, 8, 6, 6)]
+        draws = [("path", path, 0xff000000, None, 0, None, None) for path in paths]
+
+        def draw(level, scale=1):
+            transform = _Transform(scale, 0, 0, scale, 0, 0)
+            s.begin_frame(0xffffffff)
+            try:
+                result = s._library.spdf_d2d_draw_scene_motion(
+                    s._handle, scene._handle, ctypes.byref(transform), level)
+                self.assertEqual(result, 0)
+                return bytes(s.read_pixels_bgra(64, 64))
+            finally:
+                s.end_frame()
+
+        with closing(s.create_scene(64, 64, draws)) as scene:
+            fast = draw(2)
+            exact = draw(0)
+            if s.take_drawn_tile_backends() != 2:
+                self.skipTest("Direct DX12 presentation unavailable")
+            self.assertNotEqual(fast, exact)
+            self.assertEqual(fast[200::256], exact[200::256])
+            self.assertEqual(draw(1), exact)
+            self.assertEqual(draw(0), exact)
+            self.assertEqual(draw(2, 2), draw(0, 2))
+
     def test_dx12_compact_binning_handles_over_8000_fills_and_frees_vram(self):
         from tests.test_d2d_backend import D2DSurface
         library = Path(__file__).resolve().parents[1] / "native/bin/spdf_d2d_renderer.dll"

@@ -309,6 +309,8 @@ SPDF_D2D_API std::int32_t spdf_d2d_draw_scene_cached(
     void* surface,
     void* scene,
     const SpdfD2DTransform* transform) noexcept;
+SPDF_D2D_API std::int32_t spdf_d2d_draw_scene_motion(
+    void* surface, void* scene, const SpdfD2DTransform* transform, std::uint32_t motion) noexcept;
 SPDF_D2D_API std::int32_t spdf_d2d_request_sharp(
     void* surface, void* scene, const SpdfD2DTransform* transform) noexcept;
 SPDF_D2D_API std::int32_t spdf_d2d_draw_sharp(

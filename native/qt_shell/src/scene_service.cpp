@@ -1,0 +1,349 @@
+#include "scene_service.h"
+
+#include "d2d_api.h"
+#include "pdf_bridge.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <algorithm>
+#include <cstring>
+
+namespace {
+
+template <typename T>
+bool readLe(const QByteArray& data, qsizetype& offset, T& value) {
+    if (offset + static_cast<qsizetype>(sizeof(T)) > data.size()) {
+        return false;
+    }
+    std::memcpy(&value, data.constData() + offset, sizeof(T));
+    offset += static_cast<qsizetype>(sizeof(T));
+    return true;
+}
+
+} // namespace
+
+SceneService::SceneService(QObject* parent)
+    : QObject(parent)
+    , serviceDir_(QDir::tempPath() + "/leaflet-qt-scene-XXXXXX") {
+    const QString nativeDir = resolveNativeBinDir();
+    const QString candidate = QDir(nativeDir).filePath("leaflet-gpu-scene-worker.exe");
+    if (!QFileInfo::exists(candidate)) {
+        unavailableReason_ = QStringLiteral("leaflet-gpu-scene-worker.exe not found under %1").arg(nativeDir);
+        return;
+    }
+    if (!serviceDir_.isValid()) {
+        unavailableReason_ = QStringLiteral("Failed to create scene IPC directory");
+        return;
+    }
+    workerExe_ = candidate;
+
+    process_ = new QProcess(this);
+    process_->setProcessChannelMode(QProcess::MergedChannels);
+    connect(process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this](int, QProcess::ExitStatus) {
+        if (!pending_.isEmpty()) {
+            const auto copy = pending_;
+            pending_.clear();
+            pollTimer_->stop();
+            for (const PendingJob& job : copy) {
+                emit sceneFailed(job.generation, job.pageIndex,
+                                 QStringLiteral("GPU scene worker exited unexpectedly"));
+            }
+        }
+    });
+
+    pollTimer_ = new QTimer(this);
+    pollTimer_->setInterval(12);
+    connect(pollTimer_, &QTimer::timeout, this, &SceneService::pollRequests);
+}
+
+SceneService::~SceneService() {
+    cancelAll();
+    if (process_ && process_->state() != QProcess::NotRunning) {
+        process_->kill();
+        process_->waitForFinished(1500);
+    }
+}
+
+bool SceneService::ensureWorkerRunning() {
+    if (workerExe_.isEmpty() || !serviceDir_.isValid()) {
+        return false;
+    }
+    if (process_->state() == QProcess::Running) {
+        return true;
+    }
+    const QStringList args{
+        QStringLiteral("--service"),
+        QDir::toNativeSeparators(serviceDir_.path()),
+        QString::number(QCoreApplication::applicationPid()),
+    };
+    process_->start(workerExe_, args);
+    return process_->waitForStarted(3000);
+}
+
+void SceneService::requestScene(int generation, const QString& pdfPath, int pageIndex, double scale, bool foreground) {
+    const auto& bridge = PdfBridge::instance();
+    if (!bridge.isLoaded()) {
+        emit sceneFailed(generation, pageIndex, bridge.loadError());
+        return;
+    }
+    if (!ensureWorkerRunning()) {
+        emit sceneFailed(generation, pageIndex,
+                         unavailableReason_.isEmpty()
+                             ? QStringLiteral("Failed to start GPU scene worker")
+                             : unavailableReason_);
+        return;
+    }
+
+    const double clampedScale = std::clamp(scale, 1.0, 64.0);
+    const QString id = QStringLiteral("%1_%2")
+                           .arg(foreground ? 0 : 1)
+                           .arg(nextSeq_++, 8, 10, QLatin1Char('0'));
+    const QString outPath = QDir(serviceDir_.path()).filePath(id + QStringLiteral(".lfsw"));
+
+    const QStringList argv{
+        QDir::toNativeSeparators(pdfPath),
+        QDir::toNativeSeparators(outPath),
+        QStringLiteral("--bridge"), QDir::toNativeSeparators(bridge.bridgeDllPath()),
+        QStringLiteral("--mupdf"), QDir::toNativeSeparators(bridge.mupdfDllPath()),
+        QStringLiteral("--expected-mupdf"), bridge.mupdfVersion(),
+        QStringLiteral("--page"), QString::number(pageIndex),
+        QStringLiteral("--scale"), QString::number(clampedScale, 'g', 8),
+        QStringLiteral("--timeout"), QStringLiteral("30"),
+        QStringLiteral("--transfer-workers"), QStringLiteral("0"),
+    };
+    QByteArray reqPayload;
+    for (int i = 0; i < argv.size(); ++i) {
+        if (i > 0) reqPayload.append('\0');
+        reqPayload.append(argv[i].toUtf8());
+    }
+
+    const QString tmpReq = QDir(serviceDir_.path()).filePath(id + QStringLiteral(".req.tmp"));
+    const QString finalReq = QDir(serviceDir_.path()).filePath(id + QStringLiteral(".req"));
+    QFile file(tmpReq);
+    if (!file.open(QIODevice::WriteOnly)) {
+        emit sceneFailed(generation, pageIndex, QStringLiteral("Failed to write scene worker request"));
+        return;
+    }
+    file.write(reqPayload);
+    file.close();
+    if (!QFile::rename(tmpReq, finalReq)) {
+        QFile::remove(tmpReq);
+        emit sceneFailed(generation, pageIndex, QStringLiteral("Failed to submit scene worker request"));
+        return;
+    }
+
+    PendingJob job;
+    job.id = id;
+    job.generation = generation;
+    job.pageIndex = pageIndex;
+    job.scale = clampedScale;
+    job.resultPath = outPath;
+    pending_.insert(id, job);
+    if (!pollTimer_->isActive()) {
+        pollTimer_->start();
+    }
+}
+
+void SceneService::cancelAll() {
+    if (pollTimer_) {
+        pollTimer_->stop();
+    }
+    for (const PendingJob& job : pending_) {
+        QFile cancelFile(QDir(serviceDir_.path()).filePath(job.id + QStringLiteral(".cancel")));
+        if (cancelFile.open(QIODevice::WriteOnly)) {
+            cancelFile.close();
+        }
+        QFile::remove(job.resultPath);
+    }
+    pending_.clear();
+}
+
+void SceneService::pollRequests() {
+    if (pending_.isEmpty()) {
+        pollTimer_->stop();
+        return;
+    }
+    const QStringList ids = pending_.keys();
+    for (const QString& id : ids) {
+        const QString donePath = QDir(serviceDir_.path()).filePath(id + QStringLiteral(".done"));
+        if (!QFileInfo::exists(donePath)) {
+            continue;
+        }
+        const PendingJob job = pending_.take(id);
+        QFile::remove(donePath);
+
+        QByteArray lfsc;
+        quint32 commands = 0;
+        QString err;
+        const bool ok = parseResultFile(job.resultPath, lfsc, commands, err);
+        QFile::remove(job.resultPath);
+        if (ok) {
+            emit sceneReady(job.generation, job.pageIndex, job.scale, lfsc, commands);
+        } else {
+            emit sceneFailed(job.generation, job.pageIndex, err);
+        }
+    }
+    if (pending_.isEmpty()) {
+        pollTimer_->stop();
+    }
+}
+
+bool SceneService::parseResultFile(
+    const QString& path, QByteArray& outLfsc, quint32& outCommands, QString& outError) const {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        outError = QStringLiteral("Missing scene worker result");
+        return false;
+    }
+    const QByteArray blob = file.readAll();
+    file.close();
+
+    // LFSW\x01\0\0\0 header: 64 bytes
+    // 8 (magic) + 4 (error) + 8 (scale) + 4 (has_viewport) + 32 (viewport[4]) + 8 (payload_len)
+    constexpr qsizetype kLfswHeaderBytes = 64;
+    if (blob.size() < kLfswHeaderBytes || std::memcmp(blob.constData(), "LFSW\x01\0\0\0", 8) != 0) {
+        outError = QStringLiteral("Invalid LFSW header");
+        return false;
+    }
+    qsizetype at = 8;
+    quint32 errorFlag = 0;
+    double scale = 0.0;
+    quint32 hasViewport = 0;
+    double viewport[4] = {};
+    quint64 payloadLen = 0;
+    if (!readLe(blob, at, errorFlag) || !readLe(blob, at, scale) || !readLe(blob, at, hasViewport) ||
+        !readLe(blob, at, viewport[0]) || !readLe(blob, at, viewport[1]) ||
+        !readLe(blob, at, viewport[2]) || !readLe(blob, at, viewport[3]) ||
+        !readLe(blob, at, payloadLen) || at != kLfswHeaderBytes) {
+        outError = QStringLiteral("Truncated LFSW header");
+        return false;
+    }
+    if (kLfswHeaderBytes + static_cast<qsizetype>(payloadLen) > blob.size()) {
+        outError = QStringLiteral("Truncated LFSW payload");
+        return false;
+    }
+    const QByteArray payload = blob.mid(kLfswHeaderBytes, static_cast<qsizetype>(payloadLen));
+    if (errorFlag != 0) {
+        outError = QString::fromUtf8(payload);
+        return false;
+    }
+
+    // LFDC\x01\0\0\0 container
+    if (payload.size() < 64 || std::memcmp(payload.constData(), "LFDC\x01\0\0\0", 8) != 0) {
+        outError = QStringLiteral("Invalid LFDC header");
+        return false;
+    }
+    qsizetype p = 8;
+    double lfdcScale = 0.0;
+    quint32 commands = 0;
+    quint16 featureCount = 0;
+    quint64 packetLen = 0;
+    quint16 chunkCount = 0;
+    if (!readLe(payload, p, lfdcScale) || !readLe(payload, p, commands) ||
+        !readLe(payload, p, featureCount) || !readLe(payload, p, packetLen) ||
+        !readLe(payload, p, chunkCount)) {
+        outError = QStringLiteral("Truncated LFDC metadata");
+        return false;
+    }
+    for (quint16 i = 0; i < featureCount; ++i) {
+        quint16 flen = 0;
+        if (!readLe(payload, p, flen) || p + flen > payload.size()) {
+            outError = QStringLiteral("Invalid LFDC feature table");
+            return false;
+        }
+        p += flen;
+    }
+    if (p + 32 > payload.size()) {
+        outError = QStringLiteral("Truncated LFDC digest");
+        return false;
+    }
+    p += 32; // SHA-256 digest
+
+    outLfsc.clear();
+    outLfsc.reserve(static_cast<qsizetype>(packetLen));
+    for (quint16 c = 0; c < chunkCount; ++c) {
+        quint8 codec = 0;
+        quint32 rawLen = 0;
+        quint32 storedLen = 0;
+        if (!readLe(payload, p, codec) || !readLe(payload, p, rawLen) || !readLe(payload, p, storedLen)) {
+            outError = QStringLiteral("Truncated LFDC chunk header");
+            return false;
+        }
+        if (codec == 0) {
+            if (storedLen != rawLen || p + static_cast<qsizetype>(storedLen) > payload.size()) {
+                outError = QStringLiteral("Corrupt raw LFDC chunk");
+                return false;
+            }
+            outLfsc.append(payload.constData() + p, static_cast<qsizetype>(storedLen));
+            p += static_cast<qsizetype>(storedLen);
+        } else if (codec == 1) {
+            if (p + static_cast<qsizetype>(storedLen) > payload.size() || storedLen < 12) {
+                outError = QStringLiteral("Truncated LZ4 LFDC chunk");
+                return false;
+            }
+            const char* chunkPtr = payload.constData() + p;
+            p += static_cast<qsizetype>(storedLen);
+            if (std::memcmp(chunkPtr, "LFZ1", 4) != 0) {
+                outError = QStringLiteral("Invalid LFZ1 chunk magic");
+                return false;
+            }
+            quint64 declaredRaw = 0;
+            std::memcpy(&declaredRaw, chunkPtr + 4, sizeof(declaredRaw));
+            if (declaredRaw != rawLen) {
+                outError = QStringLiteral("Mismatched LFZ1 chunk size");
+                return false;
+            }
+            const qsizetype baseOut = outLfsc.size();
+            outLfsc.resize(baseOut + static_cast<qsizetype>(rawLen));
+            auto* dst = reinterpret_cast<std::uint8_t*>(outLfsc.data() + baseOut);
+            std::size_t off = 12;
+            std::size_t dstOff = 0;
+            constexpr std::size_t kMaxBlock = 4u * 1024u * 1024u;
+            while (off < static_cast<std::size_t>(storedLen)) {
+                if (off + 8 > static_cast<std::size_t>(storedLen)) {
+                    outError = QStringLiteral("Truncated LFZ1 block header");
+                    return false;
+                }
+                quint32 blockRaw = 0;
+                quint32 blockPacked = 0;
+                std::memcpy(&blockRaw, chunkPtr + off, sizeof(blockRaw));
+                std::memcpy(&blockPacked, chunkPtr + off + 4, sizeof(blockPacked));
+                off += 8;
+                if (blockRaw == 0 || blockRaw > kMaxBlock ||
+                    blockRaw > static_cast<std::size_t>(rawLen) - dstOff ||
+                    blockPacked > static_cast<std::size_t>(storedLen) - off) {
+                    outError = QStringLiteral("Invalid LFZ1 block budget");
+                    return false;
+                }
+                if (!lz4DecompressBlock(
+                        reinterpret_cast<const std::uint8_t*>(chunkPtr + off),
+                        static_cast<std::size_t>(blockPacked),
+                        dst + dstOff,
+                        static_cast<std::size_t>(blockRaw))) {
+                    outError = QStringLiteral("Failed to decompress LFZ1 block");
+                    return false;
+                }
+                off += static_cast<std::size_t>(blockPacked);
+                dstOff += static_cast<std::size_t>(blockRaw);
+            }
+            if (dstOff != static_cast<std::size_t>(rawLen)) {
+                outError = QStringLiteral("Incomplete LFZ1 chunk");
+                return false;
+            }
+        } else {
+            outError = QStringLiteral("Unsupported LFDC chunk codec");
+            return false;
+        }
+    }
+
+    if (outLfsc.size() != static_cast<qsizetype>(packetLen) ||
+        outLfsc.size() < 8 || std::memcmp(outLfsc.constData(), "LFSC\x04\0\0\0", 8) != 0) {
+        outError = QStringLiteral("Decoded payload is not LFSC v4");
+        return false;
+    }
+    outCommands = commands;
+    return true;
+}

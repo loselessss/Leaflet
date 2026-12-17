@@ -1756,6 +1756,11 @@ impl PageRenderer {
         let tiles_x = width.div_ceil(TILE);
         let tiles_y = height.div_ceil(TILE);
         let indirect = tiles_x * tiles_y < 65536 && self.indirect_override.unwrap_or(true);
+        // Only uniform, axis-aligned physical transforms support preview culling.
+        let lod = if transform_flags == 0 && matches!(sample_compositing, 0x103 | 0x203 | 0x104 | 0x204) {
+            sample_compositing >> 8
+        } else { 0 };
+        let sample_compositing = sample_compositing & 0xff;
         let sample_mode = match sample_compositing {
             0..=2 | 4 => sample_compositing,
             3 => self.cpu_scene.as_ref().map_or(self.default_sample_mode, |s| {
@@ -1767,7 +1772,7 @@ impl PageRenderer {
             width, height, cmd_start, cmd_end, tiles_x,
             zoom.to_bits(), page_left.to_bits(), page_top.to_bits(), background,
             sample_mode, u32::from(indirect), row_pitch / 4, 0,
-            inv11.to_bits(), inv12.to_bits(), inv21.to_bits(), inv22.to_bits(), transform_flags,
+            inv11.to_bits(), inv12.to_bits(), inv21.to_bits(), inv22.to_bits(), transform_flags | (lod << 8),
         ];
         Ok(PreparedAffine {
             width,

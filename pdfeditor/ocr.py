@@ -1,4 +1,4 @@
-"""OCR — 서브프로세스 실행 + UI 믹스인(설계 §3.3).
+"""OCR — 서브프로세스 실행 + UI 명령(설계 §3.3).
 
 왜 서브프로세스인가: PyQt5가 로드된 프로세스에서 onnxruntime를 import하면
 Windows에서 DLL 초기화가 실패한다(스레드로도 못 피함 — 같은 프로세스라서).
@@ -10,6 +10,7 @@ onnxruntime를 절대 import하지 않는다.
 바꾸면 되고, 부모/UI는 손댈 필요 없다.
 """
 
+from .i18n import tr
 import importlib.util
 import json
 import os
@@ -18,7 +19,6 @@ import sys
 
 from PyQt5.QtCore import QThread, pyqtSignal
 from PyQt5.QtWidgets import QMessageBox, QProgressDialog
-from .access import editing_command
 
 # 렌더 배율은 자식 프로세스가 페이지 크기에 맞춰 자동 결정한다
 # (ocr_subprocess.TARGET_LONG_PX 참고). None이면 자동.
@@ -194,124 +194,116 @@ class OcrWorker(QThread):
                         "(종료 코드 %s)." % self._proc.returncode)
                 self.failed.emit(hint + ("\n\n%s" % tail if tail else ""))
             errf.close()
-class OcrMixin:
-    def _init_ocr_state(self):
-        self._ocr_worker = None
-        self._ocr_added = 0
-        self._closing_doc = False
 
-    def _ocr_available(self):
-        if not ocr_installed():
-            from .paths import is_frozen
-            if is_frozen():
-                # 설치본인데 워커가 없다 = 설치가 깨졌다. pip 안내는 무의미.
-                msg = ("OCR 구성요소를 찾을 수 없습니다.\n\n"
-                       "설치가 손상되었을 수 있습니다. Leaflet을 다시 설치해 "
-                       "주세요.")
-            else:
-                msg = ("OCR 엔진이 설치되어 있지 않습니다.\n\n"
-                       "명령 프롬프트에서 설치 후 다시 실행하세요:\n"
-                       "pip install rapidocr onnxruntime")
-            QMessageBox.information(self, "OCR 사용 불가", msg)
-            return False
-        return True
 
-    @editing_command
-    def ocr_current_page(self):
-        if self.doc is None or not self._ocr_available():
-            return
-        # 이미 텍스트가 있는 페이지에 OCR하면 글자가 이중으로 들어가
-        # 검색·복사 결과가 겹친다 — 먼저 물어본다(논문/출판물은 대개
-        # 텍스트 레이어가 이미 있다).
-        if self.doc.has_text(self.page_index):
-            ret = QMessageBox.question(
-                self, "이미 텍스트가 있음",
-                "이 페이지에는 이미 텍스트 레이어가 있습니다.\n"
-                "OCR을 실행하면 글자가 중복될 수 있습니다.\n\n"
-                "그래도 진행할까요?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if ret != QMessageBox.Yes:
-                return
-        self._start_ocr([self.page_index])
-
-    @editing_command
-    def ocr_document(self):
-        """전체 문서 — 이미 텍스트가 있는 페이지는 건너뛴다(이중 삽입 방지)."""
-        if self.doc is None or not self._ocr_available():
-            return
-        pages = [p for p in range(self.doc.page_count) if not self.doc.has_text(p)]
-        if not pages:
-            QMessageBox.information(
-                self, "OCR", "모든 페이지에 이미 텍스트 레이어가 있습니다.")
-            return
-        self._start_ocr(pages)
-
-    @editing_command
-    def _start_ocr(self, pages):
-        if self._ocr_worker is not None:
-            return
-        self._ocr_added = 0
-        self._launch_ocr(pages, self._on_ocr_page, self._on_ocr_finished)
-
-    def _launch_ocr(self, pages, page_done, finished):
-        if self._ocr_worker is not None:
-            return
-
-        from . import settings, vl
-        engine = settings.ocr_engine()
-        # VL을 골라뒀어도 모델이 아직 없으면 OCR이 먹통이 되지 않게 기본
-        # 엔진으로 실제 실행한다(선택 자체는 유지 — 모델 붙으면 자동 반영).
-        if engine == "vl" and not vl.vl_installed():
-            engine = "rapidocr"
-
-        label = ("AI 고품질(VL) OCR 인식 중...\n"
-                 "(첫 페이지는 모델 로드로 수십 초 걸릴 수 있습니다)"
-                 if engine == "vl" else
-                 "OCR 인식 중... (첫 페이지는 인식 엔진 준비로 몇 초 걸릴 수 있습니다)")
-        dlg = QProgressDialog(label, "취소", 0, len(pages), self)
-        dlg.setWindowTitle("OCR")
-        dlg.setMinimumDuration(0)
-        dlg.setValue(0)
-        self._ocr_dlg = dlg
-        w = OcrWorker(self.doc.path, self.doc._password, pages,
-                      engine=engine, parent=self)
-        self._ocr_worker = w
-        w.page_done.connect(page_done)
-        w.progress.connect(lambda done, total: dlg.setValue(done))
-        w.failed.connect(self._on_ocr_failed)
-        w.finished.connect(finished)
-        dlg.canceled.connect(w.cancel)
-        w.start()
-
-    def _close_ocr_progress(self):
-        self._ocr_worker = None
-        self._ocr_dlg.close()
-
-    @editing_command
-    def _on_ocr_page(self, page, items):
-        if self._closing_doc or self.doc is None:
-            return  # OCR 도중 문서를 닫은 경우
-        # 자식은 [x0,y0,x1,y1,text] 리스트로 보낸다 → 코어가 기대하는 튜플로.
-        tuples = [(it[0], it[1], it[2], it[3], it[4]) for it in items]
-        n = self.doc.insert_ocr_text(page, tuples)
-        if n:
-            self._ocr_added += n
-            self._words_cache.pop(page, None)  # 새 텍스트 레이어 반영
-            self.mark_dirty()
-
-    def _on_ocr_failed(self, msg):
-        if self._closing_doc:
-            return
-        QMessageBox.critical(self, "OCR 실패", "OCR 중 오류가 발생했습니다.\n\n%s" % msg)
-
-    def _on_ocr_finished(self):
-        self._close_ocr_progress()
-        if self._closing_doc:
-            return
-        if self._ocr_added:
-            self.refresh_page(self.page_index)  # 현재 페이지 검색 오버레이 갱신용
-            self.statusBar().showMessage(
-                "OCR 완료 — %d개 텍스트 블록 인식 (저장해야 파일에 반영됩니다)"
-                % self._ocr_added, 8000)
+def _ocr_available(self):
+    if not ocr_installed():
+        from .paths import is_frozen
+        if is_frozen():
+            # 설치본인데 워커가 없다 = 설치가 깨졌다. pip 안내는 무의미.
+            msg = ("OCR 구성요소를 찾을 수 없습니다.\n\n"
+                   "설치가 손상되었을 수 있습니다. Leaflet을 다시 설치해 "
+                   "주세요.")
         else:
-            self.statusBar().showMessage("OCR 완료 — 인식된 텍스트가 없습니다", 5000)
+            msg = ("OCR 엔진이 설치되어 있지 않습니다.\n\n"
+                   "명령 프롬프트에서 설치 후 다시 실행하세요:\n"
+                   "pip install rapidocr onnxruntime")
+        QMessageBox.information(self, tr("OCR 사용 불가"), msg)
+        return False
+    return True
+
+def ocr_current_page(self):
+    if self.doc is None or not self._ocr_available():
+        return
+    # 이미 텍스트가 있는 페이지에 OCR하면 글자가 이중으로 들어가
+    # 검색·복사 결과가 겹친다 — 먼저 물어본다(논문/출판물은 대개
+    # 텍스트 레이어가 이미 있다).
+    if self.doc.has_text(self.page_index):
+        ret = QMessageBox.question(
+            self, tr("이미 텍스트가 있음"),
+            tr("이 페이지에는 이미 텍스트 레이어가 있습니다.\n"
+            "OCR을 실행하면 글자가 중복될 수 있습니다.\n\n"
+            "그래도 진행할까요?"),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ret != QMessageBox.Yes:
+            return
+    _start_ocr(self, [self.page_index])
+
+def ocr_document(self):
+    """전체 문서 — 이미 텍스트가 있는 페이지는 건너뛴다(이중 삽입 방지)."""
+    if self.doc is None or not self._ocr_available():
+        return
+    pages = [p for p in range(self.doc.page_count) if not self.doc.has_text(p)]
+    if not pages:
+        QMessageBox.information(
+            self, "OCR", tr("모든 페이지에 이미 텍스트 레이어가 있습니다."))
+        return
+    _start_ocr(self, pages)
+
+def _start_ocr(self, pages):
+    if self._ocr_worker is not None:
+        return
+    self._ocr_added = 0
+    self._launch_ocr(pages, self._on_ocr_page, self._on_ocr_finished)
+
+def _launch_ocr(self, pages, page_done, finished):
+    if self._ocr_worker is not None:
+        return
+
+    from . import settings, vl
+    engine = settings.ocr_engine()
+    # VL을 골라뒀어도 모델이 아직 없으면 OCR이 먹통이 되지 않게 기본
+    # 엔진으로 실제 실행한다(선택 자체는 유지 — 모델 붙으면 자동 반영).
+    if engine == "vl" and not vl.vl_installed():
+        engine = "rapidocr"
+
+    label = ("AI 고품질(VL) OCR 인식 중...\n"
+             "(첫 페이지는 모델 로드로 수십 초 걸릴 수 있습니다)"
+             if engine == "vl" else
+             "OCR 인식 중... (첫 페이지는 인식 엔진 준비로 몇 초 걸릴 수 있습니다)")
+    dlg = QProgressDialog(label, tr("취소"), 0, len(pages), self)
+    dlg.setWindowTitle("OCR")
+    dlg.setMinimumDuration(0)
+    dlg.setValue(0)
+    self._ocr_dlg = dlg
+    w = OcrWorker(self.doc.path, self.doc._password, pages,
+                  engine=engine, parent=self)
+    self._ocr_worker = w
+    w.page_done.connect(page_done)
+    w.progress.connect(lambda done, total: dlg.setValue(done))
+    w.failed.connect(self._on_ocr_failed)
+    w.finished.connect(finished)
+    dlg.canceled.connect(w.cancel)
+    w.start()
+
+def _close_ocr_progress(self):
+    self._ocr_worker = None
+    self._ocr_dlg.close()
+
+def _on_ocr_page(self, page, items):
+    if self._closing_doc or self.doc is None:
+        return  # OCR 도중 문서를 닫은 경우
+    # 자식은 [x0,y0,x1,y1,text] 리스트로 보낸다 → 코어가 기대하는 튜플로.
+    tuples = [(it[0], it[1], it[2], it[3], it[4]) for it in items]
+    n = self.doc.insert_ocr_text(page, tuples)
+    if n:
+        self._ocr_added += n
+        self._words_cache.pop(page, None)  # 새 텍스트 레이어 반영
+        self.mark_dirty()
+
+def _on_ocr_failed(self, msg):
+    if self._closing_doc:
+        return
+    QMessageBox.critical(self, tr("OCR 실패"), tr("OCR 중 오류가 발생했습니다.\n\n%s" % msg))
+
+def _on_ocr_finished(self):
+    self._close_ocr_progress()
+    if self._closing_doc:
+        return
+    if self._ocr_added:
+        self.refresh_page(self.page_index)  # 현재 페이지 검색 오버레이 갱신용
+        self.statusBar().showMessage(
+            tr("OCR 완료 — %d개 텍스트 블록 인식 (저장해야 파일에 반영됩니다)"
+            % self._ocr_added), 8000)
+    else:
+        self.statusBar().showMessage(tr("OCR 완료 — 인식된 텍스트가 없습니다"), 5000)

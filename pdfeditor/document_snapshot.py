@@ -40,6 +40,9 @@ def file_revision(path):
 
 class DocumentSnapshot:
     def __init__(self, source, *, root=None):
+        self._lock = threading.Lock()
+        self._readers = 0
+        self._closing = False
         self.directory = tempfile.TemporaryDirectory(prefix="spdf-document-", dir=root)
         self.path = os.path.join(self.directory.name, "document.pdf")
         try:
@@ -61,7 +64,27 @@ class DocumentSnapshot:
             self.close()
             raise
 
+    def acquire_reader(self):
+        with self._lock:
+            if self._closing:
+                raise RuntimeError("PDF snapshot is closing")
+            self._readers += 1
+
+    def release_reader(self):
+        with self._lock:
+            self._readers -= 1
+            cleanup = self._closing and not self._readers
+        if cleanup:
+            self._cleanup()
+
     def close(self):
+        with self._lock:
+            self._closing = True
+            if self._readers:
+                return
+        self._cleanup()
+
+    def _cleanup(self):
         try:
             self.directory.cleanup()
         except OSError:

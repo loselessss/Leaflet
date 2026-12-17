@@ -1,18 +1,29 @@
-# 구조 / Architecture
+# Leaflet 아키텍처
 
-## Leaflet 1.41.1 개발 버전 / Development version
+2026-12-14 · 1.41.3 배포본과 이후 로컬 변경을 구분해 기록한다.
 
-- 독립 실행판은 리더와 편집기를 별도 프로세스로 엽니다. 다른 앱은 리더 API를 통해 모듈을 사용할 수 있습니다.
-- PDF는 MuPDF에서 해석합니다. Rust 오케스트레이터는 준비 작업의 크기와 리소스 의존성을 계산합니다. Direct2D의 화면 스케줄러는 재사용 영역과 새로 그릴 영역을 나눈 뒤 타일을 배정합니다. [Windows 렌더러](WINDOWS_RENDERING_BACKEND.md)
-- 장면 재사용에는 압축 RAM 캐시와 선택적 SQLite 스크래치 캐시를 사용합니다. 신규 디스크 캐시 기본값은 1 GiB입니다. GPU에 업로드한 자원에는 별도 예산을 적용합니다.
-- OCR은 별도 프로세스에서 실행합니다. 문서 읽기 순서 분석도 요청 시 전용 작업자로 실행합니다.
+## 문서를 열고 화면에 표시하기
 
-## 구성별 문서 / Components
+![문서 렌더링과 CPU 전환 경로](render-flow.svg)
 
-- [리더 API / Reader integration](READER_INTEGRATION.md)
-- [Windows 렌더러 / Windows rendering](WINDOWS_RENDERING_BACKEND.md)
-- [백그라운드 장면 준비 / Background scene preparation](BACKGROUND_SCENE_PREFETCH.md)
-- [프로세스 격리 / Process isolation](PROCESS_ISOLATION.md)
-- [Rust 장면 컴파일러 / Rust scene compiler](RUST_SCENE_COMPILER_REWRITE.md)
+| 단계 | 담당 | 동작 |
+|---|---|---|
+| 창과 입력 | PyQt5, Rust 리더 | 독립 실행판은 리더와 편집기를 별도 프로세스로 연다. Rust가 페이지 배치, 좌표 변환, 확대 애니메이션과 표시 영역을 계산한다. |
+| 장면 준비 | MuPDF 어댑터, Rust 장면 워커 | PDF에서 그리기 명령을 얻고 필요한 영역의 자원을 변환한다. 반복 글자는 윤곽을 참조로 전달한다. |
+| 작업 배정 | Rust 오케스트레이터 | 작업량과 메모리 예산으로 병렬도를 정한다. 비어 있는 레인은 FIFO로 재사용하고 결과는 PDF 순서로 조립한다. |
+| 화면 제출 | DX12, Direct2D 또는 CPU | 지원 환경에서는 DX12로 합성하고 표시한다. Direct2D 전용 경로와 CPU 모드도 제공한다. 반복적으로 GPU 렌더링에 실패한 문서는 CPU로 전환한다. |
+| 주변 페이지 | Rust 프리페처와 캐시 | 이동 방향에 따라 다음 장면을 준비한다. RAM 장면, 디스크 스크래치, GPU 자원은 각각 수명과 예산이 다르다. |
 
-[설계 계획 / Plans](../plans/PLAN.md)
+CPU 모드의 페이지와 사이드바·페이지 구성용 썸네일은 상주 PDF 래스터 워커를 재사용한다. OCR 인식과 문서 읽기 순서 분석은 각각 별도 작업자가 처리한다.
+
+**진단 시** 장면 컴파일, 타일 그리기, 화면 합성, 프레임 제출을 구분한다. 첫 화면에는 미리보기가 포함될 수 있다. 여러 워커의 누적 시간을 합하면 사용자가 기다린 시간보다 길어질 수 있다. [측정 결과와 조건](../benchmarks/README.md)
+
+## 1.41.3 이후 로컬 변경
+
+- **번역** — UI 생성 시 `pdfeditor/i18n.py`가 Qt 번역기를 통해 문구를 조회한다. 위젯 트리를 순회하지 않는다. 동적 문구의 패턴은 Python에 남아 있다. `pdfeditor/catalogs`의 TS 원본은 개발 런처에서 변경분만, PyInstaller 빌드에서 전체를 QM으로 컴파일한다.
+- **GitHub판 업데이트** — 24시간마다 새 버전을 확인한다. 종료 시 자동 설치는 기본으로 꺼져 있다. 켜면 설치 파일을 미리 내려받고 검증한 뒤 마지막 창을 닫을 때 Inno Setup에 넘긴다. Store판은 Microsoft Store가 업데이트를 관리한다.
+- **세션 인계** — 수동 업데이트는 현재 열린 창들을, 종료 시 자동 설치는 마지막 창을 기록한다. 다음 실행에서 탭 순서, 활성 탭, 창 배치, 읽기 위치, 보기 설정과 미저장 작업을 복원한다. 일반 종료와 Store판에는 이 인계 경로를 적용하지 않는다.
+
+## 상세 문서
+
+[리더 API](READER_INTEGRATION.md) · [프로세스 격리](PROCESS_ISOLATION.md) · [Rust 장면 컴파일러](RUST_SCENE_COMPILER_REWRITE.md) · [Windows 렌더러](WINDOWS_RENDERING_BACKEND.md) · [백그라운드 장면 준비](BACKGROUND_SCENE_PREFETCH.md) · [설계 이력](../plans/PLAN.md)

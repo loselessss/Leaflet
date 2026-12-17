@@ -10,9 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
 
 
 GITHUB_REPOSITORY = "loselessss/Leaflet"
@@ -98,7 +96,7 @@ def localized_release_notes(body, language="en"):
 
 
 class GitHubUpdateService:
-    def __init__(self, current_version, opener=urlopen, download_root=None,
+    def __init__(self, current_version, opener=None, download_root=None,
                  language="en"):
         self.current_version = current_version
         self._open = opener
@@ -142,6 +140,8 @@ class GitHubUpdateService:
         return removed
 
     def check(self):
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
         request = Request(
             GITHUB_API_URL,
             headers={
@@ -150,7 +150,7 @@ class GitHubUpdateService:
                 "X-GitHub-Api-Version": "2022-11-28",
             })
         try:
-            with self._open(request, timeout=15) as response:
+            with (self._open or urlopen)(request, timeout=15) as response:
                 payload = response.read(_MAX_RELEASE_JSON_BYTES + 1)
         except (HTTPError, URLError, OSError, TimeoutError) as error:
             raise UpdateError(
@@ -218,11 +218,13 @@ class GitHubUpdateService:
         digest = hashlib.sha256()
         completed = 0
         started = time.monotonic()
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
         request = Request(
             asset.download_url,
             headers={"User-Agent": "Leaflet/%s" % self.current_version})
         try:
-            with self._open(request, timeout=60) as response, \
+            with (self._open or urlopen)(request, timeout=60) as response, \
                     partial.open("wb") as stream:
                 while True:
                     if cancel is not None and cancel.is_set():

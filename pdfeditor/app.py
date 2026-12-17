@@ -20,11 +20,6 @@ from PyQt5.QtWidgets import (
 
 from . import settings
 from .access import command_allowed, editing_command
-from .annotation_ui import AnnotationPersistenceMixin
-from .annots import AnnotMixin
-from .editing import EditMixin
-from .editor_workspace import EditorWorkspaceMixin
-from .document_tools import DocumentToolsMixin
 try:
     from ._path_packer import probe_gpu_backend as _rust_probe_gpu_backend
 except ImportError:
@@ -38,20 +33,12 @@ def _probe_gpu_backend():
     return probe_d2d_backend()
 from .icons import fluent_icon
 from .filetypes import (
-    DOCUMENT_OPEN_FILTER, is_illustrator_document, is_supported_document)
-from .hwpx import is_hwpx
-from .i18n import install as install_i18n, localize, tr, translate_tree
-from .meta import APP_NAME, APP_VERSION
-from .ocr import OcrMixin
-from .pages import PagesMixin
+    DOCUMENT_OPEN_FILTER, is_hwpx, is_illustrator_document, is_supported_document)
+from .i18n import install as install_i18n, localize, tr
+from .meta import APP_NAME, APP_VERSION, qa_suffix
 from .paths import is_frozen
-from .printing import PrintMixin
 from .startpage import StartPage
-from .textsel import TextSelectMixin
-from .update_dialog import UpdateCheckWorker, UpdateDialog
-from .update_service import GitHubUpdateService, UpdateError
-from .viewer import ViewerMixin
-from .widgets import BookmarkTree, PageNumberDelegate, PageView, StatusSpinner, ThumbList
+from .update_service import GitHubUpdateService
 from .workspaces import WindowWorkspaceMixin, workspace_policy
 from .tab_lifecycle import TabLifecycleMixin
 from .file_history import FileHistoryMixin
@@ -90,6 +77,7 @@ class _TranslatedStatusBar(QStatusBar):
         layout = QHBoxLayout(left)
         layout.setContentsMargins(4, 0, 0, 0)
         layout.setSpacing(6)
+        from .widgets import StatusSpinner
         self._spinner = StatusSpinner(left)
         self._spinner.hide()
         layout.addWidget(self._spinner)
@@ -111,8 +99,8 @@ class _TranslatedStatusBar(QStatusBar):
     def set_document_preparing(self, preparing, *, refreshing=False):
         label = ""
         if preparing:
-            label = (localize("Updating preview…", "미리보기 갱신 중…") if refreshing
-                     else localize("Opening document…", "문서 여는 중…"))
+            label = (localize('Updating preview…', context='app') if refreshing
+                     else localize('Opening document…', context='app'))
         self._document_preparation = label
         self._update_spinner()
 
@@ -123,7 +111,7 @@ class _TranslatedStatusBar(QStatusBar):
     def _update_spinner(self):
         label = self._document_preparation
         if not label and self._gpu_preparing:
-            label = localize("Preparing GPU rendering…", "GPU 렌더링 준비 중…")
+            label = localize('Preparing GPU rendering…', context='app')
         self._spinner.setToolTip(label)
         self._spinner.setAccessibleName(label)
         self._preparation_label.setProperty("_spdf_i18n_source_text", label)
@@ -137,21 +125,21 @@ def _render_diagnostic_summary(info):
     reason = str(info.get("reason", "") or "")
     features = tuple(info.get("features", ()))
     labels = {
-        "direct": localize("GPU rendering", "GPU 렌더링"),
-        "composite": localize("GPU rendering", "GPU 렌더링"),
-        "fallback": localize("CPU rendering", "CPU 렌더링"),
-        "pending": localize("GPU preparing", "GPU 준비 중"),
-        "cpu": localize("CPU rendering", "CPU 렌더링"),
+        "direct": localize('GPU rendering', context='app'),
+        "composite": localize('GPU rendering', context='app'),
+        "fallback": localize('CPU rendering', context='app'),
+        "pending": localize('GPU preparing', context='app'),
+        "cpu": localize('CPU rendering', context='app'),
     }
     reason_labels = (
-        (("begin-mask", "end-mask"), localize("soft mask", "소프트 마스크")),
-        (("clip-image-mask",), localize("clip mask", "클리핑 마스크")),
+        (("begin-mask", "end-mask"), localize('soft mask', context='app')),
+        (("clip-image-mask",), localize('clip mask', context='app')),
         (("non-uniform stroked text transform",),
-         localize("transformed stroked text", "변형된 윤곽선 글자")),
+         localize('transformed stroked text', context='app')),
         (("transparency group", "begin-group", "end-group"),
-         localize("blend/transparency", "혼합·투명도")),
+         localize('blend/transparency', context='app')),
         (("GPU scene limit", "shading data exceeds"),
-         localize("scene memory limit", "장면 메모리 상한")),
+         localize('scene memory limit', context='app')),
     )
     short_reason = ""
     for needles, label in reason_labels:
@@ -160,10 +148,9 @@ def _render_diagnostic_summary(info):
             break
     text = labels.get(mode, labels["cpu"])
     if reason == "OpenGL CPU tiles":
-        text = localize("CPU rendering · OpenGL composition",
-                        "CPU 렌더링 · OpenGL 합성")
+        text = localize('CPU rendering · OpenGL composition', context='app')
     if mode in ("direct", "composite") and {"raster-shading", "cpu-island", "raster-pattern", "text-raster-fallback"}.intersection(features):
-        text = localize("CPU+GPU rendering", "CPU+GPU 렌더링")
+        text = localize('CPU+GPU rendering', context='app')
     backends = info.get("backends", ())
     if backends:
         text += " · " + " + ".join(backends)
@@ -171,62 +158,52 @@ def _render_diagnostic_summary(info):
         text += " · " + short_reason
     # Describe responsibilities of this display path, not instantaneous CPU
     # activity: scene extraction/decoding may already be cached.
-    cpu_tasks = [localize("PDF interpretation", "PDF 해석")]
+    cpu_tasks = [localize('PDF interpretation', context='app')]
     raster_path = mode in ("cpu", "fallback") or reason == "OpenGL CPU tiles"
     if reason == "Direct2D WARP":
-        cpu_tasks.append(localize(
-            "Direct2D software rendering and composition",
-            "Direct2D 소프트웨어 렌더링·합성"))
+        cpu_tasks.append(localize('Direct2D software rendering and composition', context='app'))
     elif raster_path:
-        cpu_tasks.append(localize(
-            "page preview and tile rasterization (text, vectors, images)",
-            "페이지 미리보기·타일 래스터화(글자·벡터·이미지)"))
+        cpu_tasks.append(localize('page preview and tile rasterization (text, vectors, images)', context='app'))
     else:
-        cpu_tasks.append(localize(
-            "GPU scene preparation (paths, glyphs, draw commands)",
-            "GPU 장면 준비(경로·글리프·그리기 명령)"))
+        cpu_tasks.append(localize('GPU scene preparation (paths, glyphs, draw commands)', context='app'))
         if {"image", "stencil"}.intersection(features):
-            cpu_tasks.append(localize("image decoding and pixel preparation",
-                                      "이미지 디코딩·픽셀 준비"))
+            cpu_tasks.append(localize('image decoding and pixel preparation', context='app'))
         if "raster-shading" in features:
-            cpu_tasks.append(localize("shading bitmap preparation",
-                                      "그라데이션 비트맵 준비"))
+            cpu_tasks.append(localize('shading bitmap preparation', context='app'))
         if "raster-pattern" in features:
-            cpu_tasks.append(localize("pattern bitmap preparation", "패턴 비트맵 준비"))
+            cpu_tasks.append(localize('pattern bitmap preparation', context='app'))
         if "text-raster-fallback" in features:
-            cpu_tasks.append(localize("glyph bitmap preparation", "글자 비트맵 준비"))
+            cpu_tasks.append(localize('glyph bitmap preparation', context='app'))
         if {"vector-shading", "vector-mesh"}.intersection(features):
-            cpu_tasks.append(localize("gradient colors and geometry preparation",
-                                      "그라데이션 색상·기하 정보 준비"))
+            cpu_tasks.append(localize('gradient colors and geometry preparation', context='app'))
         if "cpu-island" in features:
-            cpu_tasks.append(localize("blend/transparency region rasterization",
-                                      "혼합·투명도 영역 래스터화"))
+            cpu_tasks.append(localize('blend/transparency region rasterization', context='app'))
     if reason == "Direct2D WARP" or mode == "cpu":
-        gpu_tasks = [localize("not used", "사용 안 함")]
+        gpu_tasks = [localize('not used', context='app')]
     elif raster_path:
-        gpu_tasks = [localize("tile display and composition", "타일 표시·합성")]
+        gpu_tasks = [localize('tile display and composition', context='app')]
     else:
         gpu_tasks = []
         if {"vector", "vector-clip", "stroke-style", "stroked-vector-clip"}.intersection(features):
-            gpu_tasks.append(localize("vector drawing", "벡터 그리기"))
+            gpu_tasks.append(localize('vector drawing', context='app'))
         if {"text", "text-clip", "stroked-text", "stroked-text-clip"}.intersection(features):
-            gpu_tasks.append(localize("text drawing", "글자 그리기"))
+            gpu_tasks.append(localize('text drawing', context='app'))
         if {"vector-shading", "gradient-primitive", "vector-mesh"}.intersection(features):
-            gpu_tasks.append(localize("gradient drawing", "그라데이션 그리기"))
+            gpu_tasks.append(localize('gradient drawing', context='app'))
         if {"image", "stencil"}.intersection(features):
-            gpu_tasks.append(localize("image drawing", "이미지 그리기"))
+            gpu_tasks.append(localize('image drawing', context='app'))
         if "gpu-color-management" in features:
-            gpu_tasks.append(localize("image color conversion", "이미지 색상 변환"))
+            gpu_tasks.append(localize('image color conversion', context='app'))
         if {"gpu-image-mask", "gpu-mask"}.intersection(features):
-            gpu_tasks.append(localize("transparency mask composition", "투명 마스크 합성"))
+            gpu_tasks.append(localize('transparency mask composition', context='app'))
         if "gpu-pattern" in features:
-            gpu_tasks.append(localize("repeating pattern drawing", "반복 무늬 그리기"))
+            gpu_tasks.append(localize('repeating pattern drawing', context='app'))
         if {"raster-shading", "raster-pattern",
                 "text-raster-fallback", "cpu-island"}.intersection(features):
-            gpu_tasks.append(localize("bitmap display", "비트맵 표시"))
-        gpu_tasks.append(localize("clipping and composition", "클리핑·합성"))
-    tooltip = localize("CPU responsibilities: ", "CPU 담당 작업: ") + ", ".join(cpu_tasks)
-    tooltip += "\n" + localize("GPU responsibilities: ", "GPU 담당 작업: ") + ", ".join(gpu_tasks)
+            gpu_tasks.append(localize('bitmap display', context='app'))
+        gpu_tasks.append(localize('clipping and composition', context='app'))
+    tooltip = localize('CPU responsibilities: ', context='app') + ", ".join(cpu_tasks)
+    tooltip += "\n" + localize('GPU responsibilities: ', context='app') + ", ".join(gpu_tasks)
     return text, tooltip
 
 
@@ -236,24 +213,24 @@ def _show_default_app_settings(parent):
         open_default_apps_settings, set_browser_external_pdf,
     )
     dialog = QDialog(parent)
-    dialog.setWindowTitle("PDF 기본 프로그램 및 브라우저 설정")
+    dialog.setWindowTitle(tr("PDF 기본 프로그램 및 브라우저 설정"))
     dialog.setMinimumWidth(500)
     layout = QVBoxLayout(dialog)
 
     current = friendly_handler_name()
     spdf_default = is_spdf_default()
-    default_label = QLabel("Windows PDF 기본 앱: <b>%s</b>" % current)
+    default_label = QLabel(tr("Windows PDF 기본 앱: <b>%s</b>" % current))
     default_label.setTextFormat(Qt.RichText)
     layout.addWidget(default_label)
     if not spdf_default:
         warning = QLabel(
-            "아래 옵션을 켜도 현재 기본 PDF 앱으로 열립니다. 먼저 Windows "
-            "기본 앱에서 Leaflet을 선택하세요.")
+            tr("아래 옵션을 켜도 현재 기본 PDF 앱으로 열립니다. 먼저 Windows "
+            "기본 앱에서 Leaflet을 선택하세요."))
         warning.setWordWrap(True)
         warning.setStyleSheet("color: #b45309;")
         layout.addWidget(warning)
 
-    defaults = QPushButton("Windows 기본 앱 설정 열기")
+    defaults = QPushButton(tr("Windows 기본 앱 설정 열기"))
     defaults.setIcon(fluent_icon("settings"))
     layout.addWidget(defaults)
     layout.addSpacing(8)
@@ -273,28 +250,28 @@ def _show_default_app_settings(parent):
         layout.addWidget(check)
 
     note = QLabel(
-        "브라우저의 내장 PDF 뷰어 대신 Windows 기본 앱을 사용합니다. "
+        tr("브라우저의 내장 PDF 뷰어 대신 Windows 기본 앱을 사용합니다. "
         "적용 후 브라우저를 완전히 종료했다 다시 실행하세요. Firefox는 "
         "웹페이지에 삽입된 PDF를 계속 브라우저에 표시할 수 있습니다.\n\n"
         "이 설정은 사용자별 브라우저 정책을 사용하므로 브라우저에 "
-        "'조직에서 관리'가 표시될 수 있습니다.")
+        "'조직에서 관리'가 표시될 수 있습니다."))
     note.setWordWrap(True)
     layout.addSpacing(6)
     layout.addWidget(note)
 
     buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Close)
-    buttons.button(QDialogButtonBox.Save).setText("적용")
+    buttons.button(QDialogButtonBox.Save).setText(tr("적용"))
     buttons.button(QDialogButtonBox.Save).setIcon(fluent_icon("save"))
-    buttons.button(QDialogButtonBox.Close).setText("닫기")
+    buttons.button(QDialogButtonBox.Close).setText(tr("닫기"))
     buttons.button(QDialogButtonBox.Close).setIcon(fluent_icon("close"))
     layout.addWidget(buttons)
 
     def _open_defaults():
         if not open_default_apps_settings():
             QMessageBox.warning(
-                dialog, "설정 열기 실패",
-                "설정 화면을 열지 못했습니다.\n"
-                "Windows 설정 → 앱 → 기본 앱에서 직접 변경하세요.")
+                dialog, tr("설정 열기 실패"),
+                tr("설정 화면을 열지 못했습니다.\n"
+                "Windows 설정 → 앱 → 기본 앱에서 직접 변경하세요."))
 
     def _apply_browser_settings():
         changed = []
@@ -314,15 +291,15 @@ def _show_default_app_settings(parent):
                 except OSError:
                     pass
             QMessageBox.critical(
-                dialog, "브라우저 설정 실패",
-                "PDF 열기 설정을 변경하지 못했습니다.\n\n%s" % e)
+                dialog, tr("브라우저 설정 실패"),
+                tr("PDF 열기 설정을 변경하지 못했습니다.\n\n%s" % e))
             return
         if changed:
             QMessageBox.information(
-                dialog, "브라우저 설정 완료",
-                "%s 설정을 변경했습니다.\n"
+                dialog, tr("브라우저 설정 완료"),
+                tr("%s 설정을 변경했습니다.\n"
                 "브라우저를 완전히 종료한 뒤 다시 실행하세요."
-                % ", ".join(changed))
+                % ", ".join(changed)))
         dialog.accept()
 
     defaults.clicked.connect(lambda _checked=False: _open_defaults())
@@ -336,11 +313,15 @@ def _show_default_app_settings(parent):
 # DocumentTab — 문서 한 개의 뷰어/편집기 (믹스인 조립)
 # ======================================================================
 
-# MRO 주의: TextSelectMixin이 ViewerMixin보다 앞이어야 show_page 훅
-# (페이지 전환 시 선택 초기화/검색 오버레이 재적용)이 동작한다.
-class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin, DocumentToolsMixin, EditMixin, PagesMixin, OcrMixin, AnnotMixin,
-                  PrintMixin, TextSelectMixin, ViewerMixin):
+def __getattr__(name):
+    # Preserve the public import without loading the PDF engine for an empty shell.
+    if name == "DocumentTab":
+        from .document_tab import DocumentTab
+        return DocumentTab
+    raise AttributeError(name)
 
+
+class _DocumentTabBase(QMainWindow):
     title_changed = pyqtSignal()  # 탭 라벨/창 제목 갱신 신호(셸이 받는다)
     load_finished = pyqtSignal(bool)
     selection_changed = pyqtSignal(object)
@@ -357,7 +338,9 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._init_textsel_state()
         self._init_annot_state()
         self._init_annotation_persistence()
-        self._init_ocr_state()
+        self._closing_doc = False
+        self._ocr_worker = None
+        self._ocr_added = 0
         self._init_edit_state()
         from .recovery_ui import TabRecovery
         self._recovery = TabRecovery(self, shell._recovery_store)
@@ -373,6 +356,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
+        from .widgets import BookmarkTree, PageNumberDelegate, PageView, ThumbList
         self.thumbs = ThumbList()
         self.bookmarks = BookmarkTree(read_only=self.read_only)
         self._sidebar_stack = QStackedWidget()
@@ -398,7 +382,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._sidebar_title.setText(tr("페이지 미리보기"))
         self._sidebar_title.clicked.connect(self.toggle_page_list)
         sidebar_header_layout.addWidget(self._sidebar_title, 1)
-        self._sidebar_search_title = QLabel(localize("Find in document", "문서 검색"))
+        self._sidebar_search_title = QLabel(localize('Find in document', context='app'))
         self._sidebar_search_title.hide()
         sidebar_header_layout.addWidget(self._sidebar_search_title, 1)
         self._sidebar_close_button = QToolButton()
@@ -422,7 +406,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             if session is not None:
                 session.watch(self.view)
             self.view.render_failed.connect(lambda error: self.statusBar().showMessage(
-                localize("Detailed rendering failed: ", "선명한 화면 표시 실패: ") + error, 6000))
+                localize('Detailed rendering failed: ', context='app') + error, 6000))
             self.view.render_device_changed.connect(
                 lambda _device: self._on_render_device_changed())
             self.view.render_preparation_changed.connect(self.statusBar().set_gpu_preparing)
@@ -503,9 +487,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._zoom_input.setSuffix("%")
         self._zoom_input.setKeyboardTracking(False)
         self._zoom_input.setValue(100)
-        self._zoom_input.setToolTip(localize(
-            "Zoom in 1% steps, based on the screen's physical DPI",
-            "화면의 실제 DPI 기준 배율을 1% 단위로 입력"))
+        self._zoom_input.setToolTip(localize("Zoom in 1% steps, based on the screen's physical DPI", context='app'))
         self._zoom_input.valueChanged.connect(
             self.set_zoom_percent)
         self.statusBar().addPermanentWidget(self._zoom_input)
@@ -524,9 +506,9 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._search_edit.setClearButtonEnabled(True)
         self._search_edit.addAction(
             fluent_icon("search", size=16), QLineEdit.LeadingPosition)
-        self._search_edit.setPlaceholderText(localize("Search text", "검색어 입력"))
-        self._search_edit.setToolTip(localize("Press Enter to search", "Enter를 눌러 검색"))
-        self._search_edit.setAccessibleName(localize("Search text", "검색어 입력"))
+        self._search_edit.setPlaceholderText(localize('Search text', context='app'))
+        self._search_edit.setToolTip(localize('Press Enter to search', context='app'))
+        self._search_edit.setAccessibleName(localize('Search text', context='app'))
         self._search_edit.returnPressed.connect(
             lambda: self.search_start(self._search_edit.text()))
         self._search_edit.textEdited.connect(
@@ -538,8 +520,8 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._search_count = QLabel("")
         prev_btn = QToolButton(); prev_btn.setIcon(fluent_icon("chevron_up", size=16))
         next_btn = QToolButton(); next_btn.setIcon(fluent_icon("chevron_down", size=16))
-        prev_btn.setToolTip(localize("Previous match (Shift+F3)", "이전 검색 결과 (Shift+F3)"))
-        next_btn.setToolTip(localize("Next match (F3)", "다음 검색 결과 (F3)"))
+        prev_btn.setToolTip(localize('Previous match (Shift+F3)', context='app'))
+        next_btn.setToolTip(localize('Next match (F3)', context='app'))
         prev_btn.setAccessibleName(prev_btn.toolTip())
         next_btn.setAccessibleName(next_btn.toolTip())
         prev_btn.setFixedSize(28, 28)
@@ -560,7 +542,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         return a
 
     def _build_menus(self):
-        m = self.menuBar().addMenu("파일(&F)")
+        m = self.menuBar().addMenu(tr("파일(&F)"))
         self._open_act = self._act(
             m, "열기...", "Ctrl+O", lambda: self._shell.open_dialog(), "open")
         self._act(m, "새 탭", "Ctrl+T", lambda: self._shell.open_dialog(),
@@ -568,13 +550,13 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._act(m, "새 창", "Ctrl+Shift+N",
                   lambda: self._shell.new_window(), "new_window")
         if self._shell.workspace_mode == "editor":
-            self._act(m, localize("Open reader", "읽기 창 열기"), None,
+            self._act(m, localize('Open reader', context='app'), None,
                       self._shell.open_reader, "open")
-        self._recent_menu = m.addMenu("최근 파일")
+        self._recent_menu = m.addMenu(tr("최근 파일"))
         self._recent_menu.setIcon(fluent_icon("recent"))
         self._recent_menu.setToolTipsVisible(True)
         self._recent_menu.aboutToShow.connect(self._rebuild_recent_menu)
-        self._fav_menu = m.addMenu("즐겨찾기")
+        self._fav_menu = m.addMenu(tr("즐겨찾기"))
         self._fav_menu.setIcon(fluent_icon("star"))
         self._fav_menu.setToolTipsVisible(True)
         self._fav_menu.aboutToShow.connect(self._rebuild_fav_menu)
@@ -583,8 +565,8 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         m.addSeparator()
         annotation_mode = (self.read_only and self.annotations_enabled
                            and self._shell.workspace_mode != "reader")
-        save_label = localize("Save annotations", "주석 저장") if annotation_mode else "저장"
-        export_label = localize("Save PDF with annotations...", "주석 포함 PDF 저장...") \
+        save_label = localize('Save annotations', context='app') if annotation_mode else "저장"
+        export_label = localize('Save PDF with annotations...', context='app') \
             if annotation_mode else "다른 이름으로 저장..."
         self._save_act = self._act(m, save_label, "Ctrl+S", self.save, "save")
         save_as_act = self._act(m, export_label, "Ctrl+Shift+S",
@@ -610,7 +592,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             None, close_act)
         self._act(m, "종료", "Ctrl+Q", lambda: self._shell.request_exit(), "power")
 
-        e = self.menuBar().addMenu("편집(&E)")
+        e = self.menuBar().addMenu(tr("편집(&E)"))
         self._undo_act = self._act(
             e, "실행 취소", "Ctrl+Z", self.undo, "undo")
         self._redo_act = self._act(
@@ -619,7 +601,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._redo_act.setEnabled(False)
         e.addSeparator()
         self._act(e, "복사", "Ctrl+C", self.copy_selection, "copy")
-        self._act(e, localize("Copy in reading order", "읽기 순서로 복사"),
+        self._act(e, localize('Copy in reading order', context='app'),
                   "Ctrl+Shift+C", self.copy_in_reading_order, "copy")
         self._act(e, "현재 페이지 모두 선택", "Ctrl+A", self.select_all,
                   "select_all")
@@ -631,7 +613,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         if self._shell.workspace_mode == "reader":
             self._edit_act.setShortcut("")
             self._open_editor_act = self._act(
-                e, localize("Open in editor", "편집 창에서 열기"), "Ctrl+E",
+                e, localize('Open in editor', context='app'), "Ctrl+E",
                 lambda: self._shell.open_editor(self), "magic_wand")
         e.addSeparator()
         self._search_act = self._act(
@@ -639,7 +621,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._act(e, "다음 찾기", "F3", self.search_next, "chevron_down")
         self._act(e, "이전 찾기", "Shift+F3", self.search_prev, "chevron_up")
 
-        p = self.menuBar().addMenu("페이지 구성(&P)")
+        p = self.menuBar().addMenu(tr("페이지 구성(&P)"))
         self._pages_act = self._act(
             p, "페이지 구성...", "Ctrl+Shift+P",
             self.show_page_organizer, "pages")
@@ -655,9 +637,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             "rotate_ccw")
         if reader:
             for action in (self._rotate_cw_act, self._rotate_ccw_act):
-                action.setToolTip(localize(
-                    "Rotate the current page view only (does not modify the PDF)",
-                    "현재 쪽 화면만 회전 (PDF 파일은 변경하지 않음)"))
+                action.setToolTip(localize('Rotate the current page view only (does not modify the PDF)', context='app'))
         self._act(p, "현재 페이지 삭제", "Ctrl+Delete",
                   self.delete_current_page, "delete")
         p.addSeparator()
@@ -668,11 +648,11 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         p.addSeparator()
         self._act(p, "페이지 여백 자르기...", None,
                   self.crop_page_margins, "edit")
-        self._act(p, localize("Canvas size...", "캔버스 크기..."), None,
+        self._act(p, localize('Canvas size...', context='app'), None,
                   self.edit_canvas_size, "edit")
-        self._act(p, localize("Bleed...", "도련 설정..."), None,
+        self._act(p, localize('Bleed...', context='app'), None,
                   self.edit_page_bleed, "fit_page")
-        self._act(p, localize("Binding / folding guides...", "제본·접기 안내선..."), None,
+        self._act(p, localize('Binding / folding guides...', context='app'), None,
                   self.add_binding_guides, "edit")
         self._act(p, "현재 페이지 책갈피 추가", "Ctrl+B",
                   self.add_current_bookmark, "notes")
@@ -681,7 +661,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._act(p, "워터마크 추가...", None,
                   self.add_watermark_dialog, "edit")
 
-        a = self.menuBar().addMenu("주석(&A)")
+        a = self.menuBar().addMenu(tr("주석(&A)"))
         self._act(a, "선택 영역 형광펜", "Ctrl+H",
                   self.highlight_selection, "highlight")
         self._add_note_act = self._act(a, "메모 추가 (위치 클릭)", "Ctrl+M",
@@ -702,7 +682,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             p.menuAction().setVisible(False)
             o.menuAction().setVisible(False)
 
-        v = self.menuBar().addMenu("보기(&V)")
+        v = self.menuBar().addMenu(tr("보기(&V)"))
         if self._shell.workspace_mode in ('reader', 'editor'):
             from .appearance import add_appearance_menu
             self._appearance_menu = add_appearance_menu(v)
@@ -737,7 +717,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._two_page_act.setCheckable(True)
         self.build_artboard_action(v)
         v.addSeparator()
-        sidebar_menu = v.addMenu("왼쪽 패널")
+        sidebar_menu = v.addMenu(tr("왼쪽 패널"))
         sidebar_menu.setIcon(fluent_icon("sidebar_left"))
         self._sidebar_group = QActionGroup(self)
         self._sidebar_group.setExclusive(True)
@@ -754,7 +734,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             action.setCheckable(True)
             self._sidebar_group.addAction(action)
             self._sidebar_actions[mode] = action
-        sidebar_search = self._act(sidebar_menu, localize("Search", "검색"), None,
+        sidebar_search = self._act(sidebar_menu, localize('Search', context='app'), None,
                                    self.show_search, "search")
         sidebar_search.setCheckable(True)
         self._sidebar_group.addAction(sidebar_search)
@@ -801,7 +781,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         if self._shell.workspace_mode == "editor":
             tool_bar = self.build_editor_command_bar()
         else:
-            tool_bar = QToolBar("명령 모음", self)
+            tool_bar = QToolBar(tr("명령 모음"), self)
             tool_bar.setObjectName("command_bar")
             tool_bar.setMovable(False)
             tool_bar.setFloatable(False)
@@ -856,19 +836,19 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         tool_bar.setContextMenuPolicy(Qt.PreventContextMenu)
         tool_bar.toggleViewAction().setVisible(False)
         self._command_bar_act = self._act(
-            v, localize('Command bar', '명령 모음'), None,
+            v, localize('Command bar', context='app'), None,
             lambda: tool_bar.setVisible(tool_bar.isHidden()), 'settings')
         self._command_bar_act.setCheckable(True)
         self._command_bar_act.setChecked(not tool_bar.isHidden())
         tool_bar.visibilityChanged.connect(lambda _visible:
             self._command_bar_act.setChecked(not tool_bar.isHidden()))
 
-        h = self.menuBar().addMenu("도움말(&H)")
+        h = self.menuBar().addMenu(tr("도움말(&H)"))
         self._act(h, "사용법", "F1", self.show_help, "help")
         if self._shell.updates_enabled:
             self._act(h, "업데이트 확인...", None,
                       lambda: self._shell.check_for_updates(True), "update")
-        self._act(h, localize("Preferences…", "환경설정…"), None,
+        self._act(h, localize('Preferences…', context='app'), None,
                   self._shell.show_preferences, "settings")
         self._act(h, "오픈소스 라이선스", None, self.show_licenses,
                   "license")
@@ -883,9 +863,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         from .compression import compress_document
         result = compress_document(self, self.doc)
         if result:
-            self.statusBar().showMessage(localize(
-                "Compressed PDF saved: %s" % result,
-                "압축한 PDF 저장됨: %s" % result), 5000)
+            self.statusBar().showMessage((localize('Compressed PDF saved: %s', context='app') % result), 5000)
 
     def set_interaction_mode(self, mode, announce=True):
         controller = getattr(self, "_object_controller", None)
@@ -990,7 +968,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._recent_menu.clear()
         paths = settings.recent_files()
         if not paths:
-            act = self._recent_menu.addAction("(비어 있음)")
+            act = self._recent_menu.addAction(tr("(비어 있음)"))
             act.setEnabled(False)
             return
         for p in paths:
@@ -1003,7 +981,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             act.triggered.connect(lambda _c=False, p=p: self._shell.open_recent(p))
         self._recent_menu.addSeparator()
         clear_action = self._recent_menu.addAction(
-            "목록 지우기", lambda _c=False: settings.clear_recent())
+            tr("목록 지우기"), lambda _c=False: settings.clear_recent())
         clear_action.setIcon(fluent_icon("delete"))
 
     def _rebuild_fav_menu(self):
@@ -1012,18 +990,18 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         if self.doc is not None:
             if settings.is_favorite(self.doc.path):
                 action = self._fav_menu.addAction(
-                    "현재 파일을 즐겨찾기에서 제거",
+                    tr("현재 파일을 즐겨찾기에서 제거"),
                     lambda _c=False: self._toggle_favorite())
                 action.setIcon(fluent_icon("star_filled", "#0f6cbd"))
             else:
                 action = self._fav_menu.addAction(
-                    "★ 현재 파일을 즐겨찾기에 추가",
+                    tr("★ 현재 파일을 즐겨찾기에 추가"),
                     lambda _c=False: self._toggle_favorite())
                 action.setIcon(fluent_icon("star"))
             self._fav_menu.addSeparator()
         favs = list(reversed(settings.favorites()))
         if not favs:
-            act = self._fav_menu.addAction("(비어 있음)")
+            act = self._fav_menu.addAction(tr("(비어 있음)"))
             act.setEnabled(False)
             return
         for p in favs:
@@ -1059,10 +1037,10 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             return
         if settings.is_favorite(self.doc.path):
             settings.remove_favorite(self.doc.path)
-            self.statusBar().showMessage("즐겨찾기에서 제거됨", 3000)
+            self.statusBar().showMessage(tr("즐겨찾기에서 제거됨"), 3000)
         else:
             settings.add_favorite(self.doc.path)
-            self.statusBar().showMessage("즐겨찾기에 추가됨", 3000)
+            self.statusBar().showMessage(tr("즐겨찾기에 추가됨"), 3000)
         self._sync_favorite_action()
         self._shell.refresh_start_page()
 
@@ -1090,23 +1068,19 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
                 break
             except PasswordRequired:
                 password, ok = QInputDialog.getText(
-                    self, "암호 필요",
-                    "이 PDF는 암호가 걸려 있습니다.\n비밀번호를 입력하세요:",
+                    self, tr("암호 필요"),
+                    tr("이 PDF는 암호가 걸려 있습니다.\n비밀번호를 입력하세요:"),
                     QLineEdit.Password)
                 if not ok:
                     return
             except Exception as e:
                 if is_illustrator_document(path):
-                    message = localize(
-                        "This Illustrator file cannot be opened. Only .ai "
-                        "files saved with PDF compatibility enabled are supported.",
-                        "이 Illustrator 파일은 열 수 없습니다. PDF 호환 옵션을 "
-                        "켜고 저장한 .ai 파일만 지원합니다.")
+                    message = localize('This Illustrator file cannot be opened. Only .ai files saved with PDF compatibility enabled are supported.', context='app')
                 else:
                     message = "파일을 열 수 없습니다.\n\n%s" % e
                 self._open_error = message
                 if not getattr(self, "_listed_file_open", False):
-                    QMessageBox.critical(self, "열기 실패", message)
+                    QMessageBox.critical(self, tr("열기 실패"), message)
                 return
 
         self._set_document(doc, path)
@@ -1119,7 +1093,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             doc = Document.from_snapshot(original_path, data)
         except Exception as e:
             QMessageBox.critical(
-                self, "탭 이동 실패", "편집 중인 문서를 옮길 수 없습니다.\n\n%s" % e)
+                self, tr("탭 이동 실패"), tr("편집 중인 문서를 옮길 수 없습니다.\n\n%s" % e))
             return False
         self._set_document(doc, original_path)
         self.mark_dirty()
@@ -1162,26 +1136,16 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         self._notes_changed()
         self._sync_annotation_access()
         if self.read_only:
-            self.statusBar().showMessage(localize(
-                "Read-only mode — document editing is disabled.",
-                "읽기 전용 모드 — 문서 편집을 사용할 수 없습니다."), 6000)
+            self.statusBar().showMessage(localize('Read-only mode — document editing is disabled.', context='app'), 6000)
             if self._shell.workspace_mode == "reader":
-                self.statusBar().showMessage(localize(
-                    "Reader — Ctrl+E opens this document in a separate editor.",
-                    "읽기 모드 — Ctrl+E를 누르면 별도 편집 창에서 열립니다."), 6000)
+                self.statusBar().showMessage(localize('Reader — Ctrl+E opens this document in a separate editor.', context='app'), 6000)
             if doc.annotations_in_pdf and doc.annotations_enabled:
-                self.statusBar().showMessage(localize(
-                    "Reader — Ctrl+S saves notes and highlights into the original PDF.",
-                    "읽기 모드 — Ctrl+S로 메모·형광펜을 원본 PDF에 저장합니다."), 6000)
+                self.statusBar().showMessage(localize('Reader — Ctrl+S saves notes and highlights into the original PDF.', context='app'), 6000)
             elif doc.annotation_mode and doc.annotations_enabled:
-                self.statusBar().showMessage(localize(
-                    "Annotations enabled; autosave is " +
-                    ("ON." if self._shell.autosave_annotations else "OFF (Ctrl+S to save)."),
-                    "주석 사용 가능 · 자동저장 " +
-                    ("켜짐" if self._shell.autosave_annotations else "꺼짐 (Ctrl+S로 저장)")), 6000)
+                self.statusBar().showMessage((localize('Annotations enabled; autosave is ON.', context='app') if self._shell.autosave_annotations else localize('Annotations enabled; autosave is OFF (Ctrl+S to save).', context='app')), 6000)
         elif not doc.has_text(0):
             self.statusBar().showMessage(
-                "텍스트 레이어가 없는 문서입니다 (스캔본) — 복사/검색은 OCR 후 가능", 6000)
+                tr("텍스트 레이어가 없는 문서입니다 (스캔본) — 복사/검색은 OCR 후 가능"), 6000)
 
     def prepare_close_doc(self):
         """화면에서 탭을 떼기 전에 타이머와 OCR을 즉시 중단한다."""
@@ -1242,7 +1206,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
     # --- 제목/상태 ----------------------------------------------------
 
     def _workspace_mode_label(self):
-        return localize("Read", "읽기") if self.read_only else localize("Edit", "편집")
+        return localize('Read', context='app') if self.read_only else localize('Edit', context='app')
 
     def tab_title(self):
         if self.doc is None:
@@ -1268,7 +1232,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             else:
                 name += " [%s/%s]" % (self._workspace_mode_label(), device)
         elif self.read_only:
-            name += localize(" [Read-only]", " [읽기 전용]")
+            name += localize(' [Read-only]', context='app')
         return name
 
     def _update_title(self):
@@ -1332,14 +1296,50 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         path = os.path.abspath(self.doc.path)
         if not os.path.exists(path):
             QMessageBox.warning(
-                self, "파일 위치 열기", "현재 파일을 찾을 수 없습니다.\n%s" % path)
+                self, tr("파일 위치 열기"), tr("현재 파일을 찾을 수 없습니다.\n%s" % path))
             return
         try:
             subprocess.Popen(["explorer.exe", "/select,", os.path.normpath(path)])
         except OSError as error:
             QMessageBox.warning(
-                self, "파일 위치 열기",
-                "Windows 탐색기를 열 수 없습니다.\n\n%s" % error)
+                self, tr("파일 위치 열기"),
+                tr("Windows 탐색기를 열 수 없습니다.\n\n%s" % error))
+
+    # Load OCR only on explicit use, including the search fallback.
+    @editing_command
+    def ocr_current_page(self):
+        from .ocr import ocr_current_page
+        return ocr_current_page(self)
+
+    @editing_command
+    def ocr_document(self):
+        from .ocr import ocr_document
+        return ocr_document(self)
+
+    def _ocr_available(self):
+        from .ocr import _ocr_available
+        return _ocr_available(self)
+
+    def _launch_ocr(self, pages, page_done, finished):
+        from .ocr import _launch_ocr
+        return _launch_ocr(self, pages, page_done, finished)
+
+    def _close_ocr_progress(self):
+        from .ocr import _close_ocr_progress
+        return _close_ocr_progress(self)
+
+    @editing_command
+    def _on_ocr_page(self, page, items):
+        from .ocr import _on_ocr_page
+        return _on_ocr_page(self, page, items)
+
+    def _on_ocr_failed(self, msg):
+        from .ocr import _on_ocr_failed
+        return _on_ocr_failed(self, msg)
+
+    def _on_ocr_finished(self):
+        from .ocr import _on_ocr_finished
+        return _on_ocr_finished(self)
 
     # --- 도움말/정보/OCR 설정 (탭 메뉴에서 호출) -----------------------
 
@@ -1351,7 +1351,7 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         _show_default_app_settings(self)
 
     def show_about(self):
-        QMessageBox.about(self, "정보", "%s %s" % (APP_NAME, APP_VERSION))
+        QMessageBox.about(self, tr("정보"), "%s %s" % (APP_NAME, APP_VERSION))
 
     def show_licenses(self):
         show_licenses(self)
@@ -1364,85 +1364,47 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
         cur = settings.ocr_engine()
 
         box = QMessageBox(self)
-        box.setWindowTitle("AI 고품질 OCR 설정")
+        box.setWindowTitle(tr("AI 고품질 OCR 설정"))
         box.setIcon(QMessageBox.Question)
-        box.setText(localize(
-            "Choose an OCR engine.\n\n"
-            "• RapidOCR: lightweight and fast; recognizes Korean and English on a CPU.\n"
-            "• High-quality AI (VL): better for low-quality scans and complex layouts.\n"
-            "  Requires torch + transformers (several GB), a model (about 2 GB), and preferably a GPU.\n\n"
-            "Current accelerator: %s\n"
-            "VL status: %s\n"
-            "Current selection: %s",
-            "OCR 엔진을 선택하세요.\n\n"
-            "• RapidOCR: 가볍고 빠르며 CPU에서 한국어와 영어를 인식합니다.\n"
-            "• AI 고품질(VL): 저품질 스캔과 복잡한 레이아웃에 강합니다.\n"
-            "  torch+transformers(수 GB), 모델(약 2GB)과 GPU 사용을 권장합니다.\n\n"
-            "현재 가속기: %s\n"
-            "VL 상태: %s\n"
-            "현재 선택: %s")
+        box.setText(localize('Choose an OCR engine.\n\n• RapidOCR: lightweight and fast; recognizes Korean and English on a CPU.\n• High-quality AI (VL): better for low-quality scans and complex layouts.\n  Requires torch + transformers (several GB), a model (about 2 GB), and preferably a GPU.\n\nCurrent accelerator: %s\nVL status: %s\nCurrent selection: %s', context='app')
             % (desc, vl.install_hint(),
-               localize("High-quality AI (VL)", "AI 고품질(VL)")
+               localize('High-quality AI (VL)', context='app')
                if cur == "vl" else "RapidOCR"))
-        b_basic = box.addButton("RapidOCR로", QMessageBox.AcceptRole)
+        b_basic = box.addButton(tr("RapidOCR로"), QMessageBox.AcceptRole)
         b_basic.setIcon(fluent_icon("ocr"))
-        b_vl = box.addButton("AI 고품질로", QMessageBox.AcceptRole)
+        b_vl = box.addButton(tr("AI 고품질로"), QMessageBox.AcceptRole)
         b_vl.setIcon(fluent_icon("ai"))
-        b_cancel = box.addButton("취소", QMessageBox.RejectRole)
+        b_cancel = box.addButton(tr("취소"), QMessageBox.RejectRole)
         b_cancel.setIcon(fluent_icon("close"))
         box.exec_()
         clicked = box.clickedButton()
         if clicked is b_basic:
             settings.set_ocr_engine("rapidocr")
-            self.statusBar().showMessage("OCR 엔진: RapidOCR", 4000)
+            self.statusBar().showMessage(tr("OCR 엔진: RapidOCR"), 4000)
         elif clicked is b_vl:
             level, _specs, reason = vl.vl_suitability()
             if level in ("poor", "marginal"):
                 ret = QMessageBox.question(
-                    self, "VL 사양 확인",
-                    localize(
-                        "%s\n\nUse High-quality AI (VL) anyway?",
-                        "%s\n\n그래도 AI 고품질(VL)로 설정할까요?") % reason,
+                    self, tr("VL 사양 확인"),
+                    localize('%s\n\nUse High-quality AI (VL) anyway?', context='app') % reason,
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
                 if ret != QMessageBox.Yes:
-                    self.statusBar().showMessage("RapidOCR 유지", 4000)
+                    self.statusBar().showMessage(tr("RapidOCR 유지"), 4000)
                     return
             settings.set_ocr_engine("vl")
             if installed:
-                self.statusBar().showMessage("OCR 엔진: AI 고품질(VL)", 4000)
+                self.statusBar().showMessage(tr("OCR 엔진: AI 고품질(VL)"), 4000)
             elif vl.runtime_present() and vl.can_download():
                 ret = QMessageBox.question(
-                    self, "VL 모델 다운로드",
-                    localize(
-                        "High-quality AI (VL) is selected.\n"
-                        "Download the model (about 2 GB) now?\n\n"
-                        "RapidOCR will be used until the download completes.",
-                        "AI 고품질(VL)을 선택했습니다.\n"
-                        "모델(약 2GB)을 지금 다운로드할까요?\n\n"
-                        "다운로드 전까지 OCR은 RapidOCR로 동작합니다."),
+                    self, tr("VL 모델 다운로드"),
+                    localize('High-quality AI (VL) is selected.\nDownload the model (about 2 GB) now?\n\nRapidOCR will be used until the download completes.', context='app'),
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
                 if ret == QMessageBox.Yes:
                     self._download_vl_models()
             else:
                 QMessageBox.information(
-                    self, "VL 준비 필요",
-                    localize(
-                        "High-quality AI (VL) is selected.\n"
-                        "Missing: %s\n\n"
-                        "RapidOCR will be used until the required components are installed.\n\n"
-                        "Setup:\n1) In Command Prompt, run\n"
-                        "   pip install torch torchvision transformers "
-                        "huggingface_hub\n"
-                        "   (use a CUDA-enabled torch build for GPU acceleration)\n"
-                        "2) Reopen this dialog and choose High-quality AI to download the model.",
-                        "AI 고품질(VL)을 선택했습니다.\n"
-                        "빠진 것: %s\n\n"
-                        "필요한 구성요소를 설치할 때까지 OCR은 RapidOCR로 동작합니다.\n\n"
-                        "설치 방법:\n1) 명령 프롬프트에서\n"
-                        "   pip install torch torchvision transformers "
-                        "huggingface_hub\n"
-                        "   (GPU 사용 시 CUDA 지원 torch 빌드)\n"
-                        "2) 이 대화상자를 다시 열어 AI 고품질을 선택하면 모델을 내려받습니다.")
+                    self, tr("VL 준비 필요"),
+                    localize('High-quality AI (VL) is selected.\nMissing: %s\n\nRapidOCR will be used until the required components are installed.\n\nSetup:\n1) In Command Prompt, run\n   pip install torch torchvision transformers huggingface_hub\n   (use a CUDA-enabled torch build for GPU acceleration)\n2) Reopen this dialog and choose High-quality AI to download the model.', context='app')
                     % vl.install_hint())
 
     def _download_vl_models(self):
@@ -1458,9 +1420,9 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
                     self.failed.emit(str(e))
 
         dlg = QProgressDialog(
-            "VL 모델 다운로드 중... (약 2GB, 네트워크에 따라 수 분)",
+            tr("VL 모델 다운로드 중... (약 2GB, 네트워크에 따라 수 분)"),
             None, 0, 0, self)
-        dlg.setWindowTitle("VL 모델 다운로드")
+        dlg.setWindowTitle(tr("VL 모델 다운로드"))
         dlg.setCancelButton(None)
         dlg.setMinimumDuration(0)
 
@@ -1475,16 +1437,16 @@ class DocumentTab(QMainWindow, EditorWorkspaceMixin, AnnotationPersistenceMixin,
             th.deleteLater()
             if self._vl_dl_error:
                 QMessageBox.critical(
-                    self, "다운로드 실패",
-                    "VL 모델 다운로드에 실패했습니다.\n\n%s" % self._vl_dl_error)
+                    self, tr("다운로드 실패"),
+                    tr("VL 모델 다운로드에 실패했습니다.\n\n%s" % self._vl_dl_error))
             elif vl.vl_installed():
                 self.statusBar().showMessage(
-                    "VL 모델 설치 완료 — OCR 엔진: AI 고품질(VL)", 6000)
+                    tr("VL 모델 설치 완료 — OCR 엔진: AI 고품질(VL)"), 6000)
             else:
                 QMessageBox.warning(
-                    self, "다운로드 미완료",
-                    "다운로드가 끝났지만 모델 확인에 실패했습니다.\n"
-                    "다시 시도해 주세요.")
+                    self, tr("다운로드 미완료"),
+                    tr("다운로드가 끝났지만 모델 확인에 실패했습니다.\n"
+                    "다시 시도해 주세요."))
 
         th.failed.connect(_on_fail)
         th.finished.connect(_on_done)
@@ -1513,6 +1475,13 @@ def show_licenses(parent):
 # ======================================================================
 # AppWindow — 탭들을 담는 셸
 # ======================================================================
+
+def _is_document_tab(tab):
+    if tab is None:
+        return False
+    from .app import DocumentTab
+    return isinstance(tab, DocumentTab)
+
 
 class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistoryMixin):
     """Embeddable window; read_only is fixed for this window's lifetime."""
@@ -1621,16 +1590,14 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         self._shell_menubar = self._build_shell_menu()
         self._switch_menubar(self._shell_menubar)
         self._show_start()
-        if self.updates_enabled and not any(
-                getattr(window, "_auto_update_started", False)
-                for window in _app_windows):
-            self._auto_update_started = True
-            if settings.automatic_update_check_due():
-                QTimer.singleShot(5000, self._run_automatic_update_check)
+        if self.updates_enabled:
+            self._update_alarm = QTimer(self)
+            self._update_alarm.setSingleShot(True)
+            self._update_alarm.timeout.connect(self._run_automatic_update_check)
+            self._schedule_update_check()
 
         self._fluent_backdrop_attempted = False
         self._fluent_backdrop_applied = False
-        translate_tree(self)
 
         if (not self.read_only and self._recovery_store is not None
                 and not getattr(application, "_spdf_recovery_prompted", False)):
@@ -1690,7 +1657,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
     def _sync_view_mode_actions(self):
         for index in range(self._tabs.count()):
             tab = self._tabs.widget(index)
-            if not isinstance(tab, DocumentTab):
+            if not _is_document_tab(tab):
                 continue
             tab._presentation_act.setChecked(tab is self._presentation_tab)
             tab._full_screen_act.setChecked(
@@ -1728,7 +1695,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             return
 
         tab = tab or self._tabs.currentWidget()
-        if not isinstance(tab, DocumentTab) or tab.doc is None:
+        if not _is_document_tab(tab) or tab.doc is None:
             return
         self._presentation_window_state = {
             "fullscreen": self.isFullScreen(),
@@ -1809,7 +1776,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
 
     def _build_shell_menu(self):
         mb = QMenuBar(self)
-        m = mb.addMenu("파일(&F)")
+        m = mb.addMenu(tr("파일(&F)"))
         m.addAction(self._reopen_tab_action)
         m.addAction(_make_action(
             self, "열기...", "Ctrl+O", self.open_dialog, "open"))
@@ -1823,10 +1790,10 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             self.images_to_pdf_dialog, "pages"))
         if self.workspace_mode == "reader":
             m.addAction(_make_action(
-                self, localize("Open editor", "편집 창 열기"), "Ctrl+E",
+                self, localize('Open editor', context='app'), "Ctrl+E",
                 self.open_editor, "magic_wand"))
         elif self.workspace_mode == "editor":
-            m.addAction(_make_action(self, localize("Open reader", "읽기 창 열기"),
+            m.addAction(_make_action(self, localize('Open reader', context='app'),
                                      None, self.open_reader, "open"))
         m.addSeparator()
         if self._recovery_store is not None:
@@ -1835,13 +1802,13 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         m.addAction(_make_action(
             self, "종료", "Ctrl+Q", self.request_exit, "power"))
         if self.workspace_mode in ('reader', 'editor') or self._renderer_settings_enabled():
-            view_menu = mb.addMenu("보기(&V)")
+            view_menu = mb.addMenu(tr("보기(&V)"))
             if self.workspace_mode in ('reader', 'editor'):
                 from .appearance import add_appearance_menu
                 self._appearance_menu = add_appearance_menu(view_menu)
             if self._renderer_settings_enabled():
                 self._add_renderer_menu(view_menu)
-        h = mb.addMenu("도움말(&H)")
+        h = mb.addMenu(tr("도움말(&H)"))
         h.addAction(_make_action(
             self, "사용법", "F1", self._shell_help, "help"))
         if self.updates_enabled:
@@ -1849,7 +1816,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
                 self, "업데이트 확인...", None,
                 lambda: self.check_for_updates(True), "update"))
         h.addAction(_make_action(
-            self, localize("Preferences…", "환경설정…"), None,
+            self, localize('Preferences…', context='app'), None,
             self.show_preferences, "settings"))
         h.addAction(_make_action(self, "오픈소스 라이선스", None,
                                  lambda: show_licenses(self), "license"))
@@ -1867,11 +1834,11 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
 
     def _add_language_menu(self, parent_menu):
         if self.workspace_mode is not None:
-            startup = parent_menu.addMenu(localize("Startup workspace", "시작 모드"))
+            startup = parent_menu.addMenu(localize('Startup workspace', context='app'))
             modes = QActionGroup(startup)
             modes.setExclusive(True)
-            for mode, label in (("reader", localize("Reader first", "리더 우선")),
-                                ("editor", localize("Editor first", "편집 우선"))):
+            for mode, label in (("reader", localize('Reader first', context='app')),
+                                ("editor", localize('Editor first', context='app'))):
                 action = startup.addAction(label)
                 action.setCheckable(True)
                 action.setChecked(settings.startup_workspace() == mode)
@@ -1918,9 +1885,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             action.setChecked(self._current_render_backend() == mode)
             if mode == "gpu" and not gpu_available:
                 action.setEnabled(False)
-                action.setToolTip(localize(
-                    "GPU hardware rendering is unavailable.",
-                    "GPU 하드웨어 렌더링을 사용할 수 없습니다."))
+                action.setToolTip(localize('GPU hardware rendering is unavailable.', context='app'))
             renderers.addAction(action)
             action.triggered.connect(
                 lambda _checked=False, selected=mode:
@@ -1929,66 +1894,56 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
                 lambda action=action, selected=mode:
                 action.setChecked(self._current_render_backend() == selected))
         renderer.addSeparator()
-        cpu_preview = renderer.addAction(localize(
-            "CPU preview before the first GPU frame", "첫 GPU 화면 전 CPU 미리보기"))
+        cpu_preview = renderer.addAction(localize('CPU preview before the first GPU frame', context='app'))
         cpu_preview.setCheckable(True)
         cpu_preview.setChecked(settings.gpu_cpu_preview())
-        cpu_preview.setToolTip(localize(
-            "Show a CPU preview when the first GPU frame takes longer to prepare.",
-            "첫 GPU 화면 준비가 오래 걸릴 때 CPU 미리보기를 보여줍니다."))
+        cpu_preview.setToolTip(localize('Show a CPU preview when the first GPU frame takes longer to prepare.', context='app'))
         cpu_preview.triggered.connect(self._set_gpu_cpu_preview)
         renderer.aboutToShow.connect(lambda: cpu_preview.setChecked(settings.gpu_cpu_preview()))
-        diagnostic = renderer.addAction(localize(
-            "Rendering diagnostics", "렌더링 진단 표시"))
+        diagnostic = renderer.addAction(localize('Rendering diagnostics', context='app'))
         diagnostic.setCheckable(True)
         diagnostic.setChecked(settings.render_diagnostics())
-        diagnostic.setToolTip(localize(
-            "Show the actual rendering path and CPU fallback reason for the current page.",
-            "현재 페이지의 실제 렌더링 경로와 CPU 대체 사유를 표시합니다."))
+        diagnostic.setToolTip(localize('Show the actual rendering path and CPU fallback reason for the current page.', context='app'))
         diagnostic.triggered.connect(self._set_render_diagnostics)
-        report = renderer.addAction(localize("Report GPU fallback…", "GPU 미지원 제보…"))
+        report = renderer.addAction(localize('Report GPU fallback…', context='app'))
         report.setEnabled(False)
         report.triggered.connect(self._report_gpu_fallback)
         renderer.aboutToShow.connect(
             lambda: report.setEnabled(self._gpu_fallback_report_context() is not None))
-        memory_menu = renderer.addMenu(localize("Vector page cache (RAM)", "벡터 페이지 캐시 (RAM)"))
+        memory_menu = renderer.addMenu(localize('Vector page cache (RAM)', context='app'))
         memory_menu.setToolTipsVisible(True)
         memory_group = QActionGroup(memory_menu)
         memory_group.setExclusive(True)
         for size in settings.RENDER_CACHE_SIZES:
-            label = localize("Automatic (recommended)", "자동 (권장)") if size == 0 else "%d MB" % size
+            label = localize('Automatic (recommended)', context='app') if size == 0 else "%d MB" % size
             action = memory_menu.addAction(label)
             action.setCheckable(True)
             action.setChecked(settings.render_cache_mb() == size)
-            action.setToolTip(localize(
-                "Sets the RAM budget for prepared vector pages. Actual use adjusts to available RAM.",
-                "준비된 벡터 페이지를 보관할 RAM 예산입니다. 실제 사용량은 여유 RAM에 맞춰 조절됩니다."))
+            action.setToolTip(localize('Sets the RAM budget for prepared vector pages. Actual use adjusts to available RAM.', context='app'))
             memory_group.addAction(action)
             action.triggered.connect(lambda _checked=False, selected=size: self._set_render_cache_size(selected))
             memory_menu.aboutToShow.connect(lambda action=action, selected=size:
                 action.setChecked(settings.render_cache_mb() == selected))
-        cache_menu = renderer.addMenu(localize("Disk cache (pages and previews)", "디스크 캐시 (페이지·미리보기)"))
+        cache_menu = renderer.addMenu(localize('Disk cache (pages and previews)', context='app'))
         cache_menu.setToolTipsVisible(True)
         if not self.disk_render_cache:
-            cache_menu.addAction(localize("Off in source runs", "개발 실행에서는 사용 안 함")).setEnabled(False)
+            cache_menu.addAction(localize('Off in source runs', context='app')).setEnabled(False)
         cache_group = QActionGroup(cache_menu)
         cache_group.setExclusive(True)
         for size in settings.DISK_CACHE_SIZES if self.disk_render_cache else ():
-            label = localize("Off", "사용 안 함") if size == 0 else "%d MB" % size
+            label = localize('Off', context='app') if size == 0 else "%d MB" % size
             action = cache_menu.addAction(label)
             action.setCheckable(True)
             action.setChecked(settings.disk_cache_mb() == size)
-            action.setToolTip(localize(
-                "Vector pages and home thumbnails share this limit. Off keeps only home thumbnails (up to 16 MB).",
-                "벡터 페이지와 홈 썸네일에 함께 적용합니다. 사용 안 함에서도 홈 썸네일은 최대 16MB 보관합니다."))
+            action.setToolTip(localize('Vector pages and home thumbnails share this limit. Off keeps only home thumbnails (up to 16 MB).', context='app'))
             cache_group.addAction(action)
             action.triggered.connect(
                 lambda _checked=False, selected=size: self._set_disk_cache_size(selected))
 
-        color_menu = parent_menu.addMenu(localize("Display color (CPU)", "표시 색상 (CPU)"))
+        color_menu = parent_menu.addMenu(localize('Display color (CPU)', context='app'))
         color_group = QActionGroup(color_menu)
         color_group.setExclusive(True)
-        for mode, label in (("rgb", "RGB"), ("cmyk", localize("CMYK proof", "CMYK 교정"))):
+        for mode, label in (("rgb", "RGB"), ("cmyk", localize('CMYK proof', context='app'))):
             action = color_menu.addAction(label)
             action.setCheckable(True)
             action.setChecked(settings.cpu_display_color() == mode)
@@ -1998,19 +1953,15 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             color_menu.aboutToShow.connect(
                 lambda item=action, selected=mode: item.setChecked(settings.cpu_display_color() == selected))
 
-        tab_badge_menu = parent_menu.addMenu(localize("Tab status label", "탭 상태 표시"))
+        tab_badge_menu = parent_menu.addMenu(localize('Tab status label', context='app'))
         tab_badge_group = QActionGroup(tab_badge_menu)
         tab_badge_group.setExclusive(True)
         tab_badge_options = (
-            ("color_device", localize("Color space / Renderer (RGB/GPU, CMYK/GPU)",
-                                      "색공간 / 렌더러 (RGB/GPU, CMYK/GPU)")),
-            ("color", localize("Color space only (RGB, CMYK)",
-                               "색공간만 (RGB, CMYK)")),
-            ("device", localize("Renderer only (GPU, CPU)",
-                                "렌더러만 (GPU, CPU)")),
-            ("mode_device", localize("Mode / Renderer (Read/GPU, Edit/CPU)",
-                                     "모드 / 렌더러 (읽기/GPU, 편집/CPU)")),
-            ("none", localize("Off", "표시 안 함")),
+            ("color_device", localize('Color space / Renderer (RGB/GPU, CMYK/GPU)', context='app')),
+            ("color", localize('Color space only (RGB, CMYK)', context='app')),
+            ("device", localize('Renderer only (GPU, CPU)', context='app')),
+            ("mode_device", localize('Mode / Renderer (Read/GPU, Edit/CPU)', context='app')),
+            ("none", localize('Off', context='app_display')),
         )
         for mode, label in tab_badge_options:
             action = tab_badge_menu.addAction(label)
@@ -2096,10 +2047,9 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
                 view = getattr(tab, "view", None)
                 if hasattr(view, "set_render_backend"):
                     view.set_render_backend(mode)
-                if isinstance(tab, DocumentTab):
+                if _is_document_tab(tab):
                     tab._update_render_diagnostic()
-        self._show_shell_status(localize(
-            "Display renderer changed.", "화면 렌더러를 변경했습니다."), 3000)
+        self._show_shell_status(localize('Display renderer changed.', context='app'), 3000)
 
     def _set_render_diagnostics(self, enabled):
         try:
@@ -2109,7 +2059,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             return
         for index in range(self._tabs.count()):
             tab = self._tabs.widget(index)
-            if isinstance(tab, DocumentTab):
+            if _is_document_tab(tab):
                 tab._update_render_diagnostic()
 
     def _set_gpu_cpu_preview(self, enabled):
@@ -2155,14 +2105,25 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         show_help(self)
 
     def _shell_about(self):
-        QMessageBox.about(self, "정보", "%s %s" % (APP_NAME, APP_VERSION))
+        QMessageBox.about(self, tr("정보"), "%s %s" % (APP_NAME, APP_VERSION))
 
     # --- GitHub Releases 업데이트 ------------------------------------
 
+    def _schedule_update_check(self):
+        self._update_alarm.start(settings.next_update_delay_ms())
+
     def _run_automatic_update_check(self):
-        # 시작 시각을 먼저 기록해 네트워크 오류나 강제 종료가 있어도 다음
-        # 실행 때마다 확인을 반복하지 않는다. 수동 확인은 이 제한과 무관하다.
-        settings.mark_automatic_update_check()
+        if not settings.automatic_update_check_due():
+            self._schedule_update_check()
+            return
+        if any(getattr(w, "_update_worker", None) for w in _app_windows):
+            self._update_alarm.start(60000)
+            return
+        try:
+            settings.mark_automatic_update_check()
+        except OSError:
+            pass
+        self._update_alarm.start(settings.AUTOMATIC_UPDATE_INTERVAL_SECONDS * 1000)
         self.check_for_updates(False)
 
     def check_for_updates(self, manual=True):
@@ -2170,10 +2131,11 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             return False
         if self._update_worker is not None and self._update_worker.isRunning():
             if manual:
-                self._show_shell_status("업데이트를 확인하고 있습니다…", 3000)
+                self._show_shell_status(tr("업데이트를 확인하고 있습니다…"), 3000)
             return
         if manual:
-            self._show_shell_status("GitHub에서 최신 버전을 확인하는 중입니다…")
+            self._show_shell_status(tr("GitHub에서 최신 버전을 확인하는 중입니다…"))
+        from .update_dialog import UpdateCheckWorker
         worker = UpdateCheckWorker(self._update_service, self)
         worker.completed.connect(
             lambda update: self._update_check_completed(update, manual))
@@ -2189,24 +2151,32 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         if update is None:
             if manual:
                 QMessageBox.information(
-                    self, "업데이트 확인",
-                    "현재 Leaflet %s가 최신 버전입니다." % APP_VERSION)
+                    self, tr("업데이트 확인"),
+                    tr("현재 Leaflet %s가 최신 버전입니다." % APP_VERSION))
             return
         self._available_update = update
         if manual:
             self._show_available_update()
         else:
+            from .background_update import BackgroundUpdate, installation_scope
+            app = QApplication.instance()
+            scope = installation_scope() if settings.silent_install_enabled() else None
+            if scope:
+                if not hasattr(app, "_leaflet_update"):
+                    app._leaflet_update = BackgroundUpdate(app)
+                if app._leaflet_update.start(self._update_service, update, scope):
+                    return
             answer = QMessageBox.question(
-                self, "Leaflet 업데이트",
-                "Leaflet %s 업데이트가 있습니다.\n자세히 볼까요?"
-                % update.version)
+                self, tr("Leaflet 업데이트"),
+                tr("Leaflet %s 업데이트가 있습니다.\n자세히 볼까요?"
+                % update.version))
             if answer == QMessageBox.Yes:
                 self._show_available_update()
 
     def _update_check_failed(self, message, manual):
         self._clear_shell_status()
         if manual:
-            QMessageBox.warning(self, "업데이트 확인 실패", message)
+            QMessageBox.warning(self, tr("업데이트 확인 실패"), message)
 
     def _update_check_finished(self):
         worker = self._update_worker
@@ -2219,26 +2189,29 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         if update is None:
             return
         self._available_update = None
+        from .update_dialog import UpdateDialog
         dialog = UpdateDialog(self._update_service, update, self)
         dialog.install_requested.connect(self._launch_update_installer)
         dialog.exec_()
 
     def _launch_update_installer(self, path):
-        answer = QMessageBox.question(
-            self, "업데이트 설치",
-            "설치 프로그램을 실행합니다.\n"
-            "저장하지 않은 문서를 확인한 뒤 Leaflet을 종료합니다. 계속할까요?")
+        from . import update_session
+        answer = QMessageBox.question(self, "Leaflet", localize('Install the update and close Leaflet? Open tabs and unsaved PDF changes will be restored on the next launch.', context='app'))
         if answer != QMessageBox.Yes:
             return
-        for window in list(_app_windows):
-            for index in range(window._tabs.count()):
-                if not window._tabs.widget(index).maybe_save():
-                    return
+        windows = list(_app_windows)
+        folder = None
         try:
+            folder = update_session.capture(windows, self)
             self._update_service.launch_installer(path)
-        except UpdateError as error:
-            QMessageBox.warning(self, "업데이트 실행 실패", str(error))
+        except Exception as error:
+            if folder is not None:
+                import shutil
+                shutil.rmtree(folder, ignore_errors=True)
+            QMessageBox.warning(self, "Leaflet", str(error))
             return
+        for window in windows:
+            window._update_handoff = True
         QApplication.instance().quit()
 
     # --- 화면 전환 -----------------------------------------------------
@@ -2267,7 +2240,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         if not hasattr(self, "_tabs"):
             return None
         tab = self._tabs.currentWidget()
-        return tab.statusBar() if isinstance(tab, DocumentTab) else None
+        return tab.statusBar() if _is_document_tab(tab) else None
 
     def _show_shell_status(self, message, timeout=0):
         bar = self._document_status_bar()
@@ -2299,17 +2272,13 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             QMessageBox.critical(self, tr("이미지를 PDF로"), str(error))
             return
         self.open_in_tab(output)
-        self._show_shell_status(localize(
-            "Created a %d-page PDF: %s" % (count, output),
-            "%d페이지 PDF 생성됨: %s" % (count, output)), 6000)
+        self._show_shell_status((localize('Created a %d-page PDF: %s', context='app') % (count, output)), 6000)
 
     # --- 파일 열기 (탭으로) --------------------------------------------
 
     def open_dialog(self):
         paths, _ = QFileDialog.getOpenFileNames(
-            self, localize("Open documents", "문서 열기"), "", localize(
-                "Documents (*.pdf *.ai *.eps *.hwpx);;HWPX files (*.hwpx);;",
-                "문서 (*.pdf *.ai *.eps *.hwpx);;HWPX 파일 (*.hwpx);;")
+            self, localize('Open documents', context='app'), "", localize('Documents (*.pdf *.ai *.eps *.hwpx);;HWPX files (*.hwpx);;', context='app')
             + tr(DOCUMENT_OPEN_FILTER))
         for path in paths:
             self.open_in_tab(path)
@@ -2325,10 +2294,11 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             from .hwpx_tab import HwpxTab
             tab = HwpxTab(self)
         else:
+            from .document_tab import DocumentTab
             tab = DocumentTab(self)
         tab._opening_path = path
         self._connect_tab(tab)
-        idx = self._tabs.addTab(tab, "불러오는 중...")
+        idx = self._tabs.addTab(tab, tr("불러오는 중..."))
         self._tabs.setCurrentIndex(idx)
         self._show_tabs()
         # 레이아웃이 끝난 뒤 열어야 '창 너비 맞춤' 배율이 정확하다.
@@ -2355,12 +2325,13 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             os.remove(snapshot_path)
         except OSError as e:
             QMessageBox.critical(
-                self, "탭 이동 실패", "임시 문서를 읽을 수 없습니다.\n\n%s" % e)
+                self, tr("탭 이동 실패"), tr("임시 문서를 읽을 수 없습니다.\n\n%s" % e))
             return False
 
+        from .document_tab import DocumentTab
         tab = DocumentTab(self)
         self._connect_tab(tab)
-        index = self._tabs.addTab(tab, "옮기는 중...")
+        index = self._tabs.addTab(tab, tr("옮기는 중..."))
         self._tabs.setCurrentIndex(index)
         self._show_tabs()
         if not tab.open_snapshot(data, original_path):
@@ -2482,7 +2453,7 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
         self._tabs.setTabToolTip(i, tab.doc.path if tab.doc else "")
         if self._tabs.currentWidget() is tab:
             self.setWindowTitle(
-                "%s — %s" % (name, APP_NAME) if tab.doc else self.workspace_title())
+                "%s — %s" % (name, APP_NAME + qa_suffix()) if tab.doc else self.workspace_title())
 
     def _on_tab_changed(self, i):
         if i < 0:
@@ -2525,8 +2496,8 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
             self._tabs.removeTab(i)
         tab.hide()
         mb = getattr(tab, "_menubar", None)
-        if self._tabs.count() == 0:
-            self._show_start()
+        # removeTab emits currentChanged(-1) synchronously for the last tab.
+        # _on_tab_changed already refreshed the home page in that case.
         QTimer.singleShot(
             16, lambda closed_tab=tab, menu=mb:
             self._dispose_removed_tab(closed_tab, menu))
@@ -2567,10 +2538,15 @@ class AppWindow(QMainWindow, WindowWorkspaceMixin, TabLifecycleMixin, FileHistor
     # --- 종료/드롭 -----------------------------------------------------
 
     def closeEvent(self, ev):
+        updater = getattr(QApplication.instance(), "_leaflet_update", None)
+        if (self.updates_enabled and updater and _app_windows == [self]
+                and settings.silent_install_enabled()
+                and not getattr(self, "_update_handoff", False)):
+            self._update_handoff = updater.on_close(self)
         for i in range(self._tabs.count()):
             tab = self._tabs.widget(i)
             self._tabs.setCurrentIndex(i)
-            if not tab.maybe_save():
+            if not getattr(self, "_update_handoff", False) and not tab.maybe_save():
                 ev.ignore()
                 return
         # 저장 여부가 모두 확정됐으면 무거운 이미지/워커 정리보다 창을 먼저

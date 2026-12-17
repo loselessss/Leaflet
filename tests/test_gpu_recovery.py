@@ -36,3 +36,20 @@ class GPURecoveryTests(TestCase):
         ReaderPageView._gpu_job_failed(self.view, "0x8007000e")
         self.timer.singleShot.assert_not_called()
         self.view._schedule_refine.assert_not_called()
+
+    def test_failed_paint_rebuilds_viewport_outside_paint(self):
+        self.view._render_mode = "gpu"
+        self.view._backend_failure = "device lost"
+        with patch("pdfeditor.reader_widget._rust.reader_release_d2d"):
+            ReaderPageView._release_d2d_surface(self.view, disable=True)
+        self.timer.singleShot.assert_called_once_with(0, self.view._install_cpu_viewport)
+        self.view._d2d_requested = False
+        with patch("pdfeditor.reader_widget._rust.reader_set_render_backend") as switch:
+            ReaderPageView._install_cpu_viewport(self.view)
+            self.assertEqual(switch.call_args.args[:2], (self.view, "cpu"))
+            self.assertEqual(self.view._gpu_restore, "gpu")
+            self.assertEqual(self.doc._gpu_cpu_reason, "device lost")
+            self.view.viewport.return_value.update.assert_called_once()
+            self.view._document = SimpleNamespace()
+            ReaderPageView._install_cpu_viewport(self.view)
+            switch.assert_called_once()

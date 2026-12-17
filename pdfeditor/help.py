@@ -21,7 +21,7 @@ HELP_HTML = """
 <tr><td><b>Ctrl+Shift+N</b></td><td>새 Leaflet 창</td></tr>
 <tr><td>도움말 → 환경설정</td><td><b>PDF 기본 앱 / 브라우저 설정</b> — Edge·Chrome·Firefox의 PDF 링크를 Leaflet으로 열기</td></tr>
 <tr><td><b>Ctrl+S</b></td><td>안전하게 저장하고 성공하면 임시 백업을 정리합니다. Illustrator 원본은 덮어쓰지 않고 PDF로 저장</td></tr>
-<tr><td><b>Ctrl+Shift+S</b></td><td>다른 이름으로 저장</td></tr>
+<tr><td><b>Ctrl+Shift+S</b></td><td>다른 이름으로 저장 (저장 옵션에서 <b>그림으로 저장</b> 선택 시 텍스트·개체 편집 불가능한 이미지 PDF로 저장 가능)</td></tr>
 <tr><td>파일 → <b>PDF 용량 줄이기</b></td><td>무손실·균형·강한 압축 중에서 선택해 별도 PDF로 저장</td></tr>
 <tr><td>파일 → <b>이미지를 PDF로 / PDF를 이미지로</b></td><td>여러 이미지를 한 PDF로 만들거나 PDF 쪽을 PNG·JPEG로 저장</td></tr>
 <tr><td><b>Ctrl+P</b></td><td>미리보기·프린터·범위·방향·역순·매수·단면/양면을 한 창에서 설정하고 인쇄</td></tr>
@@ -199,7 +199,7 @@ HELP_HTML_EN = """
 <tr><td><b>Ctrl+O / Ctrl+T</b></td><td>Open a PDF or PDF-compatible Illustrator file in a new tab</td></tr>
 <tr><td><b>Ctrl+Shift+N</b></td><td>Open a new Leaflet window</td></tr>
 <tr><td><b>Ctrl+S</b></td><td>Save safely and remove the temporary backup after success. Illustrator sources are exported to PDF instead of being overwritten</td></tr>
-<tr><td><b>Ctrl+Shift+S</b></td><td>Save as</td></tr>
+<tr><td><b>Ctrl+Shift+S</b></td><td>Save as (choose <b>Save pages as images (non-editable)</b> in Save Options to flatten text and objects into an uneditable image PDF)</td></tr>
 <tr><td>File → <b>Reduce PDF Size</b></td><td>Save a separate PDF using lossless, balanced, or strong compression</td></tr>
 <tr><td>File → <b>Images to PDF / PDF to Images</b></td><td>Combine images into one PDF or export PDF pages as PNG/JPEG</td></tr>
 <tr><td><b>Ctrl+P</b></td><td>Preview and choose printer, range, orientation, order, copies, and one-sided or duplex output in one window</td></tr>

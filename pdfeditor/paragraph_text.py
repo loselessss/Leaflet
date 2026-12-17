@@ -49,7 +49,7 @@ class ParagraphTextSession(InlineTextSession):
         self.ready = False
         self.region = region
         super().__init__(host, point, region)
-        self.palette.setWindowTitle(localize('Text box properties', '문장·문단 속성'))
+        self.palette.setWindowTitle(localize('Text box properties', context='paragraph_text'))
         original_font = region['font'].lower()
         self.initial_font = (1 if original_font in ('helvetica', 'arialmt', 'arial')
                              else 2 if original_font in ('times-roman', 'timesnewromanpsmt')
@@ -58,34 +58,33 @@ class ParagraphTextSession(InlineTextSession):
         self.width = QDoubleSpinBox()
         self.height = QDoubleSpinBox()
         for control, value, label in (
-                (self.width, self.bbox[2]-self.bbox[0], localize('Box width', '상자 너비')),
-                (self.height, self.bbox[3]-self.bbox[1], localize('Box height', '상자 높이'))):
+                (self.width, self.bbox[2]-self.bbox[0], localize('Box width', context='paragraph_text')),
+                (self.height, self.bbox[3]-self.bbox[1], localize('Box height', context='paragraph_text'))):
             control.setRange(.1, 10000)
             control.setDecimals(2)
             control.setSuffix(' mm')
             control.setValue(value * 25.4 / 72)
             self.form.addRow(label, control)
             control.valueChanged.connect(self.update_preview)
-        fit_height = QPushButton(localize('Fit box height to text', '글에 맞춰 상자 높이 늘리기'))
+        fit_height = QPushButton(localize('Fit box height to text', context='paragraph_text'))
         fit_height.clicked.connect(self.fit_height)
         self.form.addRow(fit_height)
         self.alignment = QComboBox()
-        self.alignment.addItems([localize('Left', '왼쪽'), localize('Center', '가운데'),
-                                 localize('Right', '오른쪽')])
-        self.form.addRow(localize('Alignment', '정렬'), self.alignment)
+        self.alignment.addItems([localize('Left', context='paragraph_text'), localize('Center', context='paragraph_text'),
+                                 localize('Right', context='paragraph_text')])
+        self.form.addRow(localize('Alignment', context='paragraph_text'), self.alignment)
         self.leading = QDoubleSpinBox()
         self.leading.setRange(1, 3)
         self.leading.setSingleStep(.1)
         self.leading.setValue(1.2)
-        self.form.addRow(localize('Line spacing', '줄 간격'), self.leading)
-        self.unify = QCheckBox(localize('Use one font, size and color for this selection',
-                                       '선택한 글의 글꼴·크기·색상을 통일'))
+        self.form.addRow(localize('Line spacing', context='paragraph_text'), self.leading)
+        self.unify = QCheckBox(localize('Use one font, size and color for this selection', context='paragraph_text'))
         self.unify.setVisible(region['mixed'])
         self.form.addRow(self.unify)
         self.preview = QLabel()
         self.preview.setFixedSize(340, 140)
         self.preview.setAlignment(Qt.AlignCenter)
-        self.form.addRow(localize('PDF output preview', 'PDF 출력 미리보기'), self.preview)
+        self.form.addRow(localize('PDF output preview', context='paragraph_text'), self.preview)
         self.initial_box = (self.width.value(), self.height.value())
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -152,13 +151,11 @@ class ParagraphTextSession(InlineTextSession):
     def validate(self):
         if self.done:
             return False
-        instructions = localize('Enter: new line · Ctrl+Enter: apply · Esc: cancel',
-                                'Enter: 줄 바꿈 · Ctrl+Enter: 적용 · Esc: 취소')
+        instructions = localize('Enter: new line · Ctrl+Enter: apply · Esc: cancel', context='paragraph_text')
         try:
             if not self.unchanged():
                 if self.region['mixed'] and not self.unify.isChecked() and not self.options()['preserve_style']:
-                    raise ValueError(localize('Mixed formatting. Confirm formatting unification first.',
-                                             '여러 서식이 섞여 있습니다. 서식 통일에 체크해 주세요.'))
+                    raise ValueError(localize('Mixed formatting. Confirm formatting unification first.', context='paragraph_text'))
                 drawing = layout_region(self.document, self.page, self.region, self.input.text(),
                                         self.size.value(), self.rgb(), **self.options())
                 if drawing:
@@ -171,17 +168,14 @@ class ParagraphTextSession(InlineTextSession):
                 else:
                     self.preview.clear()
             else:
-                self.preview.setText(localize('Original formatting is preserved until edited.',
-                                             '수정 전에는 원본 서식을 유지합니다.'))
+                self.preview.setText(localize('Original formatting is preserved until edited.', context='paragraph_text'))
         except Exception as error:
             self.preview.clear()
             self.note.setText(instructions + '\n' + str(error))
             self.note.setStyleSheet('color: #c54c32')
             return False
         self.note.setStyleSheet('')
-        self.note.setText(instructions + '\n' + localize(
-            'Wraps inside this box. Replacement fonts may differ.',
-            '이 상자 안에서 줄을 바꿉니다. 대체 글꼴은 원본과 다를 수 있습니다.'))
+        self.note.setText(instructions + '\n' + localize('Wraps inside this box. Replacement fonts may differ.', context='paragraph_text'))
         return True
 
     def update_preview(self, *_):

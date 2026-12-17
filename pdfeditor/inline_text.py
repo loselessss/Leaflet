@@ -51,20 +51,20 @@ class InlineTextSession(QObject):
         self.input = self.make_input(self.initial_text, host.view.viewport())
         self.input.setAttribute(Qt.WA_NativeWindow)
         self.input.session = self
-        self.input.setAccessibleName(localize('Edit text on page', '페이지에서 텍스트 편집'))
+        self.input.setAccessibleName(localize('Edit text on page', context='inline_text'))
         self.input.setTextMargins(0, 0, 0, 0)
         self.palette = QDialog(host, Qt.Tool)
-        self.palette.setWindowTitle(localize('Text properties', '글자 속성'))
+        self.palette.setWindowTitle(localize('Text properties', context='inline_text'))
         layout = QVBoxLayout(self.palette)
         form = self.form = QFormLayout()
         self.font = QComboBox()
         for label, name, family in [
-                (localize('Default (Korean)', '기본 (한글 지원)'), 'korea', 'Malgun Gothic'),
+                (localize('Default (Korean)', context='inline_text'), 'korea', 'Malgun Gothic'),
                 ('Helvetica', 'helv', 'Arial'), ('Times', 'tiro', 'Times New Roman'),
                 ('Courier', 'cour', 'Courier New')]:
             self.font.addItem(label, (name, family))
-        form.addRow(localize('Font', '글꼴'), self.font)
-        font_file = QPushButton(localize('Choose font file…', '글꼴 파일 선택…'))
+        form.addRow(localize('Font', context='inline_text'), self.font)
+        font_file = QPushButton(localize('Choose font file…', context='inline_text'))
         font_file.clicked.connect(self.choose_font)
         form.addRow('', font_file)
         self.size = QDoubleSpinBox()
@@ -72,19 +72,17 @@ class InlineTextSession(QObject):
         self.size.setDecimals(1)
         self.size.setSuffix(' pt')
         self.size.setValue(self.initial_size)
-        form.addRow(localize('Size', '크기'), self.size)
+        form.addRow(localize('Size', context='inline_text'), self.size)
         self.color_button = QPushButton(self.color.name())
         self.color_button.clicked.connect(self.choose_color)
-        form.addRow(localize('Color', '색상'), self.color_button)
+        form.addRow(localize('Color', context='inline_text'), self.color_button)
         layout.addLayout(form)
-        note = self.note = QLabel(localize(
-            'Enter: apply · Esc: cancel\nOne line at a time. Replacement fonts may differ.',
-            'Enter: 적용 · Esc: 취소\n한 줄씩 수정합니다. 대체 글꼴은 원본과 다를 수 있습니다.'))
+        note = self.note = QLabel(localize('Enter: apply · Esc: cancel\nOne line at a time. Replacement fonts may differ.', context='inline_text'))
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = self.buttons = QDialogButtonBox(QDialogButtonBox.Apply | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Apply).setText(localize('Apply', '적용'))
-        buttons.button(QDialogButtonBox.Cancel).setText(localize('Cancel', '취소'))
+        buttons.button(QDialogButtonBox.Apply).setText(localize('Apply', context='inline_text'))
+        buttons.button(QDialogButtonBox.Cancel).setText(localize('Cancel', context='inline_text'))
         buttons.button(QDialogButtonBox.Apply).clicked.connect(self.commit)
         buttons.rejected.connect(self.cancel)
         layout.addWidget(buttons)
@@ -103,7 +101,7 @@ class InlineTextSession(QObject):
 
     def choose_font(self):
         path, _ = QFileDialog.getOpenFileName(self.palette,
-            localize('Choose font', '글꼴 선택'), '', 'Fonts (*.ttf *.otf)')
+            localize('Choose font', context='inline_text'), '', 'Fonts (*.ttf *.otf)')
         if not path:
             return
         font_id = QFontDatabase.addApplicationFont(path)

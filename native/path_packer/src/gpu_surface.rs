@@ -138,6 +138,7 @@ struct RendererApi {
     draw_scene: unsafe extern "C" fn(*mut c_void, *mut c_void, *const SpdfD2DTransform) -> i32,
     draw_scene_preview: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *const SpdfD2DTransform) -> i32>,
     retain_scene_overview: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>,
+    draw_scene_motion: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *const SpdfD2DTransform, u32) -> i32>,
     draw_scene_cached: unsafe extern "C" fn(*mut c_void, *mut c_void, *const SpdfD2DTransform) -> i32,
     request_sharp: unsafe extern "C" fn(*mut c_void, *mut c_void, *const SpdfD2DTransform) -> i32,
     draw_sharp: unsafe extern "C" fn(*mut c_void, *mut c_void, *const SpdfD2DTransform) -> i32,
@@ -273,6 +274,7 @@ fn load_api_from_path(path: &Path) -> Result<&'static RendererApi, String> {
             draw_scene: get_req_proc(module, "spdf_d2d_draw_scene")?,
             draw_scene_preview: get_opt_proc(module, "spdf_d2d_draw_scene_preview"),
             retain_scene_overview: get_opt_proc(module, "spdf_d2d_retain_scene_overview"),
+            draw_scene_motion: get_opt_proc(module, "spdf_d2d_draw_scene_motion"),
             draw_scene_cached: get_req_proc(module, "spdf_d2d_draw_scene_cached")?,
             request_sharp: get_req_proc(module, "spdf_d2d_request_sharp")?,
             draw_sharp: get_req_proc(module, "spdf_d2d_draw_sharp")?,
@@ -936,10 +938,15 @@ impl GpuSurface {
         check_hr(hr, "GPU bitmap draw")
     }
 
-    pub(crate) fn draw_scene_raw(&self, scene: &GpuScene, t: &SpdfD2DTransform, reuse_groups: bool) -> PyResult<()> {
+    pub(crate) fn draw_scene_raw(&self, scene: &GpuScene, t: &SpdfD2DTransform, reuse_groups: bool, motion: u32) -> PyResult<()> {
         let surf = self.ensure_open()?;
         if scene.closed() || scene.surface_id != surf as usize {
             return Err(PyValueError::new_err("scene does not belong to this GPU surface"));
+        }
+        if motion > 0 && reuse_groups {
+            if let Some(draw) = self.api.draw_scene_motion {
+                return check_hr(unsafe { draw(surf, scene.handle.ptr(), t, motion) }, "GPU motion replay");
+            }
         }
         let fn_ptr = if reuse_groups { self.api.draw_scene_cached } else { self.api.draw_scene };
         let hr = unsafe { fn_ptr(surf, scene.handle.ptr(), t) };
@@ -1725,7 +1732,7 @@ impl GpuSurface {
 
     #[pyo3(signature = (scene, transform, reuse_groups=false))]
     fn draw_scene(&self, scene: &GpuScene, transform: [f64; 6], reuse_groups: bool) -> PyResult<()> {
-        self.draw_scene_raw(scene, &unpack_transform(transform), reuse_groups)
+        self.draw_scene_raw(scene, &unpack_transform(transform), reuse_groups, 0)
     }
 
     fn request_sharp_scene(slf: &Bound<'_, Self>, py: Python<'_>, scene: &GpuScene, transform: [f64; 6]) -> PyResult<bool> {

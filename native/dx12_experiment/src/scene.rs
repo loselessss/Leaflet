@@ -104,6 +104,10 @@ impl<'a> Input<'a> {
     }
 
     fn point(&mut self, matrix: Matrix) -> Result<Point, &'static str> {
+        self.polyline_point(matrix, false)
+    }
+
+    fn polyline_point(&mut self, matrix: Matrix, local: bool) -> Result<Point, &'static str> {
         let bytes = self.take(16)?;
         let x = f64::from_le_bytes(bytes[..8].try_into().unwrap()) as f32;
         let y = f64::from_le_bytes(bytes[8..].try_into().unwrap()) as f32;
@@ -113,6 +117,14 @@ impl<'a> Input<'a> {
         ];
         if point.iter().any(|value| !value.is_finite() || value.abs() > 1.0e6) {
             return Err("invalid path coordinate");
+        }
+        // Stroke widths and dash lengths are evaluated in object space.
+        // Apply the page limit after transformation, never to unscaled PDF units.
+        if local {
+            if x.abs().max(y.abs()) > 1.0e12 {
+                return Err("unsafe local stroke coordinate");
+            }
+            return Ok([x, y]);
         }
         Ok(point)
     }
@@ -200,14 +212,14 @@ fn path(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>, keep_horizontal:
     Ok(())
 }
 
-fn flatten_polyline(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>) -> Result<Bounds, &'static str> {
+fn flatten_polyline(data: &[u8], matrix: Matrix, local: bool, edges: &mut Vec<[f32; 4]>) -> Result<Bounds, &'static str> {
     let mut input = Input(data);
     let mut subpath = None;
     let first = edges.len();
     while !input.0.is_empty() {
         let tag = input.take(1)?[0];
         if tag == 1 {
-            let start = input.point(matrix)?;
+            let start = input.polyline_point(matrix, local)?;
             subpath = Some((start, start));
         } else if tag == 4 {
             if let Some((start, current)) = subpath.take() {
@@ -217,14 +229,14 @@ fn flatten_polyline(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>) -> R
             let (start, current) = subpath.ok_or("polyline must start with a move")?;
             let next = match tag {
                 2 => {
-                    let next = input.point(matrix)?;
+                    let next = input.polyline_point(matrix, local)?;
                     line(edges, current, next, true);
                     next
                 }
                 3 => {
-                    let first_pt = input.point(matrix)?;
-                    let second_pt = input.point(matrix)?;
-                    let next = input.point(matrix)?;
+                    let first_pt = input.polyline_point(matrix, local)?;
+                    let second_pt = input.polyline_point(matrix, local)?;
+                    let next = input.polyline_point(matrix, local)?;
                     cubic(edges, current, first_pt, second_pt, next, 0, true);
                     next
                 }
@@ -246,13 +258,14 @@ fn flatten_polyline(data: &[u8], matrix: Matrix, edges: &mut Vec<[f32; 4]>) -> R
 fn append_dashed_polyline(
     data: &[u8],
     matrix: Matrix,
+    local: bool,
     dash_offset: f32,
     dash_scale: f32,
     dashes: &[f32],
     edges: &mut Vec<[f32; 4]>,
 ) -> Result<Bounds, &'static str> {
     if dashes.is_empty() {
-        return flatten_polyline(data, matrix, edges);
+        return flatten_polyline(data, matrix, local, edges);
     }
     let scale = if dash_scale > 0.0 { dash_scale } else { 1.0 };
     let mut pattern = Vec::with_capacity(if dashes.len() % 2 == 1 { dashes.len() * 2 } else { dashes.len() });
@@ -266,7 +279,7 @@ fn append_dashed_polyline(
     }
     let period: f32 = pattern.iter().sum();
     if !period.is_finite() || !pattern.iter().any(|&d| d > 1e-7) || period <= 1e-6 {
-        return flatten_polyline(data, matrix, edges);
+        return flatten_polyline(data, matrix, local, edges);
     }
     let first = edges.len();
     let mut input = Input(data);
@@ -318,7 +331,7 @@ fn append_dashed_polyline(
         let tag = input.take(1)?[0];
         if tag == 1 {
             emit_contour(&mut contour, edges)?;
-            let start = input.point(matrix)?;
+            let start = input.polyline_point(matrix, local)?;
             subpath = Some((start, start));
         } else if tag == 4 {
             if let Some((start, current)) = subpath.take() {
@@ -329,14 +342,14 @@ fn append_dashed_polyline(
             let (start, current) = subpath.ok_or("polyline must start with a move")?;
             let next = match tag {
                 2 => {
-                    let next = input.point(matrix)?;
+                    let next = input.polyline_point(matrix, local)?;
                     line(&mut contour, current, next, true);
                     next
                 }
                 3 => {
-                    let first_pt = input.point(matrix)?;
-                    let second_pt = input.point(matrix)?;
-                    let next = input.point(matrix)?;
+                    let first_pt = input.polyline_point(matrix, local)?;
+                    let second_pt = input.polyline_point(matrix, local)?;
+                    let next = input.polyline_point(matrix, local)?;
                     cubic(&mut contour, current, first_pt, second_pt, next, 0, true);
                     next
                 }
@@ -670,6 +683,15 @@ impl Scene {
                 };
                 raw_scratch.clear();
                 path(shape, matrix, &mut raw_scratch, true)?;
+                // Fill has no matching scope. Its otherwise unused peer marks simple
+                // opaque rectangles, never clip/mask/group content or strokes.
+                if kind == 0 && !ink_page && scopes.is_empty() && color_or_opacity >> 24 == 255
+                    && raw_scratch.len() == 4 && raw_scratch.iter().all(|e| e[0] == e[2] || e[1] == e[3])
+                    && raw_scratch.windows(2).all(|w| w[0][2..] == w[1][..2])
+                    && raw_scratch[3][2..] == raw_scratch[0][..2]
+                {
+                    command.peer = 1;
+                }
                 for &[x0, y0, x1, y1] in &raw_scratch {
                     if y0 != y1 {
                         command.bounds = union(command.bounds, [
@@ -854,7 +876,7 @@ impl Scene {
                 ]);
             } else if kind == 12 {
                 if (even_odd & 1) == 0 {
-                    command.bounds = flatten_polyline(payload, matrix, &mut scene.edges)?;
+                    command.bounds = flatten_polyline(payload, matrix, false, &mut scene.edges)?;
                 } else {
                     let mut h_in = Input(payload);
                     let path_len = h_in.u32()? as usize;
@@ -877,7 +899,7 @@ impl Scene {
                         return Err("trailing dashed hairline data");
                     }
                     command.bounds = append_dashed_polyline(
-                        shape, matrix, dash_offset, dash_scale, &dashes, &mut scene.edges)?;
+                        shape, matrix, false, dash_offset, dash_scale, &dashes, &mut scene.edges)?;
                 }
                 command.edge_count = (scene.edges.len() - first_edge) as u32;
                 if scene.edges.len() > MAX_EDGES {
@@ -1021,5 +1043,32 @@ impl Scene {
             scene.image_pixels.push(0);
         }
         Ok(scene)
+    }
+}
+
+
+#[cfg(test)]
+mod stroke_coordinate_tests {
+    use super::*;
+
+    #[test]
+    fn scaled_stroke_keeps_local_units_and_checks_page_bounds() {
+        let m = [7.874016e-5, 0., 0., 7.874016e-5, 26.33409, 289.78394];
+        let mut shape = vec![1];
+        shape.extend(0_f64.to_le_bytes());
+        shape.extend(0_f64.to_le_bytes());
+        shape.push(2);
+        shape.extend(31716490_f64.to_le_bytes());
+        shape.extend(0_f64.to_le_bytes());
+        let mut edges = Vec::new();
+        flatten_polyline(&shape, m, true, &mut edges).unwrap();
+        assert_eq!(edges[0][2], 31716490.);
+        edges.clear();
+        flatten_polyline(&shape, m, false, &mut edges).unwrap();
+        assert!((edges[0][2] - 2523.6956).abs() < 0.01);
+        let identity = [1., 0., 0., 1., 0., 0.];
+        assert!(flatten_polyline(&shape, identity, true, &mut edges).is_err());
+        assert!(flatten_polyline(&shape, identity, false, &mut edges).is_err());
+        assert!(Input(&[255; 16]).polyline_point(m, true).is_err());
     }
 }

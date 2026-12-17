@@ -7,3 +7,4 @@ Design history and feature plans; see the [landing page](../../README.md) for cu
 - [GPU 장면 컴파일러 / GPU scene compiler](GPU_SCENE_COMPILER_PLAN.md)
 - [레이아웃 편집 / Layout editing](LAYOUT_EDITING_PLAN.md)
 - [편집 메뉴와 화면 / Editor menus and workspace](EDITOR_UPDATE_PLAN.md)
+- [HWPX 네이티브 GPU 직접 렌더링 전환 계획 / HWPX native GPU direct rendering](HWPX_NATIVE_GPU_PLAN.md)

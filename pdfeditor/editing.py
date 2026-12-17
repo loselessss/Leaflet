@@ -99,9 +99,7 @@ class EditMixin:
         self.view.canvas.set_edit_boxes(
             [QRectF(r.x0, r.y0, r.width, r.height)
              for s in self._text_lines for r in [fitz.Rect(s['bbox']) * matrix]])
-        self.view.viewport().setToolTip(localize(
-            'Click to edit a line; drag a box around several lines to edit a paragraph.',
-            '클릭: 한 줄 편집 · 여러 줄을 상자로 드래그: 문단 편집'))
+        self.view.viewport().setToolTip(localize('Click to edit a line; drag a box around several lines to edit a paragraph.', context='editing'))
 
     def _text_point(self, pt):
         point = fitz.Point(pt.x(), pt.y()) * self.doc._doc[self.page_index].derotation_matrix
@@ -186,8 +184,8 @@ class EditMixin:
             return
         if factor is None:
             size, accepted = QInputDialog.getDouble(
-                self, localize("Element size", "요소 크기"),
-                localize("Font size:", "글자 크기:"),
+                self, localize('Element size', context='editing'),
+                localize('Font size:', context='editing'),
                 span["size"], 1.0, 1000.0, 1)
             if not accepted:
                 return
@@ -223,7 +221,7 @@ class EditMixin:
             if before is not None:
                 self.doc.restore(before)
                 self._after_page_content_changed()
-            QMessageBox.warning(self, localize("Edit failed", "편집 실패"), str(error))
+            QMessageBox.warning(self, localize('Edit failed', context='editing'), str(error))
             return False
         self._push_undo(snapshot=before)
         self._after_page_content_changed()

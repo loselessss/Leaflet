@@ -89,11 +89,7 @@ class CropDialog(QDialog):
         self.setWindowTitle(tr("페이지 여백 자르기"))
         self.resize(680, 760)
         layout = QVBoxLayout(self)
-        label = QLabel(localize(
-            "Drag the area to keep. Other pages use the same relative margins.\n"
-            "This changes the visible area, not the underlying content. Ctrl+Z undoes it.",
-            "남길 영역을 드래그하세요. 다른 페이지에는 같은 비율의 여백을 적용합니다.\n"
-            "내용을 삭제하지 않고 표시 영역만 바꿉니다. Ctrl+Z로 되돌릴 수 있습니다."))
+        label = QLabel(localize('Drag the area to keep. Other pages use the same relative margins.\nThis changes the visible area, not the underlying content. Ctrl+Z undoes it.', context='crop_dialog'))
         label.setWordWrap(True)
         layout.addWidget(label)
         w, h = document.page_size(page)

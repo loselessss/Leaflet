@@ -11,6 +11,8 @@ from PyQt5.QtGui import (QImage, QMouseEvent, QPainter, QPixmap,
 from PyQt5.QtWidgets import QGraphicsView, QOpenGLWidget, QWidget
 
 from . import _path_packer as _rust, settings
+from .frame_delivery import FrameDelivery
+from .ui_orchestrator import Lane, orchestrator
 from ._path_packer import (
     READER_MAX_VISIBLE_TILES as MAX_VISIBLE_TILES,
     READER_TILE_PIXELS as TILE_PIXELS,
@@ -156,11 +158,20 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
 
     def __init__(self, parent=None, *, use_opengl=None, document_colors=False):
         super().__init__(parent)
+        self._ui_dispatch = orchestrator()
+        self._frames = FrameDelivery(self)
+        self._adaptive_lod = os.environ.get("LEAFLET_ADAPTIVE_LOD") == "1"
+        self._lod_fast_motion = False
         _rust.reader_initialize_widget(self, _ReaderCanvas, use_opengl, document_colors,
-                                       opengl_allowed, GPU_PAN_IDLE_MS)
+                                       opengl_allowed, 55 if self._adaptive_lod else GPU_PAN_IDLE_MS)
 
     def _update_viewport_widget(self):
+        self._ui_dispatch.post(self._present_viewport, Lane.DISPLAY)
+
+    def _present_viewport(self):
         self.viewport().update()
+        if self._adaptive_lod and self._d2d_surface is not None:
+            self._schedule_visible_sharp_refine()
 
     def bind_appearance_controller(self, controller):
         _rust.reader_bind_appearance(self, controller)
@@ -232,8 +243,10 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
         reader_refresh_next_vector_page(self, GPU_PENDING_SCENE_REASONS)
 
     def _start_vector_refine_worker(self, page, *, speculative=False, scale=None):
-        _rust.reader_start_vector_worker(self, page, speculative, scale, settings,
-                                         DEFERRED_GPU_SCENE_TIMEOUT_SECONDS, GPU_SCENE_WORKER_TIMEOUT_SECONDS)
+        from .native_scene_service import scene_launch
+        with scene_launch():
+            _rust.reader_start_vector_worker(self, page, speculative, scale, settings,
+                                             DEFERRED_GPU_SCENE_TIMEOUT_SECONDS, GPU_SCENE_WORKER_TIMEOUT_SECONDS)
 
     def _poll_vector_refine_worker(self):
         reader_poll_vector_worker(self)
@@ -311,11 +324,28 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
         _rust.reader_ensure_gpu(self, D2DSurface or _gpu_surface_class())
 
     def _release_d2d_surface(self, *, disable=False):
+        self._frames.reset()
         if disable and self._document is not None and self._d2d_requested:
             self._gpu_restore = self._render_mode
             self._document._gpu_cpu_reason = self._backend_failure or "GPU rendering failed"
             self._d2d_hardware_requested = False
         _rust.reader_release_d2d(self, disable)
+        if disable and self._document is not None:
+            # The swap-chain HWND cannot be reused as the Qt backing store.
+            # A failed paint must return before replacing its viewport.
+            QTimer.singleShot(0, self._install_cpu_viewport)
+
+    def _install_cpu_viewport(self):
+        doc = self._document
+        reason = getattr(doc, "_gpu_cpu_reason", None)
+        if not reason or self._d2d_requested or self._render_mode == "cpu":
+            return
+        # Rebuild the visible tiles and preserve the view centre. The public
+        # setter clears the document's fault history and the restore policy.
+        _rust.reader_set_render_backend(self, "cpu", settings.RENDER_BACKENDS, opengl_allowed)
+        self._backend_failure = reason
+        self._schedule_refine()
+        self.viewport().update()
 
     def _discard_native_vector_page(self, page, *, preserve_overview=False):
         _rust.reader_discard_native_page(self, page, preserve_overview)
@@ -369,6 +399,7 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
         return _rust.reader_allow_cpu_preview(self, page)
 
     def _draw_initial_page_without_preview(self, page):
+        self._frames.hold_if_waiting(page)
         _rust.reader_first_page_background(self, page)
         return _WAITING_GPU_FRAME
 
@@ -420,14 +451,19 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
         reader_draw_gpu_tiles(self, page, exposed)
 
     def _paint_gpu(self):
+        if type(self._d2d_surface) is _rust.GpuSurface and not self._frames.begin(self._d2d_surface):
+            return
         reader_paint_gpu(self, reader_background, _CPU_PREVIEW_FRAME,
                          _WAITING_GPU_FRAME, CPU_RASTER_SCENE_FEATURES)
+        if self._frames.pending:
+            self._frames.record_pages(self._rasterized_pages)
 
     def paintEvent(self, event):
         reader_paint_event(self, event, super().paintEvent)
 
     def _finish_initial_gpu_frame(self):
-        _rust.reader_finish_initial_frame(self)
+        if not self._frames.pending:
+            _rust.reader_finish_initial_frame(self)
 
     def _verify_gpu(self):
         _rust.reader_verify_gpu(self, QWidget)
@@ -441,6 +477,7 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
                 self._gpu_restore = self._render_mode
                 self._d2d_hardware_requested = False
                 _rust.reader_release_d2d(self, True)
+                QTimer.singleShot(0, self._install_cpu_viewport)
             elif not reason and restore:
                 self._gpu_restore = None
                 self._configure_render_backend(restore, opengl_allowed(restore))
@@ -468,12 +505,15 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
                                   keep_sharp_refine)
 
     def preview_zoom(self, zoom, position=None):
+        self._ui_dispatch.zoom()
         reader_preview_zoom(self, zoom, position)
 
     def _start_zoom_animation(self, zoom, position=None):
+        self._ui_dispatch.zoom()
         reader_start_zoom_animation(self, zoom, position, time.monotonic)
 
     def _animate_zoom_step(self):
+        self._ui_dispatch.zoom()
         reader_animate_zoom(self, time.monotonic(), ZOOM_ANIMATION_DURATION_SECONDS,
                             ZOOM_ANIMATION_FRAME_MS)
 
@@ -484,13 +524,22 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
         _rust.reader_settle_zoom_sharp(self)
 
     def _cancel_sharp_refine(self):
+        self._ui_dispatch.cancel(self._dispatch_sharp, Lane.SHARP)
         _rust.reader_cancel_sharp(self)
 
     def _schedule_visible_sharp_refine(self):
         _rust.reader_schedule_sharp(self)
 
     def _start_sharp_refine(self):
-        _rust.reader_start_sharp(self)
+        if self.sender() is self._sharp_refine_timer:
+            self._ui_dispatch.post(self._dispatch_sharp, Lane.SHARP)
+        else:
+            self._ui_dispatch.cancel(self._dispatch_sharp, Lane.SHARP)
+            _rust.reader_start_sharp(self)
+
+    def _dispatch_sharp(self):
+        if not self._sharp_refine_timer.isActive():
+            _rust.reader_start_sharp(self)
 
     def _request_sharp(self, page, key):
         return _rust.reader_request_sharp(self, page, key)
@@ -517,12 +566,26 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
         return reader_cpu_tiles_needed(self, page, scene, GPU_PENDING_SCENE_REASONS)
 
     def _plan_tiles(self):
-        reader_plan_tiles(self)
+        if self.sender() is self._refine_timer:
+            self._ui_dispatch.post(self._dispatch_tiles, Lane.SHARP)
+        else:
+            self._ui_dispatch.cancel(self._dispatch_tiles, Lane.SHARP)
+            reader_plan_tiles(self)
+
+    def _dispatch_tiles(self):
+        if not self._refine_timer.isActive():
+            reader_plan_tiles(self)
 
     def _render_next_tile(self):
         reader_render_next_tile(self)
 
     def _accept_raster_result(self, token, pixels, error):
+        if error is not None:
+            kind, _, target = token
+            if (target not in self._page_sizes if kind == "preview" else target not in self._wanted):
+                if self._pending or self._raster_previews:
+                    self._tile_timer.start(0)
+                return
         reader_accept_raster_result(self, token, pixels, error, _raster_pixmap)
 
     def _install_raster_tile(self, key, px, py, w, h, stride, samples):
@@ -538,6 +601,11 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
 
     def stop_rendering(self, *, keep_zoom_animation=False,
                        keep_vector_refine_worker=False, keep_sharp_refine=False):
+        self._ui_dispatch.cancel(self._dispatch_tiles, Lane.SHARP)
+        self._frames.epoch += 1
+        self._ui_dispatch.cancel(self._dispatch_prefetch, Lane.PREFETCH)
+        # Retain installed tiles for painting, invalidate only outstanding requests.
+        self._wanted.clear()
         reader_stop_rendering(self, keep_zoom_animation, keep_vector_refine_worker, keep_sharp_refine)
 
     def clear(self):
@@ -573,6 +641,8 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
         self._forward_mouse("mousePressEvent", event)
 
     def mouseMoveEvent(self, event):
+        if event.buttons():
+            self._ui_dispatch.interaction()
         self._forward_mouse("mouseMoveEvent", event)
 
     def mouseReleaseEvent(self, event):
@@ -601,6 +671,7 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
         reader_context_menu(self, event)
 
     def wheelEvent(self, event):
+        self._ui_dispatch.interaction()
         if not reader_wheel_event(self, event, Qt.ControlModifier, Qt.AltModifier,
                                   wheel_scroll_delta, pan_wheel_event):
             super().wheelEvent(event)
@@ -671,7 +742,14 @@ class ReaderPageView(ZoomLimits, QGraphicsView):
         _rust.reader_pause_page_prefetch(self)
 
     def _prefetch_next_page(self):
-        _rust.reader_prefetch_next_page(self)
+        if self.sender() is self._prefetch_timer:
+            self._ui_dispatch.post(self._dispatch_prefetch, Lane.PREFETCH)
+        else:
+            _rust.reader_prefetch_next_page(self)
+
+    def _dispatch_prefetch(self):
+        if not self._prefetch_timer.isActive():
+            _rust.reader_prefetch_next_page(self)
 
 
 # ReaderPageView remains as the compatibility name used by embedded consumers

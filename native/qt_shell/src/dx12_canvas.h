@@ -1,0 +1,252 @@
+#pragma once
+
+#include "d2d_api.h"
+#include "pdf_bridge.h"
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QImage>
+#include <QPointF>
+#include <QRectF>
+#include <QSet>
+#include <QSizeF>
+#include <QTimer>
+#include <QVector>
+#include <QWidget>
+#include <QWinEventNotifier>
+
+class SceneService;
+
+class Dx12Canvas : public QWidget {
+    Q_OBJECT
+public:
+    enum class ToolMode {
+        TextSelect,
+        HandPan,
+    };
+
+    struct SearchHit {
+        int pageIndex = 0;
+        QRectF rect;
+    };
+
+    explicit Dx12Canvas(SceneService* service, QWidget* parent = nullptr);
+    ~Dx12Canvas() override;
+
+    QPaintEngine* paintEngine() const override { return nullptr; }
+
+    void setDocument(const QString& path, const PdfInfo& info);
+    void clearDocument();
+
+    bool hasDocument() const { return !pdfPath_.isEmpty() && !pageSizes_.isEmpty(); }
+    QString pdfPath() const { return pdfPath_; }
+    int pageCount() const { return pageSizes_.size(); }
+    QSizeF pageSize(int index) const {
+        return (index >= 0 && index < pageSizes_.size()) ? pageSizes_[index] : QSizeF(595.0, 842.0);
+    }
+    int currentPage() const { return currentPage_; }
+    QVector<int> visiblePages() const;
+    double zoom() const { return zoom_; }
+    int viewRotation() const { return viewRotation_; }
+    bool isTwoPageMode() const { return twoPageMode_; }
+    bool isPresentationMode() const { return presentationMode_; }
+    bool isCpuMode() const { return cpuMode_; }
+    bool isCmyk() const { return isCmyk_; }
+    ToolMode toolMode() const { return toolMode_; }
+    bool isDarkTheme() const { return darkTheme_; }
+    bool isDocumentNight() const { return documentNight_; }
+    QString selectedText() const { return selectedText_; }
+    QString backendLabel() const { return backendLabel_; }
+    QString adapterName() const { return adapterName_; }
+    bool isDx12() const { return isDx12_; }
+    bool isCurrentPageCpuFallback() const;
+    QString currentPageFallbackReason() const;
+    bool isCurrentPageGpuReady() const;
+    QString activeRenderDeviceLabel() const;
+
+    void setCpuMode(bool cpu);
+    void setToolMode(ToolMode mode);
+    void setDarkTheme(bool dark);
+    void setDocumentNight(bool enabled);
+    void rotateViewCw();
+    void rotateViewCcw();
+    void setTwoPageMode(bool enabled);
+    void setPresentationMode(bool enabled);
+    void selectAllOnCurrentPage();
+
+    void setZoom(double z, const QPointF* anchorViewportPos = nullptr);
+    void fitWidth();
+    void fitPage();
+    void actualSize();
+    void goToPage(int pageIndex);
+    void setScrollX(double x);
+    void setScrollY(double y);
+
+    void copySelection();
+    void clearSelection();
+
+    void setSearchHighlights(const QVector<SearchHit>& hits, int activeIndex);
+    void scrollToSearchHit(int index);
+
+    void handleCpuRendered(int generation, int pageIndex, double scale, const QImage& image);
+    void handleCpuSharpRendered(
+        int generation, int pageIndex, double scale, const QRectF& actualPageRect, const QImage& image);
+    void handleNightMaskReady(int generation, int pageIndex, bool skipped, const QImage& mask);
+
+signals:
+    void pageChanged(int pageIndex);
+    void zoomChanged(double zoom);
+    void toolModeChanged(ToolMode mode);
+    void selectionChanged(const QString& text);
+    void scrollMetricsChanged(int maxX, int valX, int pageX, int maxY, int valY, int pageY);
+    void diagnosticsChanged(const QString& backend, const QString& adapter, bool isDx12);
+    void firstFrameRendered(
+        const QString& backend, const QString& adapter, bool isDx12,
+        bool gpuScene, const QString& fallbackReason);
+    void statusMessage(const QString& message);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
+
+private slots:
+    void onSceneReady(int generation, int pageIndex, double scale, const QByteArray& lfsc, quint32 commands);
+    void onSceneFailed(int generation, int pageIndex, const QString& reason);
+    void onSharpSignaled();
+    void onSettleTimeout();
+
+private:
+    struct PageRect {
+        int index = 0;
+        double left = 0.0;
+        double top = 0.0;
+        double width = 0.0;
+        double height = 0.0;
+    };
+
+    struct SceneEntry {
+        void* scene = nullptr;
+        double compiledScale = 1.0;
+        double pageWidth = 0.0;
+        double pageHeight = 0.0;
+        qint64 lastUsed = 0;
+    };
+
+    struct BitmapEntry {
+        void* bitmap = nullptr;
+        double scale = 1.0;
+        double effectiveScale = 1.0;
+        qint64 lastUsed = 0;
+    };
+
+    struct CpuSharpEntry {
+        void* bitmap = nullptr;
+        double scale = 1.0;
+        QRectF pageRect;
+        qint64 lastUsed = 0;
+    };
+
+    struct NightMaskEntry {
+        void* bitmap = nullptr;
+        bool skipped = false;
+        qint64 lastUsed = 0;
+    };
+
+    void ensureSurface();
+    void releaseSurface();
+    void releaseDocumentResources();
+    void evictScenesIfNeeded(int maxKeep = 6);
+    void evictBitmapsIfNeeded(int maxKeep = 6);
+    void evictCpuSharpIfNeeded(int maxKeep = 4);
+    void evictNightMasksIfNeeded(int maxKeep = 8);
+    void clampScroll();
+    double totalContentHeight() const;
+    double maxContentWidth() const;
+    QVector<PageRect> computeLayout() const;
+    int primaryVisiblePage(const QVector<PageRect>& rects) const;
+    void requestCpuPage(int pageIndex, double scale);
+    void requestCpuSharp(int pageIndex, double scale, const QRectF& pageClip);
+    void requestGpuPage(int pageIndex, double scale, bool foreground);
+    void requestNightMask(int pageIndex);
+    void markMotion();
+    void emitScrollMetrics();
+    bool viewportToPagePoint(const QPointF& vpPos, int& outPage, QPointF& outPagePt) const;
+    void updateSelectionTo(const QPointF& vpPos, bool force);
+
+    QSizeF displayPageSize(int pageIndex) const;
+    SpdfD2DTransform pageTransform(const PageRect& r) const;
+    QPointF pageToViewport(const PageRect& r, const QPointF& pagePt) const;
+    QPointF viewportToPage(const PageRect& r, const QPointF& vpPt) const;
+    QRectF pageRectToViewport(const PageRect& r, const QRectF& pageRect) const;
+
+    SceneService* service_ = nullptr;
+    void* surface_ = nullptr;
+    SpdfD2DInfo info_{};
+    quint32 surfaceW_ = 0;
+    quint32 surfaceH_ = 0;
+    float surfaceDpi_ = 96.0f;
+    void* sharpEventHandle_ = nullptr;
+    QWinEventNotifier* sharpNotifier_ = nullptr;
+
+    QString pdfPath_;
+    QVector<QSizeF> pageSizes_;
+    bool isCmyk_ = false;
+    bool cpuMode_ = false;
+    ToolMode toolMode_ = ToolMode::TextSelect;
+    bool darkTheme_ = false;
+    bool documentNight_ = false;
+    bool nightLutUploaded_ = false;
+    int viewRotation_ = 0;
+    bool twoPageMode_ = false;
+    bool presentationMode_ = false;
+
+    int generation_ = 1;
+    int currentPage_ = 0;
+    double zoom_ = 1.0;
+    double scrollX_ = 0.0;
+    double scrollY_ = 0.0;
+    bool panning_ = false;
+    bool spacePressed_ = false;
+    QPointF lastPanPos_;
+    bool inMotion_ = false;
+    bool firstFrameEmitted_ = false;
+    bool pendingInitialFitWidth_ = false;
+
+    bool selecting_ = false;
+    int selectionPage_ = -1;
+    QPointF selectAnchorPage_;
+    QPointF selectAnchorVp_;
+    QVector<QRectF> selectionRects_;
+    QString selectedText_;
+    QElapsedTimer selectThrottle_;
+
+    QVector<SearchHit> searchHits_;
+    int activeSearchIndex_ = -1;
+
+    QString backendLabel_ = QStringLiteral("GPU");
+    QString adapterName_;
+    bool isDx12_ = false;
+
+    qint64 useTick_ = 0;
+    QHash<int, SceneEntry> sceneCache_;
+    QHash<int, BitmapEntry> bitmapCache_;
+    QHash<int, CpuSharpEntry> cpuSharpCache_;
+    QHash<int, NightMaskEntry> nightMaskCache_;
+    QSet<int> pendingGpu_;
+    QSet<int> pendingCpu_;
+    QSet<int> pendingCpuSharp_;
+    QSet<int> pendingNight_;
+    QSet<int> gpuUnsupportedPages_;
+    QHash<int, QString> gpuFallbackReasons_;
+
+    QTimer settleTimer_;
+    bool sharpRequested_ = false;
+};

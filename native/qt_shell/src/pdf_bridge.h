@@ -1,0 +1,86 @@
+#pragma once
+
+#include <QImage>
+#include <QMutex>
+#include <QPointF>
+#include <QRectF>
+#include <QSizeF>
+#include <QString>
+#include <QVector>
+
+struct PdfInfo {
+    bool ok = false;
+    bool needsPassword = false;
+    bool isCmyk = false;
+    int pageCount = 0;
+    QVector<QSizeF> pageSizes;
+    QString error;
+};
+
+struct PdfOutlineItem {
+    int level = 1;
+    QString title;
+    int page = -1;
+};
+
+struct PdfSelection {
+    QVector<QRectF> rects;
+    QString text;
+};
+
+struct PdfClipRender {
+    QImage image;
+    QRectF actualPageRect;
+};
+
+class PdfBridge {
+public:
+    static PdfBridge& instance();
+
+    bool isLoaded() const { return loaded_; }
+    QString loadError() const { return loadError_; }
+    QString bridgeDllPath() const { return bridgeDll_; }
+    QString mupdfDllPath() const { return mupdfDll_; }
+    QString mupdfVersion() const { return mupdfVersion_; }
+
+    PdfInfo inspect(const QString& pdfPath) const;
+    QImage renderBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
+    PdfClipRender renderClipBgra(
+        const QString& pdfPath, int pageIndex, float scale, const QRectF& pageClip, int maxDim) const;
+    QVector<QRectF> searchPage(const QString& pdfPath, int pageIndex, const QString& query) const;
+    PdfSelection selectText(const QString& pdfPath, int pageIndex, QPointF a, QPointF b) const;
+    QVector<PdfOutlineItem> outline(const QString& pdfPath) const;
+
+private:
+    PdfBridge();
+    ~PdfBridge() = default;
+
+    using VersionFn = const char*(*)() noexcept;
+    using FreeFn = void(*)(void*) noexcept;
+    using InspectFn = int(*)(const char*, int*, double*, int, int*, int*) noexcept;
+    using RenderFn = int(*)(
+        const char*, int, float, int, int*, int*, int*, unsigned char**) noexcept;
+    using RenderClipFn = int(*)(
+        const char*, int, float, float, float, float, float, int,
+        float*, int*, int*, int*, unsigned char**) noexcept;
+    using SearchPageFn = int(*)(const char*, int, const char*, float*, int, int*) noexcept;
+    using SelectTextFn = int(*)(
+        const char*, int, float, float, float, float, float*, int, int*, char**) noexcept;
+    using OutlineFn = int(*)(const char*, char**) noexcept;
+
+    mutable QMutex mu_;
+    bool loaded_ = false;
+    QString loadError_;
+    QString bridgeDll_;
+    QString mupdfDll_;
+    QString mupdfVersion_;
+
+    VersionFn fnVersion_ = nullptr;
+    FreeFn fnFree_ = nullptr;
+    InspectFn fnInspect_ = nullptr;
+    RenderFn fnRender_ = nullptr;
+    RenderClipFn fnRenderClip_ = nullptr;
+    SearchPageFn fnSearch_ = nullptr;
+    SelectTextFn fnSelect_ = nullptr;
+    OutlineFn fnOutline_ = nullptr;
+};

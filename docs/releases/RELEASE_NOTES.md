@@ -1,5 +1,10 @@
 # Leaflet Release Notes
 
+## Unreleased (1.41.4)
+
+- Fixed DX12 rejection of valid PDF strokes with large local coordinates.
+- Moved reading position writes to a separate process and removed redundant refreshes when closing the last tab.
+
 ## 1.41.3 - 2026-12-14
 
 ### Improvements and fixes

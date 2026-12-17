@@ -1,12 +1,17 @@
 """Document file types accepted by sPDF."""
 
 import os
+from pathlib import Path
 
 
 SUPPORTED_DOCUMENT_EXTENSIONS = (".pdf", ".ai", ".eps")
 DOCUMENT_OPEN_FILTER = (
     "PDF/Illustrator/EPS 파일 (*.pdf *.ai *.eps);;"
     "PDF 파일 (*.pdf);;Illustrator 파일 (*.ai);;EPS 파일 (*.eps)")
+
+
+def is_hwpx(path):
+    return Path(path).suffix.lower() == ".hwpx"
 
 
 def is_supported_document(path):

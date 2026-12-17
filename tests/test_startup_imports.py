@@ -6,6 +6,49 @@ from pathlib import Path
 
 
 class StartupImportTests(unittest.TestCase):
+    def test_empty_shell_then_pdf_then_ocr(self):
+        code = """
+import os, sys, tempfile
+from pathlib import Path
+from unittest.mock import patch
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+with tempfile.TemporaryDirectory() as root:
+    os.environ["LOCALAPPDATA"] = root
+    os.environ["USERPROFILE"] = root
+    from PyQt5.QtWidgets import QApplication
+    app = QApplication([])
+    from pdfeditor.app import new_window
+    from pdfeditor.update_session import restore
+    from pdfeditor.filetypes import is_hwpx
+    assert is_hwpx("sample.HWPX")
+    window = new_window(workspace_mode="editor", standalone=True, updates_enabled=True)
+    (Path(root) / "sPDF" / "update-sessions").mkdir(parents=True, exist_ok=True)
+    restore(window)
+    app.processEvents()
+    deferred = {"pdfeditor.hwpx", "pdfeditor.hwpx_tab", "pdfeditor.ocr",
+                "pdfeditor.ocr_subprocess", "rapidocr", "onnxruntime", "pdfeditor.vl"}
+    heavy = deferred | {"pymupdf", "pdfeditor.document_tab", "pdfeditor.editing",
+                        "pdfeditor.viewer", "pdfeditor.core", "urllib.request"}
+    assert not heavy.intersection(sys.modules), heavy.intersection(sys.modules)
+    from pdfeditor.app import DocumentTab
+    tab = DocumentTab(window)
+    assert not deferred.intersection(sys.modules), deferred.intersection(sys.modules)
+    with patch.object(tab, "_ocr_available", return_value=False):
+        tab.ocr_current_page()
+    assert "pdfeditor.ocr" in sys.modules
+    assert not (deferred - {"pdfeditor.ocr"}).intersection(sys.modules)
+    tab.close()
+    window.close()
+    from PyQt5.QtCore import QEvent
+    window.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.processEvents()
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
+            capture_output=True, text=True, timeout=40)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_editor_import_with_invalid_console_handles(self):
         code = """
 import sys

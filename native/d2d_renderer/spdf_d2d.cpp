@@ -439,6 +439,7 @@ public:
                         compositor_ = std::make_unique<leaflet_d3d12::Dx12Compositor>();
                         result = compositor_->initialize(
                             d3d12_, swap_chain3_.Get(), description.Width, description.Height);
+                        if (SUCCEEDED(result)) compositor_->register_window(hwnd);
                     } catch (...) {
                         result = E_OUTOFMEMORY;
                     }
@@ -3435,7 +3436,7 @@ public:
     }
     void record_d2d_draw() noexcept { drawn_tile_backends_ |= 1u; }
     void record_dx12_draw() noexcept { drawn_tile_backends_ |= 2u; }
-    HRESULT draw_scene_dx12(Scene* scene, const SpdfD2DTransform& t, bool reuse_groups) noexcept;
+    HRESULT draw_scene_dx12(Scene* scene, const SpdfD2DTransform& t, bool reuse_groups, UINT32 lod = 0) noexcept;
     void set_cancel_token(std::shared_ptr<std::atomic<bool>> token) { cancel_token_ = std::move(token); }
     void memory_statistics(std::uint64_t* values) noexcept;
     const std::shared_ptr<leaflet_d3d12::SharedD3D12Context>& shared_d3d12() const noexcept { return d3d12_; }
@@ -5213,12 +5214,29 @@ HRESULT Surface::draw_scene_preview(Scene* scene, const SpdfD2DTransform& t) noe
             background.values[2], background.values[3]);
     }
     SceneRaster* best = nullptr;
+    SceneRaster* partial = nullptr;
+    float overlap = 0.0f;
     for (auto& cached : scene_rasters_) {
         if (cached.command_index != SIZE_MAX || cached.identity.lock() != identity || cached.dpi != dpi_ ||
                 cached.transform.m12 != 0 || cached.transform.m21 != 0 || cached.transform.m11 <= 0 ||
                 cached.transform.m22 <= 0 || (best && cached.used <= best->used)) continue;
         if (covers_visible(cached.coverage, bounds, t)) best = &cached;
+        else if (!best && dx12_native_ && compositor_ && cached.dx12_texture && cached.sharp &&
+                 !(cached.tile_backends & 1u)) {
+            // While zooming out, keep the visible portion of the previous atlas
+            // at its correct page position until the worker fills the margins.
+            const auto& c = cached.coverage;
+            const float w = (std::min)(c.right * t.m11 + t.dx, compositor_->width() * 96.f / dpi_)
+                          - (std::max)(c.left * t.m11 + t.dx, 0.f);
+            const float h = (std::min)(c.bottom * t.m22 + t.dy, compositor_->height() * 96.f / dpi_)
+                          - (std::max)(c.top * t.m22 + t.dy, 0.f);
+            if (w > 0 && h > 0 && w * h > overlap) {
+                partial = &cached;
+                overlap = w * h;
+            }
+        }
     }
+    if (!best) best = partial;
     if (!best) return S_FALSE;
     const float sx = t.m11 / best->transform.m11;
     const float sy = t.m22 / best->transform.m22;
@@ -5859,6 +5877,13 @@ std::unique_ptr<Scene> make_worker_scene(Surface* owner, const Scene& source) {
 // changes only target boundaries; the ordered replay still owns all clipping,
 // antialiasing borders, and transparency decisions.
 struct GpuTileOrchestrator {
+    static UINT32 motion_lod(const Scene& scene, UINT32 motion) noexcept {
+        // Workload thresholds, independent of monitor refresh / target FPS.
+        if (!motion || !scene.dx12_full_page || !scene.data || !scene.data->ink_page.empty()) return 0;
+        const auto paths = scene.data->dx12_path_fills;
+        if (paths < 256) return 0;
+        return (motion >= 2 || paths >= 4096) ? 2u : 1u;
+    }
     static void plan_regions(const Scene& scene, SharpJob& job,
                              const std::vector<D2D1_RECT_U>& uncovered);
     static Dx12Pass select_dx12_pass(const Scene& scene, const TilePlan& plan,
@@ -6615,7 +6640,7 @@ bool Surface::import_sharp() noexcept {
             if (!batch_items.empty() && SUCCEEDED(job.import_result) && job.dx12_atlas) {
                 std::uint64_t sig = 0;
                 job.import_result = compositor_->copy_tiles_batch(
-                    *job.dx12_atlas, batch_items.data(), batch_items.size(), &sig);
+                    *job.dx12_atlas, batch_items.data(), batch_items.size(), &sig, batch_slots);
                 if (SUCCEEDED(job.import_result)) {
                     for (const auto& s : batch_slots) s->graphics_fence_value = sig;
                 }
@@ -6860,7 +6885,9 @@ HRESULT Surface::request_sharp(Scene* scene, const SpdfD2DTransform& t) noexcept
     if (!std::isfinite(t.m11) || !std::isfinite(t.m12) || !std::isfinite(t.m21) ||
             !std::isfinite(t.m22) || !std::isfinite(t.dx) || !std::isfinite(t.dy)) return E_INVALIDARG;
     const auto policy = tile_backend_policy();
-    if (scene->recordable && !(hardware_accelerated() && policy != TileBackendPolicy::d2d &&
+    // The async compositor has no inline replay path for small recordable pages.
+    // They need the worker even when the legacy draw-count threshold is not met.
+    if (scene->recordable && !(use_dx12 && compositor_->worker_enabled()) && !(hardware_accelerated() && policy != TileBackendPolicy::d2d &&
             dx12_transform_supported(t, dpi_, policy) && dx12_backend_available() &&
             scene->data->dx12_path_fills >= (policy == TileBackendPolicy::prefer_dx12 ? 1 :
                 (policy == TileBackendPolicy::draw_calls ? DX12_MIN_FILLS : DX12_FLAT_PATH_FILLS))))
@@ -7104,7 +7131,7 @@ void Surface::memory_statistics(std::uint64_t* values) noexcept {
     }
 }
 
-HRESULT Surface::draw_scene_dx12(Scene* scene, const SpdfD2DTransform& t, bool reuse_groups) noexcept {
+HRESULT Surface::draw_scene_dx12(Scene* scene, const SpdfD2DTransform& t, bool reuse_groups, UINT32 lod) noexcept {
     if (!drawing_ || !dx12_frame_direct() || !d3d12_ || !compositor_ || !scene || !scene->data) {
         return S_FALSE;
     }
@@ -7146,7 +7173,7 @@ HRESULT Surface::draw_scene_dx12(Scene* scene, const SpdfD2DTransform& t, bool r
                     TileDx12Pass pass;
                     pass.dx12_begin = span.dx12_begin;
                     pass.dx12_end = span.dx12_end;
-                    pass.sample_mode = span.sample_mode;
+                    pass.sample_mode = span.sample_mode | (lod << 8);
                     pass.clear_background = 0x00000000u;
                     pass.is_pure_dx12 = true;
                     Dx12PageRenderer::BatchRenderItem b_item;
@@ -7180,7 +7207,7 @@ HRESULT Surface::draw_scene_dx12(Scene* scene, const SpdfD2DTransform& t, bool r
         }
         std::uint64_t sig = 0;
         const HRESULT hr = compositor_->copy_tiles_batch(
-            dst_tex, copy_items.data(), copy_items.size(), &sig);
+            dst_tex, copy_items.data(), copy_items.size(), &sig, held_slots);
         if (FAILED(hr)) return hr;
         for (const auto& s : held_slots) s->graphics_fence_value = sig;
         return S_OK;
@@ -7244,7 +7271,8 @@ HRESULT Surface::draw_scene_dx12(Scene* scene, const SpdfD2DTransform& t, bool r
             if (width <= 0.0f || height <= 0.0f) return S_OK;
         }
         const float max_tex = static_cast<float>(D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION);
-        if (std::isfinite(width) && std::isfinite(height) && width > 0.0f && height > 0.0f &&
+        // Motion can read an existing raster but writes only the transient viewport.
+        if (!lod && std::isfinite(width) && std::isfinite(height) && width > 0.0f && height > 0.0f &&
                 width <= max_tex && height <= max_tex &&
                 static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * 4 <=
                     (std::min)(128ULL * 1024 * 1024, budget / 4)) {
@@ -8138,11 +8166,17 @@ std::int32_t spdf_d2d_create_scene(
 
 std::int32_t spdf_d2d_draw_scene_cached(
     void* surface, void* scene, const SpdfD2DTransform* transform) noexcept {
+    return spdf_d2d_draw_scene_motion(surface, scene, transform, 0);
+}
+
+std::int32_t spdf_d2d_draw_scene_motion(
+    void* surface, void* scene, const SpdfD2DTransform* transform, std::uint32_t motion) noexcept {
     if (!surface || !scene || !transform) return static_cast<std::int32_t>(E_INVALIDARG);
     auto* context = static_cast<Surface*>(surface);
     auto* retained = static_cast<Scene*>(scene);
     if (retained->owner != context) return static_cast<std::int32_t>(E_INVALIDARG);
-    if (retained->recordable) return spdf_d2d_draw_scene(surface, scene, transform);
+    const auto lod = GpuTileOrchestrator::motion_lod(*retained, motion);
+    if (retained->recordable && !lod) return spdf_d2d_draw_scene(surface, scene, transform);
     const bool native_page = context->is_dx12_native() && retained->dx12_full_page &&
         tile_backend_policy() != TileBackendPolicy::d2d;
     if (native_page && !context->dx12_frame_direct()) {
@@ -8150,7 +8184,7 @@ std::int32_t spdf_d2d_draw_scene_cached(
         if (FAILED(flush)) return flush;
     }
     if (context->dx12_frame_direct()) {
-        const auto dx_hr = context->draw_scene_dx12(retained, *transform, true);
+        const auto dx_hr = context->draw_scene_dx12(retained, *transform, true, lod);
         if (dx_hr == S_OK) {
             context->record_dx12_draw();
             return static_cast<std::int32_t>(S_OK);
@@ -8355,3 +8389,31 @@ void spdf_d2d_destroy_surface(void* surface) noexcept {
 }
 
 #include "rust_scene_import.h"
+
+extern "C" __declspec(dllexport) HANDLE leaflet_frame_event(HWND hwnd) noexcept {
+    using C = leaflet_d3d12::Dx12Compositor;
+    std::lock_guard<std::mutex> lock(C::registry_mutex);
+    const auto it = C::registry.find(hwnd);
+    return it == C::registry.end() ? nullptr : it->second->enable_delivery();
+}
+
+extern "C" __declspec(dllexport) HRESULT leaflet_frame_status(HWND hwnd) noexcept {
+    using C = leaflet_d3d12::Dx12Compositor;
+    std::lock_guard<std::mutex> lock(C::registry_mutex);
+    const auto it = C::registry.find(hwnd);
+    return it == C::registry.end() ? E_HANDLE : it->second->delivery_status();
+}
+
+extern "C" __declspec(dllexport) DWORD leaflet_frame_thread(HWND hwnd) noexcept {
+    using C = leaflet_d3d12::Dx12Compositor;
+    std::lock_guard<std::mutex> lock(C::registry_mutex);
+    const auto it = C::registry.find(hwnd);
+    return it == C::registry.end() ? 0 : it->second->delivery_thread();
+}
+
+extern "C" __declspec(dllexport) void leaflet_hold_frame(HWND hwnd) noexcept {
+    using C = leaflet_d3d12::Dx12Compositor;
+    std::lock_guard<std::mutex> lock(C::registry_mutex);
+    const auto it = C::registry.find(hwnd);
+    if (it != C::registry.end()) it->second->hold_current_frame();
+}

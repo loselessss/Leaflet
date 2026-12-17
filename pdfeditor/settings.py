@@ -103,9 +103,11 @@ def _load():
 
 
 def _save(data):
-    fd, temporary = tempfile.mkstemp(
-        prefix=".spdf-settings-", suffix=".tmp",
-        dir=os.path.dirname(os.path.abspath(PATH)))
+    # On Windows mkstemp may retry access denial as a name collision
+    # thousands of times on the UI thread before the first PDF paint.
+    temporary = os.path.join(os.path.dirname(os.path.abspath(PATH)),
+                             f".spdf-settings-{os.urandom(16).hex()}.tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(data, stream, ensure_ascii=False, indent=1)
@@ -448,12 +450,23 @@ def set_print_duplex_mode(mode):
     return True
 
 
+def _position_key(path):
+    return os.path.abspath(PATH) + ".positions.sqlite3", os.path.normcase(os.path.abspath(path))
+
+
 def reading_position(path):
+    import sys
+    database, key = _position_key(path)
+    client = sys.modules.get(__package__ + ".session_client")
+    if client:
+        pending = client.pending_position(database, key)
+        if pending is not None:
+            return pending
+    if os.path.isfile(database):
+        from .session_worker import read_position
+        return _clean_reading_position(read_position(database, key))
     positions = _load().get("reading_positions", {})
-    if not isinstance(positions, dict):
-        return None
-    value = positions.get(os.path.normcase(os.path.abspath(path)), {})
-    return _clean_reading_position(value)
+    return _clean_reading_position(positions.get(key)) if isinstance(positions, dict) else None
 
 
 def _clean_reading_position(value):
@@ -476,20 +489,10 @@ def _clean_reading_position(value):
 
 def set_reading_position(path, state):
     state = _clean_reading_position(state)
-    if state is None:
-        return
-    data = _load()
-    positions = data.get("reading_positions", {})
-    if not isinstance(positions, dict):
-        positions = {}
-    key = os.path.normcase(os.path.abspath(path))
-    positions.pop(key, None)
-    positions[key] = state
-    data["reading_positions"] = dict(list(positions.items())[-100:])
-    _save(data)
+    if state is not None:
+        from .session_client import save_position
+        return save_position(*_position_key(path), state)
 
-
-# --- 즐겨찾기 ----------------------------------------------------------
 
 def favorites():
     return list(_load().get("favorites", []))
@@ -539,6 +542,16 @@ def set_ocr_engine(engine):
 
 # --- 자동 업데이트 확인 ------------------------------------------------
 
+def silent_install_enabled():
+    return _load().get("silent_install", False) is True
+
+
+def set_silent_install_enabled(enabled):
+    data = _load()
+    data["silent_install"] = bool(enabled)
+    _save(data)
+
+
 def automatic_update_check_due(now=None):
     """마지막 자동 확인으로부터 24시간이 지났는지 반환한다."""
     current = time.time() if now is None else float(now)
@@ -549,6 +562,17 @@ def automatic_update_check_due(now=None):
     # 시스템 시간이 과거로 크게 보정된 경우에도 확인이 영구히 막히지 않게 한다.
     return last <= 0 or current < last or \
         current - last >= AUTOMATIC_UPDATE_INTERVAL_SECONDS
+
+
+def next_update_delay_ms(now=None):
+    current = time.time() if now is None else float(now)
+    try:
+        last = float(_load().get("last_automatic_update_check", 0))
+    except (TypeError, ValueError):
+        return 5000
+    if not (0 < last <= current):
+        return 5000
+    return max(5000, int((last + AUTOMATIC_UPDATE_INTERVAL_SECONDS - current) * 1000 + 1))
 
 
 def mark_automatic_update_check(now=None):

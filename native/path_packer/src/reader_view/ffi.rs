@@ -265,11 +265,12 @@ pub(super) fn draw_scene(
     scene: &Object<'_>,
     transform: &Object<'_>,
     reuse_groups: bool,
+    motion: u32,
 ) -> PyResult<()> {
     let _span = Span::new("GpuSurface.draw_scene");
     if let (Ok(s), Ok(sc)) = (surface.cast::<GpuSurface>(), scene.cast::<GpuScene>()) {
         let m: [f64; 6] = transform.extract()?;
-        return s.borrow().draw_scene_raw(&sc.borrow(), &unpack_transform(m), reuse_groups);
+        return s.borrow().draw_scene_raw(&sc.borrow(), &unpack_transform(m), reuse_groups, motion);
     }
     let kwargs = PyDict::new(surface.py());
     kwargs.set_item("reuse_groups", reuse_groups)?;

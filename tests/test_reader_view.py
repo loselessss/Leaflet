@@ -1011,6 +1011,25 @@ class ReaderViewTests(unittest.TestCase):
                         pix.width() * pix.height() * 4
                         for pix, _rect in self.view._tiles.values()))
 
+    def test_zoom_burst_keeps_tiles_and_rejects_late_failure(self):
+        self.finish_tiles()
+        previous = set(self.view._tiles)
+        token = ("tile", self.doc.render_generation, next(iter(previous)))
+        errors = []
+        self.view.render_failed.connect(errors.append)
+        for step in range(1, 11):
+            self.view.preview_zoom(1 + step / 10)
+        self.assertEqual(self.view.zoom, 2)
+        self.assertTrue(previous.issubset(self.view._tiles))
+        self.view._accept_raster_result(token, None, "obsolete")
+        self.assertFalse(errors)
+        self.finish_tiles()
+        self.assertTrue(self.view._wanted)
+        rect = self.view._visible_scene_rect()
+        expected = self.view._reader_layout.tiles(
+            rect.getRect(), [0], 2.0, self.view.viewport().devicePixelRatioF())
+        self.assertEqual(self.view._wanted, set(expected))
+
     def test_same_view_reuses_cached_tiles(self):
         self.finish_tiles()
         keys = set(self.view._tiles)
@@ -1275,13 +1294,7 @@ class ReaderViewTests(unittest.TestCase):
         tab = SimpleNamespace(
             doc=self.doc, view=self.view, page_index=0, _render_diagnostic_label=label,
             is_editor_overview=lambda: False)
-        from pdfeditor.application_events import application_events
-        with (
-            patch.object(application_events(self.app), "translator", None),
-            patch.object(self.app, "_spdf_i18n_filter", None, create=True),
-            patch.object(self.app, "_spdf_translate_tree", None, create=True),
-            patch("pdfeditor.app.settings.render_diagnostics", return_value=True),
-        ):
+        with patch("pdfeditor.app.settings.render_diagnostics", return_value=True):
             previous_language = i18n.language()
             i18n.install(self.app, "en")
             try:
@@ -1294,7 +1307,6 @@ class ReaderViewTests(unittest.TestCase):
                     ):
                         with patch.object(self.view, "render_diagnostic", return_value=info):
                             DocumentTab._update_render_diagnostic(tab)
-                        i18n.translate_tree(label)
                         self.assertEqual((label.text(), label.toolTip()), _render_diagnostic_summary(info))
             finally:
                 i18n.set_language(previous_language)
@@ -1549,6 +1561,42 @@ class ReaderViewTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(all(bar.isVisible() and bar.maximum() == 0 for bar in bars))
         self.assertEqual(view.viewport().size(), size)
+
+    def test_motion_lod_waits_for_zoom_and_pan_to_settle(self):
+        from pdfeditor.gpu_raster import VectorPage
+
+        view = self.view
+        view._adaptive_lod = True
+        view.preview_zoom(2.0)
+        self.app.processEvents()
+        surface = Mock()
+        surface.request_sharp_scene.return_value = True
+        view._d2d_surface = surface
+        view._d2d_size = (view.viewport().size(), max(1.0, view.viewport().devicePixelRatioF()))
+        view._d2d_vector_paths[0] = (VectorPage(True, features=("gpu-mask",)), range(300), (), Mock(closed=False))
+        try:
+            view._start_zoom_animation(2.2)
+            self.assertFalse(view._lod_fast_motion)
+            view._start_zoom_animation(3.0)
+            self.assertTrue(view._lod_fast_motion)
+            self.assertFalse(view._zoom_sharp_after_frame)
+            view._start_sharp_refine()
+            surface.request_sharp_scene.assert_not_called()
+            view._zoom_animation_timer.stop()
+            view._apply_preview_zoom(3.0, view._zoom_animation_position,
+                                     view._zoom_animation_anchor, keep_sharp_refine=True)
+            self.assertTrue(view._sharp_refine_timer.isActive())
+            view._gpu_pan_idle_timer.start(1000)
+            view._start_sharp_refine()
+            surface.request_sharp_scene.assert_not_called()
+            view._gpu_pan_idle_timer.stop()
+            view._update_viewport_widget()
+            view._start_sharp_refine()
+            surface.request_sharp_scene.assert_called_once()
+        finally:
+            view.stop_rendering()
+            view._d2d_surface = None
+            view._d2d_vector_paths.clear()
 
     def test_zoom_prepares_the_latest_target_and_keeps_the_job_at_settle(self):
         from pdfeditor.gpu_raster import VectorPage

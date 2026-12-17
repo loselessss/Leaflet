@@ -1,0 +1,494 @@
+#include "fluent_icons.h"
+
+#include <QApplication>
+#include <QBrush>
+#include <QIconEngine>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPalette>
+#include <QPen>
+#include <QPixmap>
+#include <QPointF>
+#include <QPolygonF>
+#include <QRectF>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString& name, const QColor& color) {
+    if (!painter || targetRect.width() <= 0.0 || targetRect.height() <= 0.0) return;
+
+    const qreal side = std::min(targetRect.width(), targetRect.height());
+    const qreal ox = targetRect.left() + (targetRect.width() - side) * 0.5;
+    const qreal oy = targetRect.top() + (targetRect.height() - side) * 0.5;
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+    painter->translate(ox, oy);
+    painter->scale(side / 24.0, side / 24.0);
+
+    const QPen strokePen(color, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    const QPen thinPen(color, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    QColor softFill = color;
+    softFill.setAlpha(34);
+
+    painter->setPen(strokePen);
+    painter->setBrush(Qt::NoBrush);
+
+    const auto line = [painter](qreal x1, qreal y1, qreal x2, qreal y2) {
+        painter->drawLine(QPointF(x1, y1), QPointF(x2, y2));
+    };
+
+    if (name == QLatin1String("home")) {
+        QPainterPath fillBody;
+        fillBody.moveTo(4.0, 10.5);
+        fillBody.lineTo(12.0, 4.0);
+        fillBody.lineTo(20.0, 10.5);
+        fillBody.lineTo(20.0, 19.2);
+        fillBody.quadTo(20.0, 20.5, 18.7, 20.5);
+        fillBody.lineTo(5.3, 20.5);
+        fillBody.quadTo(4.0, 20.5, 4.0, 19.2);
+        fillBody.closeSubpath();
+        painter->fillPath(fillBody, softFill);
+
+        QPainterPath roof(QPointF(3.0, 11.2));
+        roof.lineTo(12.0, 3.8);
+        roof.lineTo(21.0, 11.2);
+        painter->drawPath(roof);
+
+        QPainterPath walls(QPointF(5.2, 10.2));
+        walls.lineTo(5.2, 19.0);
+        walls.quadTo(5.2, 20.2, 6.4, 20.2);
+        walls.lineTo(17.6, 20.2);
+        walls.quadTo(18.8, 20.2, 18.8, 19.0);
+        walls.lineTo(18.8, 10.2);
+        painter->drawPath(walls);
+
+        QPainterPath door(QPointF(9.6, 20.2));
+        door.lineTo(9.6, 14.4);
+        door.quadTo(9.6, 13.0, 11.0, 13.0);
+        door.lineTo(13.0, 13.0);
+        door.quadTo(14.4, 13.0, 14.4, 14.4);
+        door.lineTo(14.4, 20.2);
+        painter->drawPath(door);
+    } else if (name == QLatin1String("open")) {
+        QPainterPath folder(QPointF(3.0, 6.6));
+        folder.quadTo(3.0, 5.2, 4.4, 5.2);
+        folder.lineTo(9.0, 5.2);
+        folder.lineTo(11.0, 7.4);
+        folder.lineTo(19.4, 7.4);
+        folder.quadTo(20.6, 7.4, 20.6, 8.6);
+        folder.lineTo(20.6, 10.2);
+        folder.lineTo(19.0, 18.4);
+        folder.quadTo(18.8, 19.4, 17.7, 19.4);
+        folder.lineTo(4.2, 19.4);
+        folder.quadTo(3.0, 19.4, 3.0, 18.1);
+        folder.closeSubpath();
+        painter->fillPath(folder, softFill);
+
+        QPainterPath body(QPointF(3.0, 18.2));
+        body.lineTo(3.0, 6.5);
+        body.quadTo(3.0, 5.2, 4.3, 5.2);
+        body.lineTo(9.0, 5.2);
+        body.lineTo(11.0, 7.4);
+        body.lineTo(18.6, 7.4);
+        body.quadTo(19.8, 7.4, 19.8, 8.6);
+        body.lineTo(19.8, 10.3);
+        painter->drawPath(body);
+
+        QPainterPath flap(QPointF(3.0, 18.2));
+        flap.lineTo(4.9, 11.4);
+        flap.quadTo(5.2, 10.4, 6.2, 10.4);
+        flap.lineTo(20.1, 10.4);
+        flap.quadTo(21.1, 10.4, 20.9, 11.4);
+        flap.lineTo(19.2, 18.3);
+        flap.quadTo(18.9, 19.3, 17.8, 19.3);
+        flap.lineTo(4.1, 19.3);
+        flap.quadTo(3.0, 19.3, 3.0, 18.2);
+        painter->drawPath(flap);
+    } else if (name == QLatin1String("sidebar_left")) {
+        painter->fillRect(QRectF(3.3, 4.5, 5.7, 15.0), softFill);
+        painter->drawRoundedRect(QRectF(3.0, 4.2, 18.0, 15.6), 2.0, 2.0);
+        line(9.0, 4.2, 9.0, 19.8);
+        painter->setPen(thinPen);
+        line(5.2, 8.2, 6.9, 8.2);
+        line(5.2, 11.5, 6.9, 11.5);
+        line(5.2, 14.8, 6.9, 14.8);
+    } else if (name == QLatin1String("chevron_up")) {
+        QPainterPath p(QPointF(5.5, 14.8));
+        p.lineTo(12.0, 8.3);
+        p.lineTo(18.5, 14.8);
+        painter->drawPath(p);
+    } else if (name == QLatin1String("chevron_down")) {
+        QPainterPath p(QPointF(5.5, 9.2));
+        p.lineTo(12.0, 15.7);
+        p.lineTo(18.5, 9.2);
+        painter->drawPath(p);
+    } else if (name == QLatin1String("zoom_in") || name == QLatin1String("zoom_out")) {
+        const QRectF lens(3.5, 3.5, 13.0, 13.0);
+        painter->setBrush(softFill);
+        painter->drawEllipse(lens);
+        painter->setBrush(Qt::NoBrush);
+        line(14.8, 14.8, 20.4, 20.4);
+        QPen symbolPen = strokePen;
+        symbolPen.setWidthF(1.95);
+        painter->setPen(symbolPen);
+        line(6.6, 10.0, 13.4, 10.0);
+        if (name == QLatin1String("zoom_in")) {
+            line(10.0, 6.6, 10.0, 13.4);
+        }
+        painter->setPen(strokePen);
+    } else if (name == QLatin1String("search")) {
+        const QRectF lens(3.4, 3.4, 13.4, 13.4);
+        painter->setBrush(softFill);
+        painter->drawEllipse(lens);
+        painter->setBrush(Qt::NoBrush);
+        line(15.0, 15.0, 20.5, 20.5);
+    } else if (name == QLatin1String("fit_width")) {
+        line(3.2, 4.5, 3.2, 19.5);
+        line(20.8, 4.5, 20.8, 19.5);
+        line(6.2, 12.0, 17.8, 12.0);
+        QPainterPath leftArrow(QPointF(9.0, 9.0));
+        leftArrow.lineTo(6.0, 12.0);
+        leftArrow.lineTo(9.0, 15.0);
+        painter->drawPath(leftArrow);
+        QPainterPath rightArrow(QPointF(15.0, 9.0));
+        rightArrow.lineTo(18.0, 12.0);
+        rightArrow.lineTo(15.0, 15.0);
+        painter->drawPath(rightArrow);
+    } else if (name == QLatin1String("fit_page")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(7.2, 6.2, 9.6, 11.6), 1.2, 1.2);
+        painter->setBrush(Qt::NoBrush);
+        line(3.2, 7.2, 3.2, 3.4); line(3.2, 3.4, 7.0, 3.4);
+        line(17.0, 3.4, 20.8, 3.4); line(20.8, 3.4, 20.8, 7.2);
+        line(3.2, 16.8, 3.2, 20.6); line(3.2, 20.6, 7.0, 20.6);
+        line(17.0, 20.6, 20.8, 20.6); line(20.8, 20.6, 20.8, 16.8);
+    } else if (name == QLatin1String("actual_size")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(3.0, 4.8, 18.0, 14.4), 2.2, 2.2);
+        painter->setBrush(Qt::NoBrush);
+        painter->setPen(thinPen);
+        // "1"
+        line(6.4, 9.6, 7.8, 8.2);
+        line(7.8, 8.2, 7.8, 15.8);
+        line(6.3, 15.8, 9.3, 15.8);
+        // ":"
+        painter->setBrush(color);
+        painter->drawEllipse(QRectF(11.3, 9.8, 1.4, 1.4));
+        painter->drawEllipse(QRectF(11.3, 13.4, 1.4, 1.4));
+        painter->setBrush(Qt::NoBrush);
+        // "1"
+        line(14.7, 9.6, 16.1, 8.2);
+        line(16.1, 8.2, 16.1, 15.8);
+        line(14.6, 15.8, 17.6, 15.8);
+    } else if (name == QLatin1String("text_select")) {
+        QPainterPath topSerif(QPointF(7.6, 4.8));
+        topSerif.quadTo(12.0, 5.2, 12.0, 7.6);
+        QPainterPath topSerifR(QPointF(16.4, 4.8));
+        topSerifR.quadTo(12.0, 5.2, 12.0, 7.6);
+        painter->drawPath(topSerif);
+        painter->drawPath(topSerifR);
+
+        line(12.0, 7.4, 12.0, 16.6);
+        line(9.4, 12.0, 14.6, 12.0);
+
+        QPainterPath botSerif(QPointF(7.6, 19.2));
+        botSerif.quadTo(12.0, 18.8, 12.0, 16.4);
+        QPainterPath botSerifR(QPointF(16.4, 19.2));
+        botSerifR.quadTo(12.0, 18.8, 12.0, 16.4);
+        painter->drawPath(botSerif);
+        painter->drawPath(botSerifR);
+    } else if (name == QLatin1String("hand")) {
+        QPainterPath p(QPointF(7.0, 12.4));
+        p.lineTo(7.0, 8.2);
+        p.cubicTo(7.0, 6.7, 9.0, 6.7, 9.0, 8.2);
+        p.lineTo(9.0, 5.4);
+        p.cubicTo(9.0, 3.9, 11.0, 3.9, 11.0, 5.4);
+        p.lineTo(11.0, 8.2);
+        p.lineTo(11.0, 4.5);
+        p.cubicTo(11.0, 3.0, 13.1, 3.0, 13.1, 4.5);
+        p.lineTo(13.1, 8.2);
+        p.lineTo(13.1, 5.6);
+        p.cubicTo(13.1, 4.2, 15.1, 4.2, 15.1, 5.7);
+        p.lineTo(15.1, 9.2);
+        p.cubicTo(15.6, 7.8, 17.6, 8.1, 17.6, 9.7);
+        p.lineTo(17.6, 13.8);
+        p.cubicTo(17.6, 17.8, 15.0, 20.4, 11.5, 20.4);
+        p.cubicTo(8.7, 20.4, 7.1, 18.8, 5.7, 16.5);
+        p.lineTo(4.0, 13.8);
+        p.cubicTo(3.2, 12.6, 4.7, 11.3, 5.9, 12.4);
+        p.lineTo(7.6, 14.2);
+        painter->fillPath(p, softFill);
+        painter->drawPath(p);
+    } else if (name == QLatin1String("star") || name == QLatin1String("star_filled")) {
+        QPolygonF poly;
+        for (int i = 0; i < 10; ++i) {
+            const double angle = (-90.0 + i * 36.0) * kPi / 180.0;
+            const double r = (i % 2 == 0) ? 8.8 : 3.9;
+            poly.append(QPointF(12.0 + std::cos(angle) * r, 12.3 + std::sin(angle) * r));
+        }
+        if (name == QLatin1String("star_filled")) {
+            painter->setBrush(QBrush(color));
+        } else {
+            painter->setBrush(softFill);
+        }
+        painter->drawPolygon(poly);
+    } else if (name == QLatin1String("moon")) {
+        QPainterPath path(QPointF(15.4, 3.4));
+        path.cubicTo(12.0, 4.2, 10.2, 7.1, 10.6, 10.4);
+        path.cubicTo(11.0, 14.2, 14.5, 16.7, 18.2, 15.9);
+        path.cubicTo(19.2, 15.7, 20.0, 15.3, 20.7, 14.8);
+        path.cubicTo(19.4, 19.0, 15.0, 21.6, 10.6, 20.4);
+        path.cubicTo(6.2, 19.2, 3.4, 14.6, 4.6, 10.1);
+        path.cubicTo(5.8, 5.7, 10.4, 2.8, 15.4, 3.4);
+        path.closeSubpath();
+        painter->setBrush(softFill);
+        painter->drawPath(path);
+    } else if (name == QLatin1String("cpu")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(6.2, 6.2, 11.6, 11.6), 1.8, 1.8);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRoundedRect(QRectF(9.3, 9.3, 5.4, 5.4), 0.9, 0.9);
+        painter->setPen(thinPen);
+        line(9.0, 3.3, 9.0, 6.2); line(12.0, 3.3, 12.0, 6.2); line(15.0, 3.3, 15.0, 6.2);
+        line(9.0, 17.8, 9.0, 20.7); line(12.0, 17.8, 12.0, 20.7); line(15.0, 17.8, 15.0, 20.7);
+        line(3.3, 9.0, 6.2, 9.0); line(3.3, 12.0, 6.2, 12.0); line(3.3, 15.0, 6.2, 15.0);
+        line(17.8, 9.0, 20.7, 9.0); line(17.8, 12.0, 20.7, 12.0); line(17.8, 15.0, 20.7, 15.0);
+    } else if (name == QLatin1String("fullscreen")) {
+        line(3.6, 8.6, 3.6, 3.6); line(3.6, 3.6, 8.6, 3.6);
+        line(15.4, 3.6, 20.4, 3.6); line(20.4, 3.6, 20.4, 8.6);
+        line(3.6, 15.4, 3.6, 20.4); line(3.6, 20.4, 8.6, 20.4);
+        line(15.4, 20.4, 20.4, 20.4); line(20.4, 20.4, 20.4, 15.4);
+    } else if (name == QLatin1String("close")) {
+        line(5.8, 5.8, 18.2, 18.2);
+        line(18.2, 5.8, 5.8, 18.2);
+    } else if (name == QLatin1String("copy")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(7.6, 7.2, 12.2, 13.4), 1.8, 1.8);
+        painter->setBrush(Qt::NoBrush);
+        QPainterPath back(QPointF(7.6, 16.2));
+        back.lineTo(5.6, 16.2);
+        back.quadTo(4.2, 16.2, 4.2, 14.8);
+        back.lineTo(4.2, 4.8);
+        back.quadTo(4.2, 3.4, 5.6, 3.4);
+        back.lineTo(14.8, 3.4);
+        back.quadTo(16.2, 3.4, 16.2, 4.8);
+        back.lineTo(16.2, 7.2);
+        painter->drawPath(back);
+    } else if (name == QLatin1String("delete")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(6.2, 7.2, 11.6, 13.4), 1.6, 1.6);
+        painter->setBrush(Qt::NoBrush);
+        line(4.4, 6.2, 19.6, 6.2);
+        line(8.8, 6.2, 9.6, 3.8);
+        line(9.6, 3.8, 14.4, 3.8);
+        line(14.4, 3.8, 15.2, 6.2);
+        painter->setPen(thinPen);
+        line(9.8, 10.2, 9.8, 17.4);
+        line(14.2, 10.2, 14.2, 17.4);
+    } else if (name == QLatin1String("settings")) {
+        painter->setBrush(softFill);
+        painter->drawEllipse(QRectF(4.4, 4.4, 15.2, 15.2));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawEllipse(QRectF(8.6, 8.6, 6.8, 6.8));
+        for (int angle = 0; angle < 360; angle += 45) {
+            const double rad = angle * kPi / 180.0;
+            line(12.0 + std::cos(rad) * 7.6, 12.0 + std::sin(rad) * 7.6,
+                 12.0 + std::cos(rad) * 9.8, 12.0 + std::sin(rad) * 9.8);
+        }
+    } else if (name == QLatin1String("recent")) {
+        painter->setBrush(softFill);
+        painter->drawEllipse(QRectF(4.0, 4.0, 16.0, 16.0));
+        painter->setBrush(Qt::NoBrush);
+        line(12.0, 7.2, 12.0, 12.2);
+        line(12.0, 12.2, 15.8, 14.5);
+    } else if (name == QLatin1String("rotate_ccw")) {
+        QPainterPath arc;
+        arc.moveTo(6.2, 9.2);
+        arc.arcTo(QRectF(4.8, 4.8, 14.4, 14.4), 145.0, 260.0);
+        painter->drawPath(arc);
+        QPainterPath arrow(QPointF(4.6, 5.6));
+        arrow.lineTo(5.6, 10.0);
+        arrow.lineTo(10.0, 8.8);
+        painter->drawPath(arrow);
+    } else if (name == QLatin1String("rotate_cw")) {
+        QPainterPath arc;
+        arc.moveTo(17.8, 9.2);
+        arc.arcTo(QRectF(4.8, 4.8, 14.4, 14.4), 35.0, -260.0);
+        painter->drawPath(arc);
+        QPainterPath arrow(QPointF(19.4, 5.6));
+        arrow.lineTo(18.4, 10.0);
+        arrow.lineTo(14.0, 8.8);
+        painter->drawPath(arrow);
+    } else if (name == QLatin1String("two_page")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(3.2, 4.4, 7.6, 15.2), 1.4, 1.4);
+        painter->drawRoundedRect(QRectF(13.2, 4.4, 7.6, 15.2), 1.4, 1.4);
+        painter->setBrush(Qt::NoBrush);
+        painter->setPen(thinPen);
+        line(5.2, 8.5, 8.8, 8.5);
+        line(5.2, 12.0, 8.8, 12.0);
+        line(15.2, 8.5, 18.8, 8.5);
+        line(15.2, 12.0, 18.8, 12.0);
+    } else if (name == QLatin1String("presentation")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(3.2, 4.4, 17.6, 11.8), 1.6, 1.6);
+        painter->setBrush(Qt::NoBrush);
+        line(12.0, 16.2, 12.0, 19.8);
+        line(8.2, 19.8, 15.8, 19.8);
+        QPainterPath play(QPointF(10.2, 7.7));
+        play.lineTo(15.0, 10.3);
+        play.lineTo(10.2, 12.9);
+        play.closeSubpath();
+        painter->setBrush(color);
+        painter->drawPath(play);
+    } else if (name == QLatin1String("back")) {
+        line(19.0, 12.0, 5.2, 12.0);
+        QPainterPath head(QPointF(10.4, 6.8));
+        head.lineTo(5.0, 12.0);
+        head.lineTo(10.4, 17.2);
+        painter->drawPath(head);
+    } else if (name == QLatin1String("external")) {
+        QPainterPath box(QPointF(11.0, 5.0));
+        box.lineTo(5.4, 5.0);
+        box.quadTo(4.0, 5.0, 4.0, 6.4);
+        box.lineTo(4.0, 18.6);
+        box.quadTo(4.0, 20.0, 5.4, 20.0);
+        box.lineTo(17.6, 20.0);
+        box.quadTo(19.0, 20.0, 19.0, 18.6);
+        box.lineTo(19.0, 13.0);
+        painter->drawPath(box);
+        line(12.2, 11.8, 19.8, 4.2);
+        QPainterPath head(QPointF(14.5, 4.2));
+        head.lineTo(19.8, 4.2);
+        head.lineTo(19.8, 9.5);
+        painter->drawPath(head);
+    } else if (name == QLatin1String("pages")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(4.2, 6.8, 11.6, 13.4), 1.6, 1.6);
+        painter->setBrush(Qt::NoBrush);
+        QPainterPath back(QPointF(8.2, 6.8));
+        back.lineTo(8.2, 4.8);
+        back.quadTo(8.2, 3.6, 9.4, 3.6);
+        back.lineTo(18.6, 3.6);
+        back.quadTo(19.8, 3.6, 19.8, 4.8);
+        back.lineTo(19.8, 16.0);
+        back.quadTo(19.8, 17.2, 18.6, 17.2);
+        back.lineTo(15.8, 17.2);
+        painter->drawPath(back);
+    } else if (name == QLatin1String("notes")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(6.0, 4.0, 12.0, 16.0), 1.6, 1.6);
+        painter->setBrush(Qt::NoBrush);
+        painter->setPen(thinPen);
+        line(9.0, 8.5, 15.0, 8.5);
+        line(9.0, 12.0, 15.0, 12.0);
+        line(9.0, 15.5, 13.0, 15.5);
+    } else if (name == QLatin1String("select_all")) {
+        QPen dashPen = strokePen;
+        dashPen.setStyle(Qt::DashLine);
+        painter->setPen(dashPen);
+        painter->drawRoundedRect(QRectF(4.0, 4.0, 16.0, 16.0), 2.0, 2.0);
+        painter->setPen(thinPen);
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(7.6, 7.6, 8.8, 8.8), 1.2, 1.2);
+    } else if (name == QLatin1String("info")) {
+        painter->setBrush(softFill);
+        painter->drawEllipse(QRectF(3.8, 3.8, 16.4, 16.4));
+        painter->setBrush(color);
+        painter->drawEllipse(QRectF(11.2, 7.3, 1.6, 1.6));
+        painter->setBrush(Qt::NoBrush);
+        line(12.0, 11.2, 12.0, 16.6);
+    } else if (name == QLatin1String("power")) {
+        line(12.0, 4.0, 12.0, 11.2);
+        QPainterPath arc;
+        arc.moveTo(7.4, 6.8);
+        arc.arcTo(QRectF(4.6, 5.4, 14.8, 14.8), 130.0, 280.0);
+        painter->drawPath(arc);
+    }
+
+    painter->restore();
+}
+
+class VectorFluentIconEngine : public QIconEngine {
+public:
+    VectorFluentIconEngine(QString name, QColor overrideColor, int defaultSize)
+        : name_(std::move(name))
+        , overrideColor_(std::move(overrideColor))
+        , defaultSize_(defaultSize) {}
+
+    QIconEngine* clone() const override {
+        return new VectorFluentIconEngine(name_, overrideColor_, defaultSize_);
+    }
+
+    QSize actualSize(const QSize& size, QIcon::Mode /*mode*/, QIcon::State /*state*/) override {
+        return size;
+    }
+
+    void paint(QPainter* painter, const QRect& rect, QIcon::Mode mode, QIcon::State /*state*/) override {
+        paintVectorIcon(painter, QRectF(rect), name_, resolveColor(mode));
+    }
+
+    QPixmap scaledPixmap(
+        const QSize& size, QIcon::Mode mode, QIcon::State /*state*/, qreal scale) override {
+        const qreal dpr = std::max<qreal>(1.0, scale);
+        const int pw = std::max(1, size.width());
+        const int ph = std::max(1, size.height());
+        QPixmap pm(pw, ph);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+
+        QPainter painter(&pm);
+        paintVectorIcon(&painter,
+                        QRectF(0.0, 0.0, static_cast<qreal>(pw) / dpr, static_cast<qreal>(ph) / dpr),
+                        name_, resolveColor(mode));
+        painter.end();
+        return pm;
+    }
+
+    QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override {
+        const qreal dpr = qApp ? std::max<qreal>(1.0, qApp->devicePixelRatio()) : 1.0;
+        const int pw = std::max(1, static_cast<int>(std::lround(size.width() * dpr)));
+        const int ph = std::max(1, static_cast<int>(std::lround(size.height() * dpr)));
+        return scaledPixmap(QSize(pw, ph), mode, state, dpr);
+    }
+
+    void virtual_hook(int id, void* data) override {
+        if (id == QIconEngine::ScaledPixmapHook && data) {
+            auto* arg = static_cast<QIconEngine::ScaledPixmapArgument*>(data);
+            arg->pixmap = scaledPixmap(arg->size, arg->mode, arg->state, arg->scale);
+            return;
+        }
+        QIconEngine::virtual_hook(id, data);
+    }
+
+private:
+    QColor resolveColor(QIcon::Mode mode) const {
+        if (overrideColor_.isValid()) {
+            QColor c = overrideColor_;
+            if (mode == QIcon::Disabled) {
+                c.setAlpha(std::max(64, c.alpha() / 3));
+            }
+            return c;
+        }
+        const QPalette pal = qApp ? qApp->palette() : QPalette();
+        const QPalette::ColorGroup group =
+            (mode == QIcon::Disabled) ? QPalette::Disabled : QPalette::Active;
+        return pal.color(group, QPalette::ButtonText);
+    }
+
+    QString name_;
+    QColor overrideColor_;
+    int defaultSize_;
+};
+
+} // namespace
+
+QIcon fluentIcon(const QString& name, const QColor& overrideColor, int size) {
+    return QIcon(new VectorFluentIconEngine(name, overrideColor, size));
+}

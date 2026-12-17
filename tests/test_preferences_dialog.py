@@ -24,6 +24,18 @@ class PreferencesTests(unittest.TestCase):
         finally:
             shell.close()
 
+    def test_silent_install_visibility(self):
+        shell = AppWindow(standalone=True)
+        try:
+            for store in (True, False):
+                with patch("pdfeditor.preferences_dialog.is_packaged", return_value=store):
+                    dialog = PreferencesDialog(shell, lambda: None)
+                    option = dialog.findChild(QCheckBox, "silentInstall")
+                    self.assertEqual(option is None, store)
+                    dialog.close()
+        finally:
+            shell.close()
+
     def test_startup_selection_uses_existing_setting_handler(self):
         shell = AppWindow(workspace_mode="reader")
         try:

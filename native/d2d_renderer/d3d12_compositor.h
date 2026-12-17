@@ -10,6 +10,10 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <thread>
+#include <deque>
+#include <condition_variable>
+#include <unordered_map>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -47,7 +51,61 @@ public:
     static constexpr UINT SRV_PER_FRAME = 1024;
     static constexpr UINT TOTAL_SRVS = SWAP_BUFFER_COUNT * SRV_PER_FRAME;
 
+    // Only Qt reader surfaces opt in. Direct ABI and readback clients stay synchronous.
+    static inline std::mutex registry_mutex;
+    static inline std::unordered_map<HWND, Dx12Compositor*> registry;
+    void register_window(HWND hwnd) {
+        std::lock_guard<std::mutex> lock(registry_mutex);
+        registry[hwnd] = this;
+        window_ = hwnd;
+    }
+
+    HANDLE enable_delivery() noexcept {
+        if (!ready_) {
+            ready_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (!ready_) return nullptr;
+            try {
+                presenter_ = std::thread([this] { present_loop(); });
+            } catch (...) {
+                CloseHandle(ready_);
+                ready_ = nullptr;
+                return nullptr;
+            }
+        }
+        HANDLE copy = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), ready_, GetCurrentProcess(),
+                             &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) return nullptr;
+        asynchronous_ = true;
+        return copy;
+    }
+
+    void hold_current_frame() noexcept {
+        if (asynchronous_ && frame_open_) hold_next_ = true;
+    }
+
+    bool worker_enabled() const noexcept { return asynchronous_; }
+    DWORD delivery_thread() const noexcept { return delivery_tid_.load(); }
+
+    HRESULT delivery_status() noexcept {
+        std::lock_guard<std::mutex> lock(delivery_mutex_);
+        return busy_ ? E_PENDING : delivery_result_;
+    }
+
     ~Dx12Compositor() {
+        if (window_) {
+            std::lock_guard<std::mutex> lock(registry_mutex);
+            auto it = registry.find(window_);
+            if (it != registry.end() && it->second == this) registry.erase(it);
+        }
+        if (presenter_.joinable()) {
+            {
+                std::lock_guard<std::mutex> lock(delivery_mutex_);
+                quitting_ = true;
+            }
+            delivery_cv_.notify_one();
+            presenter_.join();
+        }
+        if (ready_) CloseHandle(ready_);
         if (ctx_) {
             ctx_->wait_graphics_idle();
         }
@@ -118,6 +176,16 @@ public:
     }
 
     void release_back_buffers() noexcept {
+        if (asynchronous_) {
+            // Shutdown only. Present may synchronously message the HWND owner.
+            while (delivery_status() == E_PENDING) {
+                if (MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_SENDMESSAGE) == WAIT_OBJECT_0) {
+                    MSG msg{};
+                    PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+                }
+            }
+        }
+        drain_copies();
         if (frame_open_) {
             frame_list_->Close();
             frame_open_ = false;
@@ -149,6 +217,11 @@ public:
         }
         width_ = width;
         height_ = height;
+        if (asynchronous_) {
+            const auto status = delivery_status();
+            if (FAILED(status)) return status;
+        }
+        hold_next_ = false;
         current_back_buffer_ = swap_chain->GetCurrentBackBufferIndex();
         return S_OK;
     }
@@ -285,6 +358,10 @@ public:
         staging->Unmap(0, nullptr);
 
         std::lock_guard<std::mutex> lock(copy_mutex_);
+        if (!copy_list_) {
+            const auto acquired = acquire_copy_list();
+            if (FAILED(acquired)) return acquired;
+        }
         ctx_->wait_graphics_value(copy_fence_val_);
         reap_retired_locked();
         hr = copy_alloc_->Reset();
@@ -313,10 +390,16 @@ public:
 
         hr = copy_list_->Close();
         if (FAILED(hr)) return hr;
-        copy_fence_val_ = ctx_->execute_graphics_and_signal(copy_list_.Get());
-        tex->last_fence = copy_fence_val_;
-        retire_locked(std::move(staging), copy_fence_val_);
-        retire_locked(tex->resource, copy_fence_val_);
+        if (asynchronous_) {
+            hr = enqueue_copy(tex->resource, staging, 0, nullptr);
+            if (FAILED(hr)) return hr;
+        } else {
+            copy_fence_val_ =
+                ctx_->execute_graphics_and_signal(copy_list_.Get());
+            tex->last_fence = copy_fence_val_;
+            retire_locked(std::move(staging), copy_fence_val_);
+            retire_locked(tex->resource, copy_fence_val_);
+        }
         out = std::move(tex);
         return S_OK;
     }
@@ -356,6 +439,10 @@ public:
         staging->Unmap(0, nullptr);
 
         std::lock_guard<std::mutex> lock(copy_mutex_);
+        if (!copy_list_) {
+            const auto acquired = acquire_copy_list();
+            if (FAILED(acquired)) return acquired;
+        }
         ctx_->wait_graphics_value(copy_fence_val_);
         reap_retired_locked();
         hr = copy_alloc_->Reset();
@@ -390,10 +477,16 @@ public:
 
         hr = copy_list_->Close();
         if (FAILED(hr)) return hr;
-        copy_fence_val_ = ctx_->execute_graphics_and_signal(copy_list_.Get());
-        dst_tex.last_fence = copy_fence_val_;
-        retire_locked(std::move(staging), copy_fence_val_);
-        retire_locked(dst_tex.resource, copy_fence_val_);
+        if (asynchronous_) {
+            hr = enqueue_copy(dst_tex.resource, staging, 0, nullptr);
+            if (FAILED(hr)) return hr;
+        } else {
+            copy_fence_val_ =
+                ctx_->execute_graphics_and_signal(copy_list_.Get());
+            dst_tex.last_fence = copy_fence_val_;
+            retire_locked(std::move(staging), copy_fence_val_);
+            retire_locked(dst_tex.resource, copy_fence_val_);
+        }
         return S_OK;
     }
 
@@ -454,6 +547,10 @@ public:
         staging->Unmap(0, nullptr);
 
         std::lock_guard<std::mutex> lock(copy_mutex_);
+        if (!copy_list_) {
+            const auto acquired = acquire_copy_list();
+            if (FAILED(acquired)) return acquired;
+        }
         ctx_->wait_graphics_value(copy_fence_val_);
         reap_retired_locked();
         hr = copy_alloc_->Reset();
@@ -481,9 +578,15 @@ public:
 
         hr = copy_list_->Close();
         if (FAILED(hr)) return hr;
-        copy_fence_val_ = ctx_->execute_graphics_and_signal(copy_list_.Get());
-        retire_locked(std::move(staging), copy_fence_val_);
-        retire_locked(res, copy_fence_val_);
+        if (asynchronous_) {
+            hr = enqueue_copy(res, staging, 0, nullptr);
+            if (FAILED(hr)) return hr;
+        } else {
+            copy_fence_val_ =
+                ctx_->execute_graphics_and_signal(copy_list_.Get());
+            retire_locked(std::move(staging), copy_fence_val_);
+            retire_locked(res, copy_fence_val_);
+        }
 
         try {
             auto tex = std::make_shared<Dx12Texture>();
@@ -517,6 +620,10 @@ public:
             return E_INVALIDARG;
         }
         std::lock_guard<std::mutex> lock(copy_mutex_);
+        if (!copy_list_) {
+            const auto acquired = acquire_copy_list();
+            if (FAILED(acquired)) return acquired;
+        }
         ctx_->wait_graphics_value(copy_fence_val_);
         reap_retired_locked();
         HRESULT hr = copy_alloc_->Reset();
@@ -554,18 +661,25 @@ public:
 
         hr = copy_list_->Close();
         if (FAILED(hr)) return hr;
-        copy_fence_val_ = ctx_->execute_graphics_and_signal(copy_list_.Get());
-        dst.last_fence = copy_fence_val_;
-        src.last_fence = copy_fence_val_;
-        retire_locked(dst.resource, copy_fence_val_);
-        retire_locked(src.resource, copy_fence_val_);
+        if (asynchronous_) {
+            hr = enqueue_copy(dst.resource, src.resource, 0, nullptr);
+            if (FAILED(hr)) return hr;
+        } else {
+            copy_fence_val_ =
+                ctx_->execute_graphics_and_signal(copy_list_.Get());
+            dst.last_fence = copy_fence_val_;
+            src.last_fence = copy_fence_val_;
+            retire_locked(dst.resource, copy_fence_val_);
+            retire_locked(src.resource, copy_fence_val_);
+        }
         return S_OK;
     }
 
     HRESULT copy_tiles_batch(Dx12Texture& dst,
                              const TileCopyItem* items,
                              std::size_t count,
-                             std::uint64_t* out_signal = nullptr) noexcept {
+                             std::uint64_t* out_signal,
+                             const std::vector<std::shared_ptr<SharedTileSlot>>& slots) noexcept {
         if (out_signal) *out_signal = 0;
         if (count == 0) return S_OK;
         if (!ctx_ || !dst.resource || !items) return E_INVALIDARG;
@@ -578,6 +692,10 @@ public:
         }
 
         std::lock_guard<std::mutex> lock(copy_mutex_);
+        if (!copy_list_) {
+            const auto acquired = acquire_copy_list();
+            if (FAILED(acquired)) return acquired;
+        }
         ctx_->wait_graphics_value(copy_fence_val_);
         reap_retired_locked();
         HRESULT hr = copy_alloc_->Reset();
@@ -649,6 +767,7 @@ public:
 
         hr = copy_list_->Close();
         if (FAILED(hr)) return hr;
+        if (asynchronous_) return enqueue_copy(dst.resource, {}, max_copy_fence, &slots);
         copy_fence_val_ = ctx_->graphics_wait_copy_and_execute_and_signal(
             max_copy_fence, copy_list_.Get());
         dst.last_fence = copy_fence_val_;
@@ -666,6 +785,11 @@ public:
         if (!ctx_ || !swap_chain || width_ == 0 || height_ == 0 || frame_open_) {
             return E_UNEXPECTED;
         }
+        if (asynchronous_) {
+            const auto status = delivery_status();
+            if (FAILED(status)) return status;
+        }
+        hold_next_ = false;
         current_back_buffer_ = swap_chain->GetCurrentBackBufferIndex();
         if (!back_buffers_[current_back_buffer_]) return E_UNEXPECTED;
 
@@ -987,6 +1111,7 @@ public:
         HRESULT hr = frame_list_->Close();
         frame_open_ = false;
         if (FAILED(hr)) return hr;
+        drain_copies();
         ctx_->execute_graphics(frame_list_.Get());
         ctx_->wait_graphics_idle();
         frame_refs_[current_back_buffer_].clear();
@@ -1028,6 +1153,23 @@ public:
         HRESULT hr = frame_list_->Close();
         frame_open_ = false;
         if (FAILED(hr)) return hr;
+        if (asynchronous_ && swap_chain) {
+            {
+                std::lock_guard<std::mutex> lock(delivery_mutex_);
+                if (busy_) return E_PENDING;
+                before_frame_ = copies_.size();
+                present_chain_ = swap_chain;
+                hold_present_ = hold_next_;
+                immediate_ = sharp_pending;
+                busy_ = true;
+            }
+            delivery_cv_.notify_one();
+            if (timings) {
+                timings[0] = Milliseconds(Clock::now() - draw_started).count();
+                timings[1] = 0;
+            }
+            return S_OK;
+        }
         ctx_->execute_graphics(frame_list_.Get());
         if (timings) timings[0] = Milliseconds(Clock::now() - draw_started).count();
 
@@ -1051,6 +1193,7 @@ public:
             D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         frame_list_->Close();
         frame_open_ = false;
+        drain_copies();
         frame_fences_[current_back_buffer_] = ctx_->execute_graphics_and_signal(frame_list_.Get());
     }
 
@@ -1216,6 +1359,7 @@ private:
         HRESULT hr = frame_list_->Close();
         frame_open_ = false;
         if (FAILED(hr)) return hr;
+        drain_copies();
         ctx_->execute_graphics(frame_list_.Get());
         ctx_->wait_graphics_idle();
         frame_refs_[current_back_buffer_].clear();
@@ -1299,6 +1443,129 @@ private:
                 return done == UINT64_MAX || done >= r.fence_value;
             }), retired_.end());
     }
+
+    struct CopyPacket {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12GraphicsCommandList> list;
+        ComPtr<ID3D12Resource> dst, src;
+        std::vector<std::shared_ptr<SharedTileSlot>> slots;
+        std::uint64_t dependency = 0;
+    };
+
+    HRESULT acquire_copy_list() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(delivery_mutex_);
+            if (!spares_.empty()) {
+                copy_alloc_ = std::move(spares_.back().allocator);
+                copy_list_ = std::move(spares_.back().list);
+                spares_.pop_back();
+                return S_OK;
+            }
+        }
+        HRESULT hr = ctx_->device->CreateCommandAllocator(
+            D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&copy_alloc_));
+        if (FAILED(hr)) return hr;
+        hr = ctx_->device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+            copy_alloc_.Get(), nullptr, IID_PPV_ARGS(&copy_list_));
+        return FAILED(hr) ? hr : copy_list_->Close();
+    }
+
+    HRESULT enqueue_copy(ComPtr<ID3D12Resource> dst, ComPtr<ID3D12Resource> src,
+                         std::uint64_t dependency,
+                         const std::vector<std::shared_ptr<SharedTileSlot>>* slots) noexcept {
+        try {
+            CopyPacket packet;
+            packet.dst = std::move(dst);
+            packet.src = std::move(src);
+            packet.dependency = dependency;
+            if (slots) packet.slots = *slots;
+            std::lock_guard<std::mutex> lock(delivery_mutex_);
+            if (copies_.size() >= 128) return E_OUTOFMEMORY;
+            packet.allocator = std::move(copy_alloc_);
+            packet.list = std::move(copy_list_);
+            copies_.push_back(std::move(packet));
+            copy_fence_val_ = 0;
+            delivery_cv_.notify_one();
+            return S_OK;
+        } catch (...) { return E_OUTOFMEMORY; }
+    }
+
+    void drain_copies() noexcept {
+        if (!asynchronous_) return;
+        std::unique_lock<std::mutex> lock(delivery_mutex_);
+        delivery_cv_.wait(lock, [this] { return copies_.empty() && !copying_; });
+    }
+
+    std::deque<CopyPacket> copies_;
+    std::vector<CopyPacket> spares_;
+    std::size_t before_frame_ = 0;
+    bool copying_ = false;
+
+    // The closed list, descriptors and texture references remain pinned until
+    // the fence retires. No Qt objects or Python callbacks cross this boundary.
+    void present_loop() noexcept {
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        std::unique_lock<std::mutex> lock(delivery_mutex_);
+        for (;;) {
+            delivery_cv_.wait(lock, [this] { return busy_ || quitting_ || !copies_.empty(); });
+            // Preserve submission order across tile updates, uploads and Present.
+            if (!copies_.empty() && (!busy_ || before_frame_)) {
+                if (busy_) --before_frame_;
+                auto packet = std::move(copies_.front());
+                copies_.pop_front();
+                copying_ = true;
+                lock.unlock();
+                const auto signal = ctx_->graphics_wait_copy_and_execute_and_signal(
+                    packet.dependency, packet.list.Get());
+                if (signal) ctx_->wait_graphics_value(signal);
+                const auto retired = ctx_->graphics_fence ? ctx_->graphics_fence->GetCompletedValue() : 0;
+                packet.src.Reset();
+                packet.dst.Reset();
+                packet.slots.clear();
+                lock.lock();
+                if (!signal || retired < signal || retired == UINT64_MAX) {
+                    delivery_result_ = DXGI_ERROR_DEVICE_REMOVED;
+                } else if (spares_.size() < 8) {
+                    try { spares_.push_back(std::move(packet)); } catch (...) {}
+                }
+                copying_ = false;
+                delivery_cv_.notify_all();
+                continue;
+            }
+            if (!busy_) break;
+            auto chain = std::move(present_chain_);
+            const bool hold = hold_present_;
+            const UINT interval = immediate_ ? 0u : 1u;
+            lock.unlock();
+            delivery_tid_.store(GetCurrentThreadId());
+            ctx_->execute_graphics(frame_list_.Get());
+            // Retire all recorded resource transitions even when the back buffer
+            // contains only a placeholder. Keep the last displayed buffer intact.
+            HRESULT result = hold ? S_FALSE : chain->Present(interval, 0);
+            const auto value = ctx_->signal_graphics();
+            chain.Reset();
+            if (value) ctx_->wait_graphics_value(value);
+            const auto done = ctx_->graphics_fence ? ctx_->graphics_fence->GetCompletedValue() : 0;
+            if (!value || done == UINT64_MAX || done < value) result = DXGI_ERROR_DEVICE_REMOVED;
+            lock.lock();
+            if (SUCCEEDED(delivery_result_)) delivery_result_ = result;
+            busy_ = false;
+            SetEvent(ready_);
+        }
+        lock.unlock();
+        if (SUCCEEDED(initialized)) CoUninitialize();
+    }
+
+    std::atomic<DWORD> delivery_tid_{0};
+    HWND window_ = nullptr;
+    HANDLE ready_ = nullptr;
+    std::mutex delivery_mutex_;
+    std::condition_variable delivery_cv_;
+    std::thread presenter_;
+    ComPtr<IDXGISwapChain3> present_chain_;
+    bool hold_next_ = false, hold_present_ = false;
+    bool asynchronous_ = false, busy_ = false, quitting_ = false, immediate_ = false;
+    HRESULT delivery_result_ = S_OK;
 
     std::shared_ptr<SharedD3D12Context> ctx_;
     ComPtr<ID3D12RootSignature> root_sig_;

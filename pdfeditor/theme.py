@@ -213,6 +213,14 @@ QToolBar QToolButton:checked {
     color: #005a9e;
 }
 
+QToolBar QToolButton:disabled,
+QToolBar#editorCommandBar QToolButton:disabled,
+QToolBar#command_bar QToolButton:disabled {
+    background: transparent;
+    border-color: transparent;
+    color: #a0a0a0;
+}
+
 QToolBar::separator {
     background: #dedede;
     width: 1px;
@@ -223,7 +231,7 @@ QToolBar#editorCommandBar, QToolBar#command_bar {
     background: #ffffff;
     border-bottom: 1px solid #e3e7ed;
     spacing: 3px;
-    padding: 9px 14px;
+    padding: 6px 12px;
 }
 
 QToolBar#editorCommandBar QToolButton, QToolBar#command_bar QToolButton {
@@ -234,6 +242,22 @@ QToolBar#editorCommandBar QToolButton, QToolBar#command_bar QToolButton {
     border: 1px solid transparent;
     border-radius: 7px;
     margin: 0 1px;
+}
+
+QToolBar#command_bar QToolButton#sidebarRibbonButton,
+QToolBar#editorCommandBar QToolButton#sidebarRibbonButton {
+    min-width: 44px;
+    max-width: 44px;
+    padding: 0 12px 0 4px;
+}
+
+QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator,
+QToolBar#editorCommandBar QToolButton#sidebarRibbonButton::menu-indicator {
+    subcontrol-position: right center;
+    subcontrol-origin: padding;
+    right: 4px;
+    width: 8px;
+    height: 8px;
 }
 
 QToolBar#editorCommandBar QToolButton[editorLabeled="true"] {

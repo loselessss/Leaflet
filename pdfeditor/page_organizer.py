@@ -255,26 +255,24 @@ class PageOrganizerPanel(QWidget):
         super().__init__(host)
         self.host = host
         self.grid = grid
-        self._rendered_rows = set()
+        self._rendered_rows = {}
         self._thumbnail_timer = QTimer(self)
         self._thumbnail_timer.setSingleShot(True)
-        self._thumbnail_timer.timeout.connect(self._render_visible_thumbnails)
+        self._thumbnail_timer.timeout.connect(self._queue_organizer_refresh)
         from .reader_raster import ReaderRaster
         self._raster_worker = ReaderRaster(self, role="organizer")
         self._raster_worker.ready.connect(self._finish_thumbnail)
 
         layout = QVBoxLayout(self)
-        description = QLabel(localize(
-            "Drag pages to reorder. Double-click a page to edit it. Drop PDFs to insert.",
-            "페이지를 끌어 순서를 바꾸고, 두 번 눌러 상세 편집하세요. 외부 PDF도 끌어 넣을 수 있습니다.")
+        description = QLabel(localize('Drag pages to reorder. Double-click a page to edit it. Drop PDFs to insert.', context='page_organizer')
             if grid else tr("페이지를 선택해 끌어 놓으세요. 외부 PDF를 목록에 놓으면 해당 위치에 자동으로 삽입됩니다."))
         description.setWordWrap(True)
         layout.addWidget(description)
 
         modes = QHBoxLayout()
-        modes.addWidget(QLabel("여러 페이지 선택 시:"))
-        self.group_mode = QRadioButton("선택 페이지를 한 묶음으로 이동")
-        self.single_mode = QRadioButton("드래그한 한 페이지만 이동")
+        modes.addWidget(QLabel(tr("여러 페이지 선택 시:")))
+        self.group_mode = QRadioButton(tr("선택 페이지를 한 묶음으로 이동"))
+        self.single_mode = QRadioButton(tr("드래그한 한 페이지만 이동"))
         self.group_mode.setChecked(True)
         group = QButtonGroup(self)
         group.addButton(self.group_mode)
@@ -293,12 +291,12 @@ class PageOrganizerPanel(QWidget):
         layout.addWidget(self.pages, 1)
 
         buttons = QHBoxLayout()
-        add_button = QPushButton("PDF 추가...")
+        add_button = QPushButton(tr("PDF 추가..."))
         add_button.setIcon(fluent_icon("add_file"))
-        delete_button = QPushButton("선택 페이지 삭제")
+        delete_button = QPushButton(tr("선택 페이지 삭제"))
         delete_button.setProperty("danger", True)
         delete_button.setIcon(fluent_icon("delete", "#c42b1c"))
-        close_button = QPushButton(localize("Edit selected page", "선택 쪽 편집") if grid else tr("닫기"))
+        close_button = QPushButton(localize('Edit selected page', context='page_organizer') if grid else tr("닫기"))
         close_button.setIcon(fluent_icon("edit" if grid else "close"))
         add_button.clicked.connect(self.choose_pdfs)
         delete_button.clicked.connect(self.delete_selected)
@@ -342,7 +340,7 @@ class PageOrganizerPanel(QWidget):
         self._raster_worker.reset()
 
     def hideEvent(self, event):
-        self.stop_rendering()
+        self._thumbnail_timer.stop()
         super().hideEvent(event)
 
     def showEvent(self, event):
@@ -354,17 +352,29 @@ class PageOrganizerPanel(QWidget):
         if row >= 0:
             self.page_activated.emit(row)
 
+    def _queue_organizer_refresh(self):
+        from .ui_orchestrator import Lane, orchestrator
+        orchestrator().post(self._render_visible_thumbnails, Lane.ORGANIZER)
+
     def _render_visible_thumbnails(self):
         if (not self.isVisible() or not self.host.doc or self.pages.count() == 0 or
                 getattr(self.host, "_closing_doc", False)):
             return
         visible = set(self.pages.visible_rows())
-        for row in self._rendered_rows - visible:
+        # Preserve completed offscreen thumbnails for reverse navigation.
+        for row in visible:
+            if row in self._rendered_rows:
+                self._rendered_rows[row] = self._rendered_rows.pop(row)
+        for row in tuple(self._rendered_rows):
+            if len(self._rendered_rows) <= 128:
+                break
+            if row in visible:
+                continue
+            self._rendered_rows.pop(row)
             item = self.pages.item(row)
             if item is not None:
                 item.setIcon(QIcon())
                 item.setData(Qt.UserRole, False)
-        self._rendered_rows.intersection_update(visible)
         for row in sorted(visible):
             if self._raster_worker.busy:
                 break
@@ -384,8 +394,6 @@ class PageOrganizerPanel(QWidget):
         self._schedule_thumbnails()
         if self.host.doc is not document or document.render_generation != generation:
             return
-        if row not in self.pages.visible_rows():
-            return
         item = self.pages.item(row)
         if item is None:
             return
@@ -395,7 +403,7 @@ class PageOrganizerPanel(QWidget):
         else:
             item.setToolTip(error)
         item.setData(Qt.UserRole, True)
-        self._rendered_rows.add(row)
+        self._rendered_rows[row] = None
 
     def move_pages(self, rows, at):
         new_rows = self.host.organizer_move_pages(rows, at)
@@ -413,7 +421,7 @@ class PageOrganizerPanel(QWidget):
 
     def choose_pdfs(self):
         paths, _filter = QFileDialog.getOpenFileNames(
-            self, "추가할 PDF/Illustrator 파일 선택", "",
+            self, tr("추가할 PDF/Illustrator 파일 선택"), "",
             tr(DOCUMENT_OPEN_FILTER))
         if not paths:
             return
@@ -424,16 +432,16 @@ class PageOrganizerPanel(QWidget):
     def delete_selected(self):
         rows = sorted(self.pages.row(item) for item in self.pages.selectedItems())
         if not rows:
-            QMessageBox.information(self, "페이지 삭제", "삭제할 페이지를 선택하세요.")
+            QMessageBox.information(self, tr("페이지 삭제"), tr("삭제할 페이지를 선택하세요."))
             return
         if len(rows) >= self.pages.count():
             QMessageBox.information(
-                self, "삭제 불가", "문서에는 최소 한 페이지가 남아 있어야 합니다.")
+                self, tr("삭제 불가"), tr("문서에는 최소 한 페이지가 남아 있어야 합니다."))
             return
         answer = QMessageBox.question(
-            self, "페이지 삭제",
-            "선택한 %d개 페이지를 삭제할까요?\n(Ctrl+Z로 되돌릴 수 있습니다.)"
-            % len(rows))
+            self, tr("페이지 삭제"),
+            tr("선택한 %d개 페이지를 삭제할까요?\n(Ctrl+Z로 되돌릴 수 있습니다.)"
+            % len(rows)))
         if answer != QMessageBox.Yes:
             return
         keep = self.host.organizer_delete_pages(rows)

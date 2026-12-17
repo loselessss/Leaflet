@@ -64,8 +64,6 @@ class AnnotationManagerTests(unittest.TestCase):
             self.assertFalse(manager.isModal())
             self.assertIs(manager.owner, tab)
             self.assertEqual(manager.table.topLevelItemCount(), 3)
-            from pdfeditor.i18n import translate_tree
-            translate_tree(manager)
             self.assertIn("3 / 3", manager.count_label.text())
             manager.search.setText("sentence")
             self.assertEqual(self.visible_count(manager), 1)
@@ -76,7 +74,6 @@ class AnnotationManagerTests(unittest.TestCase):
             self.assertEqual(self.visible_count(manager), 2)
             manager.kind_filter.setCurrentIndex(2)
             self.assertEqual(self.visible_count(manager), 1)
-            translate_tree(manager)
             self.assertIn("1 / 3", manager.count_label.text())
             tab.toggle_notes_panel()
             self.assertIs(tab._annotation_manager, manager)
@@ -252,8 +249,6 @@ class AnnotationManagerTests(unittest.TestCase):
             tab.set_sidebar_mode("bookmarks")
             self.assertFalse(tab._sidebar_container.isHidden())
             self.assertIs(tab._sidebar_stack.currentWidget(), tab.bookmarks)
-            from pdfeditor.i18n import translate_tree
-            translate_tree(tab._sidebar_container)
             self.assertEqual(tab._sidebar_title.text(), "Bookmarks")
 
     def test_author_search_and_numeric_page_sort(self):

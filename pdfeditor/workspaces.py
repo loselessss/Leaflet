@@ -30,10 +30,10 @@ class WindowWorkspaceMixin:
         return self._workspace_mode
 
     def workspace_title(self):
-        from .meta import APP_NAME
-        suffix = {"reader": localize("Reader", "읽기"),
+        from .meta import APP_NAME, qa_suffix
+        suffix = {"reader": localize('Reader', context='workspaces'),
                   "editor": None}.get(self.workspace_mode)
-        return "%s — %s" % (APP_NAME, suffix) if suffix else APP_NAME
+        return ("%s — %s" % (APP_NAME, suffix) if suffix else APP_NAME) + qa_suffix()
 
     def open_editor(self, source=None, recovery=False):
         if self.workspace_mode != "reader":
@@ -78,9 +78,7 @@ class WindowWorkspaceMixin:
             return
         if (source._dirty and source._recovery.revision !=
                 getattr(source, "_workspace_handoff_revision", -1)):
-            self.statusBar().showMessage(localize(
-                "The source tab remains open because it has new unsaved changes.",
-                "새로운 미저장 변경이 있어 원래 탭을 유지합니다."), 6000)
+            self.statusBar().showMessage(localize('The source tab remains open because it has new unsaved changes.', context='workspaces'), 6000)
             return
         self._remove_tab(source)
         if self._tabs.count() == 0:

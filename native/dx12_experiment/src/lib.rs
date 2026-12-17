@@ -11,6 +11,10 @@ use windows::core::Interface;
 use windows::Win32::Foundation::{HANDLE, LUID};
 use windows::Win32::Graphics::Direct3D12::{ID3D12CommandQueue, ID3D12Device, ID3D12Fence, ID3D12Resource};
 
+// Match dx12_transform_supported. Tiles stay viewport-bounded even when
+// the page transform exceeds the raster worker limit on high-DPI screens.
+const MAX_PAGE_SCALE: f32 = 32.0 * 576.0 / 72.0;
+
 #[repr(C)]
 pub struct SharedD3D12Handles {
     pub device: *mut c_void,
@@ -137,7 +141,7 @@ pub unsafe extern "C" fn leaflet_dx12_page_render_direct(
     out_copy_fence_value: *mut u64,
 ) -> i32 {
     let Some(page) = page.as_mut() else { return -1; };
-    if !(0.01..=64.0).contains(&zoom) || !left.is_finite() || !top.is_finite() || out_copy_fence_value.is_null() {
+    if !(0.01..=MAX_PAGE_SCALE).contains(&zoom) || !left.is_finite() || !top.is_finite() || out_copy_fence_value.is_null() {
         return -1;
     }
     *out_copy_fence_value = 0;
@@ -190,7 +194,7 @@ pub unsafe extern "C" fn leaflet_dx12_page_render_affine(
         return -1;
     }
     let scale = (m11 * m22 - m12 * m21).abs().sqrt();
-    if !(0.01..=64.0).contains(&scale) {
+    if !(0.01..=MAX_PAGE_SCALE).contains(&scale) {
         return -1;
     }
     let Some(texture) = ID3D12Resource::from_raw_borrowed(&target_resource) else { return -1; };
@@ -257,7 +261,7 @@ pub unsafe extern "C" fn leaflet_dx12_page_render_batch_affine(
             return -1;
         }
         let scale = (desc.m11 * desc.m22 - desc.m12 * desc.m21).abs().sqrt();
-        if !(0.01..=64.0).contains(&scale) {
+        if !(0.01..=MAX_PAGE_SCALE).contains(&scale) {
             return -1;
         }
         let Some(texture) = ID3D12Resource::from_raw_borrowed(&desc.texture) else { return -1; };

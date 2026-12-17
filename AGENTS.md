@@ -35,7 +35,7 @@
 
 - The application version is defined by `APP_VERSION` in `pdfeditor/meta.py`.
 - The installer version is defined by `MyAppVersion` in `packaging/installer.iss`.
-- After a published release, immediately advance the application and installer to the next development version when the first development change is made, so local QA can distinguish it from the released build. Reuse that pending version for subsequent work; do not increment it for every task. Keep pending changes under `Unreleased (VERSION)` / `미배포 (VERSION)` until the user requests a release.
+- Immediately after verifying publication, advance main to the next development version as part of the release task. Do not wait for the next development change. Keep the published tag and all release artifacts including MSIX on the released version. Verify that local QA launchers show the pending version and QA marker on the home screen and window title. Reuse that pending version for subsequent work; do not increment it for every task. Keep pending changes under `Unreleased (VERSION)` / `미배포 (VERSION)` until the user requests a release.
 - Choose the pending version using semantic versioning: use a patch for fixes and improvements to an existing feature, a minor for a distinct backward-compatible feature, and a major only for an intentional compatibility break. If development adds a feature requiring a higher version level, adjust the pending version accordingly. At release time, use the prepared version rather than incrementing it again without reason.
 - For every user-visible change, update `docs/releases/CHANGELOG.md` in the same change. Keep pending changes above the newest release and use Korean section labels such as `새 기능`, `개선`, `성능 개선`, `버그 수정`, and `기타`, omitting empty sections.
 - Whenever the development or release version changes, update `pdfeditor/meta.py` (`APP_VERSION`), `packaging/installer.iss` (`MyAppVersion`), both README status entries, and the pending headings in both changelogs and release notes together. Change `RELEASE_DATE` and move the pending entries to dated release headings only when the user requests a release. Preserve historical release entries. Search the repository for the previous version before committing and verify that every remaining reference is intentional.
@@ -70,3 +70,9 @@
 - Stage only files that belong to the requested change.
 - Do not commit or push unless the user asks for it explicitly.
 - Before committing, inspect the staged diff and run the relevant verification commands.
+
+## GitHub release aliases
+
+- After publishing a stable GitHub release, verify that GitHub marks it latest and that its uploaded Leaflet_Setup_latest.exe matches the versioned installer by SHA-256.
+- Only then remove Leaflet_Setup_latest.exe from older stable releases that retain a versioned installer. Never remove a tag, release, versioned installer, source bundle, or current latest alias. Leave aliases untouched if verification fails.
+- Create the Store MSIX from the verified published tag only after release completion.

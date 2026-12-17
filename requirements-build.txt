@@ -2,6 +2,7 @@
 # Upgrade deliberately after running the application and GPU/OCR checks.
 # This is not a lock file for transitive dependencies.
 PyQt5==5.15.11
+qt5-applications==5.15.2.3.1
 PyMuPDF==2.1
 pymupdf_layout==2.1
 pymupdf4llm==2.1

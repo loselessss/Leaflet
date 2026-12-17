@@ -1,5 +1,7 @@
 """Reader jobs backed by one persistent Rust renderer service."""
 import atexit
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 from pathlib import Path
 import shutil
@@ -17,12 +19,40 @@ from .dev_trace import (
     worker_start,
 )
 
+# The Rust launcher builds its command between snapshot export and submission.
+# Scope the alias to that one launch, including nested launches and exceptions.
+_launch = ContextVar("scene_launch", default=None)
+
+
+@contextmanager
+def scene_launch():
+    token = _launch.set({})
+    try:
+        yield
+    finally:
+        _launch.reset(token)
+
+
+def reuse_snapshot(document, destination):
+    launch = _launch.get()
+    if (launch is None or os.environ.get("MUPDF_MT") == "0"
+            or os.environ.get("LEAFLET_SCENE_SERVICE") == "0"
+            or not document.immutable_snapshot_path()):
+        return False
+    from .paths import gpu_scene_worker_command
+    if "--bridge" not in gpu_scene_worker_command(disk_cache=False):
+        return False
+    launch[destination] = document._snapshot
+    return True
+
+
 _services = {}
 _services_lock = threading.Lock()
 
 
 class SceneServiceJob:
     def __init__(self, service, identifier, command, cleanup_directory):
+        self.snapshot = None
         self.service = service
         self.identifier = identifier
         self.args = command
@@ -120,10 +150,22 @@ class SceneService:
             except (ValueError, IndexError):
                 pass
             try:
+                launch = _launch.get()
+                if launch:
+                    for i, argument in enumerate(command):
+                        snapshot = launch.get(argument)
+                        if snapshot is not None:
+                            snapshot.acquire_reader()
+                            job.snapshot = snapshot
+                            command = list(command)
+                            command[i] = snapshot.path
+                            break
                 temporary.write_text("\0".join(command[1:]), encoding="utf-8")
                 job.trace_request = worker_start(f"CPU Worker #{slot}", label)
                 temporary.replace(path)
             except Exception:
+                if job.snapshot is not None:
+                    job.snapshot.release_reader()
                 worker_finish(job.trace_request, "실패")
                 self._used_slots.discard(slot)
                 self.jobs.pop(identifier)
@@ -184,6 +226,9 @@ class SceneService:
             self._used_slots.discard(job.worker_slot)
         job.returncode = -15 if job.cancelled_at is not None and code == 0 else code
         self.jobs.pop(job.identifier, None)
+        if job.snapshot is not None:
+            job.snapshot.release_reader()
+            job.snapshot = None
         if job.cancelled_at is not None and job.cleanup_directory:
             shutil.rmtree(job.cleanup_directory, ignore_errors=True)
         for suffix in (".done", ".cancel", ".foreground", ".req", ".tmp", ".lanes", ".lanes.tmp"):

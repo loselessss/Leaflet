@@ -65,7 +65,7 @@ class _TextModel(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
-            return (localize("Location", "위치"), localize("Text", "텍스트"))[section]
+            return (localize('Location', context='hwpx_tab'), localize('Text', context='hwpx_tab'))[section]
         return super().headerData(section, orientation, role)
 
     def data(self, index, role=Qt.DisplayRole):
@@ -74,7 +74,7 @@ class _TextModel(QAbstractTableModel):
         field = self.fields[index.row()]
         if index.column() == 1:
             return self.values.get(index.row(), field.text)
-        kind = localize("Table cell", "표 셀") if field.cell else localize("Body", "본문")
+        kind = localize('Table cell', context='hwpx_tab') if field.cell else localize('Body', context='hwpx_tab')
         return f"{Path(field.section).stem} · {field.paragraph} · {kind}"
 
     def flags(self, index):
@@ -149,7 +149,7 @@ class HwpxTab(DocumentTab):
         self._text_undo = QUndoStack(self)
         self._text_undo.indexChanged.connect(self._text_changed)
         self._text_undo.cleanChanged.connect(lambda _clean: self._update_edit_actions())
-        self._text_dock = QDockWidget(localize("Edit text", "텍스트 편집"), self)
+        self._text_dock = QDockWidget(localize('Edit text', context='hwpx_tab'), self)
         self._table = QTableView(self._text_dock)
         self._table.setSelectionBehavior(QTableView.SelectRows)
         self._text_dock.setWidget(self._table)
@@ -158,7 +158,7 @@ class HwpxTab(DocumentTab):
         self._text_dock.visibilityChanged.connect(
             lambda _visible: self._edit_act.setChecked(not self._text_dock.isHidden()))
         self._edit_act.setVisible(shell.workspace_mode != "reader" and not shell.read_only)
-        self._add_note_act.setText(localize("Add memo to selection…", "선택한 글자에 메모 추가…"))
+        self._add_note_act.setText(localize('Add memo to selection…', context='hwpx_tab'))
         self._add_note_act.setVisible(False)
 
     def open_path(self, path):
@@ -178,13 +178,12 @@ class HwpxTab(DocumentTab):
         self._loading_preview = True
         if not self._start_preview():
             self._loading_preview = False
-            self._show_open_error(localize(
-                "The HWPX preview engine is missing.", "HWPX 미리보기 엔진을 찾을 수 없습니다."))
+            self._show_open_error(localize('The HWPX preview engine is missing.', context='hwpx_tab'))
 
     def _show_open_error(self, message):
         self._open_error = message
         if not getattr(self, "_listed_file_open", False):
-            QMessageBox.warning(self, localize("Could not open HWPX", "HWPX 열기 실패"), message)
+            QMessageBox.warning(self, localize('Could not open HWPX', context='hwpx_tab'), message)
 
     def _start_preview(self):
         if getattr(self, "_closing_doc", False) or self._process.state() != QProcess.NotRunning:
@@ -220,8 +219,7 @@ class HwpxTab(DocumentTab):
             if stale_preview and self._start_preview():
                 return
             if code or stale_preview or not path.is_file():
-                raise ValueError(localize("Could not render the HWPX preview.",
-                                          "HWPX 미리보기를 만들지 못했습니다."))
+                raise ValueError(localize('Could not render the HWPX preview.', context='hwpx_tab'))
             preview = Document(self._source.path, read_only=True, annotations_enabled=False,
                                snapshot=DocumentSnapshot(path, root=self._folder.name),
                                disk_render_cache=self._shell.disk_render_cache)
@@ -429,10 +427,10 @@ class HwpxTab(DocumentTab):
                 self._text_undo.push(_MemoChange(self._memo_values, index, memo, replace(memo, text=text)))
 
     def _prompt_memo(self, previous=None):
-        title = (localize("Add memo", "메모 추가") if previous is None else
-                 localize("Edit memo", "메모 편집"))
+        title = (localize('Add memo', context='hwpx_tab') if previous is None else
+                 localize('Edit memo', context='hwpx_tab'))
         text, accepted = QInputDialog.getMultiLineText(
-            self._annotation_manager or self, title, localize("Content", "내용"), previous or "")
+            self._annotation_manager or self, title, localize('Content', context='hwpx_tab'), previous or "")
         if accepted:
             try:
                 return normalize_memo(text)
@@ -445,9 +443,7 @@ class HwpxTab(DocumentTab):
             return
         if not self._selected:
             self.set_interaction_mode("select", announce=False)
-            self.statusBar().showMessage(localize(
-                "Select the text for the memo, then press Ctrl+M.",
-                "메모를 달 글자를 선택한 다음 Ctrl+M을 누르세요."), 6000)
+            self.statusBar().showMessage(localize('Select the text for the memo, then press Ctrl+M.', context='hwpx_tab'), 6000)
             return
         displayed, page = self.doc, self.page_index
         selection = _ordered_words(self._selected)
@@ -506,9 +502,7 @@ class HwpxTab(DocumentTab):
             self._watcher.addPath(path)
         if source.revision != self._source.revision:
             if self._dirty:
-                self.statusBar().showMessage(localize(
-                    "This HWPX changed on disk. Reopen it before editing again.",
-                    "다른 프로그램에서 HWPX가 바뀌었습니다. 다시 열어 주세요."), 8000)
+                self.statusBar().showMessage(localize('This HWPX changed on disk. Reopen it before editing again.', context='hwpx_tab'), 8000)
                 return
             self._source = self._edit_base = source
             self._memo_values = list(source.memos)
@@ -522,7 +516,7 @@ class HwpxTab(DocumentTab):
         return bool(self._source and not self._source.signed and not self._shell.read_only)
 
     def _workspace_mode_label(self):
-        return localize("Edit", "편집") if self._can_edit_text() else localize("Read", "읽기")
+        return localize('Edit', context='hwpx_tab') if self._can_edit_text() else localize('Read', context='hwpx_tab')
 
     def toggle_edit_mode(self):
         if self._can_edit_text() and self.doc is not None:
@@ -590,7 +584,7 @@ class HwpxTab(DocumentTab):
             self._saved_text_values = values
             self._saved_new_memo_ids = memo_ids
         except HWPX_ERRORS as error:
-            QMessageBox.warning(self, localize("Could not save HWPX", "HWPX 저장 실패"), str(error))
+            QMessageBox.warning(self, localize('Could not save HWPX', context='hwpx_tab'), str(error))
             return False
         self._text_undo.setClean()
         self._text_changed(self._text_undo.index())
@@ -605,8 +599,8 @@ class HwpxTab(DocumentTab):
             self._table.setFocus()
         if not self._dirty:
             return True
-        result = QMessageBox.question(self, localize("Save HWPX", "HWPX 저장"),
-            localize("Save changes to this HWPX file?", "이 HWPX 파일의 변경사항을 저장할까요?"),
+        result = QMessageBox.question(self, localize('Save HWPX', context='hwpx_tab'),
+            localize('Save changes to this HWPX file?', context='hwpx_tab'),
             QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
         return result == QMessageBox.Discard or (result == QMessageBox.Save and self.save())
 

@@ -29,6 +29,7 @@ class ViewHistory:
 
 class NavigationMixin:
     def _init_navigation(self):
+        self._position_write = None
         self._view_history = ViewHistory()
         self._view_ready = False
         self._restoring_view = False
@@ -113,6 +114,14 @@ class NavigationMixin:
         if not self._shell.file_history_enabled or self.doc is None or not self._view_ready:
             return
         try:
-            settings.set_reading_position(self.doc.path, self.capture_view_state())
+            state = self.capture_view_state()
+            previous = self._position_write
+            if previous and previous[:2] == (self.doc.path, state):
+                future = previous[2]
+                if not future.done() or future.exception() is None:
+                    return
+            future = settings.set_reading_position(self.doc.path, state)
+            if future is not None:
+                self._position_write = self.doc.path, state, future
         except OSError:
             pass  # A read-only settings folder must never prevent closing.

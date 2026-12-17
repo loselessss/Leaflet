@@ -16,7 +16,7 @@ AVAILABLE_ICONS = frozenset({
 
 
 # Windows 11의 실제 Segoe Fluent Icons 코드 포인트. 문서 편집 전용처럼
-# 시스템 글꼴에 직접 대응하는 기호가 없는 항목만 아래 QPainter 폴백을 쓴다.
+# 시스템 글꼴에 직접 대응하는 기호가 없는 항목만 아래 QPainter 벡터로 그린다.
 FLUENT_GLYPHS = {
     "add_file": 0xE710,       # Add
     "ai": 0xE945,             # LightningBolt
@@ -82,104 +82,53 @@ def _system_icon_font():
     return _SYSTEM_ICON_FONT
 
 
-def _font_icon(codepoint, color, size):
-    """Windows 심볼 글꼴의 글리프를 고해상도 QIcon으로 렌더링한다."""
-    from PyQt5.QtCore import QRect, Qt
-    from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
-
-    ratio = 2
-    pixmap = QPixmap(size * ratio, size * ratio)
-    pixmap.fill(Qt.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.TextAntialiasing, True)
-    painter.setPen(QColor(color))
-    font = QFont(_system_icon_font())
-    font.setPixelSize(size * ratio)
-    painter.setFont(font)
-    painter.drawText(
-        QRect(0, 0, size * ratio, size * ratio),
-        Qt.AlignCenter,
-        chr(codepoint),
-    )
-    painter.end()
-    pixmap.setDevicePixelRatio(ratio)
-    return QIcon(pixmap)
-
-
 def _star_points(QPointF):
     points = []
     for index in range(10):
         angle = math.radians(-90 + index * 36)
-        radius = 7.2 if index % 2 == 0 else 3.2
+        radius = 6.8 if index % 2 == 0 else 3.0
         points.append(QPointF(
-            10 + math.cos(angle) * radius,
-            10 + math.sin(angle) * radius))
+            10.0 + math.cos(angle) * radius,
+            10.2 + math.sin(angle) * radius))
     return points
 
 
-def _palette_icon(name, size):
-    from PyQt5.QtGui import QIcon, QIconEngine, QPalette
-    from PyQt5.QtWidgets import QApplication
+def _paint_icon(painter, target_rect, name, color):
+    """대상 QPainter에 직접 고해상도 글리프 또는 벡터 아이콘을 그린다."""
+    from PyQt5.QtCore import QPointF, QRectF, Qt
+    from PyQt5.QtGui import (
+        QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF,
+    )
 
-    class PaletteIcon(QIconEngine):
-        def __init__(self):
-            super().__init__()
-            self.cached = {}
+    rect = QRectF(target_rect)
+    side = min(rect.width(), rect.height())
+    if side <= 0.0:
+        return
+    ox = rect.left() + (rect.width() - side) * 0.5
+    oy = rect.top() + (rect.height() - side) * 0.5
+    square = QRectF(ox, oy, side, side)
 
-        def clone(self):
-            return PaletteIcon()
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.TextAntialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
-        def paint(self, painter, rect, mode, state):
-            app = QApplication.instance()
-            palette = app.palette() if app else QPalette()
-            group = QPalette.Disabled if mode == QIcon.Disabled else QPalette.Active
-            color = palette.color(group, QPalette.ButtonText).name()
-            extent = max(rect.width(), rect.height(), size)
-            key = color, extent
-            if key not in self.cached:
-                if len(self.cached) >= 8:
-                    self.cached.clear()
-                self.cached[key] = fluent_icon(name, color, extent)
-            painter.drawPixmap(rect, self.cached[key].pixmap(rect.size()))
-
-        def pixmap(self, requested, mode, state):
-            from PyQt5.QtCore import Qt, QRect
-            from PyQt5.QtGui import QPainter, QPixmap
-            pixmap = QPixmap(requested)
-            pixmap.fill(Qt.transparent)
-            painter = QPainter(pixmap)
-            self.paint(painter, QRect(pixmap.rect()), mode, state)
-            painter.end()
-            return pixmap
-
-    return QIcon(PaletteIcon())
-
-
-def fluent_icon(name, color=None, size=20):
-    """지정한 이름의 Fluent 선형 QIcon을 고해상도로 그린다."""
-    if name not in AVAILABLE_ICONS:
-        raise ValueError("알 수 없는 Fluent 아이콘: %s" % name)
-    if color is None:
-        return _palette_icon(name, size)
-
+    qcolor = QColor(color)
     font_family = _system_icon_font()
     codepoint = FLUENT_GLYPHS.get(name)
     if font_family and codepoint is not None:
-        return _font_icon(codepoint, color, size)
+        font = QFont(font_family)
+        font.setStyleStrategy(QFont.PreferAntialias)
+        font.setPixelSize(max(1, round(side * 0.80)))
+        painter.setFont(font)
+        painter.setPen(qcolor)
+        painter.drawText(square, Qt.AlignCenter, chr(codepoint))
+        painter.restore()
+        return
 
-    from PyQt5.QtCore import QPointF, QRectF, Qt
-    from PyQt5.QtGui import (
-        QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap,
-        QPolygonF,
-    )
-
-    ratio = 2
-    pixmap = QPixmap(size * ratio, size * ratio)
-    pixmap.fill(Qt.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.Antialiasing, True)
-    painter.scale(size * ratio / 20.0, size * ratio / 20.0)
-    pen = QPen(QColor(color), 1.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    painter.translate(ox, oy)
+    painter.scale(side / 20.0, side / 20.0)
+    pen = QPen(qcolor, 1.35, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
     painter.setPen(pen)
     painter.setBrush(Qt.NoBrush)
 
@@ -187,326 +136,379 @@ def fluent_icon(name, color=None, size=20):
         painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
 
     if name == "moon":
-        path = QPainterPath(QPointF(12.8, 2.7))
-        path.cubicTo(10.0, 3.3, 8.5, 5.7, 8.8, 8.4)
-        path.cubicTo(9.1, 11.6, 12.0, 13.7, 15.1, 13.1)
-        path.cubicTo(16.0, 12.9, 16.7, 12.6, 17.3, 12.1)
-        path.cubicTo(16.2, 15.7, 12.5, 17.9, 8.8, 16.9)
-        path.cubicTo(5.1, 15.9, 2.8, 12.1, 3.8, 8.3)
-        path.cubicTo(4.8, 4.6, 8.6, 2.2, 12.8, 2.7)
+        path = QPainterPath(QPointF(12.6, 3.1))
+        path.cubicTo(10.0, 3.7, 8.6, 6.0, 8.9, 8.5)
+        path.cubicTo(9.2, 11.5, 11.9, 13.4, 14.8, 12.9)
+        path.cubicTo(15.6, 12.7, 16.3, 12.4, 16.8, 12.0)
+        path.cubicTo(15.8, 15.3, 12.4, 17.4, 8.9, 16.4)
+        path.cubicTo(5.4, 15.5, 3.3, 11.9, 4.2, 8.4)
+        path.cubicTo(5.1, 4.9, 8.7, 2.7, 12.6, 3.1)
         path.closeSubpath()
         painter.drawPath(path)
     elif name == "magic_wand":
-        painter.drawPolygon(QPolygonF([QPointF(3.0, 15.0), QPointF(11.7, 6.3),
-            QPointF(14.2, 8.8), QPointF(5.5, 17.5)]))
-        line(9.6, 8.4, 12.1, 10.9)
-        line(6.0, 2.5, 6.0, 6.5)
-        line(4.0, 4.5, 8.0, 4.5)
-        line(15.7, 1.8, 15.7, 5.6)
-        line(13.8, 3.7, 17.6, 3.7)
-        line(16.0, 12.2, 16.0, 15.4)
-        line(14.4, 13.8, 17.6, 13.8)
+        painter.drawPolygon(QPolygonF([QPointF(3.3, 14.7), QPointF(11.4, 6.6),
+            QPointF(13.7, 8.9), QPointF(5.6, 17.0)]))
+        line(9.5, 8.5, 11.8, 10.8)
+        line(6.0, 2.8, 6.0, 6.3)
+        line(4.2, 4.5, 7.8, 4.5)
+        line(15.4, 2.4, 15.4, 5.8)
+        line(13.7, 4.1, 17.1, 4.1)
+        line(15.6, 12.1, 15.6, 15.1)
+        line(14.1, 13.6, 17.1, 13.6)
     elif name == "open":
-        path = QPainterPath(QPointF(2.5, 6.0))
-        path.lineTo(7.5, 6.0)
-        path.lineTo(9.1, 7.6)
-        path.lineTo(17.5, 7.6)
-        path.lineTo(16.2, 15.5)
-        path.lineTo(2.5, 15.5)
+        path = QPainterPath(QPointF(3.0, 6.4))
+        path.lineTo(7.7, 6.4)
+        path.lineTo(9.2, 7.9)
+        path.lineTo(17.0, 7.9)
+        path.lineTo(15.8, 15.3)
+        path.lineTo(3.0, 15.3)
         path.closeSubpath()
         painter.drawPath(path)
-        line(3.2, 6.0, 3.2, 4.5)
-        line(3.2, 4.5, 8.0, 4.5)
-        line(8.0, 4.5, 9.5, 6.0)
+        line(3.6, 6.4, 3.6, 4.9)
+        line(3.6, 4.9, 8.1, 4.9)
+        line(8.1, 4.9, 9.5, 6.4)
     elif name == "back":
-        line(12.5, 4.0, 6.5, 10.0)
-        line(6.5, 10.0, 12.5, 16.0)
+        line(12.2, 4.5, 6.8, 10.0)
+        line(6.8, 10.0, 12.2, 15.5)
     elif name in ("chevron_up", "chevron_down"):
         if name == "chevron_up":
-            line(5.0, 12.5, 10.0, 7.5)
-            line(10.0, 7.5, 15.0, 12.5)
+            line(5.4, 12.2, 10.0, 7.6)
+            line(10.0, 7.6, 14.6, 12.2)
         else:
-            line(5.0, 7.5, 10.0, 12.5)
-            line(10.0, 12.5, 15.0, 7.5)
+            line(5.4, 7.8, 10.0, 12.4)
+            line(10.0, 12.4, 14.6, 7.8)
     elif name == "close":
-        line(5.0, 5.0, 15.0, 15.0)
-        line(15.0, 5.0, 5.0, 15.0)
+        line(5.4, 5.4, 14.6, 14.6)
+        line(14.6, 5.4, 5.4, 14.6)
     elif name == "hand":
-        path = QPainterPath(QPointF(5.8, 10.2))
-        path.lineTo(5.8, 7.0)
-        path.cubicTo(5.8, 5.7, 7.4, 5.7, 7.4, 7.0)
-        path.lineTo(7.4, 4.8)
-        path.cubicTo(7.4, 3.5, 9.0, 3.5, 9.0, 4.8)
-        path.lineTo(9.0, 7.0)
-        path.lineTo(9.0, 4.0)
-        path.cubicTo(9.0, 2.8, 10.7, 2.8, 10.7, 4.0)
-        path.lineTo(10.7, 7.0)
-        path.lineTo(10.7, 4.8)
-        path.cubicTo(10.7, 3.7, 12.3, 3.7, 12.3, 4.9)
-        path.lineTo(12.3, 7.6)
-        path.cubicTo(12.7, 6.5, 14.3, 6.8, 14.3, 8.0)
-        path.lineTo(14.3, 11.5)
-        path.cubicTo(14.3, 15.0, 12.2, 17.0, 9.4, 17.0)
-        path.cubicTo(7.1, 17.0, 5.9, 15.7, 4.8, 13.8)
-        path.lineTo(3.4, 11.5)
-        path.cubicTo(2.8, 10.5, 4.0, 9.5, 4.9, 10.4)
-        path.lineTo(6.3, 11.9)
+        path = QPainterPath(QPointF(5.9, 10.2))
+        path.lineTo(5.9, 7.2)
+        path.cubicTo(5.9, 5.9, 7.4, 5.9, 7.4, 7.2)
+        path.lineTo(7.4, 5.1)
+        path.cubicTo(7.4, 3.8, 9.0, 3.8, 9.0, 5.1)
+        path.lineTo(9.0, 7.2)
+        path.lineTo(9.0, 4.3)
+        path.cubicTo(9.0, 3.1, 10.6, 3.1, 10.6, 4.3)
+        path.lineTo(10.6, 7.2)
+        path.lineTo(10.6, 5.1)
+        path.cubicTo(10.6, 4.0, 12.1, 4.0, 12.1, 5.2)
+        path.lineTo(12.1, 7.8)
+        path.cubicTo(12.5, 6.7, 14.0, 7.0, 14.0, 8.2)
+        path.lineTo(14.0, 11.4)
+        path.cubicTo(14.0, 14.7, 12.0, 16.6, 9.4, 16.6)
+        path.cubicTo(7.2, 16.6, 6.0, 15.4, 5.0, 13.6)
+        path.lineTo(3.7, 11.4)
+        path.cubicTo(3.1, 10.5, 4.2, 9.5, 5.1, 10.4)
+        path.lineTo(6.4, 11.8)
         painter.drawPath(path)
     elif name == "text_select":
-        line(7.0, 5.0, 13.0, 5.0)
+        line(7.2, 5.0, 12.8, 5.0)
         line(10.0, 5.0, 10.0, 15.0)
-        line(7.5, 15.0, 12.5, 15.0)
-        line(3.0, 6.0, 3.0, 3.0)
-        line(3.0, 3.0, 6.0, 3.0)
-        line(14.0, 3.0, 17.0, 3.0)
-        line(17.0, 3.0, 17.0, 6.0)
-        line(3.0, 14.0, 3.0, 17.0)
-        line(3.0, 17.0, 6.0, 17.0)
-        line(14.0, 17.0, 17.0, 17.0)
-        line(17.0, 17.0, 17.0, 14.0)
+        line(7.6, 15.0, 12.4, 15.0)
+        line(3.4, 6.2, 3.4, 3.4); line(3.4, 3.4, 6.2, 3.4)
+        line(13.8, 3.4, 16.6, 3.4); line(16.6, 3.4, 16.6, 6.2)
+        line(3.4, 13.8, 3.4, 16.6); line(3.4, 16.6, 6.2, 16.6)
+        line(13.8, 16.6, 16.6, 16.6); line(16.6, 16.6, 16.6, 13.8)
     elif name in ("star", "star_filled"):
         polygon = QPolygonF(_star_points(QPointF))
         if name == "star_filled":
-            painter.setBrush(QBrush(QColor(color)))
+            painter.setBrush(QBrush(qcolor))
         painter.drawPolygon(polygon)
     elif name == "search":
-        painter.drawEllipse(QRectF(3.0, 3.0, 10.5, 10.5))
-        line(12.0, 12.0, 17.0, 17.0)
+        painter.drawEllipse(QRectF(3.3, 3.3, 10.0, 10.0))
+        line(11.8, 11.8, 16.6, 16.6)
     elif name in ("add_file", "new_tab"):
-        painter.drawRoundedRect(QRectF(4.0, 2.5, 10.5, 15.0), 1.2, 1.2)
+        painter.drawRoundedRect(QRectF(4.2, 3.0, 10.2, 14.0), 1.2, 1.2)
         if name == "add_file":
-            line(14.0, 12.5, 14.0, 18.0)
-            line(11.2, 15.3, 16.8, 15.3)
+            line(13.8, 12.4, 13.8, 17.4)
+            line(11.3, 14.9, 16.3, 14.9)
         else:
-            line(7.0, 10.0, 11.5, 10.0)
-            line(9.25, 7.75, 9.25, 12.25)
+            line(7.2, 10.0, 11.4, 10.0)
+            line(9.3, 7.9, 9.3, 12.1)
     elif name == "delete":
-        painter.drawRoundedRect(QRectF(5.2, 6.2, 9.6, 11.0), 1.2, 1.2)
-        line(3.8, 5.0, 16.2, 5.0)
-        line(7.3, 5.0, 8.0, 3.0)
-        line(8.0, 3.0, 12.0, 3.0)
-        line(12.0, 3.0, 12.7, 5.0)
-        line(8.2, 8.5, 8.2, 14.5)
-        line(11.8, 8.5, 11.8, 14.5)
+        painter.drawRoundedRect(QRectF(5.4, 6.4, 9.2, 10.4), 1.2, 1.2)
+        line(4.1, 5.2, 15.9, 5.2)
+        line(7.4, 5.2, 8.1, 3.3)
+        line(8.1, 3.3, 11.9, 3.3)
+        line(11.9, 3.3, 12.6, 5.2)
+        line(8.3, 8.6, 8.3, 14.2)
+        line(11.7, 8.6, 11.7, 14.2)
     elif name == "download":
-        line(10.0, 2.5, 10.0, 12.3)
-        line(6.3, 8.8, 10.0, 12.5)
-        line(10.0, 12.5, 13.7, 8.8)
-        path = QPainterPath(QPointF(3.5, 13.0))
-        path.lineTo(3.5, 16.5)
-        path.lineTo(16.5, 16.5)
-        path.lineTo(16.5, 13.0)
+        line(10.0, 3.0, 10.0, 12.1)
+        line(6.6, 8.9, 10.0, 12.3)
+        line(10.0, 12.3, 13.4, 8.9)
+        path = QPainterPath(QPointF(3.8, 12.9))
+        path.lineTo(3.8, 16.2)
+        path.lineTo(16.2, 16.2)
+        path.lineTo(16.2, 12.9)
         painter.drawPath(path)
     elif name == "external":
-        painter.drawRoundedRect(QRectF(3.0, 6.0, 11.0, 11.0), 1.2, 1.2)
-        line(9.0, 3.0, 17.0, 3.0)
-        line(17.0, 3.0, 17.0, 11.0)
-        line(17.0, 3.0, 9.0, 11.0)
+        painter.drawRoundedRect(QRectF(3.4, 6.2, 10.4, 10.4), 1.2, 1.2)
+        line(9.2, 3.4, 16.6, 3.4)
+        line(16.6, 3.4, 16.6, 10.8)
+        line(16.6, 3.4, 9.2, 10.8)
     elif name in ("save", "save_as"):
-        path = QPainterPath(QPointF(3.0, 3.0))
-        path.lineTo(14.0, 3.0)
-        path.lineTo(17.0, 6.0)
-        path.lineTo(17.0, 17.0)
-        path.lineTo(3.0, 17.0)
+        path = QPainterPath(QPointF(3.4, 3.4))
+        path.lineTo(13.8, 3.4)
+        path.lineTo(16.6, 6.2)
+        path.lineTo(16.6, 16.6)
+        path.lineTo(3.4, 16.6)
         path.closeSubpath()
         painter.drawPath(path)
-        painter.drawRect(QRectF(6.0, 3.0, 7.0, 5.0))
-        painter.drawRoundedRect(QRectF(6.0, 11.0, 8.0, 6.0), 1.0, 1.0)
+        painter.drawRect(QRectF(6.2, 3.4, 6.8, 4.8))
+        painter.drawRoundedRect(QRectF(6.2, 11.0, 7.6, 5.6), 1.0, 1.0)
         if name == "save_as":
-            line(12.0, 15.8, 17.2, 10.6)
-            line(15.8, 10.0, 17.8, 12.0)
+            line(12.0, 15.6, 16.8, 10.8)
+            line(15.5, 10.2, 17.3, 12.0)
     elif name == "new_window":
-        painter.drawRoundedRect(QRectF(5.0, 3.0, 12.0, 12.0), 1.5, 1.5)
-        painter.drawRoundedRect(QRectF(3.0, 5.0, 12.0, 12.0), 1.5, 1.5)
-        line(8.0, 11.0, 12.0, 11.0)
-        line(10.0, 9.0, 10.0, 13.0)
+        painter.drawRoundedRect(QRectF(5.2, 3.4, 11.4, 11.4), 1.4, 1.4)
+        painter.drawRoundedRect(QRectF(3.4, 5.2, 11.4, 11.4), 1.4, 1.4)
+        line(8.1, 11.0, 11.9, 11.0)
+        line(10.0, 9.1, 10.0, 12.9)
     elif name == "recent":
-        painter.drawEllipse(QRectF(3.0, 3.0, 14.0, 14.0))
-        line(10.0, 5.5, 10.0, 10.0)
-        line(10.0, 10.0, 13.5, 12.0)
-        line(3.2, 6.0, 1.8, 4.0)
-        line(3.2, 6.0, 5.2, 4.7)
+        painter.drawEllipse(QRectF(3.4, 3.4, 13.2, 13.2))
+        line(10.0, 5.8, 10.0, 10.0)
+        line(10.0, 10.0, 13.2, 11.9)
+        line(3.6, 6.2, 2.3, 4.4)
+        line(3.6, 6.2, 5.5, 5.0)
     elif name == "power":
-        painter.drawArc(QRectF(3.0, 3.0, 14.0, 14.0), 55 * 16, 250 * 16)
-        line(10.0, 2.5, 10.0, 10.0)
+        painter.drawArc(QRectF(3.4, 3.4, 13.2, 13.2), 55 * 16, 250 * 16)
+        line(10.0, 3.0, 10.0, 10.0)
     elif name == "print":
-        painter.drawRoundedRect(QRectF(3.0, 7.0, 14.0, 8.0), 1.2, 1.2)
-        painter.drawRect(QRectF(5.0, 2.5, 10.0, 6.5))
-        painter.drawRect(QRectF(5.0, 12.0, 10.0, 5.5))
-        painter.drawEllipse(QRectF(13.8, 9.0, 1.2, 1.2))
+        painter.drawRoundedRect(QRectF(3.4, 7.1, 13.2, 7.6), 1.2, 1.2)
+        painter.drawRect(QRectF(5.3, 3.0, 9.4, 6.1))
+        painter.drawRect(QRectF(5.3, 11.9, 9.4, 5.1))
+        painter.drawEllipse(QRectF(13.5, 9.0, 1.2, 1.2))
     elif name in ("undo", "redo"):
         if name == "undo":
-            painter.drawArc(QRectF(4.0, 5.0, 13.0, 11.0), 20 * 16, 235 * 16)
-            line(4.5, 5.0, 2.5, 9.0)
-            line(2.5, 9.0, 6.5, 9.0)
+            painter.drawArc(QRectF(4.2, 5.2, 12.4, 10.4), 20 * 16, 235 * 16)
+            line(4.7, 5.2, 2.9, 9.0)
+            line(2.9, 9.0, 6.7, 9.0)
         else:
-            painter.drawArc(QRectF(3.0, 5.0, 13.0, 11.0), -75 * 16, 235 * 16)
-            line(15.5, 5.0, 17.5, 9.0)
-            line(17.5, 9.0, 13.5, 9.0)
+            painter.drawArc(QRectF(3.4, 5.2, 12.4, 10.4), -75 * 16, 235 * 16)
+            line(15.3, 5.2, 17.1, 9.0)
+            line(17.1, 9.0, 13.3, 9.0)
     elif name == "copy":
-        painter.drawRoundedRect(QRectF(6.0, 5.0, 11.0, 12.0), 1.2, 1.2)
-        painter.drawRoundedRect(QRectF(3.0, 2.0, 11.0, 12.0), 1.2, 1.2)
+        painter.drawRoundedRect(QRectF(6.1, 5.2, 10.4, 11.4), 1.2, 1.2)
+        painter.drawRoundedRect(QRectF(3.4, 2.6, 10.4, 11.4), 1.2, 1.2)
     elif name == "select_all":
-        line(3.0, 7.0, 3.0, 3.0); line(3.0, 3.0, 7.0, 3.0)
-        line(13.0, 3.0, 17.0, 3.0); line(17.0, 3.0, 17.0, 7.0)
-        line(3.0, 13.0, 3.0, 17.0); line(3.0, 17.0, 7.0, 17.0)
-        line(13.0, 17.0, 17.0, 17.0); line(17.0, 17.0, 17.0, 13.0)
-        painter.drawRoundedRect(QRectF(6.0, 6.0, 8.0, 8.0), 1.0, 1.0)
+        line(3.4, 7.0, 3.4, 3.4); line(3.4, 3.4, 7.0, 3.4)
+        line(13.0, 3.4, 16.6, 3.4); line(16.6, 3.4, 16.6, 7.0)
+        line(3.4, 13.0, 3.4, 16.6); line(3.4, 16.6, 7.0, 16.6)
+        line(13.0, 16.6, 16.6, 16.6); line(16.6, 16.6, 16.6, 13.0)
+        painter.drawRoundedRect(QRectF(6.2, 6.2, 7.6, 7.6), 1.0, 1.0)
     elif name == "object_select":
-        path = QPainterPath(QPointF(4.0, 2.5))
-        path.lineTo(4.0, 15.0)
-        path.lineTo(7.4, 11.8)
-        path.lineTo(10.0, 17.2)
-        path.lineTo(12.4, 16.0)
+        path = QPainterPath(QPointF(4.4, 3.0))
+        path.lineTo(4.4, 14.6)
+        path.lineTo(7.5, 11.6)
+        path.lineTo(9.9, 16.8)
+        path.lineTo(12.2, 15.7)
         path.lineTo(9.8, 10.8)
-        path.lineTo(14.5, 10.2)
+        path.lineTo(14.3, 10.2)
         path.closeSubpath()
         painter.drawPath(path)
     elif name == "magnet":
-        path = QPainterPath(QPointF(3.5, 3.0))
-        path.lineTo(3.5, 11.0)
-        path.cubicTo(3.5, 19.0, 16.5, 19.0, 16.5, 11.0)
-        path.lineTo(16.5, 3.0)
-        path.lineTo(12.5, 3.0)
-        path.lineTo(12.5, 11.0)
-        path.cubicTo(12.5, 14.0, 7.5, 14.0, 7.5, 11.0)
-        path.lineTo(7.5, 3.0)
+        path = QPainterPath(QPointF(3.8, 3.5))
+        path.lineTo(3.8, 10.8)
+        path.cubicTo(3.8, 18.2, 16.2, 18.2, 16.2, 10.8)
+        path.lineTo(16.2, 3.5)
+        path.lineTo(12.5, 3.5)
+        path.lineTo(12.5, 10.8)
+        path.cubicTo(12.5, 13.7, 7.5, 13.7, 7.5, 10.8)
+        path.lineTo(7.5, 3.5)
         path.closeSubpath()
         painter.drawPath(path)
-        line(3.5, 6.5, 7.5, 6.5)
-        line(12.5, 6.5, 16.5, 6.5)
+        line(3.8, 6.7, 7.5, 6.7)
+        line(12.5, 6.7, 16.2, 6.7)
     elif name == "rectangle":
-        painter.drawRoundedRect(QRectF(3.0, 4.0, 14.0, 12.0), 1.2, 1.2)
-        line(10.0, 6.5, 10.0, 13.5)
-        line(6.5, 10.0, 13.5, 10.0)
+        painter.drawRoundedRect(QRectF(3.4, 4.4, 13.2, 11.2), 1.2, 1.2)
+        line(10.0, 6.8, 10.0, 13.2)
+        line(6.8, 10.0, 13.2, 10.0)
     elif name == "image":
-        painter.drawRoundedRect(QRectF(2.5, 3.0, 15.0, 14.0), 1.2, 1.2)
-        painter.drawEllipse(QRectF(5.0, 5.3, 2.4, 2.4))
-        path = QPainterPath(QPointF(4.5, 14.5))
+        painter.drawRoundedRect(QRectF(3.0, 3.5, 14.0, 13.0), 1.2, 1.2)
+        painter.drawEllipse(QRectF(5.3, 5.6, 2.2, 2.2))
+        path = QPainterPath(QPointF(4.8, 14.2))
         path.lineTo(8.3, 10.4)
-        path.lineTo(10.7, 12.5)
-        path.lineTo(13.3, 9.5)
-        path.lineTo(16.0, 14.5)
+        path.lineTo(10.6, 12.4)
+        path.lineTo(13.1, 9.6)
+        path.lineTo(15.6, 14.2)
         painter.drawPath(path)
     elif name == "edit":
-        line(4.0, 16.0, 7.5, 15.2)
-        line(7.5, 15.2, 16.5, 6.2)
-        line(13.8, 3.5, 16.5, 6.2)
-        line(13.8, 3.5, 4.8, 12.5)
-        line(4.8, 12.5, 4.0, 16.0)
+        line(4.2, 15.8, 7.5, 15.0)
+        line(7.5, 15.0, 16.0, 6.5)
+        line(13.5, 4.0, 16.0, 6.5)
+        line(13.5, 4.0, 5.0, 12.5)
+        line(5.0, 12.5, 4.2, 15.8)
     elif name == "sidebar_left":
-        # Keep the panel metaphor visible even when the sidebar is hidden.
-        fill = QColor(color)
-        fill.setAlpha(55)
-        painter.fillRect(QRectF(3.0, 4.0, 4.5, 12.0), fill)
-        painter.drawRoundedRect(QRectF(2.5, 3.5, 15.0, 13.0), 1.2, 1.2)
-        line(7.5, 3.5, 7.5, 16.5)
+        fill = QColor(qcolor)
+        fill.setAlpha(45)
+        painter.fillRect(QRectF(3.3, 4.2, 4.4, 11.6), fill)
+        painter.drawRoundedRect(QRectF(2.9, 3.9, 14.2, 12.2), 1.3, 1.3)
+        line(7.7, 3.9, 7.7, 16.1)
     elif name == "pages":
-        painter.drawRoundedRect(QRectF(5.0, 2.5, 10.5, 13.0), 1.2, 1.2)
-        painter.drawRoundedRect(QRectF(2.8, 5.0, 10.5, 12.5), 1.2, 1.2)
-        line(6.0, 9.0, 10.5, 9.0)
-        line(6.0, 12.0, 10.5, 12.0)
+        painter.drawRoundedRect(QRectF(5.2, 3.0, 10.0, 12.2), 1.2, 1.2)
+        painter.drawRoundedRect(QRectF(3.2, 5.2, 10.0, 11.8), 1.2, 1.2)
+        line(6.1, 9.1, 10.3, 9.1)
+        line(6.1, 12.0, 10.3, 12.0)
     elif name == "two_page":
-        painter.drawRoundedRect(QRectF(2.0, 3.0, 7.0, 14.0), 1.0, 1.0)
-        painter.drawRoundedRect(QRectF(11.0, 3.0, 7.0, 14.0), 1.0, 1.0)
-        line(4.2, 6.0, 6.8, 6.0)
-        line(13.2, 6.0, 15.8, 6.0)
+        painter.drawRoundedRect(QRectF(2.8, 3.6, 6.4, 12.8), 1.1, 1.1)
+        painter.drawRoundedRect(QRectF(10.8, 3.6, 6.4, 12.8), 1.1, 1.1)
+        line(4.7, 6.6, 7.3, 6.6)
+        line(12.7, 6.6, 15.3, 6.6)
     elif name == "fullscreen":
-        line(3.0, 7.0, 3.0, 3.0); line(3.0, 3.0, 7.0, 3.0)
-        line(13.0, 3.0, 17.0, 3.0); line(17.0, 3.0, 17.0, 7.0)
-        line(3.0, 13.0, 3.0, 17.0); line(3.0, 17.0, 7.0, 17.0)
-        line(13.0, 17.0, 17.0, 17.0); line(17.0, 17.0, 17.0, 13.0)
+        line(3.5, 7.2, 3.5, 3.5); line(3.5, 3.5, 7.2, 3.5)
+        line(12.8, 3.5, 16.5, 3.5); line(16.5, 3.5, 16.5, 7.2)
+        line(3.5, 12.8, 3.5, 16.5); line(3.5, 16.5, 7.2, 16.5)
+        line(12.8, 16.5, 16.5, 16.5); line(16.5, 16.5, 16.5, 12.8)
     elif name == "presentation":
-        painter.drawRoundedRect(QRectF(2.5, 3.0, 15.0, 10.5), 1.0, 1.0)
-        line(10.0, 13.5, 10.0, 17.5)
-        line(6.5, 17.5, 13.5, 17.5)
-        path = QPainterPath(QPointF(8.0, 6.0))
-        path.lineTo(13.0, 8.25)
-        path.lineTo(8.0, 10.5)
+        painter.drawRoundedRect(QRectF(3.0, 3.4, 14.0, 10.0), 1.1, 1.1)
+        line(10.0, 13.4, 10.0, 16.8)
+        line(6.7, 16.8, 13.3, 16.8)
+        path = QPainterPath(QPointF(8.3, 6.3))
+        path.lineTo(12.7, 8.4)
+        path.lineTo(8.3, 10.5)
         path.closeSubpath()
         painter.drawPath(path)
     elif name in ("rotate_cw", "rotate_ccw"):
         if name == "rotate_cw":
-            painter.drawArc(QRectF(3.0, 3.0, 14.0, 14.0), 25 * 16, 280 * 16)
-            line(14.0, 3.5, 17.0, 3.0); line(17.0, 3.0, 16.5, 6.0)
+            painter.drawArc(QRectF(3.4, 3.4, 13.2, 13.2), 25 * 16, 280 * 16)
+            line(13.8, 3.8, 16.6, 3.4); line(16.6, 3.4, 16.2, 6.2)
         else:
-            painter.drawArc(QRectF(3.0, 3.0, 14.0, 14.0), -125 * 16, 280 * 16)
-            line(6.0, 3.5, 3.0, 3.0); line(3.0, 3.0, 3.5, 6.0)
+            painter.drawArc(QRectF(3.4, 3.4, 13.2, 13.2), -125 * 16, 280 * 16)
+            line(6.2, 3.8, 3.4, 3.4); line(3.4, 3.4, 3.8, 6.2)
     elif name == "merge":
-        painter.drawRoundedRect(QRectF(2.5, 3.0, 6.0, 8.0), 1.0, 1.0)
-        painter.drawRoundedRect(QRectF(2.5, 12.0, 6.0, 5.0), 1.0, 1.0)
-        painter.drawRoundedRect(QRectF(12.0, 6.0, 5.5, 9.0), 1.0, 1.0)
-        line(8.5, 7.0, 12.0, 9.0); line(8.5, 14.5, 12.0, 12.5)
+        painter.drawRoundedRect(QRectF(3.0, 3.4, 5.7, 7.5), 1.0, 1.0)
+        painter.drawRoundedRect(QRectF(3.0, 12.0, 5.7, 4.7), 1.0, 1.0)
+        painter.drawRoundedRect(QRectF(11.8, 6.2, 5.2, 8.5), 1.0, 1.0)
+        line(8.7, 7.1, 11.8, 9.0); line(8.7, 14.3, 11.8, 12.4)
     elif name == "split":
-        painter.drawRoundedRect(QRectF(7.0, 3.0, 6.0, 14.0), 1.0, 1.0)
-        line(7.0, 10.0, 2.5, 10.0); line(2.5, 10.0, 4.5, 8.0)
-        line(2.5, 10.0, 4.5, 12.0)
-        line(13.0, 10.0, 17.5, 10.0); line(17.5, 10.0, 15.5, 8.0)
-        line(17.5, 10.0, 15.5, 12.0)
+        painter.drawRoundedRect(QRectF(7.1, 3.4, 5.8, 13.2), 1.0, 1.0)
+        line(7.1, 10.0, 3.0, 10.0); line(3.0, 10.0, 4.9, 8.1)
+        line(3.0, 10.0, 4.9, 11.9)
+        line(12.9, 10.0, 17.0, 10.0); line(17.0, 10.0, 15.1, 8.1)
+        line(17.0, 10.0, 15.1, 11.9)
     elif name == "extract":
-        painter.drawRoundedRect(QRectF(3.0, 3.0, 9.0, 14.0), 1.0, 1.0)
-        line(8.0, 10.0, 17.0, 10.0)
-        line(17.0, 10.0, 14.0, 7.0); line(17.0, 10.0, 14.0, 13.0)
+        painter.drawRoundedRect(QRectF(3.4, 3.4, 8.6, 13.2), 1.0, 1.0)
+        line(8.2, 10.0, 16.6, 10.0)
+        line(16.6, 10.0, 13.8, 7.2); line(16.6, 10.0, 13.8, 12.8)
     elif name == "highlight":
-        line(4.0, 14.5, 12.8, 5.7); line(7.2, 16.0, 16.0, 7.2)
-        line(12.8, 5.7, 16.0, 7.2); line(4.0, 14.5, 7.2, 16.0)
-        line(3.0, 17.5, 15.0, 17.5)
+        line(4.2, 14.3, 12.6, 5.9); line(7.3, 15.8, 15.7, 7.4)
+        line(12.6, 5.9, 15.7, 7.4); line(4.2, 14.3, 7.3, 15.8)
+        line(3.4, 17.0, 14.6, 17.0)
     elif name in ("note", "notes", "license"):
-        painter.drawRoundedRect(QRectF(3.5, 3.0, 13.0, 14.0), 1.2, 1.2)
-        line(6.5, 7.0, 13.5, 7.0)
-        line(6.5, 10.0, 13.5, 10.0)
+        painter.drawRoundedRect(QRectF(3.8, 3.4, 12.4, 13.2), 1.2, 1.2)
+        line(6.6, 7.1, 13.4, 7.1)
+        line(6.6, 10.0, 13.4, 10.0)
         if name != "note":
-            line(6.5, 13.0, 11.0, 13.0)
+            line(6.6, 12.9, 11.0, 12.9)
     elif name == "ocr":
-        line(3.0, 7.0, 3.0, 3.0); line(3.0, 3.0, 7.0, 3.0)
-        line(13.0, 3.0, 17.0, 3.0); line(17.0, 3.0, 17.0, 7.0)
-        line(3.0, 13.0, 3.0, 17.0); line(3.0, 17.0, 7.0, 17.0)
-        line(13.0, 17.0, 17.0, 17.0); line(17.0, 17.0, 17.0, 13.0)
-        line(5.0, 10.0, 15.0, 10.0)
+        line(3.4, 7.1, 3.4, 3.4); line(3.4, 3.4, 7.1, 3.4)
+        line(12.9, 3.4, 16.6, 3.4); line(16.6, 3.4, 16.6, 7.1)
+        line(3.4, 12.9, 3.4, 16.6); line(3.4, 16.6, 7.1, 16.6)
+        line(12.9, 16.6, 16.6, 16.6); line(16.6, 16.6, 16.6, 12.9)
+        line(5.3, 10.0, 14.7, 10.0)
     elif name == "ai":
-        line(10.0, 2.0, 10.0, 6.5); line(7.8, 4.2, 12.2, 4.2)
-        line(4.5, 8.0, 4.5, 12.0); line(2.5, 10.0, 6.5, 10.0)
-        line(12.5, 11.0, 12.5, 18.0); line(9.0, 14.5, 16.0, 14.5)
+        line(10.0, 2.5, 10.0, 6.7); line(7.9, 4.6, 12.1, 4.6)
+        line(4.7, 8.1, 4.7, 11.9); line(2.8, 10.0, 6.6, 10.0)
+        line(12.5, 11.0, 12.5, 17.4); line(9.3, 14.2, 15.7, 14.2)
     elif name in ("zoom_in", "zoom_out"):
-        painter.drawEllipse(QRectF(3.0, 3.0, 10.5, 10.5))
-        line(12.0, 12.0, 17.0, 17.0)
-        line(6.0, 8.25, 10.5, 8.25)
+        painter.drawEllipse(QRectF(3.3, 3.3, 10.0, 10.0))
+        line(11.8, 11.8, 16.6, 16.6)
+        line(6.1, 8.3, 10.5, 8.3)
         if name == "zoom_in":
-            line(8.25, 6.0, 8.25, 10.5)
+            line(8.3, 6.1, 8.3, 10.5)
     elif name in ("fit_page", "fit_width"):
-        painter.drawRoundedRect(QRectF(4.5, 2.5, 11.0, 15.0), 1.0, 1.0)
         if name == "fit_width":
-            line(2.5, 10.0, 17.5, 10.0)
-            line(2.5, 10.0, 5.2, 7.3)
-            line(2.5, 10.0, 5.2, 12.7)
-            line(17.5, 10.0, 14.8, 7.3)
-            line(17.5, 10.0, 14.8, 12.7)
+            line(3.0, 4.0, 3.0, 16.0)
+            line(17.0, 4.0, 17.0, 16.0)
+            line(5.4, 10.0, 14.6, 10.0)
+            line(5.4, 10.0, 7.8, 7.6); line(5.4, 10.0, 7.8, 12.4)
+            line(14.6, 10.0, 12.2, 7.6); line(14.6, 10.0, 12.2, 12.4)
         else:
-            line(2.5, 6.0, 2.5, 2.5); line(2.5, 2.5, 6.0, 2.5)
-            line(14.0, 2.5, 17.5, 2.5); line(17.5, 2.5, 17.5, 6.0)
-            line(2.5, 14.0, 2.5, 17.5); line(2.5, 17.5, 6.0, 17.5)
-            line(14.0, 17.5, 17.5, 17.5); line(17.5, 17.5, 17.5, 14.0)
+            painter.drawRoundedRect(QRectF(6.0, 5.2, 8.0, 9.6), 1.0, 1.0)
+            line(3.1, 6.4, 3.1, 3.1); line(3.1, 3.1, 6.4, 3.1)
+            line(13.6, 3.1, 16.9, 3.1); line(16.9, 3.1, 16.9, 6.4)
+            line(3.1, 13.6, 3.1, 16.9); line(3.1, 16.9, 6.4, 16.9)
+            line(13.6, 16.9, 16.9, 16.9); line(16.9, 16.9, 16.9, 13.6)
     elif name == "help":
-        painter.drawEllipse(QRectF(2.5, 2.5, 15.0, 15.0))
-        painter.drawArc(QRectF(7.0, 5.0, 6.0, 5.5), 0, 180 * 16)
-        line(10.0, 10.3, 10.0, 12.5)
-        painter.drawEllipse(QRectF(9.4, 14.2, 1.2, 1.2))
+        painter.drawEllipse(QRectF(3.0, 3.0, 14.0, 14.0))
+        painter.drawArc(QRectF(7.2, 5.3, 5.6, 5.1), 0, 180 * 16)
+        line(10.0, 10.3, 10.0, 12.3)
+        painter.drawEllipse(QRectF(9.4, 13.9, 1.2, 1.2))
     elif name == "info":
-        painter.drawEllipse(QRectF(2.5, 2.5, 15.0, 15.0))
-        painter.drawEllipse(QRectF(9.3, 5.0, 1.4, 1.4))
-        line(10.0, 9.0, 10.0, 14.0)
+        painter.drawEllipse(QRectF(3.0, 3.0, 14.0, 14.0))
+        painter.drawEllipse(QRectF(9.3, 5.3, 1.4, 1.4))
+        line(10.0, 9.0, 10.0, 13.8)
     elif name == "settings":
-        painter.drawEllipse(QRectF(7.0, 7.0, 6.0, 6.0))
-        painter.drawEllipse(QRectF(3.5, 3.5, 13.0, 13.0))
+        painter.drawEllipse(QRectF(7.2, 7.2, 5.6, 5.6))
+        painter.drawEllipse(QRectF(3.8, 3.8, 12.4, 12.4))
         for angle in range(0, 360, 45):
             rad = math.radians(angle)
-            line(10 + math.cos(rad) * 6.5, 10 + math.sin(rad) * 6.5,
-                 10 + math.cos(rad) * 8.0, 10 + math.sin(rad) * 8.0)
+            line(10.0 + math.cos(rad) * 6.2, 10.0 + math.sin(rad) * 6.2,
+                 10.0 + math.cos(rad) * 7.8, 10.0 + math.sin(rad) * 7.8)
     elif name == "update":
-        painter.drawArc(QRectF(3.0, 3.0, 14.0, 14.0), 35 * 16, 285 * 16)
-        line(14.0, 3.7, 17.0, 3.0)
-        line(17.0, 3.0, 16.3, 6.0)
+        painter.drawArc(QRectF(3.4, 3.4, 13.2, 13.2), 35 * 16, 285 * 16)
+        line(13.8, 4.0, 16.6, 3.4)
+        line(16.6, 3.4, 16.0, 6.2)
 
-    painter.end()
-    pixmap.setDevicePixelRatio(ratio)
-    return QIcon(pixmap)
+    painter.restore()
+
+
+def _make_vector_icon(name, fixed_color, size):
+    from PyQt5.QtCore import QRectF, Qt
+    from PyQt5.QtGui import QColor, QIcon, QIconEngine, QPainter, QPalette, QPixmap
+    from PyQt5.QtWidgets import QApplication
+
+    class VectorIcon(QIconEngine):
+        def __init__(self):
+            super().__init__()
+
+        def clone(self):
+            return VectorIcon()
+
+        def actualSize(self, requested, mode, state):
+            return requested
+
+        def _color(self, mode):
+            if fixed_color is not None:
+                c = QColor(fixed_color)
+                if mode == QIcon.Disabled:
+                    c.setAlpha(max(64, c.alpha() // 3))
+                return c
+            app = QApplication.instance()
+            palette = app.palette() if app else QPalette()
+            group = QPalette.Disabled if mode == QIcon.Disabled else QPalette.Active
+            return palette.color(group, QPalette.ButtonText)
+
+        def paint(self, painter, rect, mode, state):
+            _paint_icon(painter, rect, name, self._color(mode))
+
+        def pixmap(self, requested, mode, state):
+            app = QApplication.instance()
+            dpr = max(1.0, float(app.devicePixelRatio())) if app else 1.0
+            pw = max(1, round(requested.width() * dpr))
+            ph = max(1, round(requested.height() * dpr))
+            return self.scaledPixmap(
+                requested.__class__(pw, ph), mode, state, dpr)
+
+        def scaledPixmap(self, requested, mode, state, scale):
+            dpr = max(1.0, float(scale))
+            pw = max(1, requested.width())
+            ph = max(1, requested.height())
+            pixmap = QPixmap(pw, ph)
+            pixmap.setDevicePixelRatio(dpr)
+            pixmap.fill(Qt.transparent)
+            painter = QPainter(pixmap)
+            _paint_icon(painter, QRectF(0.0, 0.0, pw / dpr, ph / dpr),
+                        name, self._color(mode))
+            painter.end()
+            return pixmap
+
+    return QIcon(VectorIcon())
+
+
+def fluent_icon(name, color=None, size=20):
+    """지정한 이름의 Fluent 선형 QIcon을 고해상도로 그린다."""
+    if name not in AVAILABLE_ICONS:
+        raise ValueError("알 수 없는 Fluent 아이콘: %s" % name)
+    return _make_vector_icon(name, color, size)

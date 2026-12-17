@@ -1,4 +1,5 @@
 """Drag documents between tab strips or tear them off into a new window."""
+from .i18n import tr
 import json
 import os
 import tempfile
@@ -99,7 +100,7 @@ class TransferTabBar(QTabBar):
                     menu.addAction(action)
             menu.addSeparator()
             shell = self.window()
-            detach = menu.addAction(localize("Move tab to new window", "탭을 새 창으로 분리"))
+            detach = menu.addAction(localize('Move tab to new window', context='tab_drag'))
             detach.setEnabled(tab.doc is not None and tab is not shell._presentation_tab)
             detach.triggered.connect(lambda: shell.detach_tab(tab))
             menu.addAction(shell._reopen_tab_action)
@@ -144,12 +145,10 @@ class TransferTabBar(QTabBar):
         token = uuid.uuid4().hex
         snapshot_path = None
         if tab._dirty:
-            from .hwpx import is_hwpx
+            from .filetypes import is_hwpx
             if is_hwpx(tab.doc.path):
                 from .i18n import localize
-                tab.statusBar().showMessage(localize(
-                    "Save the HWPX file before moving the tab.",
-                    "탭을 옮기기 전에 HWPX 파일을 저장하세요."), 5000)
+                tab.statusBar().showMessage(localize('Save the HWPX file before moving the tab.', context='tab_drag'), 5000)
                 return
             try:
                 fd, snapshot_path = tempfile.mkstemp(
@@ -160,7 +159,7 @@ class TransferTabBar(QTabBar):
                 if snapshot_path and os.path.exists(snapshot_path):
                     os.remove(snapshot_path)
                 tab.statusBar().showMessage(
-                    "탭 이동용 임시 저장에 실패했습니다: %s" % e, 5000)
+                    tr("탭 이동용 임시 저장에 실패했습니다: %s" % e), 5000)
                 return
 
         payload = {

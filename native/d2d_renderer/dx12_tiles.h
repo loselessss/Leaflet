@@ -1033,7 +1033,9 @@ bool dx12_transform_supported(const SpdfD2DTransform& transform, float dpi,
     const auto det = transform.m11 * transform.m22 - transform.m12 * transform.m21;
     if (!std::isfinite(det) || std::fabs(det) <= 1e-12f) return false;
     const auto scale = std::sqrt(std::fabs(det)) * dpi / 96.0f;
-    const auto max_scale = policy == TileBackendPolicy::automatic ? 3.f : 64.f;
+    // This is the physical page transform, not a raster allocation scale.
+    // Match MAX_PAGE_SCALE in the Rust renderer (3200% at up to 576 DPI).
+    const auto max_scale = policy == TileBackendPolicy::automatic ? 3.f : 256.f;
     if (scale < .01f || scale > max_scale) return false;
     if (dx12_tile_api().page_render_affine != nullptr) {
         const float dot = transform.m11 * transform.m21 + transform.m12 * transform.m22;

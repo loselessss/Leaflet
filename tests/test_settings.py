@@ -8,6 +8,31 @@ from pdfeditor import settings
 
 
 class RecentFileSettingsTests(unittest.TestCase):
+    def test_position_worker_migrates_history_and_restarts_after_exit(self):
+        from pdfeditor import session_client
+        old = str(self.root / "old.pdf")
+        settings._save({"reading_positions": {os.path.normcase(old): {"page": 5, "zoom": 2}}})
+        new = str(self.root / "new.pdf")
+        settings.set_reading_position(new, {"page": 1, "zoom": 1}).result(timeout=15)
+        self.assertEqual(settings.reading_position(old)["page"], 5)
+        session_client._child.kill()
+        session_client._child.wait(timeout=5)
+        settings.set_reading_position(new, {"page": 2, "zoom": 1}).result(timeout=15)
+        self.assertEqual(settings.reading_position(new)["page"], 2)
+
+    def test_position_worker_reuses_process_and_keeps_preferences_separate(self):
+        path = str(self.root / "reader.pdf")
+        settings.set_sidebar_mode("bookmarks")
+        original = Path(settings.PATH).read_bytes()
+        first = settings.set_reading_position(path, {"page": 2, "zoom": 1})
+        self.assertEqual(settings.reading_position(path)["page"], 2)
+        pid = first.result(timeout=15)
+        self.assertNotEqual(pid, os.getpid())
+        second = settings.set_reading_position(path, {"page": 3, "zoom": 1})
+        self.assertEqual(second.result(timeout=15), pid)
+        self.assertEqual(settings.reading_position(path)["page"], 3)
+        self.assertEqual(Path(settings.PATH).read_bytes(), original)
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -21,6 +46,12 @@ class RecentFileSettingsTests(unittest.TestCase):
             self.enterContext(patch.object(settings, name, value))
         self.enterContext(patch.object(settings, "_temporary_file_roots", return_value=(
             os.path.normcase(str(self.temp)), os.path.normcase(str(self.cache)))))
+
+    def test_settings_write_access_denied_fails_without_retry(self):
+        with patch.object(settings.os, "open", side_effect=PermissionError) as create:
+            with self.assertRaises(PermissionError):
+                settings._save({"recent": []})
+            create.assert_called_once()
 
     def test_render_worker_limit_is_set_once_and_reused_across_launches(self):
         with patch.object(settings, "_render_worker_limit", None), \
@@ -225,7 +256,8 @@ class AutomaticUpdateScheduleTests(unittest.TestCase):
         self.assertIsNone(settings.reading_position("missing.pdf"))
         state = {"page": 4, "zoom": 1.5, "vertical": 0.7}
         for index in range(105):
-            settings.set_reading_position("%s.pdf" % index, state)
+            pending = settings.set_reading_position("%s.pdf" % index, state)
+        pending.result(timeout=20)
         self.assertIsNone(settings.reading_position("0.pdf"))
         self.assertEqual(settings.reading_position("104.pdf")["page"], 4)
         self.assertEqual(settings.reading_position("104.pdf")["vertical"], 0.7)

@@ -164,7 +164,6 @@ fn trim_workers(view: &Object<'_>) -> PyResult<()> {
     let rm = py.import("pdfeditor.render_memory")?;
     let proc_mem_fn = rm.getattr("process_memory_bytes")?;
     let render_mem_fn = rm.getattr("render_memory")?;
-    let nearby = nearby_window(view)?;
     let document = view.getattr("_document")?;
     let enabled = !document.is_none() && prefetch_enabled_py(py)? && view.call_method0("isVisible")?.is_truthy()?;
     let generation = if document.is_none() {
@@ -185,8 +184,8 @@ fn trim_workers(view: &Object<'_>) -> PyResult<()> {
     for (page, job) in items {
         let same_doc = !document.is_none() && job.get_item("document")?.is(&document);
         let same_gen = !generation.is_none() && job.get_item("generation")?.eq(&generation)?;
-        let in_window = !nearby.is_none() && nearby.contains(&page)?;
-        if nearby.is_none() || !enabled || !same_doc || !same_gen || !in_window {
+        // The nearby window selects new requests, not the lifetime of a job.
+        if !enabled || !same_doc || !same_gen {
             cancel_worker(view, &page)?;
             continue;
         }

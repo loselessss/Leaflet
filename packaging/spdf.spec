@@ -22,6 +22,9 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files
 spec_root = Path(SPEC).resolve().parents[1]
 sys.path.insert(0, str(spec_root))
 
+from tools.build.compile_translations import compile_catalogs
+compile_catalogs()
+
 from tools.build.build_version_info import write_version_info_files
 from tools.build.build_legal import write_legal_bundle
 from pdfeditor.meta import APP_VERSION
@@ -127,7 +130,8 @@ a_gui = Analysis(
     binaries=[(str(d2d_renderer), "native"), (str(mupdf_path_bridge), "native"),
               (str(spec_root / "native/bin/leaflet_pdf_thumbnail.dll"), "native"),
               (str(scene_worker), "native")] + worker_runtimes + dx12_bins + direct_storage_bins,
-    datas=[(str(rhwp), "native"),
+    datas=[(str(spec_root / "pdfeditor/catalogs/leaflet_*.qm"), "pdfeditor/catalogs"),
+           (str(rhwp), "native"),
            (str(spec_root / "assets/spdf.ico"), "assets"),
            (str(spec_root / "assets/spdf_doc.ico"), "assets"),
            (str(spec_root / "assets/leaflet_ai.ico"), "assets"),

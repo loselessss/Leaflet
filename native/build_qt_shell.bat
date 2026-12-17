@@ -1,0 +1,73 @@
+@echo off
+setlocal EnableDelayedExpansion
+pushd "%~dp0.." || exit /b 1
+
+set "QT_DIR=%LEAFLET_QT_DIR%"
+if not defined QT_DIR (
+    for /d %%D in ("%CD%\build\qt-sdk\6.*") do (
+        if exist "%%D\msvc2022_64\lib\cmake\Qt6\Qt6Config.cmake" set "QT_DIR=%%D\msvc2022_64"
+    )
+)
+if not defined QT_DIR (
+    for /d %%D in ("C:\Qt\6.*") do (
+        if exist "%%D\msvc2022_64\lib\cmake\Qt6\Qt6Config.cmake" set "QT_DIR=%%D\msvc2022_64"
+    )
+)
+if not defined QT_DIR (
+    echo Qt 6 MSVC 64-bit SDK not found. Set LEAFLET_QT_DIR or install into build\qt-sdk.
+    popd
+    exit /b 1
+)
+
+set "VS_ROOT="
+for %%P in (
+    "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools"
+    "C:\Program Files\Microsoft Visual Studio\2022\BuildTools"
+    "C:\Program Files\Microsoft Visual Studio\2022\Community"
+    "C:\Program Files\Microsoft Visual Studio\2022\Professional"
+    "C:\Program Files\Microsoft Visual Studio\2022\Enterprise"
+) do (
+    if exist "%%~P\VC\Auxiliary\Build\vcvars64.bat" if not defined VS_ROOT set "VS_ROOT=%%~P"
+)
+if not defined VS_ROOT (
+    echo Visual Studio 2022 C++ x64 toolset not found.
+    popd
+    exit /b 1
+)
+
+call "%VS_ROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul || (
+    echo vcvars64.bat failed.
+    popd
+    exit /b 1
+)
+
+set "CMAKE_EXE="
+set "NINJA_EXE="
+set "VS_CMAKE=%VS_ROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake"
+if exist "%VS_CMAKE%\CMake\bin\cmake.exe" set "CMAKE_EXE=%VS_CMAKE%\CMake\bin\cmake.exe"
+if exist "%VS_CMAKE%\Ninja\ninja.exe" set "NINJA_EXE=%VS_CMAKE%\Ninja\ninja.exe"
+if not defined CMAKE_EXE set "CMAKE_EXE=cmake"
+
+set "BUILD_DIR=%CD%\build\qt-shell-build"
+set "OUT_DIR=%CD%\native\bin\qt_shell"
+if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
+
+if defined NINJA_EXE (
+    "%CMAKE_EXE%" -S "%CD%\native\qt_shell" -B "%BUILD_DIR%" -G Ninja ^
+        -DCMAKE_MAKE_PROGRAM="%NINJA_EXE%" ^
+        -DCMAKE_BUILD_TYPE=Release ^
+        -DCMAKE_PREFIX_PATH="%QT_DIR%" || (popd & exit /b 1)
+) else (
+    "%CMAKE_EXE%" -S "%CD%\native\qt_shell" -B "%BUILD_DIR%" -G "NMake Makefiles" ^
+        -DCMAKE_BUILD_TYPE=Release ^
+        -DCMAKE_PREFIX_PATH="%QT_DIR%" || (popd & exit /b 1)
+)
+
+"%CMAKE_EXE%" --build "%BUILD_DIR%" --config Release || (popd & exit /b 1)
+
+copy /Y "%BUILD_DIR%\leaflet-qt.exe" "%OUT_DIR%\leaflet-qt.exe" >nul || (popd & exit /b 1)
+"%QT_DIR%\bin\windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler --no-compiler-runtime "%OUT_DIR%\leaflet-qt.exe" || (popd & exit /b 1)
+
+echo Built and deployed: %OUT_DIR%\leaflet-qt.exe
+popd
+exit /b 0

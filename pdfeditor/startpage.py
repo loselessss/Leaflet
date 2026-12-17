@@ -18,9 +18,9 @@ from PyQt5.QtWidgets import (
 from . import settings
 from .icons import fluent_icon
 from .i18n import localize, tr
-from .meta import APP_NAME, APP_VERSION
+from .meta import APP_NAME, APP_VERSION, qa_suffix
 from .home_previews import HomePreviews
-from .hwpx import is_hwpx
+from .filetypes import is_hwpx
 from .paths import resource
 
 
@@ -78,9 +78,9 @@ class _PreviewDelegate(QStyledItemDelegate):
             painter.setPen(palette.color(QPalette.Text))
             painter.drawText(paper, Qt.AlignCenter, "PDF")
             painter.setPen(palette.color(QPalette.Disabled, QPalette.Text))
-            text = (localize("Password required", "암호 필요") if status == "locked" else
-                    localize("No preview", "미리보기 없음") if status == "unavailable" else
-                    localize("Preparing preview…", "미리보기 준비 중…"))
+            text = (localize('Password required', context='startpage') if status == "locked" else
+                    localize('No preview', context='startpage') if status == "unavailable" else
+                    localize('Preparing preview…', context='startpage'))
             painter.drawText(preview.adjusted(0, 75, 0, 0), Qt.AlignCenter, text)
         title = QRect(card.left() + 10, preview.bottom() + 8, card.width() - 20, 20)
         font = QFont(option.font)
@@ -234,8 +234,8 @@ class StartPage(QWidget):
         f.setPointSize(22)
         f.setBold(True)
         title.setFont(f)
-        self.mode_label = QLabel(localize("Reader mode", "읽기 모드")
-                                 if workspace_mode == "reader" else localize("Editor mode", "편집 모드"),
+        self.mode_label = QLabel(localize('Reader mode', context='startpage')
+                                 if workspace_mode == "reader" else localize('Editor mode', context='startpage'),
                                  self)
         self.mode_label.setObjectName("startWorkspaceMode")
         font = self.mode_label.font()
@@ -243,24 +243,20 @@ class StartPage(QWidget):
         font.setBold(True)
         self.mode_label.setFont(font)
         self.mode_label.setVisible(workspace_mode in ("reader", "editor"))
-        ver = QLabel("v%s" % APP_VERSION)
+        ver = QLabel("v%s%s" % (APP_VERSION, " · QA" if qa_suffix() else ""))
         ver.setObjectName("subtitle")
         ver.setWordWrap(True)
-        purpose = QLabel(localize(
-            "Read and annotate in Reader; edit text, organize pages and recognize scanned text in Editor.",
-            "리더에서 읽고 메모하세요. 편집기에서 글자와 페이지를 수정하고, OCR로 스캔 문자를 인식하세요."))
+        purpose = QLabel(localize('Read and annotate in Reader; edit text, organize pages and recognize scanned text in Editor.', context='startpage'))
         if workspace_mode == "reader":
-            purpose.setText(localize("Read, search and annotate PDFs in Reader mode.",
-                                    "현재 읽기 모드입니다. PDF를 읽고 검색하거나 주석을 추가할 수 있습니다."))
+            purpose.setText(localize('Read, search and annotate PDFs in Reader mode.', context='startpage'))
         elif workspace_mode == "editor":
-            purpose.setText(localize("Edit text, organize pages and run OCR in Editor mode.",
-                                    "현재 편집 모드입니다. 글자·페이지를 수정하거나 OCR을 실행할 수 있습니다."))
+            purpose.setText(localize('Edit text, organize pages and run OCR in Editor mode.', context='startpage'))
         purpose.setObjectName("subtitle")
         purpose.setWordWrap(True)
 
         # 시작 화면에서는 주 용도인 PDF를 전면에 둔다. PDF 호환 AI 열기는
         # 파일 메뉴와 드래그 앤 드롭에서 계속 지원한다.
-        btn = QPushButton("PDF 파일 열기...")
+        btn = QPushButton(tr("PDF 파일 열기..."))
         btn.setProperty("accent", True)
         btn.setIcon(fluent_icon("open", "#ffffff"))
         btn.setMinimumWidth(132)
@@ -284,8 +280,8 @@ class StartPage(QWidget):
         row = QHBoxLayout()
         row.addWidget(btn)
         target_mode = 'editor' if workspace_mode == 'reader' else 'reader'
-        self.switch_mode_button = QPushButton(localize('Switch to Editor', '편집 모드로 전환')
-            if target_mode == 'editor' else localize('Switch to Reader', '읽기 모드로 전환'), self)
+        self.switch_mode_button = QPushButton(localize('Switch to Editor', context='startpage')
+            if target_mode == 'editor' else localize('Switch to Reader', context='startpage'), self)
         self.switch_mode_button.setObjectName('startWorkspaceSwitch')
         self.switch_mode_button.setIcon(fluent_icon('magic_wand' if target_mode == 'editor' else 'open'))
         self.switch_mode_button.setVisible(workspace_switching and workspace_mode in ('reader', 'editor'))
@@ -315,9 +311,8 @@ class StartPage(QWidget):
         self.file_scroll.setVisible(file_history_enabled)
         if not file_history_enabled:
             root.addStretch(1)
-        self.fav_list = _FileList(localize("No favorites yet — right-click a recent PDF to add one.",
-            "즐겨찾기가 없습니다 — 최근 PDF를 우클릭하여 추가하세요."), self._previews)
-        self.recent_list = _FileList(localize("No recent PDFs yet.", "최근 연 PDF가 없습니다."), self._previews)
+        self.fav_list = _FileList(localize('No favorites yet — right-click a recent PDF to add one.', context='startpage'), self._previews)
+        self.recent_list = _FileList(localize('No recent PDFs yet.', context='startpage'), self._previews)
         for label, lst in (("★ 즐겨찾기", self.fav_list), ("최근 파일", self.recent_list)):
             head = QLabel(tr(label))
             head.setProperty("role", "cardTitle")
@@ -369,8 +364,8 @@ class StartPage(QWidget):
                 item.setHidden(hidden)
         self.fav_list.setFixedHeight(rows * self.fav_list.CELL_HEIGHT + 2 if rows else 56)
         self.more_favorites.setVisible(total_rows > default_rows)
-        self.more_favorites.setText(localize("Show less", "접기") if self._favorites_expanded else
-                                    localize("Show all (%d)", "모두 보기 (%d)") % count)
+        self.more_favorites.setText(localize('Show less', context='startpage') if self._favorites_expanded else
+                                    localize('Show all (%d)', context='startpage') % count)
         recent_count = self.recent_list.count()
         recent_rows = (recent_count + self.recent_list.columns - 1) // self.recent_list.columns
         empty = not recent_count or not self.recent_list.item(0).data(Qt.UserRole)
@@ -438,7 +433,7 @@ class StartPage(QWidget):
         if not p:
             return
         m = QMenu(self)
-        action = m.addAction("즐겨찾기에서 제거",
+        action = m.addAction(tr("즐겨찾기에서 제거"),
                              lambda _c=False: self._unfav(p))
         action.setIcon(fluent_icon("star_filled", "#0f6cbd"))
         m.exec_(self.fav_list.mapToGlobal(pos))
@@ -450,14 +445,14 @@ class StartPage(QWidget):
         m = QMenu(self)
         if settings.is_favorite(p):
             action = m.addAction(
-                "즐겨찾기에서 제거", lambda _c=False: self._unfav(p))
+                tr("즐겨찾기에서 제거"), lambda _c=False: self._unfav(p))
             action.setIcon(fluent_icon("star_filled", "#0f6cbd"))
         else:
             action = m.addAction(
-                "즐겨찾기에 추가", lambda _c=False: self._fav(p))
+                tr("즐겨찾기에 추가"), lambda _c=False: self._fav(p))
             action.setIcon(fluent_icon("star"))
         remove_action = m.addAction(
-            "최근 목록에서 제거", lambda _c=False: self._unrecent(p))
+            tr("최근 목록에서 제거"), lambda _c=False: self._unrecent(p))
         remove_action.setIcon(fluent_icon("delete"))
         m.exec_(self.recent_list.mapToGlobal(pos))
 

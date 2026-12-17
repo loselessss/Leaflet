@@ -1,0 +1,49 @@
+#pragma once
+
+#include <QByteArray>
+#include <QHash>
+#include <QObject>
+#include <QProcess>
+#include <QString>
+#include <QTemporaryDir>
+#include <QTimer>
+
+class SceneService : public QObject {
+    Q_OBJECT
+public:
+    explicit SceneService(QObject* parent = nullptr);
+    ~SceneService() override;
+
+    bool isAvailable() const { return !workerExe_.isEmpty(); }
+    QString unavailableReason() const { return unavailableReason_; }
+
+    void requestScene(int generation, const QString& pdfPath, int pageIndex, double scale, bool foreground);
+    void cancelAll();
+
+signals:
+    void sceneReady(int generation, int pageIndex, double scale, const QByteArray& lfscBytes, quint32 commands);
+    void sceneFailed(int generation, int pageIndex, const QString& reason);
+
+private slots:
+    void pollRequests();
+
+private:
+    struct PendingJob {
+        QString id;
+        int generation = 0;
+        int pageIndex = 0;
+        double scale = 1.0;
+        QString resultPath;
+    };
+
+    bool ensureWorkerRunning();
+    bool parseResultFile(const QString& path, QByteArray& outLfsc, quint32& outCommands, QString& outError) const;
+
+    QString workerExe_;
+    QString unavailableReason_;
+    QTemporaryDir serviceDir_;
+    QProcess* process_ = nullptr;
+    QTimer* pollTimer_ = nullptr;
+    QHash<QString, PendingJob> pending_;
+    quint64 nextSeq_ = 1;
+};

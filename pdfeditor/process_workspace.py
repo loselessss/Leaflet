@@ -136,9 +136,7 @@ class Channel(QObject):
         if self.peer and self.peer.status != "exited":
             self.peer.status = "disconnected"
             self.peer.channel = None
-        self.bridge.report(localize(
-            "Workspace connection closed. Reading and editing can continue independently.",
-            "작업 창 연결이 끊겼습니다. 읽기와 편집은 각각 계속할 수 있습니다."))
+        self.bridge.report(localize('Workspace connection closed. Reading and editing can continue independently.', context='process_workspace'))
 
 
 class WorkspaceBridge(QObject):
@@ -226,7 +224,7 @@ class WorkspaceBridge(QObject):
         self.pending[request["request_id"]] = time.monotonic()
         if handoff_source and (source is None or path):
             self.handoffs[request["request_id"]] = (shell, source)
-        self.report(localize("Opening a separate workspace process…", "별도 작업 프로세스를 여는 중…"))
+        self.report(localize('Opening a separate workspace process…', context='process_workspace'))
         return child
 
     def received(self, channel, message):
@@ -242,8 +240,8 @@ class WorkspaceBridge(QObject):
             opened = bool(message.get("ok"))
             if channel.peer:
                 channel.peer.status = "opened" if opened else "open_failed"
-            self.report(localize("Workspace opened.", "작업 창을 열었습니다.") if opened else
-                        localize("Document could not be opened in the workspace.", "작업 창에서 문서를 열지 못했습니다."))
+            self.report(localize('Workspace opened.', context='process_workspace') if opened else
+                        localize('Document could not be opened in the workspace.', context='process_workspace'))
             if opened and handoff is not None:
                 shell, source = handoff
                 QTimer.singleShot(
@@ -313,9 +311,7 @@ class WorkspaceBridge(QObject):
                 if getattr(tab.doc, "_source_revision", None) == revision:
                     continue
                 if tab._dirty:
-                    self.report(localize(
-                        "Reader refresh skipped to preserve unsaved annotations. Save As to keep them.",
-                        "미저장 주석을 유지하기 위해 리더 갱신을 건너뛰었습니다. 다른 이름으로 저장해 보관하세요."))
+                    self.report(localize('Reader refresh skipped to preserve unsaved annotations. Save As to keep them.', context='process_workspace'))
                     continue
                 if tab in self.copying:
                     self.refresh_latest[tab] = (path, revision)
@@ -350,8 +346,7 @@ class WorkspaceBridge(QObject):
             return
         del self.refreshing[tab]
         if error:
-            self.report(localize("Reader refresh skipped; the last good document is still open. ",
-                                 "리더 갱신을 건너뛰었습니다. 마지막 정상 문서를 유지합니다. ") + error)
+            self.report(localize('Reader refresh skipped; the last good document is still open. ', context='process_workspace') + error)
             return
         old = tab.doc
         if tab._dirty:
@@ -411,8 +406,7 @@ class WorkspaceBridge(QObject):
                 child.status = "exited"
             elif now - child.last_seen > TIMEOUT and child.status not in ("unresponsive", "disconnected"):
                 child.status = "unresponsive"
-                self.report(localize("The other workspace is not responding. The current window remains available; retry the mode switch to start a new process.",
-                                     "다른 작업 창이 응답하지 않습니다. 현재 창은 계속 사용할 수 있으며 모드 전환을 다시 시도하면 새 프로세스로 엽니다."))
+                self.report(localize('The other workspace is not responding. The current window remains available; retry the mode switch to start a new process.', context='process_workspace'))
         # Retain only a small diagnostic history; dropping old Popen instances
         # also releases their Windows process handles.
         ended = [child for child in self.children if child.status == "exited"]
@@ -425,12 +419,11 @@ class WorkspaceBridge(QObject):
                     if (child.request.get("request_id") == request and child.status not in
                             ("exited", "disconnected", "unresponsive")):
                         child.status = "open_timeout"
-                        self.report(localize("Opening the document timed out. The current window is unchanged; you can retry.",
-                                             "문서 열기 시간이 초과되었습니다. 현재 창은 유지되며 다시 시도할 수 있습니다."))
+                        self.report(localize('Opening the document timed out. The current window is unchanged; you can retry.', context='process_workspace'))
         for tab, (token, doc, started) in list(self.refreshing.items()):
             if now - started > TIMEOUT:
                 del self.refreshing[tab]
-                self.report(localize("Reader refresh timed out; keeping the last good document.", "리더 갱신 시간이 초과되어 마지막 정상 문서를 유지합니다."))
+                self.report(localize('Reader refresh timed out; keeping the last good document.', context='process_workspace'))
 
     @staticmethod
     def report(message):

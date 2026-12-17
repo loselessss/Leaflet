@@ -135,6 +135,9 @@ fn reader_apply_preview_zoom(view: &Object<'_>, zoom: f64, position: &Object<'_>
     let timer = view.getattr("_zoom_animation_timer")?;
     if keep_sharp && !timer.call_method0("isActive")?.is_truthy()? {
         view.call_method0("_settle_zoom_sharp")?;
+        if super::frame::motion_enabled(view)? {
+            view.call_method0("_schedule_visible_sharp_refine")?;
+        }
     }
     if !timer.call_method0("isActive")?.is_truthy()? && view.getattr("zoom")?.ne(old_zoom)? {
         view.call_method1("_schedule_vector_refine", (0,))?;
@@ -172,11 +175,15 @@ fn reader_start_zoom_animation(view: &Object<'_>, zoom: f64, position: &Object<'
             view.call_method0("_cancel_sharp_refine")?;
         }
         timer.call_method0("stop")?;
+        if animating && super::frame::motion_enabled(view)? {
+            update_viewport(view)?;
+            view.call_method0("_schedule_visible_sharp_refine")?;
+        }
         return Ok(());
     }
     view.call_method0("_cancel_sharp_refine")?;
     let position = if position.is_none() { viewport_center(view)? } else { position.clone() };
-    view.setattr("_zoom_animation_start", current)?;
+    view.setattr("_zoom_animation_start", &current)?;
     view.setattr("_zoom_animation_target", target)?;
     view.setattr("_zoom_animation_position", &position)?;
     let point = view.call_method1("mapToScene", (position,))?;
@@ -184,7 +191,12 @@ fn reader_start_zoom_animation(view: &Object<'_>, zoom: f64, position: &Object<'
     view.setattr("_zoom_animation_anchor", &anchor)?;
     view.setattr("_zoom_animation_started", monotonic.call0()?)?;
     timer.call_method1("start", (0,))?;
-    view.setattr("_zoom_sharp_after_frame", !view.getattr("_d2d_surface")?.is_none() && !anchor.is_none())?;
+    let adaptive = super::frame::motion_enabled(view)?;
+    if adaptive {
+        let ratio = target / current.extract::<f64>()?;
+        view.setattr("_lod_fast_motion", animating || !(0.8..=1.25).contains(&ratio))?;
+    }
+    view.setattr("_zoom_sharp_after_frame", !adaptive && !view.getattr("_d2d_surface")?.is_none() && !anchor.is_none())?;
     Ok(())
 }
 

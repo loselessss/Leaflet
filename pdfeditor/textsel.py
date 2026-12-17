@@ -162,11 +162,11 @@ class TextSelectMixin:
             [QRectF(w[0], w[1], w[2] - w[0], w[3] - w[1]) for w in self._selected])
         n = len(self._selected)
         if n:
-            self.statusBar().showMessage("%d개 단어 선택 — Ctrl+C로 복사" % n, 3000)
+            self.statusBar().showMessage(tr("%d개 단어 선택 — Ctrl+C로 복사" % n), 3000)
         elif (self.doc is not None and self._shell.workspace_mode != "reader"
                 and not self.doc.has_text(self.page_index)):
             self.statusBar().showMessage(
-                "이 페이지에는 텍스트 레이어가 없습니다 (스캔본) — OCR 필요", 3000)
+                tr("이 페이지에는 텍스트 레이어가 없습니다 (스캔본) — OCR 필요"), 3000)
         self._emit_selection_changed()
 
     def _clear_selection(self):
@@ -201,7 +201,7 @@ class TextSelectMixin:
             return
         text = words_to_text(self._selected)
         QApplication.clipboard().setText(text)
-        self.statusBar().showMessage("복사됨 (%d자)" % len(text), 3000)
+        self.statusBar().showMessage(tr("복사됨 (%d자)" % len(text)), 3000)
 
     def _cancel_layout_copy(self):
         job = getattr(self, "_layout_copy_job", None)
@@ -219,8 +219,7 @@ class TextSelectMixin:
             return
         import pymupdf
         if not self.doc._doc.permissions & pymupdf.PDF_PERM_COPY:
-            self.statusBar().showMessage(localize(
-                "This PDF does not allow copying text.", "이 PDF는 텍스트 복사를 허용하지 않습니다."), 6000)
+            self.statusBar().showMessage(localize('This PDF does not allow copying text.', context='textsel'), 6000)
             return
         self._cancel_layout_copy()
         from .layout_copy import LayoutCopyJob
@@ -228,8 +227,7 @@ class TextSelectMixin:
         generation = document.render_generation
         selected = list(self._selected) or None
         if not selected and not self._page_words(page):
-            self.statusBar().showMessage(localize(
-                "No text on this page. Run OCR first.", "텍스트가 없는 페이지입니다. 먼저 OCR을 실행해 주세요."), 6000)
+            self.statusBar().showMessage(localize('No text on this page. Run OCR first.', context='textsel'), 6000)
             return
         try:
             job = LayoutCopyJob(document, page, selected, self)
@@ -237,10 +235,10 @@ class TextSelectMixin:
             self.statusBar().showMessage(str(error), 6000)
             return
         self._layout_copy_job = job
-        dialog = QProgressDialog(localize("Analyzing reading order…", "읽기 순서 분석 중…"),
+        dialog = QProgressDialog(localize('Analyzing reading order…', context='textsel'),
                                  tr("취소"), 0, 0, self)
         self._layout_copy_dialog = dialog
-        dialog.setWindowTitle(localize("Copy in reading order", "읽기 순서로 복사"))
+        dialog.setWindowTitle(localize('Copy in reading order', context='textsel'))
         dialog.setWindowModality(Qt.WindowModal)
         dialog.canceled.connect(self._cancel_layout_copy)
 
@@ -255,12 +253,10 @@ class TextSelectMixin:
                     document.render_generation != generation or getattr(self, "_closing_doc", False)):
                 return
             if error:
-                self.statusBar().showMessage(localize(
-                    "Reading-order analysis failed: ", "읽기 순서 분석 실패: ") + error, 6000)
+                self.statusBar().showMessage(localize('Reading-order analysis failed: ', context='textsel') + error, 6000)
             elif text:
                 QApplication.clipboard().setText(text)
-                self.statusBar().showMessage(localize(
-                    "Copied (%d characters)", "복사됨 (%d자)") % len(text), 3000)
+                self.statusBar().showMessage(localize('Copied (%d characters)', context='textsel') % len(text), 3000)
 
         job.completed.connect(finished)
         dialog.show()
@@ -323,7 +319,7 @@ class TextSelectMixin:
             self._search_pos = -1
             self._apply_search_overlay()
             self._update_search_count()
-            self.statusBar().showMessage("검색 결과 없음: %s" % self._search_query, 3000)
+            self.statusBar().showMessage(tr("검색 결과 없음: %s" % self._search_query), 3000)
             return
         # 현재 페이지 이후의 첫 결과부터 (없으면 처음으로 감기)
         self._search_pos = 0
@@ -336,10 +332,8 @@ class TextSelectMixin:
     def _offer_search_ocr(self, query):
         if self._ocr_worker is not None:
             return
-        title = localize("Search scanned document", "스캔 문서 검색")
-        message = localize(
-            "This PDF has no searchable text. Run OCR to look for the term in this document? Search OCR leaves the PDF file untouched.",
-            "이 PDF에는 검색할 수 있는 텍스트가 없습니다. OCR로 이 문서에서 검색어를 찾을까요? 원본 PDF는 그대로 유지됩니다.")
+        title = localize('Search scanned document', context='textsel')
+        message = localize('This PDF has no searchable text. Run OCR to look for the term in this document? Search OCR leaves the PDF file untouched.', context='textsel')
         if QMessageBox.question(self, title, message, QMessageBox.Yes | QMessageBox.No,
                                 QMessageBox.No) != QMessageBox.Yes or not self._ocr_available():
             return
@@ -444,7 +438,7 @@ class TextSelectMixin:
     def _update_search_count(self):
         # 검색바의 "n/N" 라벨 — app.py가 만들어둔다.
         if not self._search_hits:
-            self._search_count.setText(localize("No results", "검색 결과 없음") if self._search_query else "")
+            self._search_count.setText(localize('No results', context='textsel') if self._search_query else "")
         else:
             self._search_count.setText(
                 "%d / %d" % (self._search_pos + 1, len(self._search_hits)))

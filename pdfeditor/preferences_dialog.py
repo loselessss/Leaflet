@@ -5,19 +5,19 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                             QScrollArea, QVBoxLayout, QWidget)
 
 from .i18n import localize
+from . import settings
+from .paths import is_packaged
 
 
 class PreferencesDialog(QDialog):
     def __init__(self, shell, open_defaults):
         super().__init__(shell)
-        self.setWindowTitle(localize("Preferences", "환경설정"))
+        self.setWindowTitle(localize('Preferences', context='preferences_dialog'))
         self.resize(560, 600)
         self.setMinimumWidth(460)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
-        hint = QLabel(localize(
-            "Changes are saved immediately. Language and renderer changes require a restart.",
-            "변경 사항은 즉시 저장됩니다. 언어와 렌더러 변경은 다시 실행하면 적용됩니다."))
+        hint = QLabel(localize('Changes are saved immediately. Language and renderer changes require a restart.', context='preferences_dialog'))
         hint.setWordWrap(True)
         layout.addWidget(hint)
         scroll = QScrollArea()
@@ -31,10 +31,15 @@ class PreferencesDialog(QDialog):
         for action in self.actions_menu.actions():
             if action.menu():
                 sections.addWidget(self._section(action.menu()))
-        system = QGroupBox(localize("System integration", "시스템 연결"))
+        system = QGroupBox(localize('System integration', context='preferences_dialog'))
         system_layout = QVBoxLayout(system)
-        defaults = QPushButton(localize(
-            "PDF default app / browser settings…", "PDF 기본 앱 / 브라우저 설정…"))
+        if shell._standalone and not is_packaged():
+            silent = QCheckBox(localize('Download updates in the background and install on exit', context='preferences_dialog'))
+            silent.setObjectName("silentInstall")
+            silent.setChecked(settings.silent_install_enabled())
+            silent.toggled.connect(settings.set_silent_install_enabled)
+            system_layout.addWidget(silent)
+        defaults = QPushButton(localize('PDF default app / browser settings…', context='preferences_dialog'))
         defaults.clicked.connect(open_defaults)
         system_layout.addWidget(defaults)
         sections.addWidget(system)
@@ -42,7 +47,7 @@ class PreferencesDialog(QDialog):
         scroll.setWidget(content)
         layout.addWidget(scroll)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.button(QDialogButtonBox.Close).setText(localize("Close", "닫기"))
+        buttons.button(QDialogButtonBox.Close).setText(localize('Close', context='preferences_dialog'))
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 

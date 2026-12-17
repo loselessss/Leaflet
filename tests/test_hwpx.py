@@ -205,3 +205,52 @@ class HwpxTests(unittest.TestCase):
                     archive.writestr("Preview/PrvImage.png", png.getvalue())
                 expected = None if size == (1, 1) else png.getvalue()
                 self.assertEqual(embedded_preview(self.path), expected)
+
+    def test_bundled_rhwp_renderer_supports_pdf_and_layout_commands(self):
+        import json
+        import subprocess
+        import pymupdf
+        from pdfeditor.hwpx import renderer_path
+        from pdfeditor.hwpx_memo_location import layout_sections
+
+        renderer = renderer_path()
+        if renderer is None:
+            self.skipTest("Bundled rhwp.exe is not staged")
+
+        env = dict(os.environ, RHWP_WEBFONT_OFFLINE="1")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        spec = Path(self.folder.name) / "spec.json"
+        spec.write_text(json.dumps({
+            "version": "1",
+            "title": "Renderer check",
+            "blocks": [
+                {"type": "paragraph", "text": "Leaflet HWPX verification text"},
+            ],
+        }), encoding="utf-8")
+        subprocess.run(
+            [renderer, "scaffold", str(spec), "-o", str(self.path)],
+            env=env, check=True, capture_output=True, creationflags=flags,
+        )
+
+        pdf_out = Path(self.folder.name) / "preview.pdf"
+        subprocess.run(
+            [renderer, "export-pdf", str(self.path), "-o", str(pdf_out), "--fallback-mono", "Malgun Gothic"],
+            env=env, check=True, capture_output=True, creationflags=flags,
+        )
+        with pymupdf.open(pdf_out) as doc:
+            self.assertGreaterEqual(doc.page_count, 1)
+            page_count = doc.page_count
+
+        pages_json = Path(self.folder.name) / "pages.json"
+        pages_res = subprocess.run(
+            [renderer, "dump-pages", str(self.path), "--json"],
+            env=env, check=True, capture_output=True, creationflags=flags,
+        )
+        pages_json.write_bytes(pages_res.stdout)
+        self.assertEqual(layout_sections(pages_json, page_count, 1), (0,) * page_count)
+
+        extents_res = subprocess.run(
+            [renderer, "dump-extents", str(self.path)],
+            env=env, check=True, capture_output=True, creationflags=flags,
+        )
+        self.assertIn(b"TextLine", extents_res.stdout)

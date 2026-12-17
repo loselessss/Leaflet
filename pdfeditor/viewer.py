@@ -48,7 +48,7 @@ class ViewerMixin(NavigationMixin):
         # 썸네일 스크롤 중 매번 렌더하면 버벅이므로 멈춘 뒤 한 번만 그린다.
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setSingleShot(True)
-        self._thumb_timer.timeout.connect(self._render_visible_thumbs)
+        self._thumb_timer.timeout.connect(self._queue_sidebar_refresh)
         self._thumb_worker = ReaderRaster(self, role="thumbnail")
         self._thumb_worker.ready.connect(self._finish_thumbnail_job)
         self._thumb_failed = set()
@@ -190,9 +190,7 @@ class ViewerMixin(NavigationMixin):
         self._sync_search_thumbnails()
         self.zoom_fit()
         self._schedule_thumbs()
-        self.statusBar().showMessage(localize(
-            "View rotated — the PDF file is unchanged.",
-            "화면만 회전했습니다 — PDF 파일은 변경되지 않습니다."), 3500)
+        self.statusBar().showMessage(localize('View rotated — the PDF file is unchanged.', context='viewer'), 3500)
         return True
 
     def _displayed_page_size(self, index):
@@ -388,7 +386,7 @@ class ViewerMixin(NavigationMixin):
             action.setChecked(key == mode)
         labels = {
             "none": tr("없음"), "thumbnails": tr("페이지 미리보기"),
-            "bookmarks": tr("책갈피"), "search": localize("Find in document", "문서 검색"),
+            "bookmarks": tr("책갈피"), "search": localize('Find in document', context='viewer'),
         }
         if mode == "thumbnails" and getattr(self, "_page_list_enabled", False):
             labels[mode] = tr("페이지 목록")
@@ -400,15 +398,11 @@ class ViewerMixin(NavigationMixin):
         self._sidebar_title.setText(labels[mode])
         if hasattr(self, "_sidebar_cycle_act"):
             self._sidebar_cycle_act.setToolTip(
-                localize(
-                    "Left panel: %s (click to cycle)",
-                    "왼쪽 패널: %s (클릭하여 전환)") % labels[mode])
+                localize('Left panel: %s (click to cycle)', context='viewer') % labels[mode])
             self._sidebar_cycle_act.setIcon(fluent_icon("sidebar_left"))
         if hasattr(self, "_sidebar_button"):
             self._sidebar_button.setIcon(fluent_icon("sidebar_left"))
-            self._sidebar_button.setToolTip(localize(
-                "Choose the left panel (current: %s)",
-                "왼쪽 패널 선택 (현재: %s)") % labels[mode])
+            self._sidebar_button.setToolTip(localize('Choose the left panel (current: %s)', context='viewer') % labels[mode])
         if persist and mode != "search":
             settings.set_sidebar_mode(mode)
 
@@ -450,25 +444,21 @@ class ViewerMixin(NavigationMixin):
             url = QUrl(link["uri"])
             if url.scheme().lower() not in ("http", "https", "mailto"):
                 QMessageBox.warning(
-                    self, tr("지원하지 않는 링크"), localize(
-                        "This link type is blocked for safety.\n\n%s"
-                        % link["uri"],
-                        "안전을 위해 이 링크 형식은 열지 않습니다.\n\n%s"
-                        % link["uri"]))
+                    self, tr("지원하지 않는 링크"), (localize('This link type is blocked for safety.\n\n%s', context='viewer') % link['uri']))
                 return
             QDesktopServices.openUrl(url)
             return
         QMessageBox.information(
-            self, tr("지원하지 않는 링크"), localize(
-                "PDF links that launch another file or program are blocked "
-                "for safety.",
-                "다른 파일이나 프로그램을 실행하는 PDF 링크는 안전을 위해 "
-                "열지 않습니다."))
+            self, tr("지원하지 않는 링크"), localize('PDF links that launch another file or program are blocked for safety.', context='viewer'))
 
     # --- 썸네일 ------------------------------------------------------
 
     def _schedule_thumbs(self, *, immediate=False):
         self._thumb_timer.start(0 if immediate else THUMB_SCROLL_IDLE_MS)
+
+    def _queue_sidebar_refresh(self):
+        from .ui_orchestrator import Lane, orchestrator
+        orchestrator().post(self._render_visible_thumbs, Lane.SIDEBAR)
 
     def _render_visible_thumbs(self):
         """보이는 항목 중 아직 안 그린 것만 렌더(레이지, 설계 §3.1)."""
@@ -511,7 +501,7 @@ class ViewerMixin(NavigationMixin):
         generation, row, width, ratio, rough = key
         searching = getattr(self, "_sidebar_mode", None) == "search"
         if (self.doc is document and document.render_generation == generation
-                and self.thumbs.isVisible() and row in self.thumbs.visible_rows()
+                and self.thumbs.item(row) is not None
                 and width == self.thumbs.thumbnail_width()
                 and (not rough or searching)
                 and (rough or ratio == render_pixel_ratio(self.thumbs))
@@ -542,7 +532,7 @@ class ViewerMixin(NavigationMixin):
         if visible:
             self._schedule_thumbs()
         else:
-            self._stop_thumbnail_jobs()
+            self._thumb_timer.stop()
 
     def on_thumbnail_width_changed(self, _width):
         """기존 아이콘은 유지하고 리사이즈가 멈추면 새 폭으로 교체한다."""

@@ -4,7 +4,8 @@ import os
 
 from PyQt5.QtCore import QRectF, Qt
 from PyQt5.QtWidgets import (
-    QFileDialog, QInputDialog, QMenu, QMessageBox, QToolTip,
+    QApplication, QFileDialog, QInputDialog, QMenu, QMessageBox,
+    QProgressDialog, QToolTip,
 )
 
 from .i18n import localize, tr
@@ -82,10 +83,8 @@ class AnnotMixin:
         dialog.setDefaultButton(QMessageBox.Save)
         _set_unsaved_button_texts(dialog)
         if annotation_mode:
-            dialog.setText(localize(
-                "Annotations have not been saved separately. Save them before closing?",
-                "아직 별도로 저장하지 못한 주석이 있습니다. 닫기 전에 저장할까요?"))
-            dialog.button(QMessageBox.Save).setText(localize("Save annotations", "주석 저장"))
+            dialog.setText(localize('Annotations have not been saved separately. Save them before closing?', context='annots'))
+            dialog.button(QMessageBox.Save).setText(localize('Save annotations', context='annots'))
         ret = dialog.exec_()
         if ret == QMessageBox.Save:
             return self.save()
@@ -117,12 +116,12 @@ class AnnotMixin:
             else:
                 self._save_document_file(self.doc.path, illustrator_compatible=compatibility)
         except Exception as e:
-            QMessageBox.critical(self, "저장 실패", "저장할 수 없습니다.\n\n%s" % e)
+            QMessageBox.critical(self, tr("저장 실패"), tr("저장할 수 없습니다.\n\n%s" % e))
             return False
         self._dirty = False
         self._recovery.clear()
         self._update_title()
-        self.statusBar().showMessage("저장됨: %s" % self.doc.path, 3000)
+        self.statusBar().showMessage(tr("저장됨: %s" % self.doc.path), 3000)
         return True
 
     @saving_command
@@ -134,25 +133,126 @@ class AnnotMixin:
         if self.doc.annotation_mode and not self.doc.annotations_in_pdf:
             return self._export_annotations_dialog()
         path, _ = QFileDialog.getSaveFileName(
-            self, "다른 이름으로 저장", suggested_pdf_path(self.doc.path),
-            "PDF 파일 (*.pdf)")
+            self, tr("다른 이름으로 저장"), suggested_pdf_path(self.doc.path),
+            tr("PDF 파일 (*.pdf)"))
         if not path:
             return False
         path = suggested_pdf_path(path)
-        from .save_options_core import has_illustrator_editing_data
+        same_path = (
+            os.path.normcase(os.path.abspath(path))
+            == os.path.normcase(os.path.abspath(self.doc.path))
+        )
+        from .save_options_core import (
+            RasterizeCancelledError, has_illustrator_editing_data,
+        )
         if self.doc.annotations_in_pdf:
-            options = (choose_save_options(self, compatibility_only=True)
-                       if has_illustrator_editing_data(self.doc._doc) else (False, False, None))
+            options = choose_save_options(
+                self,
+                reader_mode=True,
+                show_illustrator=has_illustrator_editing_data(self.doc._doc),
+                allow_rasterize=not self.doc.password_protected,
+            )
         else:
-            options = choose_save_options(self)
+            options = choose_save_options(
+                self,
+                allow_rasterize=not self.doc.password_protected,
+            )
         if options is None:
             return False
+        remove_metadata = bool(options[0])
+        remove_editing_data = bool(options[1])
+        illustrator_compatible = options[2] if len(options) > 2 else None
+        rasterize_dpi = options[3] if len(options) > 3 else None
+
+        if rasterize_dpi is not None:
+            if same_path and self.doc.annotations_in_pdf:
+                QMessageBox.warning(
+                    self,
+                    tr("다른 이름으로 저장"),
+                    localize(
+                        'Choose a different file name when saving as images from Reader so the original PDF is preserved.',
+                        context='save_options',
+                    ),
+                )
+                return False
+            if same_path and QMessageBox.question(
+                self,
+                tr("그림으로 저장"),
+                localize(
+                    'Overwriting the open file as an image PDF makes its text and objects permanently non-editable. Continue?',
+                    context='save_options',
+                ),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return False
+
+            progress = None
+            on_progress = None
+            if self.doc.page_count > 1:
+                progress = QProgressDialog(
+                    tr("페이지를 그림으로 변환하는 중..."),
+                    tr("취소"),
+                    0,
+                    self.doc.page_count,
+                    self,
+                )
+                progress.setWindowTitle(tr("그림으로 저장"))
+                progress.setWindowModality(Qt.WindowModal)
+                progress.setMinimumDuration(300)
+
+                def _update_progress(done, total):
+                    progress.setValue(done)
+                    QApplication.processEvents()
+                    return not progress.wasCanceled()
+
+                on_progress = _update_progress
+
+            try:
+                self._save_document_file(
+                    path,
+                    remove_metadata=remove_metadata,
+                    rasterize_dpi=rasterize_dpi,
+                    progress=on_progress,
+                )
+            except RasterizeCancelledError:
+                self.statusBar().showMessage(tr("저장이 취소되었습니다."), 3000)
+                return False
+            except Exception as e:
+                QMessageBox.critical(self, tr("저장 실패"), tr("저장할 수 없습니다.\n\n%s" % e))
+                return False
+            finally:
+                if progress is not None:
+                    progress.close()
+
+            if same_path:
+                if hasattr(self, "_reset_edit"):
+                    self._reset_edit()
+                if hasattr(self, "_edit_act"):
+                    self._edit_act.setChecked(False)
+                if hasattr(self, "_update_edit_actions"):
+                    self._update_edit_actions()
+                if hasattr(self, "_after_structure_changed"):
+                    self._after_structure_changed(keep_page=self.page_index)
+                else:
+                    self.refresh_editor_overview(reset=True)
+                self._dirty = False
+                self._recovered_unsaved = False
+                self._recovery.clear()
+                self._sync_favorite_action()
+                self._update_title()
+            self.statusBar().showMessage(tr("그림 PDF로 저장됨: %s" % path), 4000)
+            return True
+
         try:
-            self._save_document_file(path, remove_metadata=options[0],
-                                     remove_editing_data=options[1],
-                                     illustrator_compatible=options[2] if len(options) > 2 else None)
+            self._save_document_file(
+                path,
+                remove_metadata=remove_metadata,
+                remove_editing_data=remove_editing_data,
+                illustrator_compatible=illustrator_compatible,
+            )
         except Exception as e:
-            QMessageBox.critical(self, "저장 실패", "저장할 수 없습니다.\n\n%s" % e)
+            QMessageBox.critical(self, tr("저장 실패"), tr("저장할 수 없습니다.\n\n%s" % e))
             return False
         # 이후 Ctrl+S는 새 경로에 저장되도록 현재 문서를 갈아탄다.
         self.doc.path = path
@@ -161,14 +261,43 @@ class AnnotMixin:
         self._recovery.clear()
         self._sync_favorite_action()
         self._update_title()
-        self.statusBar().showMessage("저장됨: %s" % path, 3000)
+        self.statusBar().showMessage(tr("저장됨: %s" % path), 3000)
         return True
 
     def _save_document_file(self, path, *, remove_metadata=False, remove_editing_data=False,
-                            illustrator_compatible=None):
+                            illustrator_compatible=None, rasterize_dpi=None, progress=None):
+        if rasterize_dpi is not None:
+            same_path = (
+                os.path.normcase(os.path.abspath(path))
+                == os.path.normcase(os.path.abspath(self.doc.path))
+            )
+            if self.doc.annotations_in_pdf:
+                self.doc.export_image_pdf(
+                    path,
+                    dpi=rasterize_dpi,
+                    remove_metadata=remove_metadata,
+                    progress=progress,
+                )
+                return
+            revision = self.doc.save_as(
+                path,
+                remove_metadata=remove_metadata,
+                rasterize_dpi=rasterize_dpi,
+                progress=progress,
+            )
+            if same_path and self._shell.workspace_mode in ("reader", "editor"):
+                from .document_snapshot import file_revision
+                from .process_workspace import application_bridge
+                try:
+                    application_bridge().saved(path, revision or file_revision(path))
+                except OSError as error:
+                    self.statusBar().showMessage(str(error), 8000)
+            return
         options = {} if illustrator_compatible is None else {"illustrator_compatible": illustrator_compatible}
         if self.doc.annotations_in_pdf:
-            revision = self.doc.save_reader_pdf(path, **options)
+            revision = self.doc.save_reader_pdf(
+                path, remove_metadata=remove_metadata, **options
+            )
         else:
             revision = self.doc.save_as(path, remove_metadata=remove_metadata,
                                         remove_editing_data=remove_editing_data, **options)
@@ -190,7 +319,7 @@ class AnnotMixin:
         if self.doc is None:
             return
         if not self._selected:
-            self.statusBar().showMessage("먼저 텍스트를 드래그로 선택하세요", 3000)
+            self.statusBar().showMessage(tr("먼저 텍스트를 드래그로 선택하세요"), 3000)
             return
         lines = {}
         for w in self._selected:
@@ -219,7 +348,7 @@ class AnnotMixin:
         # 메모 위치 클릭이 손 도구의 이동으로 소비되지 않게 선택 도구로 전환.
         self.set_interaction_mode("select", announce=False)
         self._note_mode = True
-        self.statusBar().showMessage("메모를 붙일 위치를 클릭하세요 (Esc 취소)")
+        self.statusBar().showMessage(tr("메모를 붙일 위치를 클릭하세요 (Esc 취소)"))
 
     def cancel_note_mode(self):
         self._note_mode = False
@@ -255,7 +384,7 @@ class AnnotMixin:
 
     @annotation_command
     def _add_note_at(self, pt):
-        text, ok = QInputDialog.getMultiLineText(self, "메모 추가", "내용:")
+        text, ok = QInputDialog.getMultiLineText(self, tr("메모 추가"), tr("내용:"))
         if not ok or not text.strip():
             return
         if not self.doc.annotation_mode:
@@ -284,7 +413,7 @@ class AnnotMixin:
                 dialog.exec_()
                 return
             text, ok = QInputDialog.getMultiLineText(
-                self, "메모 편집", "내용:", a["text"])
+                self, tr("메모 편집"), tr("내용:"), a["text"])
             if ok:
                 if not self.doc.annotation_mode:
                     self._push_undo()
@@ -342,8 +471,8 @@ class AnnotMixin:
             return
         document = self.doc
         text, ok = QInputDialog.getMultiLineText(
-            self._annotation_manager or self, localize("Edit annotation comment", "주석 내용 편집"),
-            localize("Content:", "내용:"), annotation["text"])
+            self._annotation_manager or self, localize('Edit annotation comment', context='annots'),
+            localize('Content:', context='annots'), annotation["text"])
         if not ok or text == annotation["text"] or self.doc is not document:
             return
         current = self._managed_annotation(page, xref)
@@ -354,7 +483,7 @@ class AnnotMixin:
                 self._push_undo()
             document.set_note_text(page, xref, text)
         except Exception as error:
-            QMessageBox.warning(self, localize("Annotation edit failed", "주석 편집 실패"), str(error))
+            QMessageBox.warning(self, localize('Annotation edit failed', context='annots'), str(error))
             return
         self.refresh_page(page)
         self._annotation_changed()
@@ -367,7 +496,7 @@ class AnnotMixin:
         document = self.doc
         parent = self._annotation_manager or self
         answer = QMessageBox.question(parent, tr("주석 삭제"),
-            localize("Delete the selected annotation on page %d?", "%d쪽의 선택한 주석을 삭제할까요?") % (page + 1),
+            localize('Delete the selected annotation on page %d?', context='annots') % (page + 1),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes or self.doc is not document:
             return
@@ -394,14 +523,14 @@ class AnnotMixin:
             span = self._span_at(pt)
             if span is not None:
                 action = menu.addAction(
-                    localize("Element size...", "요소 크기..."),
+                    localize('Element size...', context='annots'),
                     lambda _c=False, p=pt: self.resize_span_at(p))
                 action.setIcon(fluent_icon("edit"))
                 menu.addAction(
-                    localize("Increase element 10%", "요소 10% 확대"),
+                    localize('Increase element 10%', context='annots'),
                     lambda _c=False, p=pt: self.resize_span_at(p, 1.1))
                 menu.addAction(
-                    localize("Decrease element 10%", "요소 10% 축소"),
+                    localize('Decrease element 10%', context='annots'),
                     lambda _c=False, p=pt: self.resize_span_at(p, 0.9))
                 menu.exec_(global_pos)
                 return
@@ -417,7 +546,7 @@ class AnnotMixin:
             return
         if self._selected:
             action = menu.addAction(
-                "선택 영역 형광펜",
+                tr("선택 영역 형광펜"),
                 lambda _c=False: self.highlight_selection())
             action.setIcon(fluent_icon("highlight"))
         a = self._annot_at(pt)
@@ -428,15 +557,15 @@ class AnnotMixin:
                 if len(first) > 30:
                     first = first[:30] + "…"
                 action = menu.addAction(
-                    "메모 편집: %s" % first,
+                    tr("메모 편집: %s" % first),
                     lambda _c=False, a=a: self.edit_annot(a))
                 action.setIcon(fluent_icon("edit"))
             action = menu.addAction(
-                "주석 삭제", lambda _c=False, a=a: self.delete_annot(a))
+                tr("주석 삭제"), lambda _c=False, a=a: self.delete_annot(a))
             action.setIcon(fluent_icon("delete"))
         else:
             action = menu.addAction(
-                "여기에 메모 추가",
+                tr("여기에 메모 추가"),
                 lambda _c=False, p=pt: self._add_note_at(p))
             action.setIcon(fluent_icon("note"))
         if menu.actions():

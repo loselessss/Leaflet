@@ -63,9 +63,7 @@ class PagesMixin:
             QMessageBox.warning(self, tr("TXT 책갈피 가져오기"), str(error))
             return
         if self.doc.bookmarks() and QMessageBox.question(
-                self, tr("TXT 책갈피 가져오기"), localize(
-                    "Replace the document's existing bookmarks?",
-                    "문서의 기존 책갈피를 바꿀까요?"),
+                self, tr("TXT 책갈피 가져오기"), localize("Replace the document's existing bookmarks?", context='pages'),
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No) != QMessageBox.Yes:
             return
@@ -111,9 +109,7 @@ class PagesMixin:
             for page in dialog.pages]
         existing = [path for path in outputs if os.path.exists(path)]
         if existing and QMessageBox.question(
-                self, tr("파일 덮어쓰기"), localize(
-                    "%d image files already exist. Overwrite them?" % len(existing),
-                    "같은 이름의 이미지 %d개가 있습니다. 덮어쓸까요?" % len(existing)),
+                self, tr("파일 덮어쓰기"), (localize('%d image files already exist. Overwrite them?', context='pages') % len(existing)),
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No) != QMessageBox.Yes:
             return
@@ -126,9 +122,7 @@ class PagesMixin:
             QMessageBox.critical(
                 self, tr("PDF를 이미지로"), str(error))
             return
-        self.statusBar().showMessage(localize(
-            "%d images saved to %s" % (len(outputs), folder),
-            "%d개 이미지 저장됨: %s" % (len(outputs), folder)), 6000)
+        self.statusBar().showMessage((localize('%d images saved to %s', context='pages') % (len(outputs), folder)), 6000)
 
     @editing_command
     def organizer_move_pages(self, rows, at):
@@ -138,7 +132,7 @@ class PagesMixin:
             order, new_rows = page_order_after_move(
                 self.doc.page_count, rows, at)
         except ValueError as error:
-            QMessageBox.warning(self, "페이지 이동", str(error))
+            QMessageBox.warning(self, tr("페이지 이동"), str(error))
             return None
         if order == list(range(self.doc.page_count)):
             return new_rows
@@ -146,8 +140,8 @@ class PagesMixin:
             return None
         self.show_page(new_rows[0])
         self.statusBar().showMessage(
-            "%d개 페이지를 %d페이지 위치로 이동" %
-            (len(new_rows), new_rows[0] + 1), 3000)
+            tr("%d개 페이지를 %d페이지 위치로 이동" %
+            (len(new_rows), new_rows[0] + 1)), 3000)
         return new_rows
 
     @editing_command
@@ -159,7 +153,7 @@ class PagesMixin:
         self._after_structure_changed(keep_page=keep)
         self.mark_dirty()
         self.statusBar().showMessage(
-            "%d개 페이지 삭제" % len(rows), 3000)
+            tr("%d개 페이지 삭제" % len(rows)), 3000)
         return keep
 
     @editing_command
@@ -184,9 +178,9 @@ class PagesMixin:
                         break
                     except PasswordRequired:
                         password, ok = QInputDialog.getText(
-                            self, "암호 필요",
-                            "%s 파일의 비밀번호를 입력하세요."
-                            % os.path.basename(path), QLineEdit.Password)
+                            self, tr("암호 필요"),
+                            tr("%s 파일의 비밀번호를 입력하세요."
+                            % os.path.basename(path)), QLineEdit.Password)
                         if not ok:
                             raise _MergeCancelled()
                 total += count
@@ -206,13 +200,13 @@ class PagesMixin:
             self._redo_structural = redo_structural_before
             self._update_edit_actions()
             QMessageBox.critical(
-                self, "PDF 추가 실패",
-                "PDF를 추가할 수 없습니다.\n\n%s" % error)
+                self, tr("PDF 추가 실패"),
+                tr("PDF를 추가할 수 없습니다.\n\n%s" % error))
             return 0
         self._after_structure_changed(keep_page=at)
         self.mark_dirty()
         self.statusBar().showMessage(
-            "%d개 파일에서 %d페이지 추가" % (len(paths), total), 5000)
+            tr("%d개 파일에서 %d페이지 추가" % (len(paths), total)), 5000)
         return total
 
     # --- 회전 ----------------------------------------------------------
@@ -244,12 +238,12 @@ class PagesMixin:
             return
         if self.doc.page_count <= 1:
             QMessageBox.information(
-                self, "삭제 불가", "마지막 한 페이지는 삭제할 수 없습니다.")
+                self, tr("삭제 불가"), tr("마지막 한 페이지는 삭제할 수 없습니다."))
             return
         ret = QMessageBox.question(
-            self, "페이지 삭제",
-            "%d쪽을 삭제할까요? (Ctrl+Z로 되돌릴 수 있습니다)"
-            % (self.page_index + 1))
+            self, tr("페이지 삭제"),
+            tr("%d쪽을 삭제할까요? (Ctrl+Z로 되돌릴 수 있습니다)"
+            % (self.page_index + 1)))
         if ret != QMessageBox.Yes:
             return
         self._push_undo(structural=True)
@@ -264,7 +258,7 @@ class PagesMixin:
         if self.doc is None:
             return
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "병합할 PDF/Illustrator 파일 선택 (여러 파일 선택 가능)",
+            self, tr("병합할 PDF/Illustrator 파일 선택 (여러 파일 선택 가능)"),
             "", tr(DOCUMENT_OPEN_FILTER))
         if not paths:
             return
@@ -287,8 +281,8 @@ class PagesMixin:
                         break
                     except PasswordRequired:
                         password, ok = QInputDialog.getText(
-                            self, "암호 필요",
-                            "%s 파일의 비밀번호를 입력하세요." % os.path.basename(path),
+                            self, tr("암호 필요"),
+                            tr("%s 파일의 비밀번호를 입력하세요." % os.path.basename(path)),
                             QLineEdit.Password)
                         if not ok:
                             raise _MergeCancelled()
@@ -302,7 +296,7 @@ class PagesMixin:
             self._redo_structural = redo_structural_before
             self._update_edit_actions()
             self._after_structure_changed(keep_page=keep_page)
-            self.statusBar().showMessage("PDF 병합이 취소되었습니다.", 3000)
+            self.statusBar().showMessage(tr("PDF 병합이 취소되었습니다."), 3000)
             return
         except Exception as e:
             # 여러 파일 중 하나라도 실패하면 앞에서 삽입한 파일까지 되돌린다.
@@ -314,13 +308,13 @@ class PagesMixin:
             self._update_edit_actions()
             self._after_structure_changed(keep_page=keep_page)
             QMessageBox.critical(
-                self, "병합 실패", "PDF를 병합할 수 없습니다.\n\n%s" % e)
+                self, tr("병합 실패"), tr("PDF를 병합할 수 없습니다.\n\n%s" % e))
             return
         first_inserted_page = self.page_index + 1
         self._after_structure_changed(keep_page=first_inserted_page)
         self.mark_dirty()
         self.statusBar().showMessage(
-            "%d개 파일, %d페이지 병합됨" % (len(paths), total_pages), 5000)
+            tr("%d개 파일, %d페이지 병합됨" % (len(paths), total_pages)), 5000)
 
     @editing_command
     def split_pdf(self):
@@ -328,7 +322,7 @@ class PagesMixin:
         if self.doc is None:
             return
         spec, ok = QInputDialog.getText(
-            self, "PDF 분리",
+            self, tr("PDF 분리"),
             "분리할 페이지 범위를 입력하세요.\n"
             "* = 모든 페이지를 낱장으로 분리\n"
             "세미콜론(;)마다 별도 PDF: 1-3;4,6;7-9",
@@ -338,11 +332,11 @@ class PagesMixin:
         try:
             groups = parse_page_groups(spec, self.doc.page_count)
         except ValueError as e:
-            QMessageBox.warning(self, "범위 확인", str(e))
+            QMessageBox.warning(self, tr("범위 확인"), str(e))
             return
 
         folder = QFileDialog.getExistingDirectory(
-            self, "분리한 PDF를 저장할 폴더", os.path.dirname(self.doc.path))
+            self, tr("분리한 PDF를 저장할 폴더"), os.path.dirname(self.doc.path))
         if not folder:
             return
 
@@ -356,8 +350,8 @@ class PagesMixin:
         existing = [path for path in outputs if os.path.exists(path)]
         if existing:
             answer = QMessageBox.question(
-                self, "파일 덮어쓰기",
-                "같은 이름의 파일 %d개가 있습니다. 모두 덮어쓸까요?" % len(existing))
+                self, tr("파일 덮어쓰기"),
+                tr("같은 이름의 파일 %d개가 있습니다. 모두 덮어쓸까요?" % len(existing)))
             if answer != QMessageBox.Yes:
                 return
 
@@ -368,11 +362,11 @@ class PagesMixin:
                 completed += 1
         except Exception as e:
             QMessageBox.critical(
-                self, "분리 실패",
-                "%d개 파일을 저장한 뒤 중단되었습니다.\n\n%s" % (completed, e))
+                self, tr("분리 실패"),
+                tr("%d개 파일을 저장한 뒤 중단되었습니다.\n\n%s" % (completed, e)))
             return
         self.statusBar().showMessage(
-            "%d개 PDF로 분리됨: %s" % (len(outputs), folder), 7000)
+            tr("%d개 PDF로 분리됨: %s" % (len(outputs), folder)), 7000)
 
     @editing_command
     def extract_current_page(self):
@@ -383,16 +377,16 @@ class PagesMixin:
         suggest = os.path.join(os.path.dirname(self.doc.path),
                                "%s_p%d.pdf" % (base, self.page_index + 1))
         path, _ = QFileDialog.getSaveFileName(
-            self, "현재 페이지 추출", suggest, "PDF 파일 (*.pdf)")
+            self, tr("현재 페이지 추출"), suggest, tr("PDF 파일 (*.pdf)"))
         if not path:
             return
         try:
             self.doc.extract_pages([self.page_index], path)
         except Exception as e:
             QMessageBox.critical(
-                self, "추출 실패", "저장할 수 없습니다.\n\n%s" % e)
+                self, tr("추출 실패"), tr("저장할 수 없습니다.\n\n%s" % e))
             return
-        self.statusBar().showMessage("추출됨: %s" % path, 5000)
+        self.statusBar().showMessage(tr("추출됨: %s" % path), 5000)
 
     # --- 구조 변경 후 갱신 -------------------------------------------------
 

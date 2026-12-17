@@ -9,7 +9,7 @@ from .icons import fluent_icon
 
 class AppearanceMenu(QMenu):
     def __init__(self, parent=None):
-        super().__init__(localize('Dark mode', '다크 모드'), parent)
+        super().__init__(localize('Dark mode', context='appearance'), parent)
         self.setObjectName('appearanceMenu')
         self.setIcon(fluent_icon('moon'))
         self.setToolTipsVisible(True)
@@ -18,10 +18,10 @@ class AppearanceMenu(QMenu):
         group.setExclusive(True)
         self.mode_actions = {}
         for mode, label in (
-                ('system', localize('Follow Windows settings', 'Windows 설정 따르기')),
-                ('light', localize('Light mode', '밝은 모드')),
-                ('dark', localize('Dark mode (include document)', '다크 모드 (문서 포함)')),
-                ('dark_ui', localize('Dark mode (exclude document)', '다크 모드 (문서 제외)'))):
+                ('system', localize('Follow Windows settings', context='appearance')),
+                ('light', localize('Light mode', context='appearance')),
+                ('dark', localize('Dark mode (include document)', context='appearance')),
+                ('dark_ui', localize('Dark mode (exclude document)', context='appearance'))):
             action = menu.addAction(label)
             action.setCheckable(True)
             group.addAction(action)
@@ -48,7 +48,7 @@ class AppearanceMenu(QMenu):
             else:
                 settings.set_theme_mode(mode)
         except OSError as error:
-            QMessageBox.warning(self, localize('Appearance', '화면 테마'), str(error))
+            QMessageBox.warning(self, localize('Appearance', context='appearance'), str(error))
             self._sync()
             return
         self.controller.refresh()
@@ -58,15 +58,13 @@ class ThemeButton(QToolButton):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName('themeRibbonButton')
-        self.setText(localize('Dark mode', '다크 모드'))
+        self.setText(localize('Dark mode', context='appearance'))
         self.setAccessibleName(self.text())
         self.setIcon(fluent_icon('moon'))
         self.setIconSize(QSize(20, 20))
         self.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self.setCheckable(True)
-        self.setToolTip(localize(
-            'Switch light/dark mode. More options: View → Dark mode.',
-            '밝은 모드와 다크 모드를 전환합니다. 세부 설정: 보기 → 다크 모드'))
+        self.setToolTip(localize('Switch light/dark mode. More options: View → Dark mode.', context='appearance'))
         self.appearance_menu = AppearanceMenu(self)
         self.controller = self.appearance_menu.controller
         self.mode_actions = self.appearance_menu.mode_actions
@@ -78,9 +76,8 @@ class ThemeButton(QToolButton):
 
     def _sync(self):
         self.setChecked(bool(self.controller.dark))
-        choice = localize('include document', '문서 포함') if settings.document_night() else localize('exclude document', '문서 제외')
-        self.setToolTip(localize('Dark mode (%s). Right-click to choose include/exclude document.',
-            '다크 모드 (%s). 우클릭으로 문서 포함·제외 선택') % choice)
+        choice = localize('include document', context='appearance') if settings.document_night() else localize('exclude document', context='appearance')
+        self.setToolTip(localize('Dark mode (%s). Right-click to choose include/exclude document.', context='appearance') % choice)
 
     def contextMenuEvent(self, event):
         self.appearance_menu.exec_(event.globalPos())

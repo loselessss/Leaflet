@@ -18,6 +18,8 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 from zipfile import BadZipFile, ZipFile
 
+from .filetypes import is_hwpx
+
 
 _PARAGRAPH = "http://www.hancom.co.kr/hwpml/2011/paragraph "
 _SECTION_ROOT = "http://www.hancom.co.kr/hwpml/2011/section sec"
@@ -27,10 +29,6 @@ _LINE_TEXT_POSITION = re.compile(rb'''(\stextpos\s*=\s*["'])([0-9]+)''')
 _SECTION_LIMIT = 32 * 1024**2
 _PACKAGE_LIMIT = 512 * 1024**2
 HWPX_ERRORS = (BadZipFile, expat.ExpatError, OSError, ValueError, RuntimeError)
-
-
-def is_hwpx(path):
-    return Path(path).suffix.lower() == ".hwpx"
 
 
 def renderer_path():

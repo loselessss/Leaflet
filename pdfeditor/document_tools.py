@@ -74,9 +74,7 @@ class DocumentToolsMixin:
     def delete_bookmark(self, index):
         if self.doc is None:
             return
-        if QMessageBox.question(self, tr("책갈피 삭제"), localize(
-                "Delete this bookmark and its child bookmarks?",
-                "이 책갈피와 하위 책갈피를 삭제할까요?"),
+        if QMessageBox.question(self, tr("책갈피 삭제"), localize('Delete this bookmark and its child bookmarks?', context='document_tools'),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No
                 ) == QMessageBox.Yes:
             self.apply_document_change(lambda: self.doc.delete_bookmark(index))

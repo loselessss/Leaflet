@@ -70,9 +70,7 @@ class UpdateDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 22)
         layout.setSpacing(14)
-        title = QLabel(localize(
-            "<h3>Leaflet %s is available.</h3>" % update.version,
-            "<h3>Leaflet %s 업데이트가 있습니다.</h3>" % update.version))
+        title = QLabel((localize('<h3>Leaflet %s is available.</h3>', context='update_dialog') % update.version))
         title.setWordWrap(True)
         layout.addWidget(title)
         form = QFormLayout()
@@ -170,7 +168,7 @@ class UpdateDialog(QDialog):
     def _on_failed(self, message):
         self.status.setText(message)
         if "취소" not in message:
-            QMessageBox.warning(self, "업데이트 다운로드 실패", message)
+            QMessageBox.warning(self, tr("업데이트 다운로드 실패"), message)
 
     def _on_finished(self):
         worker = self._worker

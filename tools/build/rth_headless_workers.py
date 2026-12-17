@@ -2,7 +2,7 @@
 import sys
 
 if any(flag in sys.argv for flag in (
-        "--pdf-layout-worker", "--pdf-raster-worker", "--gpu-scene-worker")):
+        "--pdf-layout-worker", "--pdf-raster-worker", "--gpu-scene-worker", "--session-worker")):
     # The standard hook creates embedded qt.conf by importing QtCore, even
     # before our headless entry-point branch. ORT must remain isolated from it.
     from _pyi_rth_utils import qt

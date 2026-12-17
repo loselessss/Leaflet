@@ -1,0 +1,1795 @@
+#include "dx12_canvas.h"
+
+#include "scene_service.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QClipboard>
+#include <QContextMenuEvent>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QMetaObject>
+#include <QMouseEvent>
+#include <QPointer>
+#include <QResizeEvent>
+#include <QRunnable>
+#include <QThreadPool>
+#include <QWheelEvent>
+#include <QWindow>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <vector>
+#include <windows.h>
+
+namespace {
+
+constexpr double kPageGap = 16.0;
+constexpr double kCanvasMargin = 20.0;
+constexpr double kMinZoom = 0.25;
+constexpr double kMaxZoom = 32.0;
+
+QString utf16ZString(const wchar_t* buf, size_t maxLen) {
+    size_t len = 0;
+    while (len < maxLen && buf[len] != L'\0') {
+        ++len;
+    }
+    return QString::fromWCharArray(buf, static_cast<int>(len));
+}
+
+class CpuRenderTask : public QRunnable {
+public:
+    CpuRenderTask(
+        QPointer<Dx12Canvas> target,
+        int generation,
+        QString pdfPath,
+        int pageIndex,
+        double scale
+    )
+        : target_(std::move(target))
+        , generation_(generation)
+        , pdfPath_(std::move(pdfPath))
+        , pageIndex_(pageIndex)
+        , scale_(scale) {}
+
+    void run() override {
+        QImage image = PdfBridge::instance().renderBgra(
+            pdfPath_, pageIndex_, static_cast<float>(scale_), 2048);
+        QPointer<Dx12Canvas> target = target_;
+        const int gen = generation_;
+        const int page = pageIndex_;
+        const double sc = scale_;
+        QMetaObject::invokeMethod(
+            qApp,
+            [target, gen, page, sc, image = std::move(image)]() {
+                if (target) {
+                    target->handleCpuRendered(gen, page, sc, image);
+                }
+            },
+            Qt::QueuedConnection
+        );
+    }
+
+private:
+    QPointer<Dx12Canvas> target_;
+    int generation_;
+    QString pdfPath_;
+    int pageIndex_;
+    double scale_;
+};
+
+class CpuSharpTask : public QRunnable {
+public:
+    CpuSharpTask(
+        QPointer<Dx12Canvas> target,
+        int generation,
+        QString pdfPath,
+        int pageIndex,
+        double scale,
+        QRectF pageClip
+    )
+        : target_(std::move(target))
+        , generation_(generation)
+        , pdfPath_(std::move(pdfPath))
+        , pageIndex_(pageIndex)
+        , scale_(scale)
+        , pageClip_(pageClip) {}
+
+    void run() override {
+        PdfClipRender rendered = PdfBridge::instance().renderClipBgra(
+            pdfPath_, pageIndex_, static_cast<float>(scale_), pageClip_, 4096);
+        QPointer<Dx12Canvas> target = target_;
+        const int gen = generation_;
+        const int page = pageIndex_;
+        const double sc = scale_;
+        QMetaObject::invokeMethod(
+            qApp,
+            [target, gen, page, sc, rendered = std::move(rendered)]() {
+                if (target) {
+                    target->handleCpuSharpRendered(gen, page, sc, rendered.actualPageRect, rendered.image);
+                }
+            },
+            Qt::QueuedConnection
+        );
+    }
+
+private:
+    QPointer<Dx12Canvas> target_;
+    int generation_;
+    QString pdfPath_;
+    int pageIndex_;
+    double scale_;
+    QRectF pageClip_;
+};
+
+class NightMaskTask : public QRunnable {
+public:
+    NightMaskTask(
+        QPointer<Dx12Canvas> target,
+        int generation,
+        QString pdfPath,
+        int pageIndex
+    )
+        : target_(std::move(target))
+        , generation_(generation)
+        , pdfPath_(std::move(pdfPath))
+        , pageIndex_(pageIndex) {}
+
+    void run() override {
+        const auto& api = loadD2dApi();
+        bool skipped = true;
+        QImage maskImg;
+
+        if (api.isLoaded() && api.document_night_mask) {
+            QImage preview = PdfBridge::instance().renderBgra(pdfPath_, pageIndex_, 0.6f, 512);
+            if (!preview.isNull()) {
+                const QImage src = (preview.format() == QImage::Format_ARGB32)
+                                       ? preview
+                                       : preview.convertToFormat(QImage::Format_ARGB32);
+                const std::uint32_t w = static_cast<std::uint32_t>(src.width());
+                const std::uint32_t h = static_cast<std::uint32_t>(src.height());
+                std::vector<unsigned char> coverage(static_cast<size_t>(w) * h, 0);
+                std::uint32_t flags = 0;
+                const std::int32_t hr = api.document_night_mask(
+                    src.constBits(), w, h, static_cast<std::uint32_t>(src.bytesPerLine()),
+                    coverage.data(), &flags);
+                if (hr == 0) {
+                    QImage out(static_cast<int>(w), static_cast<int>(h), QImage::Format_ARGB32_Premultiplied);
+                    if (!out.isNull()) {
+                        for (std::uint32_t y = 0; y < h; ++y) {
+                            auto* dst = reinterpret_cast<std::uint32_t*>(out.scanLine(static_cast<int>(y)));
+                            const unsigned char* covRow = coverage.data() + static_cast<size_t>(y) * w;
+                            for (std::uint32_t x = 0; x < w; ++x) {
+                                dst[x] = static_cast<std::uint32_t>(covRow[x]) << 24;
+                            }
+                        }
+                        maskImg = std::move(out);
+                        skipped = false;
+                    }
+                }
+            }
+        }
+
+        QPointer<Dx12Canvas> target = target_;
+        const int gen = generation_;
+        const int page = pageIndex_;
+        QMetaObject::invokeMethod(
+            qApp,
+            [target, gen, page, skipped, maskImg = std::move(maskImg)]() {
+                if (target) {
+                    target->handleNightMaskReady(gen, page, skipped, maskImg);
+                }
+            },
+            Qt::QueuedConnection
+        );
+    }
+
+private:
+    QPointer<Dx12Canvas> target_;
+    int generation_;
+    QString pdfPath_;
+    int pageIndex_;
+};
+
+} // namespace
+
+Dx12Canvas::Dx12Canvas(SceneService* service, QWidget* parent)
+    : QWidget(parent)
+    , service_(service) {
+    setAttribute(Qt::WA_NativeWindow, true);
+    setAttribute(Qt::WA_PaintOnScreen, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
+    setCursor(Qt::IBeamCursor);
+
+    settleTimer_.setSingleShot(true);
+    settleTimer_.setInterval(120);
+    connect(&settleTimer_, &QTimer::timeout, this, &Dx12Canvas::onSettleTimeout);
+
+    if (service_) {
+        connect(service_, &SceneService::sceneReady, this, &Dx12Canvas::onSceneReady);
+        connect(service_, &SceneService::sceneFailed, this, &Dx12Canvas::onSceneFailed);
+    }
+}
+
+Dx12Canvas::~Dx12Canvas() {
+    releaseDocumentResources();
+    releaseSurface();
+}
+
+void Dx12Canvas::setDocument(const QString& path, const PdfInfo& info) {
+    releaseDocumentResources();
+    ++generation_;
+    pdfPath_ = path;
+    pageSizes_ = info.pageSizes;
+    isCmyk_ = info.isCmyk;
+    viewRotation_ = 0;
+    currentPage_ = 0;
+    scrollX_ = 0.0;
+    scrollY_ = 0.0;
+    firstFrameEmitted_ = false;
+    sharpRequested_ = false;
+    searchHits_.clear();
+    activeSearchIndex_ = -1;
+    clearSelection();
+    if (isVisible() && width() > 200) {
+        pendingInitialFitWidth_ = false;
+        fitWidth();
+    } else {
+        pendingInitialFitWidth_ = true;
+        zoom_ = 1.0;
+        clampScroll();
+        emit zoomChanged(zoom_);
+        emitScrollMetrics();
+    }
+    update();
+}
+
+void Dx12Canvas::clearDocument() {
+    releaseDocumentResources();
+    ++generation_;
+    pendingInitialFitWidth_ = false;
+    pdfPath_.clear();
+    pageSizes_.clear();
+    isCmyk_ = false;
+    currentPage_ = 0;
+    scrollX_ = 0.0;
+    scrollY_ = 0.0;
+    firstFrameEmitted_ = false;
+    searchHits_.clear();
+    activeSearchIndex_ = -1;
+    clearSelection();
+    emitScrollMetrics();
+    update();
+}
+
+void Dx12Canvas::releaseDocumentResources() {
+    const auto& api = loadD2dApi();
+    if (api.isLoaded()) {
+        if (surface_ && api.cancel_sharp) {
+            api.cancel_sharp(surface_);
+        }
+        for (const SceneEntry& e : sceneCache_) {
+            if (e.scene && api.destroy_scene) {
+                api.destroy_scene(e.scene);
+            }
+        }
+        for (const BitmapEntry& b : bitmapCache_) {
+            if (b.bitmap && api.destroy_bitmap) {
+                api.destroy_bitmap(b.bitmap);
+            }
+        }
+        for (const CpuSharpEntry& s : cpuSharpCache_) {
+            if (s.bitmap && api.destroy_bitmap) {
+                api.destroy_bitmap(s.bitmap);
+            }
+        }
+        for (const NightMaskEntry& n : nightMaskCache_) {
+            if (n.bitmap && api.destroy_bitmap) {
+                api.destroy_bitmap(n.bitmap);
+            }
+        }
+    }
+    sceneCache_.clear();
+    bitmapCache_.clear();
+    cpuSharpCache_.clear();
+    nightMaskCache_.clear();
+    pendingGpu_.clear();
+    pendingCpu_.clear();
+    pendingCpuSharp_.clear();
+    pendingNight_.clear();
+    gpuUnsupportedPages_.clear();
+    gpuFallbackReasons_.clear();
+}
+
+void Dx12Canvas::ensureSurface() {
+    const auto& api = loadD2dApi();
+    if (!api.isLoaded()) {
+        return;
+    }
+    const qreal dpr = std::max(1.0, devicePixelRatioF());
+    const quint32 physW = std::max<quint32>(1, static_cast<quint32>(std::lround(width() * dpr)));
+    const quint32 physH = std::max<quint32>(1, static_cast<quint32>(std::lround(height() * dpr)));
+    const float dpi = static_cast<float>(96.0 * dpr);
+
+    if (!surface_) {
+        info_ = {};
+        info_.struct_size = sizeof(SpdfD2DInfo);
+        const std::int32_t hr = api.create_surface(
+            static_cast<std::uintptr_t>(winId()), physW, physH, dpi, &info_, &surface_);
+        if (hr < 0 || !surface_) {
+            backendLabel_ = QStringLiteral("오류");
+            emit statusMessage(QStringLiteral("GPU 표면 초기화 실패 (HRESULT 0x%1)")
+                                   .arg(static_cast<quint32>(hr), 8, 16, QLatin1Char('0')));
+            return;
+        }
+        surfaceW_ = physW;
+        surfaceH_ = physH;
+        surfaceDpi_ = dpi;
+        nightLutUploaded_ = false;
+        adapterName_ = utf16ZString(info_.adapter_name, SPDF_D2D_ADAPTER_NAME_LENGTH);
+        const std::uint32_t res = api.gpu_backend_resources ? api.gpu_backend_resources(surface_) : 0u;
+        isDx12_ = (res & 1u) != 0u;
+        if (cpuMode_) {
+            backendLabel_ = QStringLiteral("CPU");
+        } else if (isDx12_) {
+            backendLabel_ = QStringLiteral("DX12");
+        } else {
+            backendLabel_ = QStringLiteral("D2D");
+        }
+        emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
+
+        if (api.sharp_event) {
+            sharpEventHandle_ = api.sharp_event(surface_);
+            if (sharpEventHandle_) {
+                sharpNotifier_ = new QWinEventNotifier(static_cast<HANDLE>(sharpEventHandle_), this);
+                connect(sharpNotifier_, &QWinEventNotifier::activated,
+                        this, &Dx12Canvas::onSharpSignaled);
+            }
+        }
+        return;
+    }
+
+    if (surfaceW_ != physW || surfaceH_ != physH || std::abs(surfaceDpi_ - dpi) > 0.5f) {
+        if (api.resize_surface(surface_, physW, physH, dpi) >= 0) {
+            surfaceW_ = physW;
+            surfaceH_ = physH;
+            surfaceDpi_ = dpi;
+        }
+    }
+}
+
+void Dx12Canvas::releaseSurface() {
+    if (sharpNotifier_) {
+        sharpNotifier_->setEnabled(false);
+        delete sharpNotifier_;
+        sharpNotifier_ = nullptr;
+    }
+    if (sharpEventHandle_) {
+        CloseHandle(static_cast<HANDLE>(sharpEventHandle_));
+        sharpEventHandle_ = nullptr;
+    }
+    const auto& api = loadD2dApi();
+    if (surface_ && api.isLoaded() && api.destroy_surface) {
+        api.destroy_surface(surface_);
+    }
+    surface_ = nullptr;
+    surfaceW_ = 0;
+    surfaceH_ = 0;
+    nightLutUploaded_ = false;
+}
+
+void Dx12Canvas::evictScenesIfNeeded(int maxKeep) {
+    const auto& api = loadD2dApi();
+    while (sceneCache_.size() > maxKeep) {
+        int oldestPage = -1;
+        qint64 oldestTick = std::numeric_limits<qint64>::max();
+        for (auto it = sceneCache_.cbegin(); it != sceneCache_.cend(); ++it) {
+            if (it.value().lastUsed < oldestTick) {
+                oldestTick = it.value().lastUsed;
+                oldestPage = it.key();
+            }
+        }
+        if (oldestPage < 0) break;
+        SceneEntry removed = sceneCache_.take(oldestPage);
+        if (removed.scene && api.isLoaded() && api.destroy_scene) {
+            api.destroy_scene(removed.scene);
+        }
+    }
+}
+
+void Dx12Canvas::evictBitmapsIfNeeded(int maxKeep) {
+    const auto& api = loadD2dApi();
+    while (bitmapCache_.size() > maxKeep) {
+        int oldestPage = -1;
+        qint64 oldestTick = std::numeric_limits<qint64>::max();
+        for (auto it = bitmapCache_.cbegin(); it != bitmapCache_.cend(); ++it) {
+            if (it.value().lastUsed < oldestTick) {
+                oldestTick = it.value().lastUsed;
+                oldestPage = it.key();
+            }
+        }
+        if (oldestPage < 0) break;
+        BitmapEntry removed = bitmapCache_.take(oldestPage);
+        if (removed.bitmap && api.isLoaded() && api.destroy_bitmap) {
+            api.destroy_bitmap(removed.bitmap);
+        }
+    }
+}
+
+void Dx12Canvas::evictCpuSharpIfNeeded(int maxKeep) {
+    const auto& api = loadD2dApi();
+    while (cpuSharpCache_.size() > maxKeep) {
+        int oldestPage = -1;
+        qint64 oldestTick = std::numeric_limits<qint64>::max();
+        for (auto it = cpuSharpCache_.cbegin(); it != cpuSharpCache_.cend(); ++it) {
+            if (it.value().lastUsed < oldestTick) {
+                oldestTick = it.value().lastUsed;
+                oldestPage = it.key();
+            }
+        }
+        if (oldestPage < 0) break;
+        CpuSharpEntry removed = cpuSharpCache_.take(oldestPage);
+        if (removed.bitmap && api.isLoaded() && api.destroy_bitmap) {
+            api.destroy_bitmap(removed.bitmap);
+        }
+    }
+}
+
+void Dx12Canvas::evictNightMasksIfNeeded(int maxKeep) {
+    const auto& api = loadD2dApi();
+    while (nightMaskCache_.size() > maxKeep) {
+        int oldestPage = -1;
+        qint64 oldestTick = std::numeric_limits<qint64>::max();
+        for (auto it = nightMaskCache_.cbegin(); it != nightMaskCache_.cend(); ++it) {
+            if (it.value().lastUsed < oldestTick) {
+                oldestTick = it.value().lastUsed;
+                oldestPage = it.key();
+            }
+        }
+        if (oldestPage < 0) break;
+        NightMaskEntry removed = nightMaskCache_.take(oldestPage);
+        if (removed.bitmap && api.isLoaded() && api.destroy_bitmap) {
+            api.destroy_bitmap(removed.bitmap);
+        }
+    }
+}
+
+QSizeF Dx12Canvas::displayPageSize(int pageIndex) const {
+    if (pageIndex < 0 || pageIndex >= pageSizes_.size()) return QSizeF(1.0, 1.0);
+    const QSizeF raw = pageSizes_[pageIndex];
+    return (viewRotation_ % 180 != 0) ? QSizeF(raw.height(), raw.width()) : raw;
+}
+
+SpdfD2DTransform Dx12Canvas::pageTransform(const PageRect& r) const {
+    const float z = static_cast<float>(zoom_);
+    switch (viewRotation_) {
+    case 90:
+        return SpdfD2DTransform{0.0f, z, -z, 0.0f,
+                                static_cast<float>(r.left + r.width), static_cast<float>(r.top)};
+    case 180:
+        return SpdfD2DTransform{-z, 0.0f, 0.0f, -z,
+                                static_cast<float>(r.left + r.width), static_cast<float>(r.top + r.height)};
+    case 270:
+        return SpdfD2DTransform{0.0f, -z, z, 0.0f,
+                                static_cast<float>(r.left), static_cast<float>(r.top + r.height)};
+    default:
+        return SpdfD2DTransform{z, 0.0f, 0.0f, z,
+                                static_cast<float>(r.left), static_cast<float>(r.top)};
+    }
+}
+
+QPointF Dx12Canvas::pageToViewport(const PageRect& r, const QPointF& pagePt) const {
+    switch (viewRotation_) {
+    case 90:
+        return QPointF(r.left + r.width - pagePt.y() * zoom_, r.top + pagePt.x() * zoom_);
+    case 180:
+        return QPointF(r.left + r.width - pagePt.x() * zoom_, r.top + r.height - pagePt.y() * zoom_);
+    case 270:
+        return QPointF(r.left + pagePt.y() * zoom_, r.top + r.height - pagePt.x() * zoom_);
+    default:
+        return QPointF(r.left + pagePt.x() * zoom_, r.top + pagePt.y() * zoom_);
+    }
+}
+
+QPointF Dx12Canvas::viewportToPage(const PageRect& r, const QPointF& vpPt) const {
+    const double z = std::max(0.01, zoom_);
+    switch (viewRotation_) {
+    case 90:
+        return QPointF((vpPt.y() - r.top) / z, (r.left + r.width - vpPt.x()) / z);
+    case 180:
+        return QPointF((r.left + r.width - vpPt.x()) / z, (r.top + r.height - vpPt.y()) / z);
+    case 270:
+        return QPointF((r.top + r.height - vpPt.y()) / z, (vpPt.x() - r.left) / z);
+    default:
+        return QPointF((vpPt.x() - r.left) / z, (vpPt.y() - r.top) / z);
+    }
+}
+
+QRectF Dx12Canvas::pageRectToViewport(const PageRect& r, const QRectF& pageRect) const {
+    const QPointF p1 = pageToViewport(r, pageRect.topLeft());
+    const QPointF p2 = pageToViewport(r, pageRect.bottomRight());
+    return QRectF(p1, p2).normalized();
+}
+
+double Dx12Canvas::totalContentHeight() const {
+    if (pageSizes_.isEmpty()) return 0.0;
+    double h = kCanvasMargin;
+    const int n = pageSizes_.size();
+    if (twoPageMode_) {
+        for (int i = 0; i < n; i += 2) {
+            double rowH = displayPageSize(i).height() * zoom_;
+            if (i + 1 < n) {
+                rowH = std::max(rowH, displayPageSize(i + 1).height() * zoom_);
+            }
+            h += rowH;
+            if (i + 2 < n) h += kPageGap;
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            h += displayPageSize(i).height() * zoom_;
+            if (i + 1 < n) h += kPageGap;
+        }
+    }
+    h += kCanvasMargin;
+    return h;
+}
+
+double Dx12Canvas::maxContentWidth() const {
+    double maxW = 0.0;
+    const int n = pageSizes_.size();
+    if (twoPageMode_) {
+        for (int i = 0; i < n; i += 2) {
+            double rowW = displayPageSize(i).width() * zoom_;
+            if (i + 1 < n) {
+                rowW += kPageGap + displayPageSize(i + 1).width() * zoom_;
+            }
+            maxW = std::max(maxW, rowW);
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            maxW = std::max(maxW, displayPageSize(i).width() * zoom_);
+        }
+    }
+    return maxW + 2.0 * kCanvasMargin;
+}
+
+void Dx12Canvas::clampScroll() {
+    const double maxY = std::max(0.0, totalContentHeight() - static_cast<double>(height()));
+    const double maxX = std::max(0.0, maxContentWidth() - static_cast<double>(width()));
+    scrollY_ = std::clamp(scrollY_, 0.0, maxY);
+    scrollX_ = std::clamp(scrollX_, 0.0, maxX);
+}
+
+void Dx12Canvas::emitScrollMetrics() {
+    const int pageX = std::max(1, width());
+    const int pageY = std::max(1, height());
+    const int maxX = std::max(0, static_cast<int>(std::ceil(maxContentWidth())) - pageX);
+    const int maxY = std::max(0, static_cast<int>(std::ceil(totalContentHeight())) - pageY);
+    const int valX = std::clamp(static_cast<int>(std::lround(scrollX_)), 0, maxX);
+    const int valY = std::clamp(static_cast<int>(std::lround(scrollY_)), 0, maxY);
+    emit scrollMetricsChanged(maxX, valX, pageX, maxY, valY, pageY);
+}
+
+QVector<Dx12Canvas::PageRect> Dx12Canvas::computeLayout() const {
+    QVector<PageRect> out;
+    const int n = pageSizes_.size();
+    out.reserve(n);
+    const double viewW = static_cast<double>(width());
+    double y = kCanvasMargin - scrollY_;
+    if (twoPageMode_) {
+        for (int i = 0; i < n; i += 2) {
+            const QSizeF s0 = displayPageSize(i);
+            const double w0 = s0.width() * zoom_;
+            const double h0 = s0.height() * zoom_;
+            if (i + 1 < n) {
+                const QSizeF s1 = displayPageSize(i + 1);
+                const double w1 = s1.width() * zoom_;
+                const double h1 = s1.height() * zoom_;
+                const double rowW = w0 + kPageGap + w1;
+                const double rowH = std::max(h0, h1);
+                const double rowLeft = (rowW + 2.0 * kCanvasMargin <= viewW)
+                                           ? (viewW - rowW) * 0.5
+                                           : kCanvasMargin - scrollX_;
+                out.append(PageRect{i, rowLeft, y + (rowH - h0) * 0.5, w0, h0});
+                out.append(PageRect{i + 1, rowLeft + w0 + kPageGap, y + (rowH - h1) * 0.5, w1, h1});
+                y += rowH + kPageGap;
+            } else {
+                const double left = (w0 + 2.0 * kCanvasMargin <= viewW)
+                                        ? (viewW - w0) * 0.5
+                                        : kCanvasMargin - scrollX_;
+                out.append(PageRect{i, left, y, w0, h0});
+                y += h0 + kPageGap;
+            }
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            const QSizeF s = displayPageSize(i);
+            const double pw = s.width() * zoom_;
+            const double ph = s.height() * zoom_;
+            const double left = (pw + 2.0 * kCanvasMargin <= viewW)
+                                    ? (viewW - pw) * 0.5
+                                    : kCanvasMargin - scrollX_;
+            out.append(PageRect{i, left, y, pw, ph});
+            y += ph + kPageGap;
+        }
+    }
+    return out;
+}
+
+QVector<int> Dx12Canvas::visiblePages() const {
+    QVector<int> out;
+    if (pageSizes_.isEmpty()) return out;
+    const QVector<PageRect> rects = computeLayout();
+    const double viewH = static_cast<double>(height());
+    for (const PageRect& r : rects) {
+        if (r.top + r.height >= 0.0 && r.top <= viewH) {
+            out.append(r.index);
+        }
+    }
+    return out;
+}
+
+int Dx12Canvas::primaryVisiblePage(const QVector<PageRect>& rects) const {
+    if (rects.isEmpty()) return 0;
+    const double midY = static_cast<double>(height()) * 0.5;
+    int best = rects.first().index;
+    double bestDist = std::numeric_limits<double>::max();
+    for (const PageRect& r : rects) {
+        const double center = r.top + r.height * 0.5;
+        const double dist = std::abs(center - midY);
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = r.index;
+        }
+    }
+    return best;
+}
+
+bool Dx12Canvas::isCurrentPageCpuFallback() const {
+    return !cpuMode_ && gpuUnsupportedPages_.contains(currentPage_);
+}
+
+QString Dx12Canvas::currentPageFallbackReason() const {
+    return gpuFallbackReasons_.value(currentPage_);
+}
+
+bool Dx12Canvas::isCurrentPageGpuReady() const {
+    return !cpuMode_ && !gpuUnsupportedPages_.contains(currentPage_) && sceneCache_.contains(currentPage_);
+}
+
+QString Dx12Canvas::activeRenderDeviceLabel() const {
+    if (cpuMode_) {
+        return QStringLiteral("CPU");
+    }
+    if (pageSizes_.isEmpty()) {
+        return QStringLiteral("GPU");
+    }
+    QVector<int> pages = visiblePages();
+    if (pages.isEmpty()) {
+        pages.append(std::clamp(currentPage_, 0, static_cast<int>(pageSizes_.size()) - 1));
+    }
+    bool anyCpu = false;
+    bool anyGpu = false;
+    for (int page : pages) {
+        if (gpuUnsupportedPages_.contains(page)) {
+            anyCpu = true;
+        } else {
+            anyGpu = true;
+        }
+    }
+    if (anyCpu && anyGpu) {
+        return QStringLiteral("CPU+GPU");
+    }
+    return anyCpu ? QStringLiteral("CPU") : QStringLiteral("GPU");
+}
+
+void Dx12Canvas::setCpuMode(bool cpu) {
+    if (cpuMode_ == cpu) return;
+    cpuMode_ = cpu;
+    if (surface_) {
+        const auto& api = loadD2dApi();
+        if (api.isLoaded() && api.cancel_sharp) {
+            api.cancel_sharp(surface_);
+        }
+    }
+    sharpRequested_ = false;
+    if (cpuMode_) {
+        backendLabel_ = QStringLiteral("CPU");
+    } else {
+        backendLabel_ = isDx12_ ? QStringLiteral("DX12") : QStringLiteral("D2D");
+    }
+    emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
+    update();
+}
+
+void Dx12Canvas::setToolMode(ToolMode mode) {
+    if (toolMode_ == mode) return;
+    toolMode_ = mode;
+    if (!panning_ && !spacePressed_) {
+        setCursor(mode == ToolMode::HandPan ? Qt::OpenHandCursor : Qt::IBeamCursor);
+    }
+    emit toolModeChanged(toolMode_);
+}
+
+void Dx12Canvas::setDarkTheme(bool dark) {
+    if (darkTheme_ == dark) return;
+    darkTheme_ = dark;
+    update();
+}
+
+void Dx12Canvas::setDocumentNight(bool enabled) {
+    if (documentNight_ == enabled) return;
+    documentNight_ = enabled;
+    update();
+}
+
+void Dx12Canvas::rotateViewCw() {
+    if (pageSizes_.isEmpty()) return;
+    viewRotation_ = (viewRotation_ + 90) % 360;
+    clampScroll();
+    sharpRequested_ = false;
+    emitScrollMetrics();
+    emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
+    update();
+}
+
+void Dx12Canvas::rotateViewCcw() {
+    if (pageSizes_.isEmpty()) return;
+    viewRotation_ = (viewRotation_ + 270) % 360;
+    clampScroll();
+    sharpRequested_ = false;
+    emitScrollMetrics();
+    emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
+    update();
+}
+
+void Dx12Canvas::setTwoPageMode(bool enabled) {
+    if (twoPageMode_ == enabled) return;
+    twoPageMode_ = enabled;
+    if (!pageSizes_.isEmpty()) {
+        fitWidth();
+    }
+    emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
+    update();
+}
+
+void Dx12Canvas::setPresentationMode(bool enabled) {
+    if (presentationMode_ == enabled) return;
+    presentationMode_ = enabled;
+    update();
+}
+
+void Dx12Canvas::selectAllOnCurrentPage() {
+    if (pdfPath_.isEmpty() || currentPage_ < 0 || currentPage_ >= pageSizes_.size()) return;
+    const QSizeF sz = pageSizes_[currentPage_];
+    const PdfSelection sel = PdfBridge::instance().selectText(
+        pdfPath_, currentPage_, QPointF(0.0, 0.0), QPointF(sz.width(), sz.height()));
+    selectionPage_ = currentPage_;
+    selectionRects_ = sel.rects;
+    selectedText_ = sel.text;
+    emit selectionChanged(selectedText_);
+    update();
+}
+
+void Dx12Canvas::setZoom(double z, const QPointF* anchorViewportPos) {
+    pendingInitialFitWidth_ = false;
+    const double clamped = std::clamp(z, kMinZoom, kMaxZoom);
+    if (std::abs(clamped - zoom_) < 1e-4) return;
+
+    const QPointF anchor = anchorViewportPos
+                               ? *anchorViewportPos
+                               : QPointF(width() * 0.5, height() * 0.5);
+    const double docX = (scrollX_ + anchor.x()) / zoom_;
+    const double docY = (scrollY_ + anchor.y()) / zoom_;
+
+    zoom_ = clamped;
+    const double viewW = static_cast<double>(width());
+    if (maxContentWidth() <= viewW) {
+        scrollX_ = 0.0;
+    } else {
+        scrollX_ = docX * zoom_ - anchor.x();
+    }
+    scrollY_ = docY * zoom_ - anchor.y();
+    clampScroll();
+    sharpRequested_ = false;
+    markMotion();
+    emit zoomChanged(zoom_);
+    emitScrollMetrics();
+    update();
+}
+
+void Dx12Canvas::fitWidth() {
+    if (pageSizes_.isEmpty()) return;
+    pendingInitialFitWidth_ = false;
+    const int idx = std::clamp(currentPage_, 0, static_cast<int>(pageSizes_.size()) - 1);
+    double unitWidth = std::max(1.0, displayPageSize(idx).width());
+    double availW = std::max(120.0, static_cast<double>(width()) - 2.0 * kCanvasMargin - 16.0);
+    if (twoPageMode_) {
+        const int rowStart = idx - (idx % 2);
+        unitWidth = std::max(1.0, displayPageSize(rowStart).width());
+        if (rowStart + 1 < pageSizes_.size()) {
+            unitWidth += std::max(1.0, displayPageSize(rowStart + 1).width());
+            availW = std::max(120.0, availW - kPageGap);
+        }
+    }
+    const double target = std::clamp(availW / unitWidth, kMinZoom, 4.0);
+    zoom_ = target;
+    scrollX_ = 0.0;
+    clampScroll();
+    sharpRequested_ = false;
+    emit zoomChanged(zoom_);
+    emitScrollMetrics();
+    update();
+}
+
+void Dx12Canvas::fitPage() {
+    if (pageSizes_.isEmpty()) return;
+    pendingInitialFitWidth_ = false;
+    const int idx = std::clamp(currentPage_, 0, static_cast<int>(pageSizes_.size()) - 1);
+    double availW = std::max(120.0, static_cast<double>(width()) - 2.0 * kCanvasMargin);
+    const double availH = std::max(120.0, static_cast<double>(height()) - 2.0 * kCanvasMargin);
+    double unitWidth = std::max(1.0, displayPageSize(idx).width());
+    double unitHeight = std::max(1.0, displayPageSize(idx).height());
+    if (twoPageMode_) {
+        const int rowStart = idx - (idx % 2);
+        unitWidth = std::max(1.0, displayPageSize(rowStart).width());
+        unitHeight = std::max(1.0, displayPageSize(rowStart).height());
+        if (rowStart + 1 < pageSizes_.size()) {
+            unitWidth += std::max(1.0, displayPageSize(rowStart + 1).width());
+            unitHeight = std::max(unitHeight, displayPageSize(rowStart + 1).height());
+            availW = std::max(120.0, availW - kPageGap);
+        }
+    }
+    const double sx = availW / unitWidth;
+    const double sy = availH / unitHeight;
+    zoom_ = std::clamp(std::min(sx, sy), kMinZoom, 4.0);
+    goToPage(idx);
+    emit zoomChanged(zoom_);
+}
+
+void Dx12Canvas::actualSize() {
+    pendingInitialFitWidth_ = false;
+    setZoom(1.0);
+}
+
+void Dx12Canvas::goToPage(int pageIndex) {
+    if (pageSizes_.isEmpty()) return;
+    const int idx = std::clamp(pageIndex, 0, static_cast<int>(pageSizes_.size()) - 1);
+    double y = kCanvasMargin;
+    if (twoPageMode_) {
+        const int targetRow = idx / 2;
+        for (int row = 0; row < targetRow; ++row) {
+            const int p0 = row * 2;
+            double rowH = displayPageSize(p0).height() * zoom_;
+            if (p0 + 1 < pageSizes_.size()) {
+                rowH = std::max(rowH, displayPageSize(p0 + 1).height() * zoom_);
+            }
+            y += rowH + kPageGap;
+        }
+    } else {
+        for (int i = 0; i < idx; ++i) {
+            y += displayPageSize(i).height() * zoom_ + kPageGap;
+        }
+    }
+    scrollY_ = std::max(0.0, y - kCanvasMargin);
+    clampScroll();
+    if (currentPage_ != idx) {
+        currentPage_ = idx;
+        emit pageChanged(currentPage_);
+    }
+    sharpRequested_ = false;
+    markMotion();
+    emitScrollMetrics();
+    update();
+}
+
+void Dx12Canvas::setScrollX(double x) {
+    const double prev = scrollX_;
+    scrollX_ = x;
+    clampScroll();
+    if (std::abs(scrollX_ - prev) > 0.25) {
+        sharpRequested_ = false;
+        markMotion();
+        update();
+    }
+}
+
+void Dx12Canvas::setScrollY(double y) {
+    const double prev = scrollY_;
+    scrollY_ = y;
+    clampScroll();
+    if (std::abs(scrollY_ - prev) > 0.25) {
+        sharpRequested_ = false;
+        markMotion();
+        update();
+    }
+}
+
+void Dx12Canvas::copySelection() {
+    if (selectedText_.isEmpty()) {
+        emit statusMessage(QStringLiteral("복사할 텍스트가 선택되지 않았습니다."));
+        return;
+    }
+    if (auto* cb = QApplication::clipboard()) {
+        cb->setText(selectedText_);
+    }
+    emit statusMessage(QStringLiteral("선택한 텍스트를 복사했습니다."));
+}
+
+void Dx12Canvas::clearSelection() {
+    if (selectionPage_ == -1 && selectionRects_.isEmpty() && selectedText_.isEmpty()) {
+        return;
+    }
+    selectionPage_ = -1;
+    selectionRects_.clear();
+    selectedText_.clear();
+    emit selectionChanged(QString());
+    update();
+}
+
+void Dx12Canvas::setSearchHighlights(const QVector<SearchHit>& hits, int activeIndex) {
+    searchHits_ = hits;
+    activeSearchIndex_ = (activeIndex >= 0 && activeIndex < hits.size()) ? activeIndex : -1;
+    if (activeSearchIndex_ >= 0) {
+        scrollToSearchHit(activeSearchIndex_);
+    } else {
+        update();
+    }
+}
+
+void Dx12Canvas::scrollToSearchHit(int index) {
+    if (index < 0 || index >= searchHits_.size() || pageSizes_.isEmpty()) return;
+    activeSearchIndex_ = index;
+    const SearchHit& hit = searchHits_[index];
+    if (hit.pageIndex < 0 || hit.pageIndex >= pageSizes_.size()) return;
+
+    const double prevScrollY = scrollY_;
+    const double prevScrollX = scrollX_;
+    scrollY_ = 0.0;
+    scrollX_ = 0.0;
+    const QVector<PageRect> rects = computeLayout();
+    scrollY_ = prevScrollY;
+    scrollX_ = prevScrollX;
+    for (const PageRect& r : rects) {
+        if (r.index != hit.pageIndex) continue;
+        const QPointF centerVp = pageToViewport(r, hit.rect.center());
+        scrollY_ = std::max(0.0, centerVp.y() - static_cast<double>(height()) * 0.45);
+        const double viewW = static_cast<double>(width());
+        if (maxContentWidth() > viewW) {
+            scrollX_ = std::max(0.0, centerVp.x() - viewW * 0.5);
+        }
+        break;
+    }
+
+    clampScroll();
+    sharpRequested_ = false;
+    markMotion();
+    emitScrollMetrics();
+    update();
+}
+
+void Dx12Canvas::markMotion() {
+    inMotion_ = true;
+    settleTimer_.start();
+}
+
+void Dx12Canvas::onSettleTimeout() {
+    inMotion_ = false;
+    sharpRequested_ = false;
+    update();
+}
+
+void Dx12Canvas::onSharpSignaled() {
+    if (!surface_) return;
+    const auto& api = loadD2dApi();
+    if (!api.isLoaded()) return;
+    const std::int32_t st = api.sharp_status(surface_);
+    if (st == 2 || st == 3) {
+        update();
+    }
+}
+
+void Dx12Canvas::requestGpuPage(int pageIndex, double scale, bool foreground) {
+    if (!service_ || pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
+    if (gpuUnsupportedPages_.contains(pageIndex) || pendingGpu_.contains(pageIndex)) return;
+    pendingGpu_.insert(pageIndex);
+    service_->requestScene(generation_, pdfPath_, pageIndex, scale, foreground);
+}
+
+void Dx12Canvas::requestCpuPage(int pageIndex, double scale) {
+    if (pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
+    if (pendingCpu_.contains(pageIndex)) return;
+    pendingCpu_.insert(pageIndex);
+    QThreadPool::globalInstance()->start(
+        new CpuRenderTask(QPointer<Dx12Canvas>(this), generation_, pdfPath_, pageIndex, scale));
+}
+
+void Dx12Canvas::requestCpuSharp(int pageIndex, double scale, const QRectF& pageClip) {
+    if (pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
+    if (pendingCpuSharp_.contains(pageIndex) || !pageClip.isValid() || pageClip.isEmpty()) return;
+    pendingCpuSharp_.insert(pageIndex);
+    QThreadPool::globalInstance()->start(
+        new CpuSharpTask(QPointer<Dx12Canvas>(this), generation_, pdfPath_, pageIndex, scale, pageClip));
+}
+
+void Dx12Canvas::requestNightMask(int pageIndex) {
+    if (pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) return;
+    if (nightMaskCache_.contains(pageIndex) || pendingNight_.contains(pageIndex)) return;
+    pendingNight_.insert(pageIndex);
+    QThreadPool::globalInstance()->start(
+        new NightMaskTask(QPointer<Dx12Canvas>(this), generation_, pdfPath_, pageIndex));
+}
+
+void Dx12Canvas::handleNightMaskReady(int generation, int pageIndex, bool skipped, const QImage& mask) {
+    pendingNight_.remove(pageIndex);
+    if (generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size()) {
+        return;
+    }
+    if (skipped || mask.isNull()) {
+        nightMaskCache_.insert(pageIndex, NightMaskEntry{nullptr, true, ++useTick_});
+        evictNightMasksIfNeeded(8);
+        return;
+    }
+    ensureSurface();
+    const auto& api = loadD2dApi();
+    if (!surface_ || !api.isLoaded()) {
+        return;
+    }
+    void* bmp = nullptr;
+    const std::int32_t hr = api.create_bitmap(
+        surface_,
+        mask.constBits(),
+        static_cast<std::uint32_t>(mask.width()),
+        static_cast<std::uint32_t>(mask.height()),
+        static_cast<std::uint32_t>(mask.bytesPerLine()),
+        &bmp
+    );
+    if (hr < 0 || !bmp) {
+        nightMaskCache_.insert(pageIndex, NightMaskEntry{nullptr, true, ++useTick_});
+        return;
+    }
+    if (nightMaskCache_.contains(pageIndex)) {
+        NightMaskEntry old = nightMaskCache_.take(pageIndex);
+        if (old.bitmap) api.destroy_bitmap(old.bitmap);
+    }
+    nightMaskCache_.insert(pageIndex, NightMaskEntry{bmp, false, ++useTick_});
+    evictNightMasksIfNeeded(8);
+    if (documentNight_) {
+        update();
+    }
+}
+
+void Dx12Canvas::handleCpuRendered(int generation, int pageIndex, double scale, const QImage& image) {
+    pendingCpu_.remove(pageIndex);
+    if (generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size() || image.isNull()) {
+        return;
+    }
+    ensureSurface();
+    const auto& api = loadD2dApi();
+    if (!surface_ || !api.isLoaded()) {
+        return;
+    }
+    const QImage converted = (image.format() == QImage::Format_ARGB32_Premultiplied)
+                                 ? image
+                                 : image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    void* bmp = nullptr;
+    const std::int32_t hr = api.create_bitmap(
+        surface_,
+        converted.constBits(),
+        static_cast<std::uint32_t>(converted.width()),
+        static_cast<std::uint32_t>(converted.height()),
+        static_cast<std::uint32_t>(converted.bytesPerLine()),
+        &bmp
+    );
+    if (hr < 0 || !bmp) {
+        return;
+    }
+    if (bitmapCache_.contains(pageIndex)) {
+        BitmapEntry old = bitmapCache_.take(pageIndex);
+        if (old.bitmap) api.destroy_bitmap(old.bitmap);
+    }
+    const double effScale = static_cast<double>(converted.width()) / std::max(1.0, pageSizes_[pageIndex].width());
+    bitmapCache_.insert(pageIndex, BitmapEntry{bmp, scale, effScale, ++useTick_});
+    evictBitmapsIfNeeded(6);
+    update();
+}
+
+void Dx12Canvas::handleCpuSharpRendered(
+    int generation, int pageIndex, double scale, const QRectF& actualPageRect, const QImage& image) {
+    pendingCpuSharp_.remove(pageIndex);
+    if (generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size() ||
+        image.isNull() || !actualPageRect.isValid() || actualPageRect.isEmpty()) {
+        return;
+    }
+    ensureSurface();
+    const auto& api = loadD2dApi();
+    if (!surface_ || !api.isLoaded()) {
+        return;
+    }
+    const QImage converted = (image.format() == QImage::Format_ARGB32_Premultiplied)
+                                 ? image
+                                 : image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    void* bmp = nullptr;
+    const std::int32_t hr = api.create_bitmap(
+        surface_,
+        converted.constBits(),
+        static_cast<std::uint32_t>(converted.width()),
+        static_cast<std::uint32_t>(converted.height()),
+        static_cast<std::uint32_t>(converted.bytesPerLine()),
+        &bmp
+    );
+    if (hr < 0 || !bmp) {
+        return;
+    }
+    if (cpuSharpCache_.contains(pageIndex)) {
+        CpuSharpEntry old = cpuSharpCache_.take(pageIndex);
+        if (old.bitmap) api.destroy_bitmap(old.bitmap);
+    }
+    const double effScale = static_cast<double>(converted.width()) / std::max(0.01, actualPageRect.width());
+    Q_UNUSED(scale);
+    cpuSharpCache_.insert(pageIndex, CpuSharpEntry{bmp, effScale, actualPageRect, ++useTick_});
+    evictCpuSharpIfNeeded(4);
+    update();
+}
+
+void Dx12Canvas::onSceneReady(
+    int generation, int pageIndex, double scale, const QByteArray& lfsc, quint32 /*commands*/) {
+    pendingGpu_.remove(pageIndex);
+    if (generation != generation_ || pageIndex < 0 || pageIndex >= pageSizes_.size()) {
+        return;
+    }
+    ensureSurface();
+    const auto& api = loadD2dApi();
+    if (!surface_ || !api.isLoaded()) {
+        return;
+    }
+    void* scene = nullptr;
+    const float pw = static_cast<float>(pageSizes_[pageIndex].width());
+    const float ph = static_cast<float>(pageSizes_[pageIndex].height());
+    const std::int32_t hr = api.import_packed_rust_scene
+                                ? api.import_packed_rust_scene(
+                                      surface_, lfsc.constData(), static_cast<std::size_t>(lfsc.size()),
+                                      pw, ph, &scene, &leafletUnpackImage)
+                                : api.import_rust_scene(
+                                      surface_, lfsc.constData(), static_cast<std::size_t>(lfsc.size()),
+                                      pw, ph, &scene);
+    if (hr < 0 || !scene) {
+        const quint32 code = static_cast<quint32>(hr);
+        QString reason;
+        if (code == 0x887A0004u) {
+            reason = QStringLiteral("DX12 미지원 페이지 요소 (0x887A0004)");
+        } else if (code == 0x8007000Eu) {
+            reason = QStringLiteral("GPU 장면 메모리 부족 (0x8007000E)");
+        } else {
+            reason = QStringLiteral("GPU 장면 임포트 실패 (0x%1)")
+                         .arg(code, 8, 16, QLatin1Char('0'))
+                         .toUpper();
+        }
+        gpuUnsupportedPages_.insert(pageIndex);
+        gpuFallbackReasons_.insert(pageIndex, reason);
+        emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
+        emit statusMessage(QStringLiteral("페이지 %1 CPU 폴백 (%2)").arg(pageIndex + 1).arg(reason));
+        requestCpuPage(pageIndex, std::clamp(zoom_ * devicePixelRatioF(), 0.5, 2.0));
+        update();
+        return;
+    }
+    gpuFallbackReasons_.remove(pageIndex);
+    if (sceneCache_.contains(pageIndex)) {
+        SceneEntry old = sceneCache_.take(pageIndex);
+        if (old.scene) api.destroy_scene(old.scene);
+    }
+    sceneCache_.insert(pageIndex, SceneEntry{scene, scale, pw, ph, ++useTick_});
+    evictScenesIfNeeded(6);
+    sharpRequested_ = false;
+    emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
+    if (!inMotion_) {
+        settleTimer_.start(20);
+    }
+    update();
+}
+
+void Dx12Canvas::onSceneFailed(int generation, int pageIndex, const QString& reason) {
+    pendingGpu_.remove(pageIndex);
+    if (generation != generation_) return;
+    gpuUnsupportedPages_.insert(pageIndex);
+    gpuFallbackReasons_.insert(pageIndex, reason);
+    emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
+    emit statusMessage(QStringLiteral("페이지 %1 CPU 폴백 (%2)").arg(pageIndex + 1).arg(reason));
+    requestCpuPage(pageIndex, std::clamp(zoom_ * devicePixelRatioF(), 0.5, 2.0));
+    update();
+}
+
+void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
+    if (pendingInitialFitWidth_ && !pageSizes_.isEmpty() && width() > 200) {
+        pendingInitialFitWidth_ = false;
+        fitWidth();
+    }
+    ensureSurface();
+    const auto& api = loadD2dApi();
+    if (!surface_ || !api.isLoaded()) return;
+
+    const std::uint32_t bgColor = presentationMode_
+                                      ? 0xFF000000u
+                                      : (darkTheme_ ? 0xFF1C1C1Cu : 0xFFE8E8E8u);
+    if (api.begin_frame(surface_, bgColor) < 0) {
+        return;
+    }
+    api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+
+    bool drewRealPageContent = false;
+    bool drewGpuScene = false;
+    if (!pageSizes_.isEmpty()) {
+        const QVector<PageRect> rects = computeLayout();
+        const int primary = primaryVisiblePage(rects);
+        if (primary != currentPage_) {
+            currentPage_ = primary;
+            emit pageChanged(currentPage_);
+        }
+
+        const double viewH = static_cast<double>(height());
+        const double dpr = std::max(1.0, devicePixelRatioF());
+        const double desiredGpuScale = std::clamp(zoom_ * dpr, 1.0, 64.0);
+        const double desiredCpuScale = std::clamp(zoom_ * dpr, 0.5, 32.0);
+        const double baseCpuScale = std::clamp(desiredCpuScale, 0.5, 2.0);
+
+        QVector<PageRect> visibleRects;
+        std::vector<SpdfD2DNightPage> nightPages;
+
+        for (const PageRect& r : rects) {
+            if (r.top + r.height < -64.0 || r.top > viewH + 64.0) {
+                continue;
+            }
+            visibleRects.append(r);
+
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            if (!presentationMode_) {
+                api.fill_rect(surface_,
+                              static_cast<float>(r.left + 2.0),
+                              static_cast<float>(r.top + 3.0),
+                              static_cast<float>(r.left + r.width + 2.0),
+                              static_cast<float>(r.top + r.height + 3.0),
+                              darkTheme_ ? 0x44000000u : 0x28000000u);
+            }
+            api.fill_rect(surface_,
+                          static_cast<float>(r.left),
+                          static_cast<float>(r.top),
+                          static_cast<float>(r.left + r.width),
+                          static_cast<float>(r.top + r.height),
+                          0xFFFFFFFFu);
+
+            const bool useGpu = !cpuMode_ && !gpuUnsupportedPages_.contains(r.index);
+            bool drewPage = false;
+            bool drewPageGpu = false;
+
+            const SpdfD2DTransform tx = pageTransform(r);
+
+            if (useGpu && sceneCache_.contains(r.index)) {
+                SceneEntry& entry = sceneCache_[r.index];
+                entry.lastUsed = ++useTick_;
+
+                if (!inMotion_ && r.index == primary && !sharpRequested_) {
+                    api.request_sharp(surface_, entry.scene, &tx);
+                    sharpRequested_ = true;
+                }
+
+                std::int32_t drew = api.draw_sharp(surface_, entry.scene, &tx);
+                if (drew != 0) {
+                    drew = api.draw_sharp_partial(surface_, entry.scene, &tx);
+                }
+                if (drew != 0) {
+                    if (api.draw_scene_motion) {
+                        drew = api.draw_scene_motion(surface_, entry.scene, &tx, inMotion_ ? 1u : 0u);
+                    } else {
+                        drew = api.draw_scene(surface_, entry.scene, &tx);
+                    }
+                }
+                drewPage = (drew >= 0);
+                drewPageGpu = drewPage;
+                if (entry.compiledScale * 1.45 < desiredGpuScale && desiredGpuScale > 1.5) {
+                    requestGpuPage(r.index, desiredGpuScale, r.index == primary);
+                }
+            } else if (useGpu) {
+                requestGpuPage(r.index, desiredGpuScale, r.index == primary);
+            }
+
+            if (!drewPage) {
+                if (bitmapCache_.contains(r.index)) {
+                    BitmapEntry& b = bitmapCache_[r.index];
+                    b.lastUsed = ++useTick_;
+                    if (viewRotation_ == 0) {
+                        api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                        api.draw_bitmap(surface_, b.bitmap,
+                                        static_cast<float>(r.left),
+                                        static_cast<float>(r.top),
+                                        static_cast<float>(r.left + r.width),
+                                        static_cast<float>(r.top + r.height),
+                                        1.0f, 1u);
+                    } else {
+                        api.set_transform(surface_, tx.m11, tx.m12, tx.m21, tx.m22, tx.dx, tx.dy);
+                        api.draw_bitmap(surface_, b.bitmap,
+                                        0.0f, 0.0f,
+                                        static_cast<float>(pageSizes_[r.index].width()),
+                                        static_cast<float>(pageSizes_[r.index].height()),
+                                        1.0f, 1u);
+                        api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                    }
+                    drewPage = true;
+                    if (!useGpu && b.effectiveScale * 1.35 < baseCpuScale && !inMotion_) {
+                        requestCpuPage(r.index, baseCpuScale);
+                    }
+                } else {
+                    requestCpuPage(r.index, baseCpuScale);
+                }
+
+                if (!useGpu) {
+                    const double pw = pageSizes_[r.index].width();
+                    const double ph = pageSizes_[r.index].height();
+                    const QRectF visVp = QRectF(r.left, r.top, r.width, r.height)
+                                             .intersected(QRectF(0.0, 0.0, width(), height()));
+                    if (!visVp.isEmpty()) {
+                        const QPointF corners[4] = {
+                            viewportToPage(r, visVp.topLeft()),
+                            viewportToPage(r, visVp.topRight()),
+                            viewportToPage(r, visVp.bottomLeft()),
+                            viewportToPage(r, visVp.bottomRight()),
+                        };
+                        double minX = corners[0].x();
+                        double maxX = corners[0].x();
+                        double minY = corners[0].y();
+                        double maxY = corners[0].y();
+                        for (int ci = 1; ci < 4; ++ci) {
+                            minX = std::min(minX, corners[ci].x());
+                            maxX = std::max(maxX, corners[ci].x());
+                            minY = std::min(minY, corners[ci].y());
+                            maxY = std::max(maxY, corners[ci].y());
+                        }
+                        minX = std::clamp(minX, 0.0, pw);
+                        maxX = std::clamp(maxX, 0.0, pw);
+                        minY = std::clamp(minY, 0.0, ph);
+                        maxY = std::clamp(maxY, 0.0, ph);
+                        const QRectF strictVisPage(QPointF(minX, minY), QPointF(maxX, maxY));
+
+                        if (cpuSharpCache_.contains(r.index)) {
+                            CpuSharpEntry& s = cpuSharpCache_[r.index];
+                            s.lastUsed = ++useTick_;
+                            if (s.pageRect.intersects(strictVisPage)) {
+                                api.set_transform(surface_, tx.m11, tx.m12, tx.m21, tx.m22, tx.dx, tx.dy);
+                                api.draw_bitmap(surface_, s.bitmap,
+                                                static_cast<float>(s.pageRect.left()),
+                                                static_cast<float>(s.pageRect.top()),
+                                                static_cast<float>(s.pageRect.right()),
+                                                static_cast<float>(s.pageRect.bottom()),
+                                                1.0f, 1u);
+                                api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                                drewPage = true;
+                            }
+                        }
+
+                        const bool baseEnough = bitmapCache_.contains(r.index) &&
+                                                bitmapCache_[r.index].effectiveScale >= desiredCpuScale * 0.90;
+                        if (!baseEnough && strictVisPage.width() > 0.5 && strictVisPage.height() > 0.5) {
+                            bool needSharp = !cpuSharpCache_.contains(r.index);
+                            if (!needSharp) {
+                                const CpuSharpEntry& s = cpuSharpCache_[r.index];
+                                const double epsX = std::min(1.5, strictVisPage.width() * 0.25);
+                                const double epsY = std::min(1.5, strictVisPage.height() * 0.25);
+                                const QRectF innerCheck = strictVisPage.adjusted(epsX, epsY, -epsX, -epsY);
+                                needSharp = (s.scale < desiredCpuScale * 0.88) ||
+                                            (s.scale > desiredCpuScale * 1.35) ||
+                                            (innerCheck.isValid() && !s.pageRect.contains(innerCheck));
+                            }
+                            if (needSharp && !inMotion_) {
+                                const double padX = std::max(64.0 / desiredCpuScale, strictVisPage.width() * 0.15);
+                                const double padY = std::max(64.0 / desiredCpuScale, strictVisPage.height() * 0.15);
+                                const QRectF paddedVisPage(
+                                    QPointF(std::max(0.0, strictVisPage.left() - padX),
+                                            std::max(0.0, strictVisPage.top() - padY)),
+                                    QPointF(std::min(pw, strictVisPage.right() + padX),
+                                            std::min(ph, strictVisPage.bottom() + padY)));
+                                requestCpuSharp(r.index, desiredCpuScale, paddedVisPage);
+                            }
+                        } else if (baseEnough && cpuSharpCache_.contains(r.index)) {
+                            CpuSharpEntry old = cpuSharpCache_.take(r.index);
+                            if (old.bitmap) api.destroy_bitmap(old.bitmap);
+                        }
+                    }
+                }
+            }
+
+            if (drewPage) {
+                drewRealPageContent = true;
+                if (drewPageGpu) {
+                    drewGpuScene = true;
+                }
+            }
+
+            if (documentNight_) {
+                if (nightMaskCache_.contains(r.index)) {
+                    NightMaskEntry& nm = nightMaskCache_[r.index];
+                    nm.lastUsed = ++useTick_;
+                    if (!nm.skipped && nm.bitmap) {
+                        SpdfD2DNightPage np{};
+                        np.mask = nm.bitmap;
+                        np.transform = tx;
+                        np.width = static_cast<float>(pageSizes_[r.index].width());
+                        np.height = static_cast<float>(pageSizes_[r.index].height());
+                        nightPages.push_back(np);
+                    }
+                } else {
+                    requestNightMask(r.index);
+                }
+            }
+        }
+
+        // Apply GPU document night mode after pages and before search/selection overlays.
+        if (documentNight_ && !nightPages.empty() &&
+            api.set_document_night_lut && api.apply_document_night) {
+            if (!nightLutUploaded_) {
+                if (api.set_document_night_lut(surface_, nullptr, 0, 33) >= 0) {
+                    nightLutUploaded_ = true;
+                }
+            }
+            if (nightLutUploaded_) {
+                api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                api.apply_document_night(
+                    surface_, nightPages.data(), static_cast<std::uint32_t>(nightPages.size()));
+            }
+        }
+
+        // Draw search highlights & active outline on visible pages.
+        if (!searchHits_.isEmpty()) {
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            for (const PageRect& r : visibleRects) {
+                for (int i = 0; i < searchHits_.size(); ++i) {
+                    const SearchHit& hit = searchHits_[i];
+                    if (hit.pageIndex != r.index) continue;
+                    const QRectF vr = pageRectToViewport(r, hit.rect);
+                    const float x0 = static_cast<float>(vr.left());
+                    const float y0 = static_cast<float>(vr.top());
+                    const float x1 = static_cast<float>(vr.right());
+                    const float y1 = static_cast<float>(vr.bottom());
+                    const bool isActive = (i == activeSearchIndex_);
+                    api.fill_rect(surface_, x0, y0, x1, y1, isActive ? 0x99FF9800u : 0x55FFD54Fu);
+                    if (isActive && api.stroke_rect) {
+                        api.stroke_rect(surface_, x0, y0, x1, y1, 0xFFFF6F00u, 1.5f);
+                    }
+                }
+            }
+        }
+
+        // Draw text selection highlights.
+        if (selectionPage_ >= 0 && !selectionRects_.isEmpty()) {
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            for (const PageRect& r : visibleRects) {
+                if (r.index != selectionPage_) continue;
+                for (const QRectF& sr : selectionRects_) {
+                    const QRectF vr = pageRectToViewport(r, sr);
+                    api.fill_rect(surface_,
+                                  static_cast<float>(vr.left()),
+                                  static_cast<float>(vr.top()),
+                                  static_cast<float>(vr.right()),
+                                  static_cast<float>(vr.bottom()),
+                                  0x552979FFu);
+                }
+            }
+        }
+
+        // Prefetch immediate neighbor page in GPU mode.
+        if (!cpuMode_ && primary + 1 < pageSizes_.size() && !sceneCache_.contains(primary + 1)) {
+            requestGpuPage(primary + 1, desiredGpuScale, false);
+        }
+    }
+
+    api.end_frame(surface_);
+
+    if (api.take_drawn_tile_backends) {
+        const std::uint32_t mask = api.take_drawn_tile_backends(surface_);
+        if (mask != 0) {
+            const bool usedDx12 = (mask & 2u) != 0u;
+            const QString nextLabel = cpuMode_
+                                          ? QStringLiteral("CPU")
+                                          : (usedDx12 ? QStringLiteral("DX12") : QStringLiteral("D2D"));
+            if (nextLabel != backendLabel_) {
+                backendLabel_ = nextLabel;
+                emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
+            }
+        }
+    }
+
+    const int resolvedPage = (!pageSizes_.isEmpty())
+                                 ? std::clamp(currentPage_, 0, static_cast<int>(pageSizes_.size()) - 1)
+                                 : 0;
+    const bool readyForSmoke = drewRealPageContent &&
+                               (drewGpuScene || cpuMode_ || gpuUnsupportedPages_.contains(resolvedPage));
+    if (readyForSmoke && !firstFrameEmitted_) {
+        firstFrameEmitted_ = true;
+        emit firstFrameRendered(
+            backendLabel_, adapterName_, isDx12_,
+            drewGpuScene, gpuFallbackReasons_.value(resolvedPage));
+    }
+}
+
+bool Dx12Canvas::viewportToPagePoint(const QPointF& vpPos, int& outPage, QPointF& outPagePt) const {
+    const QVector<PageRect> rects = computeLayout();
+    for (const PageRect& r : rects) {
+        if (vpPos.x() >= r.left && vpPos.x() <= r.left + r.width &&
+            vpPos.y() >= r.top && vpPos.y() <= r.top + r.height) {
+            outPage = r.index;
+            outPagePt = viewportToPage(r, vpPos);
+            return true;
+        }
+    }
+    return false;
+}
+
+void Dx12Canvas::updateSelectionTo(const QPointF& vpPos, bool force) {
+    if (selectionPage_ < 0 || selectionPage_ >= pageSizes_.size()) return;
+    if (!force && selectThrottle_.isValid() && selectThrottle_.elapsed() < 30) {
+        return;
+    }
+    selectThrottle_.restart();
+
+    const QVector<PageRect> rects = computeLayout();
+    PageRect pageRect{};
+    bool found = false;
+    for (const PageRect& r : rects) {
+        if (r.index == selectionPage_) {
+            pageRect = r;
+            found = true;
+            break;
+        }
+    }
+    if (!found) return;
+
+    const QPointF rawPt = viewportToPage(pageRect, vpPos);
+    const double px = std::clamp(rawPt.x(), 0.0, pageSizes_[selectionPage_].width());
+    const double py = std::clamp(rawPt.y(), 0.0, pageSizes_[selectionPage_].height());
+    const PdfSelection sel = PdfBridge::instance().selectText(
+        pdfPath_, selectionPage_, selectAnchorPage_, QPointF(px, py));
+    selectionRects_ = sel.rects;
+    selectedText_ = sel.text;
+    emit selectionChanged(selectedText_);
+    update();
+}
+
+void Dx12Canvas::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    if (pendingInitialFitWidth_ && hasDocument() && width() > 200) {
+        pendingInitialFitWidth_ = false;
+        fitWidth();
+        return;
+    }
+    clampScroll();
+    emitScrollMetrics();
+    update();
+}
+
+void Dx12Canvas::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    if (pendingInitialFitWidth_ && hasDocument() && width() > 200) {
+        pendingInitialFitWidth_ = false;
+        fitWidth();
+    }
+    ensureSurface();
+    emitScrollMetrics();
+    update();
+}
+
+void Dx12Canvas::wheelEvent(QWheelEvent* event) {
+    if (pageSizes_.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    const QPoint numDeg = event->angleDelta();
+    const double delta = (numDeg.y() != 0) ? numDeg.y() : numDeg.x();
+    if (event->modifiers() & Qt::ControlModifier) {
+        const double factor = std::pow(1.15, delta / 120.0);
+        const QPointF pos = event->position();
+        setZoom(zoom_ * factor, &pos);
+        event->accept();
+        return;
+    }
+    if (event->modifiers() & Qt::ShiftModifier || (numDeg.y() == 0 && numDeg.x() != 0)) {
+        scrollX_ -= delta * 0.5;
+    } else {
+        scrollY_ -= delta * 0.6;
+    }
+    clampScroll();
+    sharpRequested_ = false;
+    markMotion();
+    emitScrollMetrics();
+    update();
+    event->accept();
+}
+
+void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
+    setFocus();
+    const bool wantsPan = (event->button() == Qt::MiddleButton) ||
+                          (event->button() == Qt::LeftButton &&
+                           (toolMode_ == ToolMode::HandPan || spacePressed_));
+    if (wantsPan) {
+        panning_ = true;
+        lastPanPos_ = event->position();
+        setCursor(Qt::ClosedHandCursor);
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::LeftButton && toolMode_ == ToolMode::TextSelect) {
+        int pageIdx = -1;
+        QPointF pagePt;
+        if (viewportToPagePoint(event->position(), pageIdx, pagePt)) {
+            selecting_ = true;
+            selectionPage_ = pageIdx;
+            selectAnchorPage_ = pagePt;
+            selectAnchorVp_ = event->position();
+            selectionRects_.clear();
+            selectedText_.clear();
+            selectThrottle_.invalidate();
+            emit selectionChanged(QString());
+            update();
+        } else {
+            clearSelection();
+        }
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
+    if (panning_) {
+        const QPointF delta = event->position() - lastPanPos_;
+        lastPanPos_ = event->position();
+        scrollX_ -= delta.x();
+        scrollY_ -= delta.y();
+        clampScroll();
+        sharpRequested_ = false;
+        markMotion();
+        emitScrollMetrics();
+        update();
+        event->accept();
+        return;
+    }
+    if (selecting_) {
+        if ((event->position() - selectAnchorVp_).manhattanLength() >= 4.0) {
+            updateSelectionTo(event->position(), false);
+        }
+        event->accept();
+        return;
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
+void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
+    if (panning_ && (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton)) {
+        panning_ = false;
+        if (spacePressed_ || toolMode_ == ToolMode::HandPan) {
+            setCursor(Qt::OpenHandCursor);
+        } else {
+            setCursor(Qt::IBeamCursor);
+        }
+        event->accept();
+        return;
+    }
+    if (selecting_ && event->button() == Qt::LeftButton) {
+        selecting_ = false;
+        if ((event->position() - selectAnchorVp_).manhattanLength() < 4.0) {
+            clearSelection();
+        } else {
+            updateSelectionTo(event->position(), true);
+        }
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
+}
+
+void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
+    QMenu menu(this);
+    QAction* copyAct = menu.addAction(QStringLiteral("복사 (Ctrl+C)"));
+    copyAct->setEnabled(!selectedText_.isEmpty());
+    connect(copyAct, &QAction::triggered, this, &Dx12Canvas::copySelection);
+    QAction* selectAllAct = menu.addAction(QStringLiteral("현재 페이지 모두 선택 (Ctrl+A)"));
+    selectAllAct->setEnabled(hasDocument());
+    connect(selectAllAct, &QAction::triggered, this, &Dx12Canvas::selectAllOnCurrentPage);
+
+    menu.addSeparator();
+    connect(menu.addAction(QStringLiteral("폭 맞춤 (Ctrl+0)")), &QAction::triggered,
+            this, &Dx12Canvas::fitWidth);
+    connect(menu.addAction(QStringLiteral("쪽 맞춤 (Ctrl+9)")), &QAction::triggered,
+            this, &Dx12Canvas::fitPage);
+    connect(menu.addAction(QStringLiteral("실제 크기 100% (Ctrl+1)")), &QAction::triggered,
+            this, &Dx12Canvas::actualSize);
+    menu.addSeparator();
+    connect(menu.addAction(QStringLiteral("왼쪽으로 회전 (Ctrl+[)")), &QAction::triggered,
+            this, &Dx12Canvas::rotateViewCcw);
+    connect(menu.addAction(QStringLiteral("오른쪽으로 회전 (Ctrl+])")), &QAction::triggered,
+            this, &Dx12Canvas::rotateViewCw);
+
+    menu.addSeparator();
+    QAction* toggleToolAct = menu.addAction(
+        toolMode_ == ToolMode::TextSelect
+            ? QStringLiteral("손바닥 이동 모드로 전환")
+            : QStringLiteral("텍스트 선택 모드로 전환"));
+    connect(toggleToolAct, &QAction::triggered, this, [this]() {
+        setToolMode(toolMode_ == ToolMode::TextSelect ? ToolMode::HandPan : ToolMode::TextSelect);
+    });
+
+    menu.exec(event->globalPos());
+}
+
+void Dx12Canvas::keyPressEvent(QKeyEvent* event) {
+    if (presentationMode_ &&
+        (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::KeypadModifier)) {
+        if (event->key() == Qt::Key_Right || event->key() == Qt::Key_Down || event->key() == Qt::Key_Space) {
+            goToPage(currentPage_ + (twoPageMode_ ? 2 : 1));
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Up) {
+            goToPage(currentPage_ - (twoPageMode_ ? 2 : 1));
+            event->accept();
+            return;
+        }
+    }
+    if (event->key() == Qt::Key_Space && !event->isAutoRepeat() && event->modifiers() == Qt::NoModifier) {
+        spacePressed_ = true;
+        if (!panning_) setCursor(Qt::OpenHandCursor);
+    }
+    switch (event->key()) {
+    case Qt::Key_Home:
+        goToPage(0);
+        event->accept();
+        return;
+    case Qt::Key_End:
+        if (!pageSizes_.isEmpty()) goToPage(static_cast<int>(pageSizes_.size()) - 1);
+        event->accept();
+        return;
+    case Qt::Key_PageUp:
+        setScrollY(scrollY_ - height() * 0.88);
+        emitScrollMetrics();
+        event->accept();
+        return;
+    case Qt::Key_PageDown:
+        setScrollY(scrollY_ + height() * 0.88);
+        emitScrollMetrics();
+        event->accept();
+        return;
+    case Qt::Key_Up:
+        setScrollY(scrollY_ - 64.0);
+        emitScrollMetrics();
+        event->accept();
+        return;
+    case Qt::Key_Down:
+        setScrollY(scrollY_ + 64.0);
+        emitScrollMetrics();
+        event->accept();
+        return;
+    case Qt::Key_Left:
+        setScrollX(scrollX_ - 64.0);
+        emitScrollMetrics();
+        event->accept();
+        return;
+    case Qt::Key_Right:
+        setScrollX(scrollX_ + 64.0);
+        emitScrollMetrics();
+        event->accept();
+        return;
+    default:
+        break;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+void Dx12Canvas::keyReleaseEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+        spacePressed_ = false;
+        if (!panning_) {
+            setCursor(toolMode_ == ToolMode::HandPan ? Qt::OpenHandCursor : Qt::IBeamCursor);
+        }
+    }
+    QWidget::keyReleaseEvent(event);
+}

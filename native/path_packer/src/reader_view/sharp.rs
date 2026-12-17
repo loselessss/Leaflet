@@ -149,6 +149,12 @@ fn reader_start_sharp(view: &Object<'_>) -> PyResult<()> {
     if surface.is_none() || view.getattr("_document")?.is_none() || !view.call_method0("isVisible")?.is_truthy()? {
         return Ok(());
     }
+    let worker = super::frame::worker_dx12(&surface)?;
+    if !worker && super::frame::motion_enabled(view)? &&
+        (timer_active(view, "_zoom_animation_timer")? || timer_active(view, "_gpu_pan_idle_timer")?) {
+        // The final zoom frame or the pan idle event rearms refinement.
+        return Ok(());
+    }
     if timer_active(view, "_zoom_animation_timer")? {
         view.call_method0("_prepare_zoom_sharp")?;
         return Ok(());
@@ -169,7 +175,7 @@ fn reader_start_sharp(view: &Object<'_>) -> PyResult<()> {
         let retained = cached.get_item(3)?;
         if retained.is_none() { continue; }
         let scene = cached.get_item(0)?;
-        if !scene.is_none()
+        if !worker && !scene.is_none()
             && ((!scene.getattr("viewport")?.is_none() && !view.call_method1("_viewport_scene_covers", (&page, &scene))?.is_truthy()?)
                 || view.call_method1("_image_refinement_pending", (&page, &scene))?.is_truthy()?)
         { continue; }
@@ -241,6 +247,9 @@ fn reader_sharp_event(view: &Object<'_>) -> PyResult<()> {
 fn reader_viewport_moved(view: &Object<'_>) -> PyResult<()> {
     if view.getattr("_updating")?.is_truthy()? { return Ok(()); }
     if view.getattr("_d2d_requested")?.is_truthy()? && view.getattr("_d2d_vector_paths")?.is_truthy()? {
+        if super::frame::motion_enabled(view)? {
+            view.setattr("_lod_fast_motion", timer_active(view, "_gpu_pan_idle_timer")?)?;
+        }
         view.getattr("_gpu_pan_idle_timer")?.call_method0("start")?;
     }
     let pending = view.getattr("_sharp_pending_key")?;

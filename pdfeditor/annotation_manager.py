@@ -19,9 +19,9 @@ EDITABLE_COMMENT_KINDS = frozenset(("Text", "Highlight", "Underline", "StrikeOut
 
 def annotation_kind(kind):
     labels = {
-        "Text": localize("Note", "메모"), "Highlight": localize("Highlight", "형광펜"),
-        "Underline": localize("Underline", "밑줄"), "StrikeOut": localize("Strikeout", "취소선"),
-        "Squiggly": localize("Squiggly underline", "물결 밑줄"),
+        "Text": localize('Note', context='annotation_manager'), "Highlight": localize('Highlight', context='annotation_manager'),
+        "Underline": localize('Underline', context='annotation_manager'), "StrikeOut": localize('Strikeout', context='annotation_manager'),
+        "Squiggly": localize('Squiggly underline', context='annotation_manager'),
     }
     return labels.get(kind, kind)
 
@@ -52,19 +52,19 @@ class AnnotationManager(QDialog):
         layout = QVBoxLayout(self)
         filters = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText(localize("Search content, highlighted text or author", "내용·형광펜 텍스트·작성자 검색"))
+        self.search.setPlaceholderText(localize('Search content, highlighted text or author', context='annotation_manager'))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.apply_filter)
         filters.addWidget(self.search, 1)
         self.kind_filter = QComboBox()
-        for label, kind in ((localize("All types", "모든 주석"), "all"),
-                            (localize("Notes", "메모"), "Text"),
-                            (localize("Highlights", "형광펜"), "Highlight"),
-                            (localize("Other annotations", "기타 주석"), "other")):
+        for label, kind in ((localize('All types', context='annotation_manager'), "all"),
+                            (localize('Notes', context='annotation_manager'), "Text"),
+                            (localize('Highlights', context='annotation_manager'), "Highlight"),
+                            (localize('Other annotations', context='annotation_manager'), "other")):
             self.kind_filter.addItem(label, kind)
         self.kind_filter.currentIndexChanged.connect(self.apply_filter)
         filters.addWidget(self.kind_filter)
-        self.refresh_button = QPushButton(localize("Refresh", "새로 고침"))
+        self.refresh_button = QPushButton(localize('Refresh', context='annotation_manager'))
         self.refresh_button.clicked.connect(self.refresh)
         filters.addWidget(self.refresh_button)
         layout.addLayout(filters)
@@ -75,9 +75,9 @@ class AnnotationManager(QDialog):
         self.table.setRootIsDecorated(False)
         self.table.setAlternatingRowColors(True)
         self.table.setUniformRowHeights(True)
-        self.table.setHeaderLabels([localize("Page", "페이지"), localize("Type", "종류"),
-                                    localize("Content / highlighted text", "내용 / 형광펜 텍스트"),
-                                    localize("Author", "작성자")])
+        self.table.setHeaderLabels([localize('Page', context='annotation_manager'), localize('Type', context='annotation_manager'),
+                                    localize('Content / highlighted text', context='annotation_manager'),
+                                    localize('Author', context='annotation_manager')])
         self.table.setColumnWidth(0, 65)
         self.table.setColumnWidth(1, 110)
         self.table.setColumnWidth(2, 460)
@@ -89,7 +89,7 @@ class AnnotationManager(QDialog):
         self.details = QTextEdit()
         self.details.setObjectName("annotationDetails")
         self.details.setReadOnly(True)
-        self.details.setPlaceholderText(localize("Select an annotation to see its full content.", "주석을 선택하면 전체 내용을 볼 수 있습니다."))
+        self.details.setPlaceholderText(localize('Select an annotation to see its full content.', context='annotation_manager'))
         splitter.addWidget(self.details)
         splitter.setSizes([340, 140])
         layout.addWidget(splitter, 1)
@@ -97,10 +97,10 @@ class AnnotationManager(QDialog):
         layout.addWidget(self.count_label)
 
         actions = QHBoxLayout()
-        self.go_button = QPushButton(localize("Go to", "위치로 이동"))
+        self.go_button = QPushButton(localize('Go to', context='annotation_manager'))
         self.go_button.setIcon(fluent_icon("extract"))
         self.go_button.clicked.connect(self.go_to_selected)
-        self.edit_button = QPushButton(localize("Edit comment…", "내용 편집…"))
+        self.edit_button = QPushButton(localize('Edit comment…', context='annotation_manager'))
         self.edit_button.setIcon(fluent_icon("edit"))
         self.edit_button.clicked.connect(self.edit_selected)
         self.delete_button = QPushButton(tr("주석 삭제"))
@@ -149,7 +149,7 @@ class AnnotationManager(QDialog):
         self.table.clear()
         self.table.setSortingEnabled(False)
         name = os.path.basename(self.document.path) if self.document else ""
-        title = localize("Annotation manager", "주석 관리") + (" — " + name if name else "")
+        title = localize('Annotation manager', context='annotation_manager') + (" — " + name if name else "")
         self.setProperty("_spdf_i18n_source_windowTitle", title)
         self.setWindowTitle(title)
         self._selection_changed()
@@ -193,7 +193,7 @@ class AnnotationManager(QDialog):
                 break
 
     def _add_annotation(self, data):
-        preview = data["text"] or data.get("quote", "") or localize("(No content)", "(내용 없음)")
+        preview = data["text"] or data.get("quote", "") or localize('(No content)', context='annotation_manager')
         page = str(data["page"] + 1) if data["page"] is not None else "—"
         item = _AnnotationItem([page, annotation_kind(data["kind"]),
                                 " ".join(preview.split())[:160], data.get("author", "")])
@@ -211,7 +211,7 @@ class AnnotationManager(QDialog):
         try:
             annotations = self.document.annots(self._page, include_text=True)
         except Exception as error:
-            self._set_count_text(localize("Unable to read annotations: ", "주석을 읽지 못했습니다: ") + str(error))
+            self._set_count_text(localize('Unable to read annotations: ', context='annotation_manager') + str(error))
             self.table.setSortingEnabled(True)
             return
         for annotation in annotations:
@@ -250,11 +250,11 @@ class AnnotationManager(QDialog):
     def _update_count(self):
         total = self.table.topLevelItemCount()
         visible = sum(not self.table.topLevelItem(i).isHidden() for i in range(total))
-        text = localize("%d / %d annotations", "%d / %d개 주석") % (visible, total)
+        text = localize('%d / %d annotations', context='annotation_manager') % (visible, total)
         if self.document is not None and self._page < self.document.page_count:
-            text += localize(" · Reading page %d / %d…", " · %d / %d쪽 읽는 중…") % (self._page + 1, self.document.page_count)
+            text += localize(' · Reading page %d / %d…', context='annotation_manager') % (self._page + 1, self.document.page_count)
         elif self.document is not None and getattr(self.owner, "locating_source_memos", lambda: False)():
-            text += localize(" · Finding memo locations…", " · 메모 위치 찾는 중…")
+            text += localize(' · Finding memo locations…', context='annotation_manager')
         self._set_count_text(text)
 
     def _set_count_text(self, text):
@@ -288,8 +288,8 @@ class AnnotationManager(QDialog):
         data = self.selected()
         text = data["text"] if data else ""
         if data and data.get("quote"):
-            label = (localize("Text with the memo\n", "메모가 달린 글자\n") if data.get("source_memo")
-                     else localize("Highlighted text:\n", "표시된 텍스트:\n"))
+            label = (localize('Text with the memo\n', context='annotation_manager') if data.get("source_memo")
+                     else localize('Highlighted text:\n', context='annotation_manager'))
             text += ("\n\n" if text else "") + label + data["quote"]
         self.details.setPlainText(text)
 

@@ -196,8 +196,8 @@ def create_print_dialog(host):
             preview_title.setProperty("role", "cardTitle")
             preview_column.addWidget(preview_title)
             self.preview_mode = QTabBar(preview_card)
-            self.preview_mode.addTab(localize("Standard", "일반"))
-            self.preview_mode.addTab(localize("Overprint", "오버프린트"))
+            self.preview_mode.addTab(localize('Standard', context='printing'))
+            self.preview_mode.addTab(localize('Overprint', context='printing'))
             preview_column.addWidget(self.preview_mode)
             self.preview = QPrintPreviewWidget(self._preview_printer, self)
             self.preview.setObjectName("printPreviewWidget")
@@ -440,8 +440,8 @@ class PrintMixin:
         if error:
             QMessageBox.warning(self, tr("인쇄 실패"), error)
         elif cancelled:
-            self.statusBar().showMessage("인쇄를 취소했습니다", 3000)
+            self.statusBar().showMessage(tr("인쇄를 취소했습니다"), 3000)
         elif show_progress:
             self.statusBar().showMessage(
-                "%d쪽을 프린터로 보냈습니다" % len(pages), 5000)
+                tr("%d쪽을 프린터로 보냈습니다" % len(pages)), 5000)
         return not error and not cancelled

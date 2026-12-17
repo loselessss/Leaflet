@@ -67,14 +67,12 @@ def report_text(view, page, zoom, info):
 
 def show_gpu_report(parent, report):
     dialog = QMessageBox(parent)
-    dialog.setWindowTitle(localize("Report GPU fallback", "GPU 미지원 제보"))
+    dialog.setWindowTitle(localize('Report GPU fallback', context='gpu_report'))
     dialog.setTextFormat(Qt.PlainText)
-    dialog.setText(localize(
-        "Review the diagnostic below. GitHub issues are public and you submit the report yourself.",
-        "아래 진단을 확인하세요. GitHub 이슈는 공개되며, 검토 후 직접 제출합니다."))
+    dialog.setText(localize('Review the diagnostic below. GitHub issues are public and you submit the report yourself.', context='gpu_report'))
     dialog.setDetailedText(report)
-    copy = dialog.addButton(localize("Copy diagnostics", "진단 복사"), QMessageBox.ActionRole)
-    github = dialog.addButton(localize("Open GitHub", "GitHub 열기"), QMessageBox.ActionRole)
+    copy = dialog.addButton(localize('Copy diagnostics', context='gpu_report'), QMessageBox.ActionRole)
+    github = dialog.addButton(localize('Open GitHub', context='gpu_report'), QMessageBox.ActionRole)
     dialog.addButton(QMessageBox.Cancel)
     dialog.exec_()
     if dialog.clickedButton() is copy:

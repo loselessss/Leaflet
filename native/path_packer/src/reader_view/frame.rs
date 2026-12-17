@@ -434,8 +434,18 @@ fn timer_active(view: &Object<'_>, name: &str) -> PyResult<bool> {
     view.getattr(name)?.call_method0("isActive")?.is_truthy()
 }
 
-fn draw_retained(surface: &Object<'_>, retained: &Object<'_>, transform: &Object<'_>) -> PyResult<()> {
-    ffi::draw_scene(surface, retained, transform, true)
+pub(super) fn worker_dx12(surface: &Object<'_>) -> PyResult<bool> {
+    Ok(ffi::is_hardware_surface(surface)?
+        && std::env::var_os("LEAFLET_DX12_TILES").as_deref() != Some(std::ffi::OsStr::new("0"))
+        && std::env::var_os("LEAFLET_DX12_PRESENT").as_deref() != Some(std::ffi::OsStr::new("0")))
+}
+
+pub(super) fn motion_enabled(view: &Object<'_>) -> PyResult<bool> {
+    Ok(view.getattr_opt("_adaptive_lod")?.map(|v| v.is_truthy()).transpose()?.unwrap_or(false))
+}
+
+fn draw_retained(surface: &Object<'_>, retained: &Object<'_>, transform: &Object<'_>, motion: u32) -> PyResult<()> {
+    ffi::draw_scene(surface, retained, transform, true, motion)
 }
 
 #[pyfunction]
@@ -450,9 +460,14 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
     let allow_cpu = view.call_method1("_allow_initial_cpu_preview", (page,))?.is_truthy()?;
     let surface = view.getattr("_d2d_surface")?;
     let none = view.py().None().into_bound(view.py());
+    let moving = animating || timer_active(view, "_gpu_pan_idle_timer")?;
+    let motion = if moving && motion_enabled(view)? {
+        if view.getattr("_lod_fast_motion")?.is_truthy()? { 2 } else { 1 }
+    } else { 0 };
     let same_scene = !cached.is_none() && cached.get_item(0)?.is(scene);
 
-    if animating && same_scene {
+    let worker = worker_dx12(&surface)?;
+    if !worker && animating && same_scene {
         let retained = cached.get_item(3)?;
         if !retained.is_none() && !ffi::scene_is_closed(&retained)? {
             let can_replay = if small {
@@ -467,7 +482,7 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
             if can_replay {
                 // Reuse the uploaded geometry so the animation does not wait for import.
                 let transform = view.call_method1("_retained_page_transform", (page,))?;
-                draw_retained(&surface, &retained, &transform)?;
+                draw_retained(&surface, &retained, &transform, motion)?;
                 return Ok(if adaptive { retained } else { none });
             }
         }
@@ -527,6 +542,22 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
         }
         return Ok(none);
     }
+    if worker {
+        // Queue after end_frame: the native job holds the scene and publishes
+        // its own atlas through the sharp event. Never replay it on the Qt thread.
+        let preview = draw_cached()?;
+        let partial = show_partial && ffi::draw_sharp_partial(&surface, &retained, &transform)?;
+        if !animating && fresh()? {
+            view.call_method0("_schedule_visible_sharp_refine")?;
+        }
+        if preview || partial {
+            return Ok(none);
+        }
+        if !animating && !fresh()? && view.getattr("_sharp_pending_key")?.is_none() {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err("GPU worker could not produce a visible tile"));
+        }
+        return view.call_method1("_draw_initial_page_without_preview", (page,));
+    }
     if !animating && draws.len()? >= 256 {
         let fresh = fresh()?;
         let waiting = view.getattr("_sharp_pending_key")?.eq((page, &key))?;
@@ -569,11 +600,11 @@ fn reader_draw_vector_page<'py>(view: &Object<'py>, page: &Object<'py>, scene: &
             }
         }
     }
-    draw_retained(&surface, &retained, &transform)?;
+    draw_retained(&surface, &retained, &transform, motion)?;
     if show_partial {
         ffi::draw_sharp_partial(&surface, &retained, &transform)?;
     }
-    if !animating && !timer_active(view, "_sharp_events")? && !timer_active(view, "_sharp_refine_timer")? {
+    if !animating && motion == 0 && !timer_active(view, "_sharp_events")? && !timer_active(view, "_sharp_refine_timer")? {
         view.getattr("_sharp_refine_timer")?.call_method1("start", (90,))?;
     }
     Ok(if adaptive { retained } else { none })
