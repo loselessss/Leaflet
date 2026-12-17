@@ -1607,7 +1607,7 @@ void MainWindow::setupUi() {
         QMessageBox::about(
             this,
             QStringLiteral("Leaflet 정보"),
-            QStringLiteral("Leaflet v1.41.4\nNative Qt 6 + DirectX 12 + MuPDF 리더")
+            QStringLiteral("Leaflet v1.41.5\nNative Qt 6 + DirectX 12 + MuPDF 리더")
         );
     });
 

@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.41.5)
+
 ## 1.41.4 - 2026-12-17
 
 - Added **Save as Image PDF (non-editable)** in **Save As**, with 150, 200, and 300 DPI choices while keeping the current editable tab open when saving to a new file.
