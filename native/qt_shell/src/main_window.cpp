@@ -28,6 +28,7 @@
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QIcon>
+#include <QIntValidator>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
@@ -54,15 +55,10 @@
 #include <QResizeEvent>
 #include <QRunnable>
 #include <QScrollArea>
-#include <QTabBar>
-#include <QPushButton>
-#include <QRectF>
-#include <QResizeEvent>
-#include <QRunnable>
-#include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QShowEvent>
+#include <QTabBar>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -1206,6 +1202,28 @@ bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr
     return QMainWindow::nativeEvent(eventType, message, result);
 }
 
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == pageJumpEdit_ && pageJumpEdit_) {
+        if (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress) {
+            QTimer::singleShot(0, pageJumpEdit_, &QLineEdit::selectAll);
+        } else if (event->type() == QEvent::KeyPress) {
+            auto* keyEv = static_cast<QKeyEvent*>(event);
+            if (keyEv->key() == Qt::Key_Escape) {
+                if (auto* tab = currentTab()) {
+                    if (tab->canvas()->hasDocument()) {
+                        pageJumpEdit_->setText(QString::number(tab->canvas()->currentPage() + 1));
+                    }
+                    tab->canvas()->setFocus(Qt::OtherFocusReason);
+                } else {
+                    pageJumpEdit_->clearFocus();
+                }
+                return true;
+            }
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
 void MainWindow::setupUi() {
     captionTabBar_ = new QTabBar(this);
     captionTabBar_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1261,7 +1279,7 @@ void MainWindow::setupUi() {
     openEditorAct_ = new QAction(fluentIcon(QStringLiteral("magic_wand")), QStringLiteral("편집 창에서 열기"), this);
     openEditorAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
     openEditorAct_->setShortcutContext(Qt::WindowShortcut);
-    openEditorAct_->setToolTip(QStringLiteral("PyQt5 편집 작업 공간에서 문서를 편집합니다 (Ctrl+E)"));
+    openEditorAct_->setToolTip(QStringLiteral("PDF 편집 작업 공간에서 문서를 편집합니다 (Ctrl+E)"));
     connect(openEditorAct_, &QAction::triggered, this, [this]() {
         const QString docPath = (stack_->currentWidget() == tabs_ && currentTab())
                                     ? currentTab()->displayPath()
@@ -1519,6 +1537,20 @@ void MainWindow::setupUi() {
         }
     });
 
+    gotoPageAct_ = new QAction(fluentIcon(QStringLiteral("pages")), QStringLiteral("페이지로 이동..."), this);
+    gotoPageAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
+    gotoPageAct_->setShortcutContext(Qt::WindowShortcut);
+    gotoPageAct_->setToolTip(QStringLiteral("페이지 번호를 입력해 바로 이동합니다 (Ctrl+G)"));
+    connect(gotoPageAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) {
+            if (tab->canvas()->hasDocument() && pageJumpEdit_) {
+                pageJumpEdit_->show();
+                pageJumpEdit_->setFocus(Qt::ShortcutFocusReason);
+                pageJumpEdit_->selectAll();
+            }
+        }
+    });
+
     prevAct_ = new QAction(fluentIcon(QStringLiteral("chevron_up")), QStringLiteral("이전 페이지"), this);
     prevAct_->setShortcut(QKeySequence(Qt::Key_PageUp));
     prevAct_->setShortcutContext(Qt::WindowShortcut);
@@ -1676,6 +1708,17 @@ void MainWindow::setupUi() {
             toggleFullScreenMode();
             return;
         }
+        if (pageJumpEdit_ && pageJumpEdit_->hasFocus()) {
+            if (auto* tab = currentTab()) {
+                if (tab->canvas()->hasDocument()) {
+                    pageJumpEdit_->setText(QString::number(tab->canvas()->currentPage() + 1));
+                }
+                tab->canvas()->setFocus(Qt::OtherFocusReason);
+            } else {
+                pageJumpEdit_->clearFocus();
+            }
+            return;
+        }
         if (auto* tab = currentTab()) {
             if (tab->isSearchOpen()) {
                 tab->closeSearch();
@@ -1699,7 +1742,39 @@ void MainWindow::setupUi() {
     renderDiagLabel_->setProperty("role", QStringLiteral("secondary"));
     renderDiagLabel_->setVisible(false);
 
-    pageStatusLabel_ = new QLabel(QStringLiteral(""), this);
+    pageJumpBox_ = new QWidget(this);
+    auto* pageJumpLayout = new QHBoxLayout(pageJumpBox_);
+    pageJumpLayout->setContentsMargins(2, 0, 2, 0);
+    pageJumpLayout->setSpacing(2);
+
+    pageJumpEdit_ = new QLineEdit(pageJumpBox_);
+    pageJumpValidator_ = new QIntValidator(1, 999999, this);
+    pageJumpEdit_->setValidator(pageJumpValidator_);
+    pageJumpEdit_->setFixedWidth(48);
+    pageJumpEdit_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    pageJumpEdit_->setToolTip(QStringLiteral("페이지 번호를 입력하고 Enter를 누르면 바로 이동합니다 (Ctrl+G)"));
+    pageJumpEdit_->installEventFilter(this);
+    pageJumpEdit_->setVisible(false);
+    connect(pageJumpEdit_, &QLineEdit::returnPressed, this, [this]() {
+        auto* tab = currentTab();
+        if (!tab || !tab->canvas()->hasDocument()) return;
+        const int count = tab->canvas()->pageCount();
+        bool ok = false;
+        const int parsed = pageJumpEdit_->text().trimmed().toInt(&ok);
+        if (!ok || count <= 0) {
+            pageJumpEdit_->setText(QString::number(tab->canvas()->currentPage() + 1));
+            tab->canvas()->setFocus(Qt::OtherFocusReason);
+            return;
+        }
+        const int clamped = std::clamp(parsed, 1, count);
+        tab->goToPageWithHistory(clamped - 1);
+        pageJumpEdit_->setText(QString::number(clamped));
+        tab->canvas()->setFocus(Qt::OtherFocusReason);
+    });
+
+    pageTotalLabel_ = new QLabel(QStringLiteral(""), pageJumpBox_);
+    pageJumpLayout->addWidget(pageJumpEdit_);
+    pageJumpLayout->addWidget(pageTotalLabel_);
 
     zoomSpin_ = new QSpinBox(this);
     zoomSpin_->setRange(25, 3200);
@@ -1717,7 +1792,7 @@ void MainWindow::setupUi() {
     });
 
     statusBar()->addPermanentWidget(renderDiagLabel_);
-    statusBar()->addPermanentWidget(pageStatusLabel_);
+    statusBar()->addPermanentWidget(pageJumpBox_);
     statusBar()->addPermanentWidget(zoomSpin_);
 }
 
@@ -1902,6 +1977,7 @@ void MainWindow::buildMenus() {
     viewMenu->addAction(presentationAct_);
     viewMenu->addAction(fullAct_);
     viewMenu->addSeparator();
+    viewMenu->addAction(gotoPageAct_);
     viewMenu->addAction(nextAct_);
     viewMenu->addAction(prevAct_);
     viewMenu->addSeparator();
@@ -2246,8 +2322,8 @@ void MainWindow::showPreferencesDialog() {
     startupForm->setSpacing(10);
 
     auto* workspaceCombo = new QComboBox(startupGroup);
-    workspaceCombo->addItem(QStringLiteral("리더 모드 (Native Qt 6 + DX12)"), QStringLiteral("reader"));
-    workspaceCombo->addItem(QStringLiteral("편집기 모드 (PyQt5 편집 창)"), QStringLiteral("editor"));
+    workspaceCombo->addItem(QStringLiteral("리더 모드 (문서 열람)"), QStringLiteral("reader"));
+    workspaceCombo->addItem(QStringLiteral("편집기 모드 (PDF 편집)"), QStringLiteral("editor"));
     const int wsIdx = workspaceCombo->findData(settings_.startupWorkspace());
     workspaceCombo->setCurrentIndex(wsIdx >= 0 ? wsIdx : 0);
     startupForm->addRow(QStringLiteral("기본 시작 작업 공간"), workspaceCombo);
@@ -2781,10 +2857,10 @@ void MainWindow::openInPyQtEditor(const QString& pdfPath) {
         QMessageBox::warning(
             this,
             QStringLiteral("편집기 실행 실패"),
-            QStringLiteral("PyQt5 편집 작업 공간을 실행할 수 없습니다."));
+            QStringLiteral("PDF 편집 작업 공간을 실행할 수 없습니다."));
         return;
     }
-    statusBar()->showMessage(QStringLiteral("PyQt5 편집 창을 여는 중..."), 3000);
+    statusBar()->showMessage(QStringLiteral("PDF 편집 창을 여는 중..."), 3000);
 }
 
 void MainWindow::showHelpDialog() {
@@ -2799,6 +2875,7 @@ void MainWindow::showHelpDialog() {
             "• Ctrl+0: 폭 맞춤  /  Ctrl+9: 쪽 맞춤  /  Ctrl+1: 100%\n"
             "• Ctrl+Shift+2: 두 장 보기  /  Ctrl+[ / ]: 보기 회전\n"
             "• PgUp / PgDown, 방향키, Space+드래그: 이동\n"
+            "• Ctrl+G: 페이지 번호로 바로 이동\n"
             "• Alt+Left / Alt+Right: 이전/다음 보기 위치\n"
             "• Ctrl+Shift+B: 왼쪽 패널 전환\n"
             "• F5: 프레젠테이션 모드  /  F11: 전체화면")
@@ -3091,6 +3168,9 @@ void MainWindow::syncToolbar() {
     forwardViewAct_->setEnabled(hasDoc && tab->canNavigateForward());
     prevAct_->setEnabled(hasDoc);
     nextAct_->setEnabled(hasDoc);
+    if (gotoPageAct_) {
+        gotoPageAct_->setEnabled(hasDoc);
+    }
     zoomOutAct_->setEnabled(hasDoc);
     zoomInAct_->setEnabled(hasDoc);
     zoomOutFineAct_->setEnabled(hasDoc);
@@ -3136,7 +3216,8 @@ void MainWindow::syncToolbar() {
 
     if (!tab) {
         setWindowTitle(formatMainWindowTitle());
-        pageStatusLabel_->setText(QString());
+        if (pageJumpEdit_) pageJumpEdit_->setVisible(false);
+        if (pageTotalLabel_) pageTotalLabel_->setText(QString());
         zoomSpin_->blockSignals(true);
         zoomSpin_->setValue(100);
         zoomSpin_->blockSignals(false);
@@ -3160,25 +3241,39 @@ void MainWindow::syncToolbar() {
     favAct_->setToolTip(isFav ? QStringLiteral("즐겨찾기에서 제거") : QStringLiteral("즐겨찾기 추가"));
 
     if (tab->isPreparing()) {
-        pageStatusLabel_->setText(QStringLiteral(" 변환 중 "));
+        if (pageJumpEdit_) pageJumpEdit_->setVisible(false);
+        if (pageTotalLabel_) pageTotalLabel_->setText(QStringLiteral(" 변환 중 "));
         updateRenderDiagnostics(tab, onDoc, false);
         return;
     }
 
     if (!hasDoc) {
-        pageStatusLabel_->setText(QString());
+        if (pageJumpEdit_) pageJumpEdit_->setVisible(false);
+        if (pageTotalLabel_) pageTotalLabel_->setText(QString());
         updateRenderDiagnostics(tab, onDoc, false);
         return;
     }
 
     Dx12Canvas* c = tab->canvas();
     const QVector<int> vis = c->visiblePages();
-    if (vis.size() > 1) {
-        pageStatusLabel_->setText(
-            QStringLiteral(" %1–%2 / %3 ").arg(vis.first() + 1).arg(vis.last() + 1).arg(c->pageCount()));
-    } else {
-        pageStatusLabel_->setText(
-            QStringLiteral(" %1 / %2 ").arg(c->currentPage() + 1).arg(c->pageCount()));
+    const int pageCount = std::max(1, c->pageCount());
+    const int curPage1 = c->currentPage() + 1;
+    if (pageJumpValidator_) {
+        pageJumpValidator_->setTop(pageCount);
+    }
+    if (pageJumpEdit_) {
+        pageJumpEdit_->setVisible(true);
+        if (!pageJumpEdit_->hasFocus()) {
+            pageJumpEdit_->setText(QString::number(curPage1));
+        }
+    }
+    if (pageTotalLabel_) {
+        if (vis.size() > 1 && vis.first() == c->currentPage()) {
+            pageTotalLabel_->setText(
+                QStringLiteral("–%1 / %2 ").arg(vis.last() + 1).arg(pageCount));
+        } else {
+            pageTotalLabel_->setText(QStringLiteral(" / %1 ").arg(pageCount));
+        }
     }
 
     zoomSpin_->blockSignals(true);

@@ -42,7 +42,7 @@ impl Cache {
         let mut wide:Vec<u16>=path.as_os_str().encode_wide().collect();if wide.contains(&0){return Err("invalid cache path".into());}wide.push(0);
         let mut handle=ptr::null_mut();let code=unsafe{(api.open)(wide.as_ptr().cast(),&mut handle)};
         if code!=0{if !handle.is_null(){unsafe{(api.close)(handle);}}return Err("cache open failed".into());}
-        let cache=Self{handle,api,budget:limit*9/10};unsafe{(cache.api.timeout)(handle,if write { 100 } else { 0 });}
+        let cache=Self{handle,api,budget:limit*9/10};unsafe{(cache.api.timeout)(handle,if write { 2000 } else { 0 });}
         if write {
             cache.exec("PRAGMA auto_vacuum=FULL")?;
             cache.exec(&format!("PRAGMA max_page_count={}",(limit/4096).max(4)))?;

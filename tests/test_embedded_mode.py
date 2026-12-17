@@ -1,6 +1,7 @@
 import gc
 import importlib.util
 import os
+import sys
 import unittest
 import tempfile
 from contextlib import contextmanager
@@ -70,6 +71,8 @@ class EmbeddedModeTests(unittest.TestCase):
                     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
                     self.app.processEvents()
                     gc.collect()
+                    if "pdfeditor.session_client" in sys.modules:
+                        sys.modules["pdfeditor.session_client"].flush()
                     # Windows can keep the test database locked while the
                     # scene worker exits asynchronously after window close.
                     database = root / "cache" / "gpu-scenes.sqlite3"
@@ -1358,6 +1361,26 @@ class EmbeddedModeTests(unittest.TestCase):
         self.assertFalse(actions["GPU (Direct2D)"].isEnabled())
         dialog.close()
         window.close()
+
+    def test_status_bar_page_input_jumps_and_clamps(self):
+        import fitz
+        with self.document_windows() as (app_mod, source):
+            with fitz.open(source) as pdf:
+                while pdf.page_count < 5:
+                    pdf.new_page()
+                pdf.save(source, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+            window = app_mod.AppWindow(workspace_mode="editor")
+            tab = window.open_in_tab(str(source))
+            self.app.processEvents()
+            self.assertEqual(tab.page_index, 0)
+            tab._page_input.setText("4")
+            tab._page_input.returnPressed.emit()
+            self.app.processEvents()
+            self.assertEqual(tab.page_index, 3)
+            tab._page_input.setText("999")
+            tab._page_input.returnPressed.emit()
+            self.app.processEvents()
+            self.assertEqual(tab.page_index, 4)
 
 
 if __name__ == "__main__":

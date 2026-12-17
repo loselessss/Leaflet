@@ -158,6 +158,7 @@ signals:
 protected:
     void showEvent(QShowEvent* event) override;
     bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
 
@@ -283,6 +284,7 @@ private:
 
     QAction* presentationAct_ = nullptr;
     QAction* fullAct_ = nullptr;
+    QAction* gotoPageAct_ = nullptr;
     QAction* nextAct_ = nullptr;
     QAction* prevAct_ = nullptr;
 
@@ -298,6 +300,9 @@ private:
     QShortcut* presentationExitShortcut_ = nullptr;
 
     QLabel* renderDiagLabel_ = nullptr;
-    QLabel* pageStatusLabel_ = nullptr;
+    QWidget* pageJumpBox_ = nullptr;
+    QLineEdit* pageJumpEdit_ = nullptr;
+    QIntValidator* pageJumpValidator_ = nullptr;
+    QLabel* pageTotalLabel_ = nullptr;
     QSpinBox* zoomSpin_ = nullptr;
 };

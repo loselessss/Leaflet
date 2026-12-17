@@ -425,11 +425,11 @@ class ReaderViewTests(unittest.TestCase):
         self.view.render_document(self.doc, [2], 2)
         self.assertIs(self.view._vector_refine_process, selected['process'])
         self.assertFalse(selected['speculative'])
-        self.assertFalse(self.view._prefetch_jobs)
+        self.assertEqual(set(self.view._prefetch_jobs), {1, 3, 4})
         self.assertEqual(self.spawn.call_count, 4)
         selected['process'].terminate.assert_not_called()
         for job in others:
-            job['process'].terminate.assert_called_once()
+            job['process'].terminate.assert_not_called()
 
     def test_foreground_preparation_keeps_nearby_workers(self):
         self._start_fake_prefetch_pool()

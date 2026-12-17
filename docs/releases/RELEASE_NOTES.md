@@ -3,7 +3,7 @@
 ## 1.41.4 - 2026-12-17
 
 - Added **Save as Image PDF (non-editable)** in **Save As**, with 150, 200, and 300 DPI choices while keeping the current editable tab open when saving to a new file.
-- Added the **Native Qt 6 + DirectX 12 GPU reader shell** with unified frameless tabs, Fluent vector icons, dark/light themes, **Preferences (`Ctrl+,`)**, **Continuous scroll / Single-page view** switching (`View` menu & ribbon toggle), **Integrated Print Preview with Overprint simulation (`Ctrl+P`)**, **PyQt5 Editor handoff (`Ctrl+E` / Home "Open Editor")**, HWPX preview support, and corrected print margin centering.
+- Added the **Native Qt 6 + DirectX 12 GPU reader shell** with unified frameless tabs, Fluent vector icons, dark/light themes, **Preferences (`Ctrl+,`)**, **Continuous scroll / Single-page view** switching (`View` menu & ribbon toggle), **Integrated Print Preview with Overprint simulation (`Ctrl+P`)**, **direct status-bar page jump (`Ctrl+G`)**, **quick switch to the PDF Editor (`Ctrl+E` / Home "Open Editor")**, HWPX preview support, and corrected print margin centering.
 - Reduced installer payload size by building a slimmer HWPX preview engine (`rhwp.exe`) and trimming unused Qt5 modules, plugins, and debug symbols from the desktop bundle.
 - Raised DX12 GPU scene path segment (524,288) and image memory (64 MiB) limits with automatic solid-fill splitting, added CMYK/Luminosity 3D LUT GPU import and clipped zoom viewport refinement, and improved CPU fallback crisp zooming and tab stability.
 - Moved reading position writes out of process, deferred heavy startup imports, and prioritized visible viewport rendering during zoom and pan.

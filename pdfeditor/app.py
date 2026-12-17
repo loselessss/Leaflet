@@ -9,7 +9,8 @@
 import os
 import subprocess
 
-from PyQt5.QtCore import QEvent, QSize, Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QObject, QSize, Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtGui import QIntValidator
 from PyQt5.QtWidgets import (
     QAction, QActionGroup, QApplication, QCheckBox, QDialog, QDialogButtonBox,
     QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListView,
@@ -469,6 +470,7 @@ class _DocumentTabBase(QMainWindow):
         self.view.canvas.page_activated.connect(self.show_page)
 
         self._page_label = QLabel("")
+        self._page_label.hide()
         self._page_size_label = QLabel("")
         self._render_diagnostic_label = QLabel("")
         self._render_diagnostic_label.setProperty("role", "secondary")
@@ -478,7 +480,45 @@ class _DocumentTabBase(QMainWindow):
         self._page_size_label.setVisible(self._shell.workspace_mode == "editor")
         self.statusBar().addPermanentWidget(self._render_diagnostic_label)
         self.statusBar().addPermanentWidget(self._page_size_label)
-        self.statusBar().addPermanentWidget(self._page_label)
+
+        self._page_jump_box = QWidget(self)
+        page_jump_layout = QHBoxLayout(self._page_jump_box)
+        page_jump_layout.setContentsMargins(2, 0, 2, 0)
+        page_jump_layout.setSpacing(2)
+        self._page_input = QLineEdit(self._page_jump_box)
+        self._page_input_validator = QIntValidator(1, 999999, self._page_input)
+        self._page_input.setValidator(self._page_input_validator)
+        self._page_input.setFixedWidth(48)
+        self._page_input.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._page_input.setToolTip(
+            tr("페이지 번호를 입력하고 Enter를 누르면 바로 이동합니다 (Ctrl+G)"))
+        self._page_input.returnPressed.connect(self._commit_page_input)
+
+        class _PageInputFilter(QObject):
+            def __init__(self, tab):
+                super().__init__(tab._page_input)
+                self._tab = tab
+
+            def eventFilter(self, watched, event):
+                if watched is self._tab._page_input:
+                    if event.type() in (QEvent.FocusIn, QEvent.MouseButtonPress):
+                        QTimer.singleShot(0, self._tab._page_input.selectAll)
+                    elif event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+                        if self._tab.doc is not None:
+                            self._tab._page_input.setText(str(self._tab.page_index + 1))
+                        view = self._tab.active_workspace_view()
+                        if view is not None:
+                            view.setFocus(Qt.OtherFocusReason)
+                        return True
+                return False
+
+        self._page_input_filter = _PageInputFilter(self)
+        self._page_input.installEventFilter(self._page_input_filter)
+        self._page_total_label = QLabel("", self._page_jump_box)
+        page_jump_layout.addWidget(self._page_input)
+        page_jump_layout.addWidget(self._page_total_label)
+        self._page_jump_box.setVisible(False)
+        self.statusBar().addPermanentWidget(self._page_jump_box)
         self._zoom_input = QSpinBox()
         from .zoom_limits import MAX_ZOOM_PERCENT
         self._zoom_input.setRange(
@@ -758,6 +798,8 @@ class _DocumentTabBase(QMainWindow):
                 action.setEnabled(False)
                 action.setShortcut("")
         v.addSeparator()
+        self._goto_page_act = self._act(
+            v, tr("페이지로 이동..."), "Ctrl+G", self.focus_page_input, "pages")
         self._act(v, "다음 페이지", "PgDown", self.next_page,
                   "chevron_down")
         self._act(v, "이전 페이지", "PgUp", self.prev_page, "chevron_up")
@@ -1263,6 +1305,8 @@ class _DocumentTabBase(QMainWindow):
         if self.doc is None:
             self._page_label.setText("")
             self._page_size_label.setText("")
+            if hasattr(self, "_page_jump_box"):
+                self._page_jump_box.setVisible(False)
         else:
             width, height = self.doc.page_size(self.page_index)
             width_mm, height_mm = width * 25.4 / 72.0, height * 25.4 / 72.0
@@ -1275,6 +1319,16 @@ class _DocumentTabBase(QMainWindow):
             else:
                 self._page_label.setText("%d / %d" % (
                     self.page_index + 1, self.doc.page_count))
+            if hasattr(self, "_page_jump_box"):
+                self._page_jump_box.setVisible(True)
+                self._page_input_validator.setTop(max(1, self.doc.page_count))
+                if not self._page_input.hasFocus():
+                    self._page_input.setText(str(self.page_index + 1))
+                if len(visible) > 1 and visible[0] == self.page_index:
+                    self._page_total_label.setText(
+                        "–%d / %d " % (visible[-1] + 1, self.doc.page_count))
+                else:
+                    self._page_total_label.setText(" / %d " % self.doc.page_count)
             if hasattr(self, "_zoom_input"):
                 self._zoom_input.blockSignals(True)
                 scale = self._actual_size_scale()
@@ -1288,6 +1342,31 @@ class _DocumentTabBase(QMainWindow):
         if hasattr(self, "_render_diagnostic_label"):
             self._update_render_diagnostic()
         self._update_title()
+
+    def focus_page_input(self):
+        if self.doc is None or self.doc.page_count <= 0:
+            return
+        self._page_jump_box.setVisible(True)
+        self._page_input.setFocus(Qt.ShortcutFocusReason)
+        self._page_input.selectAll()
+
+    def _commit_page_input(self):
+        if self.doc is None or self.doc.page_count <= 0:
+            return
+        raw = self._page_input.text().strip()
+        view = self.active_workspace_view()
+        try:
+            target = int(raw)
+        except ValueError:
+            self._page_input.setText(str(self.page_index + 1))
+            if view is not None:
+                view.setFocus(Qt.OtherFocusReason)
+            return
+        clamped = max(1, min(self.doc.page_count, target))
+        self.show_page(clamped - 1)
+        self._page_input.setText(str(clamped))
+        if view is not None:
+            view.setFocus(Qt.OtherFocusReason)
 
     def open_current_location(self):
         """현재 PDF를 선택한 상태로 Windows 탐색기를 연다."""

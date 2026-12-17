@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -48,6 +49,8 @@ class FileHistoryTests(unittest.TestCase):
         self.window.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         self.app.processEvents()
+        if "pdfeditor.session_client" in sys.modules:
+            sys.modules["pdfeditor.session_client"].flush()
         self.settings_patch.stop()
         self.old_patch.stop()
         self.directory.cleanup()

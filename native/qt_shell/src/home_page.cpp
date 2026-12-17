@@ -392,7 +392,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     editorBtn_ = new QPushButton(QStringLiteral("편집기 열기"), this);
     editorBtn_->setIcon(fluentIcon(QStringLiteral("magic_wand"), QColor(), 18));
     editorBtn_->setIconSize(QSize(18, 18));
-    editorBtn_->setToolTip(QStringLiteral("PyQt5 편집 작업 공간에서 문서를 편집합니다 (Ctrl+E)"));
+    editorBtn_->setToolTip(QStringLiteral("PDF 편집 작업 공간에서 문서를 편집합니다 (Ctrl+E)"));
     editorBtn_->setCursor(Qt::PointingHandCursor);
     connect(editorBtn_, &QPushButton::clicked, this, &HomePage::openEditorRequested);
 

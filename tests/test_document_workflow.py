@@ -1,6 +1,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import unittest
@@ -63,6 +64,8 @@ class DocumentWorkflowTests(unittest.TestCase):
             self.window._tabs.widget(i)._dirty = False
         self.window.close()
         self.events()
+        if "pdfeditor.session_client" in sys.modules:
+            sys.modules["pdfeditor.session_client"].flush()
         self.settings_patch.stop()
         self.old_patch.stop()
         self.temp.cleanup()

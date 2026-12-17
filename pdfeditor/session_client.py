@@ -80,3 +80,8 @@ def pending_position(database, path):
 def handoff(folder, item, data):
     # Installer launch is permitted only after the encrypted file is committed.
     return _executor.submit(_send, "handoff", (str(folder), item), data).result()
+
+
+def flush(timeout=5):
+    """Wait until queued position writes have finished and closed SQLite."""
+    _executor.submit(lambda: None).result(timeout=timeout)
