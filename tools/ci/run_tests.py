@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 TESTS = ROOT / "tests"
 DOCUMENT_WORKFLOW = TESTS / "test_document_workflow.py"
+HAS_PYQT5 = importlib.util.find_spec("PyQt5") is not None
 
 
 def _requires_d2d(module, method):
@@ -78,6 +80,13 @@ def _run_single(test_name, failure_report=None):
     """Return the unittest result without running unstable Qt DLL teardown."""
     suite = unittest.defaultTestLoader.loadTestsFromNames(test_name.split(","))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if (not HAS_PYQT5 and not result.failures and not result.unexpectedSuccesses
+            and result.errors
+            and all("ModuleNotFoundError: No module named 'PyQt5'" in tb for _, tb in result.errors)):
+        print(f"SKIPPED (PyQt5 not installed): {test_name}", flush=True)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     if failure_report is not None and not result.wasSuccessful():
         failed = result.failures + result.errors
         cases = [test for test, _ in failed] + result.unexpectedSuccesses
@@ -110,14 +119,17 @@ def _discover():
     test_names = []
     for path in sorted(TESTS.glob("test_*.py")):
         if path == DOCUMENT_WORKFLOW:
-            test_names.extend(
-                "test_document_workflow.DocumentWorkflowTests.%s" % method
-                for method in _window_tests(path, "DocumentWorkflowTests"))
+            if HAS_PYQT5:
+                test_names.extend(
+                    "test_document_workflow.DocumentWorkflowTests.%s" % method
+                    for method in _window_tests(path, "DocumentWorkflowTests"))
             test_names.append("test_document_workflow.RecoveryStoreTests")
         elif path.stem == "test_embedded_mode":
-            test_names.extend(
-                f"{path.stem}.EmbeddedModeTests.{method}"
-                for method in _window_tests(path, "EmbeddedModeTests"))
+            if HAS_PYQT5:
+                test_names.extend(
+                    f"{path.stem}.LegacyEmbeddedModeTests.{method}"
+                    for method in _window_tests(path, "LegacyEmbeddedModeTests"))
+            test_names.append(f"{path.stem}.NativeEmbeddedModeTests")
         else:
             test_names.append(path.stem)
 

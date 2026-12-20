@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller 스펙 — GUI·OCR와 독립 Rust 열람 작업 프로세스(원폴더 빌드).
 
-  dist\\Leaflet\\Leaflet.exe          GUI (PyQt5, onnxruntime 미포함)
+  dist\\Leaflet\\Leaflet.exe          GUI (Qt 6, onnxruntime 미포함)
   dist\\Leaflet\\ocr\\leaflet-ocr.exe  OCR 워커 (onnxruntime, PyQt5 미포함)
   dist\\Leaflet\\_internal\\native\\leaflet-gpu-scene-worker.exe  GPU 장면 워커
 
@@ -22,9 +22,6 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files
 spec_root = Path(SPEC).resolve().parents[1]
 sys.path.insert(0, str(spec_root))
 
-from tools.build.compile_translations import compile_catalogs
-compile_catalogs()
-
 from tools.build.build_version_info import write_version_info_files
 from tools.build.build_legal import write_legal_bundle
 from pdfeditor.meta import APP_VERSION
@@ -36,7 +33,8 @@ from tools.build.build_payload import trim_payload, native_worker_runtime_binari
 build_root = Path(workpath).resolve().parent
 gui_version_info, ocr_version_info = write_version_info_files(
     build_root / "version-info", APP_VERSION)
-legal_bundle = write_legal_bundle(build_root / "legal")
+import tempfile
+legal_bundle = write_legal_bundle(Path(tempfile.mkdtemp(dir=build_root)) / "legal")
 legal_datas = [(str(spec_root / "LICENSE"), "."), (str(spec_root / "LICENSES.md"), "."), (str(spec_root / "SOURCE_CODE.md"), "."),
                (str(spec_root / "licenses"), "licenses"), (str(legal_bundle), "third-party")] + runtime_ssl_datas()
 d2d_renderer = spec_root / "native" / "bin" / "spdf_d2d_renderer.dll"
@@ -52,11 +50,11 @@ scene_worker = spec_root / "native" / "bin" / "leaflet-gpu-scene-worker.exe"
 if not scene_worker.is_file():
     raise FileNotFoundError("Native GPU worker is missing; run native/build_path_packer.py first")
 import pymupdf
-from PyQt5.QtCore import QLibraryInfo
+qt_dir = spec_root / "native/bin/qt_shell"
 worker_runtimes = native_worker_runtime_binaries(
     scene_worker, mupdf_path_bridge, Path(pymupdf.__file__).parent / 'mupdfcpp64.dll',
     search_paths=[str(Path(pymupdf.__file__).parent), sys.base_prefix,
-                  QLibraryInfo.location(QLibraryInfo.BinariesPath)])
+                  str(qt_dir)])
 
 dx12_renderer = spec_root / "native" / "bin" / "leaflet_dx12_experiment.dll"
 dx12_bins = [(str(dx12_renderer), "native")] if dx12_renderer.is_file() else []
@@ -98,6 +96,23 @@ def _keep(entry):
 ocr_datas = [e for e in ocr_datas if _keep(e)]
 ocr_bins = [e for e in ocr_bins if _keep(e)]
 
+import hashlib
+import os
+import rapidocr
+model_dirs = [Path(rapidocr.__file__).parent / "models",
+              Path.home() / "AppData/Local/sPDF/models"]
+if os.environ.get("RAPIDOCR_MODEL_DIR"):
+    model_dirs.insert(0, Path(os.environ["RAPIDOCR_MODEL_DIR"]))
+for name in _KEEP_MODELS:
+    model = next((d / name for d in model_dirs if (d / name).is_file()), None)
+    if model is None:
+        raise FileNotFoundError("Set RAPIDOCR_MODEL_DIR to a folder containing " + name)
+    if name.startswith("korean_") and hashlib.sha256(model.read_bytes()).hexdigest() != (
+            "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b"):
+        raise ValueError("Unexpected Korean OCR model checksum")
+    ocr_datas = [entry for entry in ocr_datas if Path(entry[0]).name != name]
+    ocr_datas.append((str(model), "rapidocr/models"))
+
 a_ocr = Analysis(
     [str(spec_root / "ocr_worker_main.py")],
     pathex=[str(spec_root)],
@@ -124,14 +139,13 @@ exe_ocr = EXE(
     version=ocr_version_info,
 )
 
-# --- GUI: PyQt5/PyMuPDF, onnxruntime류 제외(워커가 담당) ---
+# --- Editor: PyMuPDF, onnxruntime류 제외(워커가 담당) ---
 rhwp = spec_root / "native" / "bin" / "rhwp.exe"
 if not rhwp.is_file():
     raise FileNotFoundError("HWPX preview engine is missing; run python -m tools.build.prepare_rhwp")
 a_gui = Analysis(
-    [str(spec_root / "run.py")],
+    [str(spec_root / "tools/build/editor_main.py")],
     pathex=[str(spec_root)],
-    runtime_hooks=[str(spec_root / "tools/build/rth_headless_workers.py")],
     binaries=[(str(d2d_renderer), "native"), (str(mupdf_path_bridge), "native"),
               (str(spec_root / "native/bin/leaflet_pdf_thumbnail.dll"), "native"),
               (str(scene_worker), "native")] + worker_runtimes + dx12_bins + direct_storage_bins,
@@ -141,16 +155,11 @@ a_gui = Analysis(
            (str(spec_root / "assets/spdf_doc.ico"), "assets"),
            (str(spec_root / "assets/leaflet_ai.ico"), "assets"),
            (str(spec_root / "assets/leaflet_eps.ico"), "assets"),
+           (str(spec_root / "assets/leaflet_hwp.ico"), "assets"),
            (str(spec_root / "assets/leaflet_hwpx.ico"), "assets")] + legal_datas + direct_storage_datas
           + collect_data_files("pymupdf", include_py_files=True, includes=["layout/**"]),
-    hiddenimports=["pdfeditor", "fitz", "pdfeditor.gpu_scene_worker", "pdfeditor.pdf_raster_worker",
-                   "pdfeditor.layout_worker", "pdfeditor._path_packer", "pymupdf.features",
-                   # The Rust reader imports these adapters at runtime.
-                   "pdfeditor.reader_view", "pdfeditor.reader_raster", "pdfeditor.document_night",
-                   "pdfeditor.gpu_scene_stage", "pdfeditor.native_scene_service",
-                   "pdfeditor.sidebar_thumbnail_worker",
-                   "packaging.version", "yaml"],
-    excludes=["pymupdf.layout", "rapidocr", "onnxruntime", "cv2", "onnx", "tensorrt", "paddle",
+    hiddenimports=["pdfeditor._path_packer"],
+    excludes=["PyQt5", "pymupdf.layout", "rapidocr", "onnxruntime", "cv2", "onnx", "tensorrt", "paddle",
               "tkinter", "matplotlib", "PIL.AvifImagePlugin", "pdfeditor.dev_function_inspector",
               "tools", "pdfeditor.qt_reader", "pdfeditor.dev_profile_process",
               "pdfeditor.dev_trace_view", "pdfeditor.ocr_subprocess",
@@ -158,14 +167,6 @@ a_gui = Analysis(
               "torch", "transformers", "huggingface_hub", "scipy", "pandas",
               "shapely", "pyclipper", "pypdf", "pytest",
               "idlelib", "turtle", "turtledemo", "ensurepip", "venv", "lib2to3", "doctest",
-              "PyQt5.QtBluetooth", "PyQt5.QtDBus", "PyQt5.QtDesigner", "PyQt5.QtHelp",
-              "PyQt5.QtLocation", "PyQt5.QtMultimedia", "PyQt5.QtMultimediaWidgets",
-              "PyQt5.QtNfc", "PyQt5.QtOpenGL", "PyQt5.QtPositioning",
-              "PyQt5.QtQml", "PyQt5.QtQuick", "PyQt5.QtQuick3D", "PyQt5.QtQuickWidgets",
-              "PyQt5.QtRemoteObjects", "PyQt5.QtSensors", "PyQt5.QtSerialPort",
-              "PyQt5.QtSql", "PyQt5.QtTest", "PyQt5.QtTextToSpeech",
-              "PyQt5.QtWebChannel", "PyQt5.QtWebSockets", "PyQt5.QtXml",
-              "PyQt5.QtXmlPatterns", "PyQt5.QAxContainer",
               "PIL.ImageTk", "PIL.ImageQt", "PIL.SpiderImagePlugin", "PIL.FpxImagePlugin", "PIL.MicImagePlugin",
               "numpy.testing", "numpy.f2py", "numpy.distutils", "numpy.tests", "numpy._pyinstaller"],
 )
@@ -177,8 +178,8 @@ pyz_gui = PYZ(a_gui.pure)
 exe_gui = EXE(
     pyz_gui, a_gui.scripts, [],
     exclude_binaries=True,
-    name="Leaflet",
-    console=False,
+    name="leaflet-editor",
+    console=True,
     icon=str(spec_root / "assets/spdf.ico"),
     version=gui_version_info,
 )
@@ -187,3 +188,12 @@ exe_gui = EXE(
 # 로컬 테스트는 Leaflet-ocr\ 를 Leaflet\ocr\ 로 복사해 확인한다.
 coll_gui = COLLECT(exe_gui, a_gui.binaries, a_gui.datas, name="Leaflet")
 coll_ocr = COLLECT(exe_ocr, a_ocr.binaries, a_ocr.datas, name="Leaflet-ocr")
+
+import shutil
+target = Path(DISTPATH) / "Leaflet"
+shutil.copy2(qt_dir / "leaflet-qt.exe", target / "Leaflet.exe")
+for item in qt_dir.iterdir():
+    if item.suffix.lower() == ".dll":
+        shutil.copy2(item, target)
+    elif item.is_dir() and item.name in {"platforms","styles","generic","imageformats","iconengines","networkinformation","tls"}:
+        shutil.copytree(item, target / item.name, dirs_exist_ok=True)

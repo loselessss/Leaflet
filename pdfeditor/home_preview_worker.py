@@ -15,7 +15,8 @@ def preview(path, *, work_dir=None):
     import pymupdf
     from . import scene_disk_cache as cache
     from .document_snapshot import DocumentSnapshot
-    from .hwpx import embedded_preview, is_hwpx
+    from .filetypes import is_hancom_document
+    from .hwpx import embedded_preview
 
     before = os.stat(path)
     revision = (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
@@ -28,7 +29,7 @@ def preview(path, *, work_dir=None):
                 return {"status": "ready", "png": base64.b64encode(png).decode("ascii")}
         except Exception:
             pass
-    if is_hwpx(path):
+    if is_hancom_document(path):
         from PIL import Image
         embedded = embedded_preview(path)
         if embedded is None:

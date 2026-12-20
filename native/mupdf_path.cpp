@@ -218,6 +218,11 @@ extern "C" __declspec(dllexport) int leaflet_pdf_inspect(
     }
 }
 
+static thread_local bool proofCmyk = false;
+extern "C" __declspec(dllexport) void leaflet_pdf_proof_cmyk(int enabled) noexcept {
+    proofCmyk = enabled != 0;
+}
+
 static int renderPageToBgraBuffer(
     fz_page* page,
     const fz_matrix& ctm,
@@ -231,9 +236,9 @@ static int renderPageToBgraBuffer(
     if (!page || w <= 0 || h <= 0) return 0;
     const fz_irect bbox = {0, 0, w, h};
     std::unique_ptr<fz_pixmap, leaflet_scene::PixDrop> pix(
-        mupdf::ll_fz_new_pixmap_with_bbox(mupdf::ll_fz_device_bgr(), bbox, nullptr, 1)
+        mupdf::ll_fz_new_pixmap_with_bbox(proofCmyk ? mupdf::ll_fz_device_cmyk() : mupdf::ll_fz_device_bgr(), bbox, nullptr, 1)
     );
-    if (!pix || pix->n != 4 || pix->w != w || pix->h != h) return 0;
+    if (!pix || pix->n != (proofCmyk ? 5 : 4) || pix->w != w || pix->h != h) return 0;
     mupdf::ll_fz_clear_pixmap_with_value(pix.get(), 255);
     std::unique_ptr<fz_device, leaflet_scene::DevDrop> dev(
         mupdf::ll_fz_new_draw_device(ctm, pix.get())
@@ -241,6 +246,12 @@ static int renderPageToBgraBuffer(
     if (!dev) return 0;
     mupdf::ll_fz_run_page(page, dev.get(), fz_matrix{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}, nullptr);
     mupdf::ll_fz_close_device(dev.get());
+    if (proofCmyk) {
+        dev.reset();
+        pix.reset(mupdf::ll_fz_convert_pixmap(pix.get(), mupdf::ll_fz_device_bgr(),
+                  nullptr, nullptr, leaflet_scene::default_params, 1));
+        if (!pix || pix->n != 4) return 0;
+    }
     const int row_bytes = w * 4;
     if (pix->stride < row_bytes) return 0;
     const size_t total = static_cast<size_t>(row_bytes) * static_cast<size_t>(h);

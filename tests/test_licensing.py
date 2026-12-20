@@ -174,9 +174,10 @@ class LicensingTests(unittest.TestCase):
             archive.writestr("run.py", "# tagged source")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            legal = root / "build" / "legal"
+            legal = root / "dist" / "Leaflet" / "_internal" / "third-party"
             legal.mkdir(parents=True)
             environment = {"commit": "abc123", "app_version": APP_VERSION, "python": "3.12.10",
+                           "qt_version": "6.8.3",
                            "packages": [{"name": name, "version": "1.0.0"}
                                         for name in ("pymupdf", "PyQt5", "PyQt5-Qt5")]}
             inventory = legal / "build-environment.json"
@@ -199,7 +200,7 @@ class LicensingTests(unittest.TestCase):
                     patch("tools.release.create_source_bundle.source_record", side_effect=record), \
                     patch("tools.release.create_source_bundle.check_source_access") as check:
                 result = prepare_source_release(root, APP_VERSION)
-                self.assertEqual(check.call_count, 5)  # Python packages, Python and Rust crate.
+                self.assertEqual(check.call_count, 6)  # 3 Python packages, Qt 6, Python, and Rust crate.
                 with zipfile.ZipFile(result) as archive:
                     records = json.loads(archive.read("Leaflet-%s/dependency-sources.json" % APP_VERSION))
                     self.assertIn(rust_record, records)

@@ -1,6 +1,7 @@
 #include "scene_service.h"
 
 #include "d2d_api.h"
+#include "native_profile.h"
 #include "pdf_bridge.h"
 
 #include <QCoreApplication>
@@ -79,13 +80,26 @@ bool SceneService::ensureWorkerRunning() {
         QDir::toNativeSeparators(serviceDir_.path()),
         QString::number(QCoreApplication::applicationPid()),
     };
+    auto env = QProcessEnvironment::systemEnvironment();
+    for (const auto* key : {"LEAFLET_CMYK_PAGE","LEAFLET_DX12_CMYK","LEAFLET_FORCE_CMYK"})
+        env.insert(key, ink_ ? "1" : "0");
+    process_->setProcessEnvironment(env);
     process_->start(workerExe_, args);
     return process_->waitForStarted(3000);
 }
 
 void SceneService::requestScene(
     int generation, const QString& pdfPath, int pageIndex, double scale,
-    bool foreground, const QRectF& viewport) {
+    bool foreground, const QRectF& viewport, bool cmyk) {
+    if (cmyk && !ink_) {
+        if (!inkService_) {
+            inkService_ = new SceneService(this);
+            inkService_->ink_ = true;
+            connect(inkService_, &SceneService::sceneReady, this, &SceneService::sceneReady);
+            connect(inkService_, &SceneService::sceneFailed, this, &SceneService::sceneFailed);
+        }
+        return inkService_->requestScene(generation,pdfPath,pageIndex,scale,foreground,viewport,true);
+    }
     const double clampedScale = std::clamp(scale, 1.0, 64.0);
     const auto& bridge = PdfBridge::instance();
     if (!bridge.isLoaded()) {
@@ -114,8 +128,24 @@ void SceneService::requestScene(
         QStringLiteral("--page"), QString::number(pageIndex),
         QStringLiteral("--scale"), QString::number(clampedScale, 'g', 8),
         QStringLiteral("--timeout"), QStringLiteral("30"),
-        QStringLiteral("--transfer-workers"), QStringLiteral("0"),
     };
+    if (foreground) {
+        argv << QStringLiteral("--transfer-workers") << QStringLiteral("2");
+    } else {
+        argv << QStringLiteral("--transfer-workers") << QStringLiteral("1")
+             << QStringLiteral("--prepare-workers") << QStringLiteral("1")
+             << QStringLiteral("--background");
+    }
+    const QString traceFlag = QDir(serviceDir_.path()).filePath(QStringLiteral("trace.on"));
+    const bool traceOn = NativeProfile::running.load(std::memory_order_relaxed);
+    if (traceOn) {
+        if (!QFileInfo::exists(traceFlag)) {
+            QFile flag(traceFlag);
+            if (flag.open(QIODevice::WriteOnly)) flag.close();
+        }
+    } else if (QFileInfo::exists(traceFlag)) {
+        QFile::remove(traceFlag);
+    }
     const bool useViewport = viewport.isValid() && !viewport.isEmpty();
     if (useViewport) {
         argv << QStringLiteral("--viewport")
@@ -152,6 +182,7 @@ void SceneService::requestScene(
     job.scale = clampedScale;
     job.viewport = useViewport ? viewport : QRectF();
     job.resultPath = outPath;
+    job.submitUs = NativeProfile::now();
     pending_.insert(id, job);
     if (!pollTimer_->isActive()) {
         pollTimer_->start();
@@ -159,6 +190,7 @@ void SceneService::requestScene(
 }
 
 void SceneService::cancelGeneration(int generation) {
+    if (inkService_) inkService_->cancelGeneration(generation);
     for (auto it = pending_.begin(); it != pending_.end();) {
         if (it.value().generation == generation) {
             QFile cancelFile(QDir(serviceDir_.path()).filePath(it.value().id + QStringLiteral(".cancel")));
@@ -166,6 +198,7 @@ void SceneService::cancelGeneration(int generation) {
                 cancelFile.close();
             }
             QFile::remove(it.value().resultPath);
+            QFile::remove(QDir(serviceDir_.path()).filePath(it.value().id + QStringLiteral(".lanes")));
             it = pending_.erase(it);
         } else {
             ++it;
@@ -177,6 +210,7 @@ void SceneService::cancelGeneration(int generation) {
 }
 
 void SceneService::cancelAll() {
+    if (inkService_) inkService_->cancelAll();
     if (pollTimer_) {
         pollTimer_->stop();
     }
@@ -186,6 +220,7 @@ void SceneService::cancelAll() {
             cancelFile.close();
         }
         QFile::remove(job.resultPath);
+        QFile::remove(QDir(serviceDir_.path()).filePath(job.id + QStringLiteral(".lanes")));
     }
     pending_.clear();
 }
@@ -203,6 +238,52 @@ void SceneService::pollRequests() {
         }
         const PendingJob job = pending_.take(id);
         QFile::remove(donePath);
+
+        const qint64 finishedUs = NativeProfile::now();
+        const QString lanesPath = QDir(serviceDir_.path()).filePath(id + QStringLiteral(".lanes"));
+        bool recordedLanes = false;
+        if (NativeProfile::running.load(std::memory_order_relaxed) && QFileInfo::exists(lanesPath)) {
+            QFile lf(lanesPath);
+            if (lf.open(QIODevice::ReadOnly)) {
+                struct LaneSpan { int lane; bool prep; qint64 sNs; qint64 eNs; };
+                QVector<LaneSpan> spans;
+                qint64 minStartNs = 0;
+                const QString text = QString::fromUtf8(lf.readAll());
+                lf.close();
+                for (const QString& line : text.split('\n', Qt::SkipEmptyParts)) {
+                    const QStringList parts = line.trimmed().split('\t');
+                    if (parts.size() != 4) continue;
+                    bool ok0 = false, ok2 = false, ok3 = false;
+                    const int lane = parts[0].toInt(&ok0);
+                    const qint64 sNs = parts[2].toLongLong(&ok2);
+                    const qint64 eNs = parts[3].toLongLong(&ok3);
+                    if (!ok0 || !ok2 || !ok3 || eNs <= sNs) continue;
+                    if (spans.isEmpty() || sNs < minStartNs) minStartNs = sNs;
+                    spans.append(LaneSpan{lane, parts[1] == QStringLiteral("M"), sNs, eNs});
+                }
+                if (!spans.isEmpty()) {
+                    recordedLanes = true;
+                    for (const LaneSpan& sp : spans) {
+                        const qint64 startUs = job.submitUs + (sp.sNs - minStartNs) / 1000;
+                        const qint64 elapsedUs = std::max<qint64>(1, (sp.eNs - sp.sNs) / 1000);
+                        const QString label = QStringLiteral("%1 · p.%2")
+                                                  .arg(sp.prep ? QStringLiteral("장면 준비") : QStringLiteral("경로 경계"))
+                                                  .arg(job.pageIndex + 1);
+                        NativeProfile::recordWorker(
+                            QStringLiteral("CPU Worker #%1").arg(sp.lane), label, startUs, elapsedUs, 0);
+                    }
+                }
+            }
+        }
+        QFile::remove(lanesPath);
+        if (!recordedLanes && NativeProfile::running.load(std::memory_order_relaxed)) {
+            NativeProfile::recordWorker(
+                QStringLiteral("CPU Worker #0"),
+                QStringLiteral("장면 컴파일 · p.%1").arg(job.pageIndex + 1),
+                job.submitUs,
+                std::max<qint64>(1, finishedUs - job.submitUs),
+                0);
+        }
 
         QByteArray lfsc;
         quint32 commands = 0;

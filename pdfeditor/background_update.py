@@ -139,6 +139,9 @@ class BackgroundUpdate(QObject):
         folder = None
         try:
             folder = capture([window], window)
+            gpu_session = getattr(self.parent(), "_gpu_session", None)
+            if gpu_session is not None:
+                gpu_session.close()
             install(*self.ready)
         except Exception:
             if folder:

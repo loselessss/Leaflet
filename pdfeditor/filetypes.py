@@ -10,8 +10,16 @@ DOCUMENT_OPEN_FILTER = (
     "PDF 파일 (*.pdf);;Illustrator 파일 (*.ai);;EPS 파일 (*.eps)")
 
 
+def is_hwp(path):
+    return Path(path).suffix.lower() == ".hwp"
+
+
 def is_hwpx(path):
     return Path(path).suffix.lower() == ".hwpx"
+
+
+def is_hancom_document(path):
+    return Path(path).suffix.lower() in (".hwp", ".hwpx")
 
 
 def is_supported_document(path):

@@ -309,14 +309,15 @@ def set_render_backend(mode):
 
 
 def cpu_display_color():
-    return "cmyk" if _load().get("cpu_display_color") == "cmyk" else "rgb"
+    mode = _load().get("display_color")
+    return mode if mode in ("rgb", "cmyk") else "auto"
 
 
 def set_cpu_display_color(mode):
-    if mode not in ("rgb", "cmyk"):
+    if mode not in ("rgb", "cmyk", "auto"):
         raise ValueError("Invalid CPU display color")
     data = _load()
-    data["cpu_display_color"] = mode
+    data["display_color"] = mode
     _save(data)
 
 

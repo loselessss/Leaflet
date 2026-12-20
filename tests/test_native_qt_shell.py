@@ -322,6 +322,165 @@ class NativeQtShellTests(unittest.TestCase):
             if toc_ptr.value:
                 lib.leaflet_pdf_free(toc_ptr)
 
+    def test_external_inspector_receives_samples_and_exits_on_pipe_close(self):
+        if not QT_SHELL_EXE.is_file():
+            self.skipTest("leaflet-qt.exe not built")
+        import time
+        from ctypes import wintypes
+        user = ctypes.WinDLL("user32")
+        seen = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def inspect(hwnd, _):
+            pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+            if pid.value == proc.pid:
+                title = ctypes.create_unicode_buffer(256)
+                user.GetWindowTextW(wintypes.HWND(hwnd), title, len(title))
+                if title.value.endswith("(2)"):
+                    seen.append(title.value)
+            return True
+
+        env = os.environ.copy()
+        env.pop("QT_QPA_PLATFORM", None)
+        with subprocess.Popen([str(QT_SHELL_EXE), "--profile-inspector", str(os.getpid())],
+                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as proc:
+            try:
+                packet = [1100, 7, 0, -1, ["DX12::draw_scene", 2, 1, 1010, 50, 50, 10, 7],
+                          ["Dx12Canvas::paintEvent", 1, 0, 1000, 100, 50, 5, 7]]
+                proc.stdin.write(json.dumps(packet).encode() + b"\n")
+                proc.stdin.flush()
+                deadline = time.monotonic() + 20
+                while not seen and proc.poll() is None and time.monotonic() < deadline:
+                    user.EnumWindows(inspect, 0)
+                    time.sleep(.1)
+                self.assertTrue(seen, "Inspector did not display both events")
+                proc.stdin.close()
+                self.assertEqual(proc.wait(timeout=10), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    def test_raster_worker_renders_concurrently_and_exits_on_eof(self):
+        if not QT_SHELL_EXE.is_file():
+            self.skipTest("leaflet-qt.exe not built")
+        magic = 0x4C525731
+        path_bytes = str(self.pdf_path).encode("utf-8")
+        procs = []
+        try:
+            for page in (0, 1):
+                proc = subprocess.Popen(
+                    [str(QT_SHELL_EXE), "--raster-worker"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                req = struct.pack(
+                    "<IIiifIffffII",
+                    magic, 0, page, 512, 1.0, 0,
+                    0.0, 0.0, 0.0, 0.0,
+                    len(path_bytes), 0,
+                )
+                proc.stdin.write(req + path_bytes)
+                proc.stdin.flush()
+                procs.append((page, proc))
+
+            for page, proc in procs:
+                hdr = proc.stdout.read(56)
+                self.assertEqual(len(hdr), 56, f"Short header for page {page}")
+                resp_magic, ok, w, h, _l, _t, _r, _b, wall_us, _cpu_us, pixel_bytes, _res = (
+                    struct.unpack("<IIiiffffqqII", hdr)
+                )
+                self.assertEqual(resp_magic, magic)
+                self.assertEqual(ok, 1)
+                self.assertGreater(w, 0)
+                self.assertGreater(h, 0)
+                self.assertEqual(pixel_bytes, w * h * 4)
+                self.assertGreater(wall_us, 0)
+                pixels = proc.stdout.read(pixel_bytes)
+                self.assertEqual(len(pixels), pixel_bytes)
+                proc.stdin.close()
+                self.assertEqual(proc.wait(timeout=10), 0)
+        finally:
+            for _page, proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+    def test_banded_clip_render_matches_full_page_without_seams(self):
+        if not QT_SHELL_EXE.is_file():
+            self.skipTest("leaflet-qt.exe not built")
+        import math
+        magic = 0x4C525731
+        path_bytes = str(self.pdf_path).encode("utf-8")
+        pw, ph = 420.0, 580.0
+        scale = 1.5
+        max_dim = 2048
+        eff_scale = min(scale, max_dim / max(pw, ph), math.sqrt(16000000.0 / (pw * ph)))
+        full_w = max(1, math.ceil(pw * eff_scale))
+        full_h = max(1, math.ceil(ph * eff_scale))
+
+        def rpc(proc, kind, clip=(0.0, 0.0, 0.0, 0.0)):
+            req = struct.pack(
+                "<IIiifIffffII",
+                magic, kind, 0, max_dim, float(eff_scale), 0,
+                clip[0], clip[1], clip[2], clip[3],
+                len(path_bytes), 0,
+            )
+            proc.stdin.write(req + path_bytes)
+            proc.stdin.flush()
+            hdr = proc.stdout.read(56)
+            self.assertEqual(len(hdr), 56)
+            resp_magic, ok, w, h, al, at, ar, ab, _wall, _cpu, pbytes, _res = (
+                struct.unpack("<IIiiffffqqII", hdr)
+            )
+            self.assertEqual(resp_magic, magic)
+            self.assertEqual(ok, 1)
+            pixels = proc.stdout.read(pbytes)
+            self.assertEqual(len(pixels), pbytes)
+            return w, h, (al, at, ar, ab), pixels
+
+        proc = subprocess.Popen(
+            [str(QT_SHELL_EXE), "--raster-worker"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        try:
+            fw, fh, _frect, full_px = rpc(proc, 0)
+            self.assertEqual((fw, fh), (full_w, full_h))
+            stitched = bytearray(full_w * full_h * 4)
+            covered_rows = set()
+            bands = 4
+            for b in range(bands):
+                y0 = (full_h * b) // bands
+                y1 = (full_h * (b + 1)) // bands
+                cy0 = 0.0 if b == 0 else (y0 + 0.25) / eff_scale
+                cy1 = ph if b == bands - 1 else (y1 - 0.25) / eff_scale
+                bw, bh, (_al, at, _ar, _ab), bpx = rpc(proc, 1, (0.0, cy0, pw, cy1))
+                self.assertEqual(bw, full_w)
+                dst_y = max(0, min(full_h, round(at * eff_scale)))
+                self.assertEqual(dst_y, y0, f"band {b} start mismatch")
+                self.assertEqual(dst_y + bh, y1, f"band {b} end mismatch")
+                row_bytes = full_w * 4
+                for r in range(bh):
+                    dst_row = dst_y + r
+                    covered_rows.add(dst_row)
+                    stitched[dst_row * row_bytes:(dst_row + 1) * row_bytes] = (
+                        bpx[r * row_bytes:(r + 1) * row_bytes]
+                    )
+            self.assertEqual(len(covered_rows), full_h)
+            max_diff = max(abs(a - b) for a, b in zip(full_px, stitched))
+            self.assertLessEqual(max_diff, 2, f"band seam max diff {max_diff}")
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=10), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
     def test_native_qt_exe_has_no_python_or_pyqt_imports_and_smoke_renders(self):
         if not QT_SHELL_EXE.is_file():
             self.skipTest("leaflet-qt.exe not built")

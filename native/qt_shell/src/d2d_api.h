@@ -52,6 +52,7 @@ struct D2dApi {
     CreateSurfaceFn create_surface = nullptr;
     ResizeSurfaceFn resize_surface = nullptr;
     DestroyFn destroy_surface = nullptr;
+    decltype(&spdf_d2d_video_memory) video_memory = nullptr;
     BeginFrameFn begin_frame = nullptr;
     EndFrameFn end_frame = nullptr;
     SetTransformFn set_transform = nullptr;

@@ -1,6 +1,11 @@
 # Leaflet Release Notes
 
-## Unreleased (1.41.5)
+## 1.41.5 - 2026-12-20
+
+- Migrated the distributed desktop app fully to the **standalone Native Qt 6 runtime** (PyQt5 removed from distributed builds to reduce install size), including a built-in Qt 6 PDF Editor (page management, text editing, notes, bookmarks, watermarks, current-page OCR, Save As, and undo/redo from the original copy) and **View → Display Color** (`Auto` / `CMYK` / `RGB`).
+- Added read-only viewing support for legacy binary **Hangul (`.hwp`, HWP 5.x)** documents via the bundled `rhwp.exe` engine across both the Native Qt 6 GPU reader shell and the PDF Editor shell, with reading, search, copy, print, and PDF export.
+- Restored the **multi-process parallel CPU raster worker pool** (`--raster-worker`, 4-band single-page parallel rendering, duplicate page-1 thumbnail reuse, and largest-first home preview scheduling), re-enabled parallel GPU scene workers (`--transfer-workers 2`), removed redundant initial CPU rasterization in GPU mode, and added per-worker lanes in the separate Qt 6 Function Inspector.
+- Matched sidebar thumbnail spacing (`4px`) and padding, fixed Start-menu shortcut mode handling in Qt 6, fixed OCR 2-column line detection/truncation, and fixed false GPU crash recovery prompts after updates or Windows session shutdown.
 
 ## 1.41.4 - 2026-12-17
 

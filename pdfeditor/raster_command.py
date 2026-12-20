@@ -10,7 +10,7 @@ def renderer_command(role, slot=None):
         exe = Path(sys.executable)
         if role == "ocr":
             root = exe.resolve().parent.parent
-            exe = next((p for p in (root / "Leaflet.exe", root / "Leaflet" / "Leaflet.exe")
+            exe = next((p for p in (root / "leaflet-editor.exe", root / "Leaflet" / "leaflet-editor.exe")
                         if p.is_file()), None)
             if exe is None:
                 raise FileNotFoundError("Leaflet PDF raster worker is missing")

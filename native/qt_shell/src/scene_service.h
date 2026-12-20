@@ -20,7 +20,7 @@ public:
 
     void requestScene(
         int generation, const QString& pdfPath, int pageIndex, double scale,
-        bool foreground, const QRectF& viewport = QRectF());
+        bool foreground, const QRectF& viewport = QRectF(), bool cmyk = false);
     void cancelGeneration(int generation);
     void cancelAll();
 
@@ -41,6 +41,7 @@ private:
         double scale = 1.0;
         QRectF viewport;
         QString resultPath;
+        qint64 submitUs = 0;
     };
 
     bool ensureWorkerRunning();
@@ -48,6 +49,8 @@ private:
         const QString& path, QByteArray& outLfsc, quint32& outCommands,
         bool& outHasImageDownsample, QString& outError) const;
 
+    SceneService* inkService_ = nullptr;
+    bool ink_ = false;
     QString workerExe_;
     QString unavailableReason_;
     QTemporaryDir serviceDir_;

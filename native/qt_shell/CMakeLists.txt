@@ -9,6 +9,11 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets PrintSupport)
 
 add_executable(leaflet-qt WIN32
     src/main.cpp
+    src/native_profile.h
+    src/native_profile.cpp
+    src/raster_pool.h
+    src/raster_pool.cpp
+    src/native_editor.h
     src/d2d_api.h
     src/d2d_api.cpp
     src/pdf_bridge.h
@@ -37,10 +42,12 @@ target_include_directories(leaflet-qt PRIVATE
 )
 
 target_link_libraries(leaflet-qt PRIVATE
+    psapi
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
     Qt6::PrintSupport
+    shell32
     user32
     kernel32
     dwmapi

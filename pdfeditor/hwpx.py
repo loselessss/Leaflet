@@ -20,6 +20,8 @@ from zipfile import BadZipFile, ZipFile
 
 from .filetypes import is_hwpx
 
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
 
 _PARAGRAPH = "http://www.hancom.co.kr/hwpml/2011/paragraph "
 _SECTION_ROOT = "http://www.hancom.co.kr/hwpml/2011/section sec"
@@ -489,6 +491,8 @@ def _check_encryption(package, names):
 
 def embedded_preview(path):
     """Read the optional HWPX first-page PNG without laying out the document."""
+    if not is_hwpx(path):
+        return None
     try:
         with ZipFile(path) as package:
             entry = package.getinfo("Preview/PrvImage.png")
@@ -512,7 +516,37 @@ def _revision(path):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+class HwpDocument:
+    """Read-only descriptor for an HWP 5.x (OLE2 CFB) file rendered via rhwp.exe."""
+
+    fields = ()
+    memos = ()
+    section_names = ()
+    signed = False
+    editable = False
+
+    def __init__(self, path):
+        self.path = os.path.abspath(path)
+        if not os.path.isfile(self.path):
+            raise ValueError("HWP 파일을 찾을 수 없습니다.")
+        if os.path.getsize(self.path) > _PACKAGE_LIMIT:
+            raise ValueError("지원 범위를 벗어난 HWP 파일입니다.")
+        with open(self.path, "rb") as stream:
+            header = stream.read(len(_OLE2_MAGIC))
+        if header != _OLE2_MAGIC:
+            raise ValueError("유효한 HWP 문서가 아닙니다.")
+        self.revision = _revision(self.path)
+
+    def _check_revision(self):
+        if _revision(self.path) != self.revision:
+            raise ValueError("다른 프로그램에서 파일이 바뀌었습니다. 문서를 다시 열어 주세요.")
+
+
 class HwpxDocument:
+    @property
+    def editable(self):
+        return not self.signed
+
     def __init__(self, path):
         self.path = os.path.abspath(path)
         self.revision = _revision(self.path)

@@ -1,3 +1,4 @@
+#include "native_profile.h"
 #include "pdf_bridge.h"
 
 #include "d2d_api.h"
@@ -79,6 +80,7 @@ PdfBridge::PdfBridge() {
     fnVersion_ = reinterpret_cast<VersionFn>(GetProcAddress(mod, "leaflet_path_version"));
     fnFree_ = reinterpret_cast<FreeFn>(GetProcAddress(mod, "leaflet_pdf_free"));
     fnInspect_ = reinterpret_cast<InspectFn>(GetProcAddress(mod, "leaflet_pdf_inspect"));
+    proof_ = reinterpret_cast<void(*)(int)>(GetProcAddress(mod, "leaflet_pdf_proof_cmyk"));
     fnRender_ = reinterpret_cast<RenderFn>(GetProcAddress(mod, "leaflet_pdf_render_bgra"));
     fnRenderOverprint_ = reinterpret_cast<RenderFn>(GetProcAddress(mod, "leaflet_pdf_render_overprint_bgra"));
     fnRenderClip_ = reinterpret_cast<RenderClipFn>(GetProcAddress(mod, "leaflet_pdf_render_clip_bgra"));
@@ -101,6 +103,7 @@ PdfBridge::PdfBridge() {
 }
 
 PdfInfo PdfBridge::inspect(const QString& pdfPath) const {
+    NativeProfile::Scope sample("PdfBridge::inspect");
     PdfInfo info;
     if (!loaded_) {
         info.error = loadError_;

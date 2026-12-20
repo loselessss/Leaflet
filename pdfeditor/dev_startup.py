@@ -48,49 +48,19 @@ def _inheritable_stream(stream):
     return stream
 
 
-_LEGACY_PYTHON_FLAGS = frozenset({
-    "--qt",
-    "--profile",
-    "--workspace",
-    "--prefer-dx12",
-    "--adaptive-lod",
-    "--no-resident",
-    "--pdf-layout-worker",
-    "--home-preview-worker",
-    "--session-worker",
-    "--pdf-raster-worker",
-    "--gpu-scene-worker",
-    "--ocr-worker",
-    "--peer",
-})
-
-
 def maybe_launch_native_qt(entry_script, *, default=False, windowless=False):
-    """Launch the native C++ Qt 6 DX12 shell when selected or enabled by default."""
-    if getattr(sys, "frozen", False):
-        return
     args = sys.argv[1:]
-    explicit = "--native-qt" in args
-    if not explicit and ("--pyqt" in args or "--legacy-pyqt" in args):
-        sys.argv[1:] = [a for a in args if a not in ("--pyqt", "--legacy-pyqt")]
+    if not default and "--native-qt" not in args:
         return
-    if not explicit:
-        if not default:
-            return
-        if os.environ.get("LEAFLET_USE_PYQT") == "1":
-            return
-        if any(a in _LEGACY_PYTHON_FLAGS for a in args):
-            return
-
+    if any(flag in args for flag in ("--pdf-layout-worker", "--pdf-raster-worker",
+                                      "--gpu-scene-worker", "--ocr-worker", "--home-preview-worker",
+                                      "--session-worker")):
+        return
     root = Path(entry_script).resolve().parent
     native_bin = root / "native" / "bin"
     exe = native_bin / "qt_shell" / "leaflet-qt.exe"
     if not exe.is_file():
-        if explicit:
-            raise FileNotFoundError(
-                f"Native Qt shell missing: {exe} (run native/build_qt_shell.bat)"
-            )
-        return
+        raise FileNotFoundError(f"Native Qt shell missing: {exe} (run native/build_qt_shell.bat)")
 
     import importlib.util
 
@@ -115,7 +85,18 @@ def maybe_launch_native_qt(entry_script, *, default=False, windowless=False):
         except Exception:
             pass
 
-    forwarded = [arg for arg in args if arg != "--native-qt"]
+    forwarded = []
+    it = iter(args)
+    for arg in it:
+        if arg in ("--native-qt", "--qt", "--pyqt", "--legacy-pyqt"):
+            continue
+        if arg == "--workspace":
+            arg = "--workspace=" + next(it, "reader")
+        forwarded.append("--native-profile" if arg == "--profile" else arg)
+    if Path(sys.executable).name.lower() == "pythonw.exe":
+        env["LEAFLET_PYTHON_EXE"] = str(Path(sys.executable).with_name("python.exe"))
+    if Path(entry_script).name.lower() == "run_profile.pyw":
+        forwarded.append("--native-profile")
     out_stream = _inheritable_stream(sys.stdout)
     err_stream = _inheritable_stream(sys.stderr)
     if windowless and out_stream is None and err_stream is None and "--smoke" not in forwarded:

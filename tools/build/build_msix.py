@@ -27,6 +27,7 @@ FILE_ASSOCIATIONS = (
     ('.pdf', 'PDF', 'PdfLogo', 'spdf_doc.ico'),
     ('.ai', 'AI', 'AiLogo', 'leaflet_ai.ico'),
     ('.eps', 'EPS', 'EpsLogo', 'leaflet_eps.ico'),
+    ('.hwp', 'HWP', 'HwpLogo', 'leaflet_hwp.ico'),
     ('.hwpx', 'HWPX', 'HwpxLogo', 'leaflet_hwpx.ico'),
 )
 FILE_ASSOCIATION_LOGO_SIZE = 96

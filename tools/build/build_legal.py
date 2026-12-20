@@ -59,7 +59,14 @@ def write_legal_bundle(target, root=None):
     target = Path(target)
     root = Path(root or Path(__file__).resolve().parents[2])
     target.mkdir(parents=True, exist_ok=False)
-    packages = collect_distributions(metadata.distributions(), target)
+    excluded = {"pyqt5", "pyqt5-qt5", "pyqt5-sip", "qt5-applications", "qt5-tools"}
+    packages = collect_distributions(
+        (dist for dist in metadata.distributions() if normalized(dist.metadata["Name"]) not in excluded),
+        target)
+    import pefile
+    with pefile.PE(str(root / "native/bin/qt_shell/Qt6Core.dll")) as dll:
+        info = dll.VS_FIXEDFILEINFO[0]
+        qt_version = f"{info.FileVersionMS >> 16}.{info.FileVersionMS & 65535}.{info.FileVersionLS >> 16}"
     rust_legal = root / "native" / "bin" / "path-packer-legal"
     if (root / "pdfeditor" / "_path_packer.pyd").is_file():
         if not (rust_legal / "dependencies.json").is_file():
@@ -76,7 +83,7 @@ def write_legal_bundle(target, root=None):
     environment = {
         "app_version": APP_VERSION, "commit": commit,
         "python": platform.python_version(), "platform": platform.platform(),
-        "architecture": platform.machine(), "packages": packages,
+        "architecture": platform.machine(), "packages": packages, "qt_version": qt_version,
     }
     (target / "build-environment.json").write_text(
         json.dumps(environment, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

@@ -10,9 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ReleasePackagingTests(unittest.TestCase):
     def test_standalone_starts_in_reader_workspace(self):
-        entry = (ROOT / "pdfeditor" / "__main__.py").read_text(encoding="utf-8")
-        self.assertIn('workspace = args.workspace or packaged_workspace() or settings.startup_workspace()', entry)
-        self.assertIn('workspace_mode=workspace', entry)
+        entry = (ROOT / "native/qt_shell/src/main.cpp").read_text(encoding="utf-8")
+        self.assertIn('QString workspace = QStringLiteral("reader")', entry)
+        self.assertIn('args[i] == "--workspace"', entry)
+        self.assertIn('workspace = args[++i]', entry)
+        self.assertIn('if (workspace == "editor")', entry)
         from pdfeditor import settings
         from unittest.mock import patch
         with patch.object(settings, "_load", return_value={}):
@@ -153,15 +155,10 @@ class ReleasePackagingTests(unittest.TestCase):
             installer)
         self.assertIn('ValueName: ".eps"', installer)
 
-    def test_app_disables_dialog_context_help_before_startup(self):
-        startup = (
-            ROOT / "pdfeditor" / "__main__.py"
-        ).read_text(encoding="utf-8")
-        setting = (
-            "QApplication.setAttribute("
-            "Qt.AA_DisableWindowContextHelpButton, True)")
-        self.assertIn(setting, startup)
-        self.assertLess(startup.index(setting), startup.index("QApplication(sys.argv)"))
+    def test_editor_disables_dialog_context_help_before_display(self):
+        editor = (ROOT / "native/qt_shell/src/native_editor.h").read_text(encoding="utf-8")
+        setting = "dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false)"
+        self.assertLess(editor.index(setting), editor.index("dialog.exec()"))
 
 
 if __name__ == "__main__":

@@ -350,7 +350,7 @@ QListWidget#thumbnailRail {
     border: 0;
     border-radius: 0;
     border-right: 1px solid #e5e5e5;
-    padding: 2px 0;
+    padding: 4px 0;
 }
 
 QListWidget#thumbnailRail::item {
@@ -815,7 +815,7 @@ QListWidget#thumbnailRail {
     border: 0;
     border-radius: 0;
     border-right: 1px solid #383838;
-    padding: 2px 0;
+    padding: 4px 0;
 }
 
 QListWidget#thumbnailRail::item {

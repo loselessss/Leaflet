@@ -37,6 +37,7 @@ struct PdfClipRender {
 class PdfBridge {
 public:
     static PdfBridge& instance();
+    void setThreadProof(bool enabled) const { if (proof_) proof_(enabled); }
 
     bool isLoaded() const { return loaded_; }
     QString loadError() const { return loadError_; }
@@ -88,6 +89,7 @@ private:
     VersionFn fnVersion_ = nullptr;
     FreeFn fnFree_ = nullptr;
     InspectFn fnInspect_ = nullptr;
+    void (*proof_)(int) = nullptr;
     RenderFn fnRender_ = nullptr;
     RenderFn fnRenderOverprint_ = nullptr;
     RenderClipFn fnRenderClip_ = nullptr;

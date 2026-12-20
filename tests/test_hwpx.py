@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from pdfeditor.hwpx import HwpxDocument, embedded_preview
+from pdfeditor.filetypes import is_hwp, is_hancom_document
+from pdfeditor.hwpx import HwpDocument, HwpxDocument, embedded_preview
 
 
 SECTION = b"""<?xml version="1.0" encoding="UTF-8"?>
@@ -254,3 +255,86 @@ class HwpxTests(unittest.TestCase):
             env=env, check=True, capture_output=True, creationflags=flags,
         )
         self.assertIn(b"TextLine", extents_res.stdout)
+
+    def test_hwp_filetypes_and_read_only_descriptor(self):
+        self.assertTrue(is_hwp("sample.HWP"))
+        self.assertFalse(is_hwp("sample.hwpx"))
+        self.assertTrue(is_hancom_document("sample.HWP"))
+        self.assertTrue(is_hancom_document("sample.HWPX"))
+        self.assertFalse(is_hancom_document("sample.pdf"))
+
+        bad_hwp = Path(self.folder.name) / "not_hwp.hwp"
+        bad_hwp.write_bytes(b"not-an-ole2-file")
+        with self.assertRaises(ValueError):
+            HwpDocument(bad_hwp)
+        self.assertIsNone(embedded_preview(bad_hwp))
+
+    def test_bundled_rhwp_renders_hwp5_and_tab_stays_read_only(self):
+        import importlib.util
+        import json
+        import subprocess
+        import time
+        import pymupdf
+        from pdfeditor.hwpx import renderer_path
+
+        renderer = renderer_path()
+        if renderer is None:
+            self.skipTest("Bundled rhwp.exe is not staged")
+
+        env = dict(os.environ, RHWP_WEBFONT_OFFLINE="1")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        spec = Path(self.folder.name) / "spec_hwp.json"
+        spec.write_text(json.dumps({
+            "version": "1",
+            "title": "HWP5 Check",
+            "blocks": [
+                {"type": "paragraph", "text": "Leaflet HWP5 reader text"},
+            ],
+        }), encoding="utf-8")
+        subprocess.run(
+            [renderer, "scaffold", str(spec), "-o", str(self.path)],
+            env=env, check=True, capture_output=True, creationflags=flags,
+        )
+        hwp_path = Path(self.folder.name) / "sample.hwp"
+        subprocess.run(
+            [renderer, "convert", str(self.path), str(hwp_path)],
+            env=env, check=True, capture_output=True, creationflags=flags,
+        )
+
+        descriptor = HwpDocument(hwp_path)
+        self.assertFalse(descriptor.editable)
+        self.assertEqual(descriptor.fields, ())
+        self.assertEqual(descriptor.memos, ())
+        self.assertIsNone(embedded_preview(hwp_path))
+
+        pdf_out = Path(self.folder.name) / "hwp_preview.pdf"
+        subprocess.run(
+            [renderer, "export-pdf", str(hwp_path), "-o", str(pdf_out), "--fallback-mono", "Malgun Gothic"],
+            env=env, check=True, capture_output=True, creationflags=flags,
+        )
+        with pymupdf.open(pdf_out) as doc:
+            self.assertGreaterEqual(doc.page_count, 1)
+            self.assertIn("Leaflet HWP5 reader text", doc[0].get_text())
+
+        if importlib.util.find_spec("PyQt5") is not None:
+            from PyQt5.QtWidgets import QApplication
+            from pdfeditor.legacy_app import new_window
+
+            os.environ["QT_QPA_PLATFORM"] = "offscreen"
+            app = QApplication.instance() or QApplication([])
+            window = new_window(workspace_mode="editor")
+            try:
+                tab = window.open_in_tab(str(hwp_path))
+                deadline = time.monotonic() + 30.0
+                while tab.doc is None and getattr(tab, "_open_error", None) is None and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(0.02)
+                self.assertIsNone(getattr(tab, "_open_error", None))
+                self.assertIsNotNone(tab.doc)
+                self.assertFalse(tab._can_edit_text())
+                self.assertFalse(tab.can_edit_source_memos())
+                self.assertFalse(tab._edit_act.isEnabled())
+                self.assertFalse(tab._save_act.isEnabled())
+            finally:
+                window.close()
+                app.processEvents()

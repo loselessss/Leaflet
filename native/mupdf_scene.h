@@ -893,7 +893,9 @@ static void prepare_ink_page(Job& job,fz_page* page){
     if(!pdf)return;
     auto* group=mupdf::ll_pdf_dict_gets(pdf->obj,"Group");
     const auto* name=group?mupdf::ll_pdf_to_name(mupdf::ll_pdf_dict_gets(group,"CS")):nullptr;
-    if(!name || std::strcmp(name,"DeviceCMYK"))return;
+    char force[2]{};
+    const bool forced = !getenv_s(&n,force,2,"LEAFLET_FORCE_CMYK") && n==2 && force[0]=='1';
+    if(!forced && (!name || std::strcmp(name,"DeviceCMYK")))return;
     auto* cmyk=mupdf::ll_fz_device_cmyk();
     auto* rgb=mupdf::ll_fz_device_rgb();
     Result data;

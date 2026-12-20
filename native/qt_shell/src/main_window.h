@@ -49,10 +49,12 @@ public:
     ~ReaderTab() override;
 
     bool openPath(const QString& path, QString* errorOut = nullptr);
+    void setInitialPage0Preview(const QImage& preview) { seededPage0Thumb_ = preview; }
     Dx12Canvas* canvas() const { return canvas_; }
     QString displayPath() const { return displayPath_; }
     QString renderPdfPath() const { return renderPdfPath_; }
     bool isHwpx() const { return isHwpx_; }
+    QString hancomLabel() const { return hancomLabel_; }
     bool isPreparing() const { return preparing_; }
     QString tabTitle(const QString& badgeMode = QStringLiteral("color_device")) const;
 
@@ -121,6 +123,7 @@ private:
 
     QString displayPath_;
     QString renderPdfPath_;
+    QString hancomLabel_;
     QString sidebarMode_ = QStringLiteral("thumbnails");
     QString preSearchSidebarMode_ = QStringLiteral("thumbnails");
     bool presentationHidden_ = false;
@@ -136,6 +139,7 @@ private:
     int thumbGen_ = 0;
     std::shared_ptr<std::atomic<int>> thumbGenToken_;
     QSet<int> requestedThumbs_;
+    QImage seededPage0Thumb_;
     int outlineGen_ = 0;
     int searchGen_ = 0;
     QVector<Dx12Canvas::SearchHit> searchHits_;
@@ -149,6 +153,13 @@ public:
     ~MainWindow() override = default;
 
     bool openDocument(const QString& path);
+    qint64 profileVideoUsage() const {
+        return currentTab() ? currentTab()->canvas()->videoUsage() : -1;
+    }
+    QString effectiveColor() const {
+        return currentTab() && currentTab()->canvas()->isCmyk() ? "cmyk" : "rgb";
+    }
+    void launchEditor(const QString& path) { openEditor(path); }
 
 signals:
     void smokeFrameReady(
@@ -186,7 +197,7 @@ private:
     void togglePresentationMode();
     void revealInExplorer(const QString& path);
     void printCurrentDocument();
-    void openInPyQtEditor(const QString& pdfPath = QString());
+    void openEditor(const QString& pdfPath = QString());
     void showPreferencesDialog();
     void showHelpDialog();
     void updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc);

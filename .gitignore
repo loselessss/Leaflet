@@ -8,6 +8,7 @@ test-*.log
 # 편집기 임시/백업
 *.bak
 *.tmp
+aqtinstall.log
 
 # 빌드 산출물 (PyInstaller + Inno Setup) — 용량 크고 재생성 가능
 /build/

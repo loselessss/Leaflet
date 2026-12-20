@@ -236,28 +236,26 @@ def _build_rapidocr():
     import os
 
     from rapidocr import RapidOCR
-    # 프로즌 EXE는 모델을 사용자 폴더에 받아야 재실행 간 유지된다
-    # (부모가 RAPIDOCR_MODEL_DIR로 넘겨준다). RapidOCR은 전역 설정에서
-    # 모델 저장 위치를 읽으므로, 지정돼 있으면 그리로 돌린다.
-    model_dir = os.environ.get("RAPIDOCR_MODEL_DIR")
-    extra = {}
-    if model_dir:
-        os.makedirs(model_dir, exist_ok=True)
-        extra["Global.model_root_dir"] = model_dir
-    try:
-        from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
-        params = {
-            "Rec.ocr_version": OCRVersion.PPOCRV5,
-            "Rec.lang_type": LangRec.KOREAN,
-            "Rec.model_type": ModelType.MOBILE,
-        }
-        params.update(extra)
-        return RapidOCR(params=params)
-    except Exception:
-        try:
-            return RapidOCR(params=extra) if extra else RapidOCR()
-        except Exception:
-            return RapidOCR()
+    from pathlib import Path
+    import rapidocr
+    from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
+
+    candidates = [Path(rapidocr.__file__).parent / "models"]
+    if os.environ.get("RAPIDOCR_MODEL_DIR"):
+        candidates.insert(0, Path(os.environ["RAPIDOCR_MODEL_DIR"]))
+    if os.environ.get("LOCALAPPDATA"):
+        candidates.append(Path(os.environ["LOCALAPPDATA"]) / "sPDF/models")
+    candidates.append(Path.home() / "AppData/Local/sPDF/models")
+    params = {"Rec.ocr_version": OCRVersion.PPOCRV5,
+              "Rec.lang_type": LangRec.KOREAN, "Rec.model_type": ModelType.MOBILE}
+    for stage, name in (("Det", "PP-OCRv6_det_small.onnx"),
+                        ("Cls", "ch_ppocr_mobile_v2.0_cls_mobile.onnx"),
+                        ("Rec", "korean_PP-OCRv5_rec_mobile.onnx")):
+        model = next((folder / name for folder in candidates if (folder / name).is_file()), None)
+        if model is None:
+            raise FileNotFoundError("Missing offline OCR model: " + name)
+        params[stage + ".model_path"] = str(model)
+    return RapidOCR(params=params)
 
 
 def _preprocess(img_rgb):
@@ -349,7 +347,12 @@ def _find_column_gutter(img_rgb, min_width=1600):
     if int(gray.min()) == int(gray.max()):
         return None
     threshold = _otsu_threshold(gray)
-    ink = (gray <= threshold).mean(axis=0)
+    # A word space on a single line is not a column gutter.
+    mask = gray <= threshold
+    rows = mask.mean(axis=1) > 0.01
+    if np.count_nonzero(rows[1:] & ~rows[:-1]) + int(rows[0]) < 2:
+        return None
+    ink = mask.mean(axis=0)
     smooth_n = max(7, w // 100)
     kernel = np.ones(smooth_n, dtype=np.float64) / smooth_n
     smooth = np.convolve(ink, kernel, mode="same")
@@ -429,7 +432,7 @@ def _recognize_tiled(engine, img_rgb, tile_size=OCR_TILE_SIZE,
     found = []
     for x0, x1 in x_ranges:       # 왼쪽 단 전체 뒤 오른쪽 단 — 읽기 순서 유지
         for y0 in y_starts:
-            y1 = min(h, y0 + tile_size)
+            y1 = h if len(y_starts) == 1 else min(h, y0 + tile_size)
             tile = img_rgb[y0:y1, x0:x1]
             for item in engine.recognize(tile):
                 if len(item) < 5 or not str(item[4]).strip():

@@ -14,7 +14,7 @@ HAS_PYQT5 = importlib.util.find_spec("PyQt5") is not None
 
 
 @unittest.skipUnless(HAS_PYQT5, "PyQt5가 설치된 환경에서 실행")
-class EmbeddedModeTests(unittest.TestCase):
+class LegacyEmbeddedModeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -34,7 +34,7 @@ class EmbeddedModeTests(unittest.TestCase):
     @contextmanager
     def document_windows(self):
         import fitz
-        from pdfeditor import app, settings
+        from pdfeditor import legacy_app as app, settings
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -486,8 +486,8 @@ class EmbeddedModeTests(unittest.TestCase):
             self.assertFalse(reader.open_snapshot_in_tab("missing.pdf", str(source)))
 
     def test_read_only_does_not_enable_self_updates_or_recovery(self):
-        from pdfeditor.app import AppWindow
-        with patch("pdfeditor.app.GitHubUpdateService") as updater:
+        from pdfeditor.legacy_app import AppWindow
+        with patch("pdfeditor.legacy_app.GitHubUpdateService") as updater:
             window = AppWindow(read_only=True)
             try:
                 updater.assert_not_called()
@@ -614,8 +614,8 @@ class EmbeddedModeTests(unittest.TestCase):
 
     def test_host_default_never_reuses_or_inherits_standalone_updater(self):
         with self.document_windows() as (module, source):
-            with patch("pdfeditor.app.GitHubUpdateService"), patch(
-                    "pdfeditor.app.settings.automatic_update_check_due", return_value=False):
+            with patch("pdfeditor.legacy_app.GitHubUpdateService"), patch(
+                    "pdfeditor.legacy_app.settings.automatic_update_check_due", return_value=False):
                 standalone = module.new_window(updates_enabled=True)
                 embedded = module.new_window()
                 self.assertIsNot(embedded, standalone)
@@ -1102,10 +1102,10 @@ class EmbeddedModeTests(unittest.TestCase):
                          owner_pw="owner", user_pw="reader",
                          permissions=fitz.PDF_PERM_COPY | fitz.PDF_PERM_PRINT)
             reader = module.new_window(workspace_mode="reader")
-            with patch("pdfeditor.app.QInputDialog.getText", return_value=("reader", True)):
+            with patch("pdfeditor.legacy_app.QInputDialog.getText", return_value=("reader", True)):
                 tab = reader.open_in_tab(str(protected))
                 self.settle()
-                with patch("pdfeditor.app.QMessageBox.critical") as error:
+                with patch("pdfeditor.legacy_app.QMessageBox.critical") as error:
                     editor = module.new_window(str(protected), workspace_mode="editor")
                     self.settle()
             self.assertEqual(editor._tabs.count(), 0)
@@ -1161,9 +1161,9 @@ class EmbeddedModeTests(unittest.TestCase):
     def test_internal_module_window_disables_all_update_entry_points(self):
         from PyQt5.QtCore import Qt
         from PyQt5.QtWidgets import QAction, QStatusBar
-        from pdfeditor.app import AppWindow
+        from pdfeditor.legacy_app import AppWindow
 
-        with patch("pdfeditor.app.settings.ui_language", return_value="en"):
+        with patch("pdfeditor.legacy_app.settings.ui_language", return_value="en"):
             window = AppWindow()
         menu_texts = [action.text() for action in window.findChildren(QAction)]
 
@@ -1180,17 +1180,17 @@ class EmbeddedModeTests(unittest.TestCase):
 
     def test_standalone_window_keeps_update_feature(self):
         from PyQt5.QtWidgets import QAction
-        from pdfeditor.app import AppWindow
+        from pdfeditor.legacy_app import AppWindow
 
         cleanup_flag = getattr(self.app, "_spdf_update_cleanup_started", None)
         if hasattr(self.app, "_spdf_update_cleanup_started"):
             del self.app._spdf_update_cleanup_started
         try:
             cleanup_patch = patch(
-                "pdfeditor.app.GitHubUpdateService.cleanup_downloads")
-            with patch("pdfeditor.app.settings.automatic_update_check_due",
+                "pdfeditor.legacy_app.GitHubUpdateService.cleanup_downloads")
+            with patch("pdfeditor.legacy_app.settings.automatic_update_check_due",
                        return_value=False), patch(
-                           "pdfeditor.app.settings.ui_language",
+                           "pdfeditor.legacy_app.settings.ui_language",
                            return_value="en"), cleanup_patch as cleanup:
                 window = AppWindow(updates_enabled=True)
             cleanup.assert_called_once()
@@ -1214,7 +1214,7 @@ class EmbeddedModeTests(unittest.TestCase):
         from pdfeditor import settings
         from pdfeditor.gpu_report import failure_diagnostic
         with self.document_windows() as (module, source), \
-                patch('pdfeditor.app.settings.automatic_update_check_due', return_value=False):
+                patch('pdfeditor.legacy_app.settings.automatic_update_check_due', return_value=False):
             window = module.new_window(str(source), updates_enabled=True, workspace_mode='reader')
             self.app.processEvents()
             tab = window._tabs.currentWidget()
@@ -1324,7 +1324,7 @@ class EmbeddedModeTests(unittest.TestCase):
     def test_renderer_choice_applies_to_existing_windows_without_restarting_or_losing_edits(self):
         from pdfeditor import settings
         with self.document_windows() as (module, source), \
-                patch('pdfeditor.app.settings.automatic_update_check_due', return_value=False):
+                patch('pdfeditor.legacy_app.settings.automatic_update_check_due', return_value=False):
             first = module.new_window(str(source), updates_enabled=True, workspace_mode='reader')
             second = module.new_window(str(source), force_new=True, updates_enabled=True, workspace_mode='editor')
             self.settle()
@@ -1346,14 +1346,14 @@ class EmbeddedModeTests(unittest.TestCase):
 
     def test_unavailable_direct2d_cannot_be_selected(self):
         from PyQt5.QtWidgets import QAction
-        from pdfeditor.app import AppWindow
+        from pdfeditor.legacy_app import AppWindow
         from pdfeditor.preferences_dialog import PreferencesDialog
 
         unavailable = SimpleNamespace(available=False, driver="none", is_dx12=False)
-        with patch("pdfeditor.app._probe_gpu_backend", return_value=unavailable), \
-                patch("pdfeditor.app.settings.automatic_update_check_due",
+        with patch("pdfeditor.legacy_app._probe_gpu_backend", return_value=unavailable), \
+                patch("pdfeditor.legacy_app.settings.automatic_update_check_due",
                       return_value=False), \
-                patch("pdfeditor.app.settings.ui_language", return_value="en"):
+                patch("pdfeditor.legacy_app.settings.ui_language", return_value="en"):
             window = AppWindow(updates_enabled=True)
             dialog = PreferencesDialog(window, lambda: None)
         actions = {action.text(): action for action in dialog.findChildren(QAction)}
@@ -1385,3 +1385,23 @@ class EmbeddedModeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class NativeEmbeddedModeTests(unittest.TestCase):
+    def test_child_inherits_policy_and_opens_in_separate_process(self):
+        from pdfeditor.app import new_window
+        with patch("pdfeditor.app.subprocess.Popen") as launch:
+            first = new_window("test.pdf", read_only=True)
+            second = first.new_window()
+            self.assertFalse(second.updates_enabled)
+            self.assertEqual(launch.call_count, 2)
+            for call in launch.call_args_list:
+                command = call.args[0]
+                self.assertEqual(Path(command[0]).name, "leaflet-qt.exe")
+                self.assertIn("--embedded", command)
+                self.assertIn("--read-only", command)
+
+    def test_import_without_gui_bindings(self):
+        import subprocess
+        subprocess.run([sys.executable, "-B", "-S", "-c",
+                        "from pdfeditor.app import AppWindow; assert not AppWindow().updates_enabled"],
+                       check=True)

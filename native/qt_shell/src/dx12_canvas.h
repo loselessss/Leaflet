@@ -54,6 +54,8 @@ public:
     bool isContinuousScroll() const { return continuousScroll_; }
     bool isPresentationMode() const { return presentationMode_; }
     bool isCpuMode() const { return cpuMode_; }
+    void setDisplayColor(const QString& mode);
+    qint64 videoUsage() const;
     bool isCmyk() const { return isCmyk_; }
     ToolMode toolMode() const { return toolMode_; }
     bool isDarkTheme() const { return darkTheme_; }
@@ -111,6 +113,7 @@ signals:
         const QString& backend, const QString& adapter, bool isDx12,
         bool gpuScene, const QString& fallbackReason);
     void statusMessage(const QString& message);
+    void cpuPageRendered(int pageIndex, const QImage& image);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -214,6 +217,7 @@ private:
 
     QString pdfPath_;
     QVector<QSizeF> pageSizes_;
+    bool documentCmyk_ = false;
     bool isCmyk_ = false;
     bool cpuMode_ = false;
     ToolMode toolMode_ = ToolMode::TextSelect;

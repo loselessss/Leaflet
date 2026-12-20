@@ -41,7 +41,10 @@ def clean_source_status(status):
     # Font/Pillow differences can change their bytes on the build server.
     allowed = {b" M assets/spdf.ico", b" M assets/spdf_doc.ico",
                b" M assets/leaflet_ai.ico", b" M assets/leaflet_eps.ico",
-               b" M assets/leaflet_hwpx.ico", b" M assets/pdf_overlay.ico",
+               b" M assets/leaflet_hwp.ico", b" M assets/leaflet_hwpx.ico",
+               b" M assets/pdf_overlay.ico", b" M assets/ai_overlay.ico",
+               b" M assets/eps_overlay.ico", b" M assets/hwp_overlay.ico",
+               b" M assets/hwpx_overlay.ico",
                b" M native/bin/spdf_d2d_renderer.dll"}
     return all(line in allowed for line in status.splitlines())
 
@@ -179,15 +182,21 @@ def prepare_source_release(root, version):
     commit = git("rev-parse", "HEAD").decode().strip()
     if git("rev-parse", "v%s^{commit}" % version).decode().strip() != commit:
         raise ValueError("Release tag must match HEAD")
-    legal = root / "build" / "legal"
+    legal = root / "dist/Leaflet/_internal/third-party"
     environment = json.loads((legal / "build-environment.json").read_text(encoding="utf-8"))
     if environment["commit"] != commit or environment["app_version"] != version:
         raise ValueError("Legal inventory belongs to a different build")
     packages = environment["packages"]
-    if not {"pymupdf", "pyqt5", "pyqt5-qt5"}.issubset({normalized(p["name"]) for p in packages}):
+    if not {"pymupdf"}.issubset({normalized(p["name"]) for p in packages}):
         raise ValueError("Required runtime dependencies missing from build inventory")
     with ThreadPoolExecutor(max_workers=4) as pool:
         records = list(pool.map(source_record, packages))
+    qt_version = environment["qt_version"]
+    if not re.fullmatch(r"6[.]\d+[.]\d+", qt_version):
+        raise ValueError("Expected native Qt 6 runtime")
+    series = qt_version.rsplit(".", 1)[0]
+    records.append({"name": "Qt", "version": qt_version, "sha256": None,
+                    "url": f"https://download.qt.io/archive/qt/{series}/{qt_version}/single/qt-everywhere-src-{qt_version}.tar.xz"})
     python_version = environment["python"]
     if not re.fullmatch(r"\d+\.\d+\.\d+", python_version):
         raise ValueError("Unsupported Python source version")

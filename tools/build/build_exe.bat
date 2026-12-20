@@ -25,19 +25,15 @@ python native\build_mupdf_path.py || goto :err
 echo === Preparing HWPX preview engine ===
 python -m tools.build.prepare_rhwp || goto :err
 
-REM Verify the repository root before removing its generated build directories.
-if not exist pdfeditor\meta.py goto :err
-if not exist packaging\spdf.spec goto :err
-
-echo === Cleaning previous build ===
-if exist build rmdir /s /q build
-if exist dist\Leaflet rmdir /s /q dist\Leaflet
+call native\build_qt_shell.bat || goto :err
 
 echo === PyInstaller ===
 REM Use python -m so the Scripts directory does not need to be on PATH.
-python -m PyInstaller --noconfirm --clean packaging/spdf.spec || goto :err
+python -m PyInstaller --noconfirm --clean --workpath "build\package-%RANDOM%-%RANDOM%" packaging/spdf.spec || goto :err
 
 echo.
+python -m tools.build.verify_qt_package || goto :err
+
 echo Complete: dist\Leaflet\Leaflet.exe
 echo Next: run tools/build/build_installer.bat to create the installer.
 popd

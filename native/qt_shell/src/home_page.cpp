@@ -3,6 +3,7 @@
 #include "fluent_icons.h"
 #include "fluent_theme.h"
 #include "pdf_bridge.h"
+#include "raster_pool.h"
 #include "settings_store.h"
 
 #include <QApplication>
@@ -27,7 +28,6 @@
 #include <QRect>
 #include <QRectF>
 #include <QResizeEvent>
-#include <QRunnable>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShowEvent>
@@ -35,7 +35,6 @@
 #include <QSizePolicy>
 #include <QStyle>
 #include <QStyledItemDelegate>
-#include <QThreadPool>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -47,45 +46,17 @@ constexpr int kPreviewHeight = 116;
 constexpr int kCellHeight = 198;
 constexpr int kMinCellWidth = 196;
 
+bool isHwpFile(const QString& path) {
+    return path.endsWith(QStringLiteral(".hwp"), Qt::CaseInsensitive);
+}
+
 bool isHwpxFile(const QString& path) {
     return path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive);
 }
 
-class HomePreviewTask : public QRunnable {
-public:
-    HomePreviewTask(QPointer<HomePage> page, QString key, QString path)
-        : page_(std::move(page)), key_(std::move(key)), path_(std::move(path)) {}
-
-    void run() override {
-        HomePage::PreviewStatus status = HomePage::PreviewStatus::Unavailable;
-        QImage image;
-        const QFileInfo fi(path_);
-        if (!fi.exists() || !fi.isFile()) {
-            status = HomePage::PreviewStatus::Missing;
-        } else if (!isHwpxFile(path_)) {
-            image = PdfBridge::instance().renderBgra(path_, 0, 0.35f, 240);
-            status = image.isNull() ? HomePage::PreviewStatus::Unavailable
-                                    : HomePage::PreviewStatus::Ready;
-        }
-
-        QPointer<HomePage> target = page_;
-        const QString key = key_;
-        QMetaObject::invokeMethod(
-            qApp,
-            [target, key, status, image = std::move(image)]() {
-                if (target) {
-                    target->onPreviewReady(key, status, image);
-                }
-            },
-            Qt::QueuedConnection
-        );
-    }
-
-private:
-    QPointer<HomePage> page_;
-    QString key_;
-    QString path_;
-};
+bool isHancomFile(const QString& path) {
+    return isHwpFile(path) || isHwpxFile(path);
+}
 
 class PreviewCardDelegate : public QStyledItemDelegate {
 public:
@@ -96,6 +67,8 @@ public:
         if (!hwpxIco.isEmpty()) {
             hwpxIcon_ = QIcon(hwpxIco);
         }
+        const QString hwpIco = findAssetPath(QStringLiteral("assets/leaflet_hwp.ico"));
+        hwpIcon_ = hwpIco.isEmpty() ? hwpxIcon_ : QIcon(hwpIco);
         favStarIcon_ = fluentIcon(QStringLiteral("star_filled"), QColor(QStringLiteral("#0f6cbd")), 16);
     }
 
@@ -149,9 +122,9 @@ public:
             painter->setPen(QPen(palette.color(QPalette::Mid), 1));
             painter->setBrush(Qt::NoBrush);
             painter->drawRect(target);
-        } else if (isHwpxFile(path) && !hwpxIcon_.isNull()) {
+        } else if (isHancomFile(path) && !(isHwpFile(path) ? hwpIcon_ : hwpxIcon_).isNull()) {
             constexpr int iconSize = 64;
-            hwpxIcon_.paint(painter, QRect(
+            (isHwpFile(path) ? hwpIcon_ : hwpxIcon_).paint(painter, QRect(
                 preview.center().x() - iconSize / 2,
                 preview.center().y() - iconSize / 2,
                 iconSize,
@@ -164,7 +137,9 @@ public:
             painter->drawRoundedRect(QRectF(paper), 2.0, 2.0);
             painter->setPen(palette.color(QPalette::Text));
             painter->drawText(paper, Qt::AlignCenter,
-                              isHwpxFile(path) ? QStringLiteral("HWPX") : QStringLiteral("PDF"));
+                              isHwpFile(path)
+                                  ? QStringLiteral("HWP")
+                                  : (isHwpxFile(path) ? QStringLiteral("HWPX") : QStringLiteral("PDF")));
             painter->setPen(palette.color(QPalette::Disabled, QPalette::Text));
             QString statusText = QStringLiteral("미리보기 준비 중…");
             if (entry.status == HomePage::PreviewStatus::Missing) {
@@ -210,6 +185,7 @@ public:
 
 private:
     HomePage* home_ = nullptr;
+    QIcon hwpIcon_;
     QIcon hwpxIcon_;
     QIcon favStarIcon_;
 };
@@ -375,13 +351,13 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     rootLayout_->addLayout(titleRow);
 
     auto* purpose = new QLabel(
-        QStringLiteral("리더 모드에서 PDF·HWPX 문서를 빠르게 읽고 검색할 수 있습니다."), this);
+        QStringLiteral("리더 모드에서 PDF·HWP·HWPX 문서를 빠르게 읽고 검색할 수 있습니다."), this);
     purpose->setObjectName(QStringLiteral("subtitle"));
     purpose->setWordWrap(true);
     rootLayout_->addWidget(purpose);
     rootLayout_->addSpacing(8);
 
-    openBtn_ = new QPushButton(QStringLiteral("PDF / HWPX 파일 열기..."), this);
+    openBtn_ = new QPushButton(QStringLiteral("PDF / HWP·HWPX 파일 열기..."), this);
     openBtn_->setProperty("accent", true);
     openBtn_->setIcon(fluentIcon(QStringLiteral("open"), QColor(QStringLiteral("#ffffff")), 18));
     openBtn_->setIconSize(QSize(18, 18));
@@ -468,13 +444,56 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
         QStringList targets;
         targets.append(favList_->visiblePaths(fileScroll_));
         targets.append(recentList_->visiblePaths(fileScroll_));
+        struct Candidate {
+            qint64 size = 0;
+            QString path;
+            QString key;
+        };
+        QVector<Candidate> jobs;
         QSet<QString> seen;
         for (const QString& p : targets) {
             const QString k = pathKey(p);
             if (seen.contains(k) || previews_.contains(k)) continue;
             seen.insert(k);
+            const QFileInfo fi(p);
+            if (!fi.exists() || !fi.isFile()) {
+                previews_.insert(k, PreviewEntry{PreviewStatus::Missing, QImage()});
+                continue;
+            }
+            if (isHancomFile(p)) {
+                previews_.insert(k, PreviewEntry{PreviewStatus::Unavailable, QImage()});
+                continue;
+            }
             previews_.insert(k, PreviewEntry{PreviewStatus::Pending, QImage()});
-            QThreadPool::globalInstance()->start(new HomePreviewTask(QPointer<HomePage>(this), k, p));
+            jobs.append(Candidate{fi.size(), p, k});
+        }
+        std::stable_sort(jobs.begin(), jobs.end(), [](const Candidate& a, const Candidate& b) {
+            return a.size > b.size;
+        });
+        for (const Candidate& job : jobs) {
+            QPointer<HomePage> target(this);
+            const QString p = job.path;
+            const QString k = job.key;
+            RasterWorkerPool::instance().enqueueRenderBgra(
+                2,
+                QStringLiteral("홈 미리보기"),
+                p,
+                0,
+                0.35f,
+                240,
+                false,
+                [target]() { return !target; },
+                [target, k](QImage image) {
+                    const PreviewStatus status = image.isNull() ? PreviewStatus::Unavailable : PreviewStatus::Ready;
+                    QMetaObject::invokeMethod(
+                        qApp,
+                        [target, k, status, image = std::move(image)]() {
+                            if (target) {
+                                target->onPreviewReady(k, status, image);
+                            }
+                        },
+                        Qt::QueuedConnection);
+                });
         }
     });
 

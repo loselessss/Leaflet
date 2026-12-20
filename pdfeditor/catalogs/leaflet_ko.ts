@@ -478,8 +478,8 @@
       <translation>디스크 캐시 (페이지·미리보기)</translation>
     </message>
     <message>
-      <source>Display color (CPU)</source>
-      <translation>표시 색상 (CPU)</translation>
+      <source>Display color</source>
+      <translation>표시 색상</translation>
     </message>
     <message>
       <source>Tab status label</source>
@@ -606,8 +606,8 @@ VL 상태: %s
       <translation>모드 / 렌더러 (읽기/GPU, 편집/CPU)</translation>
     </message>
     <message>
-      <source>Documents (*.pdf *.ai *.eps *.hwpx);;HWPX files (*.hwpx);;</source>
-      <translation>문서 (*.pdf *.ai *.eps *.hwpx);;HWPX 파일 (*.hwpx);;</translation>
+      <source>Documents (*.pdf *.ai *.eps *.hwp *.hwpx);;HWP/HWPX files (*.hwp *.hwpx);;</source>
+      <translation>문서 (*.pdf *.ai *.eps *.hwp *.hwpx);;HWP/HWPX 파일 (*.hwp *.hwpx);;</translation>
     </message>
     <message>
       <source>image decoding and pixel preparation</source>

@@ -1,9 +1,11 @@
+#include "native_editor.h"
 #include "main_window.h"
 
 #include "d2d_api.h"
 #include "fluent_icons.h"
 #include "fluent_theme.h"
 #include "home_page.h"
+#include "raster_pool.h"
 #include "scene_service.h"
 #include "window_chrome.h"
 
@@ -49,6 +51,7 @@
 #include <QPrinter>
 #include <QPrinterInfo>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QRectF>
@@ -81,6 +84,7 @@ namespace {
 
 bool isSupportedDocument(const QString& path) {
     return path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) ||
+           path.endsWith(QStringLiteral(".hwp"), Qt::CaseInsensitive) ||
            path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive);
 }
 
@@ -92,57 +96,13 @@ QString formatMainWindowTitle(const QString& docName = QString()) {
     return docName.isEmpty() ? base : QStringLiteral("%1 — %2").arg(docName, base);
 }
 
-class ThumbTask : public QRunnable {
-public:
-    ThumbTask(
-        QPointer<ReaderTab> tab,
-        std::shared_ptr<std::atomic<int>> token,
-        int gen,
-        QString path,
-        int page,
-        int maxDim
-    )
-        : tab_(std::move(tab))
-        , token_(std::move(token))
-        , gen_(gen)
-        , path_(std::move(path))
-        , page_(page)
-        , maxDim_(maxDim) {}
-
-    void run() override {
-        if (!token_ || token_->load(std::memory_order_relaxed) != gen_) return;
-        QImage img = PdfBridge::instance().renderBgra(path_, page_, 0.8f, maxDim_);
-        if (img.isNull() || !token_ || token_->load(std::memory_order_relaxed) != gen_) return;
-        QPointer<ReaderTab> tab = tab_;
-        const int gen = gen_;
-        const int page = page_;
-        QMetaObject::invokeMethod(
-            qApp,
-            [tab, gen, page, img = std::move(img)]() {
-                if (tab) {
-                    tab->applyThumbnail(gen, page, img);
-                }
-            },
-            Qt::QueuedConnection
-        );
-    }
-
-private:
-    QPointer<ReaderTab> tab_;
-    std::shared_ptr<std::atomic<int>> token_;
-    int gen_;
-    QString path_;
-    int page_;
-    int maxDim_;
-};
-
 class ThumbnailDelegate : public QStyledItemDelegate {
 public:
-    static constexpr int kPadX = 6;
-    static constexpr int kPadTop = 3;
-    static constexpr int kLabelGap = 2;
-    static constexpr int kLabelH = 15;
-    static constexpr int kPadBottom = 3;
+    static constexpr int kPadX = 5;
+    static constexpr int kPadTop = 5;
+    static constexpr int kLabelGap = 3;
+    static constexpr int kLabelH = 19;
+    static constexpr int kPadBottom = 5;
     static constexpr int kExtraVertical = kPadTop + kLabelGap + kLabelH + kPadBottom;
 
     explicit ThumbnailDelegate(const ThumbnailList* list, QObject* parent = nullptr)
@@ -232,7 +192,7 @@ public:
         setViewMode(QListView::ListMode);
         setFlow(QListView::TopToBottom);
         setWrapping(false);
-        setSpacing(0);
+        setSpacing(4);
         setUniformItemSizes(false);
         setResizeMode(QListView::Adjust);
         setMovement(QListView::Static);
@@ -277,14 +237,15 @@ public:
 
     void updateItemSizes() {
         const int vpW = std::max(80, viewport()->width());
-        const int imgW = std::max(40, vpW - ThumbnailDelegate::kPadX * 2);
+        const int itemW = std::max(60, vpW - spacing() * 2);
+        const int imgW = std::max(40, itemW - ThumbnailDelegate::kPadX * 2);
         bool changed = false;
         for (int row = 0; row < count(); ++row) {
             if (QListWidgetItem* it = item(row)) {
                 const double aspectRaw = it->data(Qt::UserRole + 1).toDouble();
                 const double aspect = (aspectRaw > 0.05) ? aspectRaw : 1.414;
                 const int imgH = std::clamp(qRound(imgW * aspect), 32, qRound(imgW * 2.2));
-                const QSize nextHint(vpW, imgH + ThumbnailDelegate::kExtraVertical);
+                const QSize nextHint(itemW, imgH + ThumbnailDelegate::kExtraVertical);
                 if (it->sizeHint() != nextHint) {
                     it->setSizeHint(nextHint);
                     changed = true;
@@ -678,6 +639,18 @@ ReaderTab::ReaderTab(
             thumbs_->setViewportMarker(page, frac);
         }
     });
+    connect(canvas_, &Dx12Canvas::cpuPageRendered, this, [this](int page, const QImage& image) {
+        if (!thumbs_ || page < 0 || page >= thumbs_->count() || image.isNull()) {
+            return;
+        }
+        const int maxDim = std::clamp(
+            qRound(std::max(120, thumbs_->viewport()->width()) * devicePixelRatioF()), 240, 640);
+        const QImage scaled = (image.width() > maxDim || image.height() > maxDim)
+                                  ? image.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                                  : image;
+        requestedThumbs_.insert(page);
+        applyThumbnail(thumbGen_, page, scaled);
+    });
     thumbs_->onNavigateFraction = [this](int page, QPointF normCenter) {
         if (page != canvas_->currentPage()) {
             recordHistory(page);
@@ -726,7 +699,11 @@ void ReaderTab::hideEvent(QHideEvent* event) {
 
 bool ReaderTab::openPath(const QString& path, QString* errorOut) {
     displayPath_ = path;
-    isHwpx_ = path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive);
+    const bool isHwp = path.endsWith(QStringLiteral(".hwp"), Qt::CaseInsensitive);
+    const bool isHwpx = path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive);
+    isHwpx_ = isHwp || isHwpx;
+    hancomLabel_ = isHwp ? QStringLiteral("HWP")
+                         : (isHwpx ? QStringLiteral("HWPX") : QString());
     if (isHwpx_) {
         return startHwpxConversion(path, errorOut);
     }
@@ -751,11 +728,12 @@ bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
 }
 
 bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) {
+    const QString label = hancomLabel_.isEmpty() ? QStringLiteral("HWPX") : hancomLabel_;
     const QString nativeDir = resolveNativeBinDir();
     const QString rhwp = QDir(nativeDir).filePath(QStringLiteral("rhwp.exe"));
     if (!QFileInfo::exists(rhwp)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("HWPX 변환기(rhwp.exe)를 찾을 수 없습니다.");
+            *errorOut = QStringLiteral("%1 변환기(rhwp.exe)를 찾을 수 없습니다.").arg(label);
         }
         return false;
     }
@@ -770,25 +748,28 @@ bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) 
     preparing_ = true;
 
     rhwpProcess_ = new QProcess(this);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("RHWP_WEBFONT_OFFLINE"), QStringLiteral("1"));
+    rhwpProcess_->setProcessEnvironment(env);
     connect(rhwpProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-            this, [this, outPdf](int exitCode, QProcess::ExitStatus status) {
+            this, [this, outPdf, label](int exitCode, QProcess::ExitStatus status) {
         preparing_ = false;
         if (status != QProcess::NormalExit || exitCode != 0 || !QFileInfo::exists(outPdf)) {
             const QString err = QString::fromUtf8(rhwpProcess_->readAllStandardError()).trimmed();
-            emit openFailed(err.isEmpty() ? QStringLiteral("HWPX 미리보기를 변환하지 못했습니다.") : err);
+            emit openFailed(err.isEmpty() ? QStringLiteral("%1 미리보기를 변환하지 못했습니다.").arg(label) : err);
             emit tabUpdated();
             return;
         }
         QString err;
         if (!openPdfInternal(outPdf, &err)) {
-            emit openFailed(err.isEmpty() ? QStringLiteral("변환된 HWPX 문서를 열지 못했습니다.") : err);
+            emit openFailed(err.isEmpty() ? QStringLiteral("변환된 %1 문서를 열지 못했습니다.").arg(label) : err);
             emit tabUpdated();
         }
     });
-    connect(rhwpProcess_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
+    connect(rhwpProcess_, &QProcess::errorOccurred, this, [this, label](QProcess::ProcessError err) {
         if (err == QProcess::FailedToStart) {
             preparing_ = false;
-            emit openFailed(QStringLiteral("HWPX 변환기 실행에 실패했습니다."));
+            emit openFailed(QStringLiteral("%1 변환기 실행에 실패했습니다.").arg(label));
             emit tabUpdated();
         }
     });
@@ -821,6 +802,13 @@ void ReaderTab::populateThumbnails() {
         const double aspect = (sz.width() > 1.0) ? (sz.height() / sz.width()) : 1.414;
         item->setData(Qt::UserRole + 1, aspect);
         thumbs_->addItem(item);
+    }
+    if (n > 0 && !seededPage0Thumb_.isNull()) {
+        if (auto* item0 = thumbs_->item(0)) {
+            item0->setData(Qt::UserRole, seededPage0Thumb_);
+        }
+        requestedThumbs_.insert(0);
+        seededPage0Thumb_ = QImage();
     }
     if (n > 0) thumbs_->setCurrentRow(0);
     thumbs_->updateItemSizes();
@@ -857,8 +845,29 @@ void ReaderTab::requestVisibleThumbnails() {
     for (int i = firstRow; i <= lastRow; ++i) {
         if (!requestedThumbs_.contains(i)) {
             requestedThumbs_.insert(i);
-            QThreadPool::globalInstance()->start(
-                new ThumbTask(QPointer<ReaderTab>(this), thumbGenToken_, thumbGen_, renderPdfPath_, i, maxDim));
+            QPointer<ReaderTab> tab(this);
+            auto token = thumbGenToken_;
+            const int gen = thumbGen_;
+            RasterWorkerPool::instance().enqueueRenderBgra(
+                2,
+                QStringLiteral("썸네일 · p.%1").arg(i + 1),
+                renderPdfPath_,
+                i,
+                0.8f,
+                maxDim,
+                false,
+                [token, gen]() { return !token || token->load(std::memory_order_relaxed) != gen; },
+                [tab, token, gen, i](QImage img) {
+                    if (img.isNull() || !token || token->load(std::memory_order_relaxed) != gen) return;
+                    QMetaObject::invokeMethod(
+                        qApp,
+                        [tab, gen, i, img = std::move(img)]() {
+                            if (tab) {
+                                tab->applyThumbnail(gen, i, img);
+                            }
+                        },
+                        Qt::QueuedConnection);
+                });
         }
     }
 }
@@ -1081,14 +1090,15 @@ void ReaderTab::syncScrollbars(int maxX, int valX, int pageX, int maxY, int valY
 
 QString ReaderTab::tabTitle(const QString& badgeMode) const {
     const QString name = displayPath_.isEmpty() ? QStringLiteral("새 탭") : QFileInfo(displayPath_).fileName();
+    const QString docLabel = hancomLabel_.isEmpty() ? QStringLiteral("HWPX") : hancomLabel_;
     if (preparing_) {
-        return QStringLiteral("%1 [HWPX 준비 중]").arg(name);
+        return QStringLiteral("%1 [%2 준비 중]").arg(name, docLabel);
     }
     if (badgeMode == QStringLiteral("none")) {
         return name;
     }
     const QString cs = isHwpx_
-                           ? QStringLiteral("HWPX")
+                           ? docLabel
                            : (canvas_->isCmyk() ? QStringLiteral("CMYK") : QStringLiteral("RGB"));
     const QString dev = canvas_->activeRenderDeviceLabel();
     if (badgeMode == QStringLiteral("color")) {
@@ -1277,6 +1287,7 @@ void MainWindow::setupUi() {
     connect(printAct_, &QAction::triggered, this, &MainWindow::printCurrentDocument);
 
     openEditorAct_ = new QAction(fluentIcon(QStringLiteral("magic_wand")), QStringLiteral("편집 창에서 열기"), this);
+    openEditorAct_->setVisible(!QCoreApplication::arguments().contains("--read-only"));
     openEditorAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
     openEditorAct_->setShortcutContext(Qt::WindowShortcut);
     openEditorAct_->setToolTip(QStringLiteral("PDF 편집 작업 공간에서 문서를 편집합니다 (Ctrl+E)"));
@@ -1284,7 +1295,7 @@ void MainWindow::setupUi() {
         const QString docPath = (stack_->currentWidget() == tabs_ && currentTab())
                                     ? currentTab()->displayPath()
                                     : QString();
-        openInPyQtEditor(docPath);
+        openEditor(docPath);
     });
 
     homeAct_ = new QAction(fluentIcon(QStringLiteral("home")), QStringLiteral("홈 화면"), this);
@@ -1613,7 +1624,7 @@ void MainWindow::setupUi() {
 
     buildMenus();
 
-    // PyQt5 Reader command bar exact layout (pdfeditor/app.py:784-833)
+    // Reader command bar layout
     commandBar_->addAction(openAct_);
     commandBar_->addAction(printAct_);
 
@@ -1681,7 +1692,7 @@ void MainWindow::setupUi() {
     connect(homePage_, &HomePage::openPathRequested, this, &MainWindow::openDocument);
     connect(homePage_, &HomePage::backToDocumentRequested, this, &MainWindow::showTabs);
     connect(homePage_, &HomePage::openEditorRequested, this, [this]() {
-        openInPyQtEditor();
+        openEditor();
     });
 
     tabs_ = new DocumentTabs(captionTabBar_, stack_);
@@ -1885,6 +1896,23 @@ void MainWindow::buildMenus() {
         renderDiagAct_->blockSignals(false);
     });
 
+    auto* colors = viewMenu->addMenu("표시 색상");
+    auto* groupColors = new QActionGroup(colors);
+    for (const QString mode : {QString("cmyk"),QString("rgb"),QString("auto")}) {
+        auto* item=colors->addAction(mode=="auto" ? QStringLiteral("문서에 따라") : mode.toUpper());
+        item->setCheckable(true);
+        groupColors->addAction(item);
+        item->setChecked(settings_.displayColor()==mode);
+        connect(item,&QAction::triggered,this,[this,mode] {
+            settings_.setDisplayColor(mode);
+            for(int i=0;i<tabs_->count();++i) {
+                if(auto* tab=qobject_cast<ReaderTab*>(tabs_->widget(i))) {
+                    tab->canvas()->setDisplayColor(mode);
+                    tabs_->setTabText(i,tab->tabTitle(settings_.tabBadgeMode()));
+                }
+            }
+        });
+    }
     QMenu* badgeMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("settings")), QStringLiteral("탭 상태 표시"));
     tabBadgeGroup_ = new QActionGroup(badgeMenu);
     tabBadgeGroup_->setExclusive(true);
@@ -2344,6 +2372,7 @@ void MainWindow::showPreferencesDialog() {
     silentCheck->setChecked(settings_.silentInstallEnabled());
     updateForm->addRow(QStringLiteral("자동 업데이트"), silentCheck);
     bodyLayout->addWidget(updateGroup);
+    updateGroup->setVisible(!QCoreApplication::arguments().contains("--embedded"));
 
     bodyLayout->addStretch(1);
     scroll->setWidget(body);
@@ -2388,7 +2417,7 @@ void MainWindow::showPreferencesDialog() {
         settings_.setDiskCacheMb(diskCacheCombo->currentData().toInt());
         settings_.setStartupWorkspace(workspaceCombo->currentData().toString());
         settings_.setUiLanguage(langCombo->currentData().toString());
-        settings_.setSilentInstallEnabled(silentCheck->isChecked());
+        if (!QCoreApplication::arguments().contains("--embedded")) settings_.setSilentInstallEnabled(silentCheck->isChecked());
     }
     applyAppearanceChoice(themeCombo->currentData().toString());
     selectPageScrollMode(scrollCombo->currentData().toString());
@@ -2790,77 +2819,12 @@ void MainWindow::printCurrentDocument() {
     }
 }
 
-void MainWindow::openInPyQtEditor(const QString& pdfPath) {
-    QStringList args;
-    args << QStringLiteral("--pyqt")
-         << QStringLiteral("--workspace") << QStringLiteral("editor")
-         << QStringLiteral("--no-resident");
-    if (!pdfPath.isEmpty()) {
-        args << pdfPath;
-    }
-
-    const QString appDir = QCoreApplication::applicationDirPath();
-    QString repoRoot = qEnvironmentVariable("LEAFLET_REPO_ROOT");
-    QString pyExe = qEnvironmentVariable("LEAFLET_PYTHON_EXE");
-    if (repoRoot.isEmpty()) {
-        const QString guessRoot = QDir::cleanPath(appDir + QStringLiteral("/../../.."));
-        if (QFileInfo::exists(guessRoot + QStringLiteral("/run.pyw"))) {
-            repoRoot = guessRoot;
-        }
-    }
-
-    QString program;
-    QStringList launchArgs;
-    QString workDir = appDir;
-
-    if (!repoRoot.isEmpty() && QFileInfo::exists(repoRoot + QStringLiteral("/run.pyw"))) {
-        if (pyExe.isEmpty()) {
-            const QString venvPyw = repoRoot + QStringLiteral("/.venv/Scripts/pythonw.exe");
-            const QString venvPy = repoRoot + QStringLiteral("/.venv/Scripts/python.exe");
-            if (QFileInfo::exists(venvPyw)) {
-                pyExe = venvPyw;
-            } else if (QFileInfo::exists(venvPy)) {
-                pyExe = venvPy;
-            }
-        }
-        if (pyExe.endsWith(QStringLiteral("python.exe"), Qt::CaseInsensitive)) {
-            const QString candidatePyw = pyExe.left(pyExe.size() - 10) + QStringLiteral("pythonw.exe");
-            if (QFileInfo::exists(candidatePyw)) {
-                pyExe = candidatePyw;
-            }
-        }
-        if (!pyExe.isEmpty() && QFileInfo::exists(pyExe)) {
-            program = pyExe;
-            launchArgs << (repoRoot + QStringLiteral("/run.pyw"));
-            launchArgs << args;
-            workDir = repoRoot;
-        }
-    }
-
-    if (program.isEmpty()) {
-        const QStringList candidates = {
-            QDir::cleanPath(appDir + QStringLiteral("/../../Leaflet.exe")),
-            QDir::cleanPath(appDir + QStringLiteral("/../Leaflet.exe")),
-            QDir::cleanPath(appDir + QStringLiteral("/Leaflet.exe")),
-        };
-        for (const QString& cand : candidates) {
-            if (QFileInfo::exists(cand)) {
-                program = cand;
-                launchArgs = args;
-                workDir = QFileInfo(cand).absolutePath();
-                break;
-            }
-        }
-    }
-
-    if (program.isEmpty() || !QProcess::startDetached(program, launchArgs, workDir)) {
-        QMessageBox::warning(
-            this,
-            QStringLiteral("편집기 실행 실패"),
-            QStringLiteral("PDF 편집 작업 공간을 실행할 수 없습니다."));
-        return;
-    }
-    statusBar()->showMessage(QStringLiteral("PDF 편집 창을 여는 중..."), 3000);
+void MainWindow::openEditor(const QString& pdfPath) {
+    if (QCoreApplication::arguments().contains("--read-only")) return;
+    QString path = pdfPath;
+    if (!path.endsWith(".pdf", Qt::CaseInsensitive))
+        path = QFileDialog::getOpenFileName(this, "PDF 편집", {}, "PDF (*.pdf)");
+    if (!path.isEmpty()) editPdf(this, path);
 }
 
 void MainWindow::showHelpDialog() {
@@ -2892,8 +2856,9 @@ void MainWindow::updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc
         return;
     }
     if (tab->isPreparing()) {
-        renderDiagLabel_->setText(QStringLiteral("HWPX 변환 중..."));
-        renderDiagLabel_->setToolTip(QStringLiteral("rhwp.exe로 HWPX 문서를 PDF로 변환하는 중입니다."));
+        const QString docLabel = tab->hancomLabel().isEmpty() ? QStringLiteral("HWPX") : tab->hancomLabel();
+        renderDiagLabel_->setText(QStringLiteral("%1 변환 중...").arg(docLabel));
+        renderDiagLabel_->setToolTip(QStringLiteral("rhwp.exe로 %1 문서를 PDF로 변환하는 중입니다.").arg(docLabel));
         return;
     }
     if (!hasDoc) {
@@ -3013,6 +2978,12 @@ bool MainWindow::openDocument(const QString& path) {
         sceneService_, settings_.thumbnailWidth(), cpuDefault_, darkTheme_, docNight, tabs_);
     tab->canvas()->setContinuousScroll(settings_.pageScrollMode() != QStringLiteral("single"));
     tab->setSidebarMode(settings_.sidebarMode());
+    if (homePage_) {
+        const auto entry = homePage_->lookupPreview(path);
+        if (entry.status == HomePage::PreviewStatus::Ready && !entry.image.isNull()) {
+            tab->setInitialPage0Preview(entry.image);
+        }
+    }
 
     QString err;
     if (!tab->openPath(path, &err)) {
@@ -3074,7 +3045,7 @@ void MainWindow::onOpenDialog() {
         this,
         QStringLiteral("문서 열기"),
         QString(),
-        QStringLiteral("지원 문서 (*.pdf *.hwpx);;PDF 파일 (*.pdf);;HWPX 문서 (*.hwpx)")
+        QStringLiteral("지원 문서 (*.pdf *.hwp *.hwpx);;PDF 파일 (*.pdf);;한글 문서 (*.hwp *.hwpx)")
     );
     if (!path.isEmpty()) {
         openDocument(path);

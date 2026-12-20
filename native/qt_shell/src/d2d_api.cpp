@@ -86,6 +86,7 @@ const D2dApi& loadD2dApi() {
     ok &= resolveProc(mod, "spdf_d2d_create_surface", api.create_surface);
     ok &= resolveProc(mod, "spdf_d2d_resize_surface", api.resize_surface);
     ok &= resolveProc(mod, "spdf_d2d_destroy_surface", api.destroy_surface);
+    resolveProc(mod, "spdf_d2d_video_memory", api.video_memory);
     ok &= resolveProc(mod, "spdf_d2d_begin_frame", api.begin_frame);
     ok &= resolveProc(mod, "spdf_d2d_end_frame", api.end_frame);
     ok &= resolveProc(mod, "spdf_d2d_set_transform", api.set_transform);

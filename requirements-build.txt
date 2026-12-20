@@ -1,8 +1,6 @@
 # Direct dependencies verified for the Windows release build.
 # Upgrade deliberately after running the application and GPU/OCR checks.
 # This is not a lock file for transitive dependencies.
-PyQt5==5.15.11
-qt5-applications==5.15.2.3.1
 PyMuPDF==2.1
 pymupdf_layout==2.1
 pymupdf4llm==2.1
@@ -15,7 +13,6 @@ opencv-python-headless==5.0.0.93
 numpy==2.5.4
 
 # Native Qt binding and build hooks verified with the versions above.
-PyQt5-sip==12.20.0
 pyinstaller-hooks-contrib==2026.9
 certifi==2026.10.23
 setuptools==84.2.1

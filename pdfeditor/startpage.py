@@ -20,7 +20,7 @@ from .icons import fluent_icon
 from .i18n import localize, tr
 from .meta import APP_NAME, APP_VERSION, qa_suffix
 from .home_previews import HomePreviews
-from .filetypes import is_hwpx
+from .filetypes import is_hwp, is_hwpx
 from .paths import resource
 
 
@@ -28,6 +28,8 @@ class _PreviewDelegate(QStyledItemDelegate):
     def __init__(self, parent):
         super().__init__(parent)
         self._hwpx_icon = QIcon(resource("assets", "leaflet_hwpx.ico"))
+        hwp_ico = QIcon(resource("assets", "leaflet_hwp.ico"))
+        self._hwp_icon = hwp_ico if not hwp_ico.isNull() else self._hwpx_icon
 
     def paint(self, painter, option, index):
         view = self.parent()
@@ -64,9 +66,9 @@ class _PreviewDelegate(QStyledItemDelegate):
             target = QRect(preview.center().x() - size.width() // 2,
                            preview.center().y() - size.height() // 2, size.width(), size.height())
             painter.drawImage(target, image)
-        elif is_hwpx(path):
+        elif is_hwp(path) or is_hwpx(path):
             icon_size = 64
-            self._hwpx_icon.paint(painter, QRect(
+            (self._hwp_icon if is_hwp(path) else self._hwpx_icon).paint(painter, QRect(
                 preview.center().x() - icon_size // 2, preview.center().y() - icon_size // 2,
                 icon_size, icon_size))
         else:

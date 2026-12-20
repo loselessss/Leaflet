@@ -1,0 +1,120 @@
+#pragma once
+
+#include "pdf_bridge.h"
+
+#include <QImage>
+#include <QRectF>
+#include <QSizeF>
+#include <QString>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+int runRasterWorker(int argc, char* argv[]);
+
+class RasterWorkerPool {
+public:
+    static RasterWorkerPool& instance();
+
+    int workerCount() const { return workerCount_; }
+
+    void enqueueRenderBgra(
+        int priority,
+        QString label,
+        QString pdfPath,
+        int pageIndex,
+        float scale,
+        int maxDim,
+        bool proofCmyk,
+        std::function<bool()> isCancelled,
+        std::function<void(QImage)> onDone);
+
+    void enqueueRenderClipBgra(
+        int priority,
+        QString label,
+        QString pdfPath,
+        int pageIndex,
+        float scale,
+        const QRectF& pageClip,
+        int maxDim,
+        bool proofCmyk,
+        std::function<bool()> isCancelled,
+        std::function<void(PdfClipRender)> onDone);
+
+    void enqueueRenderBgraBanded(
+        int priority,
+        QString label,
+        QString pdfPath,
+        int pageIndex,
+        QSizeF pageSize,
+        float scale,
+        int maxDim,
+        bool proofCmyk,
+        std::function<bool()> isCancelled,
+        std::function<void(QImage)> onDone);
+
+    void enqueueRenderClipBgraBanded(
+        int priority,
+        QString label,
+        QString pdfPath,
+        int pageIndex,
+        QSizeF pageSize,
+        float scale,
+        const QRectF& pageClip,
+        int maxDim,
+        bool proofCmyk,
+        std::function<bool()> isCancelled,
+        std::function<void(PdfClipRender)> onDone);
+
+    void shutdown();
+
+private:
+    RasterWorkerPool();
+    ~RasterWorkerPool();
+
+    struct Job {
+        int priority = 0;
+        quint64 seq = 0;
+        bool isClip = false;
+        QString label;
+        QString pdfPath;
+        int pageIndex = 0;
+        float scale = 1.0f;
+        QRectF pageClip;
+        int maxDim = 2048;
+        bool proofCmyk = false;
+        std::function<bool()> isCancelled;
+        std::function<void(QImage)> onBgraDone;
+        std::function<void(PdfClipRender)> onClipDone;
+    };
+
+    struct WorkerHandle {
+        void* process = nullptr;
+        void* stdinWrite = nullptr;
+        void* stdoutRead = nullptr;
+    };
+
+    void ensureStarted();
+    void enqueue(Job job);
+    void workerLoop(int workerIdx);
+    bool startProcess(WorkerHandle& h) const;
+    void stopProcess(WorkerHandle& h, bool waitGraceful) const;
+    bool executeJobOnProcess(WorkerHandle& h, const Job& job,
+                             QImage& outImage, QRectF& outActualClip,
+                             qint64& outWallUs, qint64& outCpuUs, bool& outOk) const;
+
+    int workerCount_ = 2;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::deque<Job> queue_;
+    quint64 nextSeq_ = 1;
+    bool started_ = false;
+    bool stopping_ = false;
+    std::vector<WorkerHandle> handles_;
+    std::vector<std::thread> threads_;
+};

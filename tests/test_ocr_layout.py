@@ -39,6 +39,17 @@ class OcrLayoutTests(unittest.TestCase):
         self.assertIsNone(_find_column_gutter(
             _document_image(two_columns=False), min_width=400))
 
+    def test_single_line_word_space_is_not_a_gutter(self):
+        image = np.full((400, 1800), 255, dtype=np.uint8)
+        image[80:180, 100:800] = image[80:180, 1000:1700] = 0
+        self.assertIsNone(_find_column_gutter(image))
+
+    def test_two_column_image_keeps_bottom_below_tile_trigger(self):
+        image = np.repeat(_document_image(True), 2, axis=0)
+        engine = _FakeEngine()
+        _recognize_tiled(engine, image)
+        self.assertEqual([height for height, _ in engine.calls], [2400, 2400])
+
     def test_tile_starts_cover_page_with_requested_overlap(self):
         starts = _tile_starts(5100, size=2200, overlap=200)
         self.assertEqual(starts[0], 0)

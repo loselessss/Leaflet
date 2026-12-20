@@ -1,4 +1,5 @@
 #include "settings_store.h"
+#include <QCoreApplication>
 
 #include <QDir>
 #include <QFile>
@@ -63,6 +64,9 @@ QJsonArray stringsToArray(const QStringList& list) {
 SettingsStore::SettingsStore() = default;
 
 QString SettingsStore::settingsPath() const {
+    if (QCoreApplication::arguments().contains("--smoke") && qEnvironmentVariableIsSet("LEAFLET_SMOKE_SETTINGS"))
+        return qEnvironmentVariable("LEAFLET_SMOKE_SETTINGS");
+    if (QCoreApplication::arguments().contains("--embedded")) return {};
     return QDir(QDir::homePath()).filePath(QStringLiteral(".spdf.json"));
 }
 
@@ -82,6 +86,7 @@ bool SettingsStore::isTemporaryFile(const QString& path) const {
 }
 
 QJsonObject SettingsStore::load() const {
+    if (settingsPath().isEmpty()) return {};
     QFile file(settingsPath());
     if (!file.open(QIODevice::ReadOnly)) {
         return {};
@@ -94,6 +99,7 @@ QJsonObject SettingsStore::load() const {
 }
 
 void SettingsStore::save(const QJsonObject& obj) const {
+    if (settingsPath().isEmpty()) return;
     QSaveFile file(settingsPath());
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return;
@@ -230,6 +236,18 @@ void SettingsStore::setSidebarMode(const QString& mode) {
     }
     QJsonObject obj = load();
     obj.insert(QStringLiteral("sidebar_mode"), v);
+    save(obj);
+}
+
+QString SettingsStore::displayColor() const {
+    const auto mode = load().value("display_color").toString();
+    return mode=="rgb" || mode=="cmyk" ? mode : QStringLiteral("auto");
+}
+
+void SettingsStore::setDisplayColor(const QString& mode) {
+    if (mode!="rgb" && mode!="cmyk" && mode!="auto") return;
+    auto obj=load();
+    obj.insert("display_color",mode);
     save(obj);
 }
 

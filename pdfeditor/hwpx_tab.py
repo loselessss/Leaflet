@@ -8,10 +8,11 @@ from PyQt5.QtCore import QAbstractTableModel, QFileSystemWatcher, QModelIndex, Q
 from PyQt5.QtCore import QRectF, Qt, QTimer
 from PyQt5.QtWidgets import QDockWidget, QHeaderView, QInputDialog, QMenu, QMessageBox, QTableView, QUndoCommand, QUndoStack
 
-from .app import DocumentTab
+from .legacy_app import DocumentTab
 from .core import Document
 from .document_snapshot import DocumentSnapshot
-from .hwpx import HWPX_ERRORS, HwpxDocument, NewHwpxMemo, normalize_memo, renderer_path
+from .filetypes import is_hwp
+from .hwpx import HWPX_ERRORS, HwpDocument, HwpxDocument, NewHwpxMemo, normalize_memo, renderer_path
 from .hwpx_memo_location import MemoLocation, MemoLocator, layout_memo_locations, layout_sections
 from .i18n import localize, tr
 from .meta import APP_NAME
@@ -108,6 +109,7 @@ class HwpxTab(DocumentTab):
 
     def __init__(self, shell):
         super().__init__(shell)
+        self._is_hwp = False
         self._source = None
         self._edit_base = None
         self._memo_values = []
@@ -163,12 +165,14 @@ class HwpxTab(DocumentTab):
 
     def open_path(self, path):
         self._open_error = None
+        self._is_hwp = is_hwp(path)
         try:
-            self._source = HwpxDocument(path)
+            self._source = HwpDocument(path) if self._is_hwp else HwpxDocument(path)
             self._edit_base = self._source
             self._memo_values = list(self._source.memos)
             self._folder = tempfile.TemporaryDirectory(
-                prefix="leaflet-hwpx-", ignore_cleanup_errors=True)
+                prefix="leaflet-hwp-" if self._is_hwp else "leaflet-hwpx-",
+                ignore_cleanup_errors=True)
         except HWPX_ERRORS as error:
             self._show_open_error(str(error))
             return
@@ -178,12 +182,16 @@ class HwpxTab(DocumentTab):
         self._loading_preview = True
         if not self._start_preview():
             self._loading_preview = False
-            self._show_open_error(localize('The HWPX preview engine is missing.', context='hwpx_tab'))
+            msg = ("HWP 미리보기 엔진을 찾을 수 없습니다." if self._is_hwp
+                   else localize('The HWPX preview engine is missing.', context='hwpx_tab'))
+            self._show_open_error(msg)
 
     def _show_open_error(self, message):
         self._open_error = message
         if not getattr(self, "_listed_file_open", False):
-            QMessageBox.warning(self, localize('Could not open HWPX', context='hwpx_tab'), message)
+            title = ("HWP 열기 실패" if self._is_hwp
+                     else localize('Could not open HWPX', context='hwpx_tab'))
+            QMessageBox.warning(self, title, message)
 
     def _start_preview(self):
         if getattr(self, "_closing_doc", False) or self._process.state() != QProcess.NotRunning:
@@ -219,7 +227,9 @@ class HwpxTab(DocumentTab):
             if stale_preview and self._start_preview():
                 return
             if code or stale_preview or not path.is_file():
-                raise ValueError(localize('Could not render the HWPX preview.', context='hwpx_tab'))
+                msg = ("HWP 미리보기를 만들지 못했습니다." if self._is_hwp
+                       else localize('Could not render the HWPX preview.', context='hwpx_tab'))
+                raise ValueError(msg)
             preview = Document(self._source.path, read_only=True, annotations_enabled=False,
                                snapshot=DocumentSnapshot(path, root=self._folder.name),
                                disk_render_cache=self._shell.disk_render_cache)
@@ -412,7 +422,8 @@ class HwpxTab(DocumentTab):
 
     def can_edit_source_memos(self):
         reader = self._shell.workspace_mode == "reader" and self._shell.annotations_enabled
-        return bool(self.doc is not None and self._source is not None and not self._source.signed
+        return bool(self.doc is not None and self._source is not None
+                    and getattr(self._source, "editable", not self._source.signed)
                     and (reader or self._can_edit_text()) and not getattr(self, "_closing_doc", False))
 
     def edit_source_memo(self, index):
@@ -495,7 +506,7 @@ class HwpxTab(DocumentTab):
         if getattr(self, "_closing_doc", False):
             return
         try:
-            source = HwpxDocument(path)
+            source = HwpDocument(path) if is_hwp(path) else HwpxDocument(path)
         except HWPX_ERRORS:
             return
         if path not in self._watcher.files():
@@ -513,7 +524,9 @@ class HwpxTab(DocumentTab):
             self._start_preview()
 
     def _can_edit_text(self):
-        return bool(self._source and not self._source.signed and not self._shell.read_only)
+        return bool(self._source
+                    and getattr(self._source, "editable", not self._source.signed)
+                    and not self._shell.read_only)
 
     def _workspace_mode_label(self):
         return localize('Edit', context='hwpx_tab') if self._can_edit_text() else localize('Read', context='hwpx_tab')
@@ -530,7 +543,8 @@ class HwpxTab(DocumentTab):
         text_allowed = self._can_edit_text()
         allowed = text_allowed or self.can_edit_source_memos()
         if self._open_editor_act is not None:
-            self._open_editor_act.setEnabled(bool(self._source and not self._source.signed))
+            self._open_editor_act.setEnabled(bool(
+                self._source and getattr(self._source, "editable", not self._source.signed)))
         for action in (self._save_act, self._undo_act, self._redo_act):
             action.setVisible(allowed)
         self._edit_act.setVisible(text_allowed)

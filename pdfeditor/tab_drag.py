@@ -145,8 +145,8 @@ class TransferTabBar(QTabBar):
         token = uuid.uuid4().hex
         snapshot_path = None
         if tab._dirty:
-            from .filetypes import is_hwpx
-            if is_hwpx(tab.doc.path):
+            from .filetypes import is_hancom_document
+            if is_hancom_document(tab.doc.path):
                 from .i18n import localize
                 tab.statusBar().showMessage(localize('Save the HWPX file before moving the tab.', context='tab_drag'), 5000)
                 return

@@ -21,6 +21,7 @@ ACCENT = (16, 112, 88, 255)
 DOC_ACCENT = (190, 48, 62, 255)
 AI_ACCENT = (166, 88, 10, 255)
 EPS_ACCENT = (109, 70, 173, 255)
+HWP_ACCENT = (19, 122, 166, 255)
 HWPX_ACCENT = (28, 85, 166, 255)
 
 
@@ -102,9 +103,11 @@ def main():
     build("spdf_doc.ico", "PDF", DOC_ACCENT)
     build("leaflet_ai.ico", "AI", AI_ACCENT)
     build("leaflet_eps.ico", "EPS", EPS_ACCENT)
+    build("leaflet_hwp.ico", "HWP", HWP_ACCENT)
     build("leaflet_hwpx.ico", "HWPX", HWPX_ACCENT)
     build("ai_overlay.ico", None, AI_ACCENT)
     build("eps_overlay.ico", None, EPS_ACCENT)
+    build("hwp_overlay.ico", None, HWP_ACCENT)
     build("hwpx_overlay.ico", None, HWPX_ACCENT)
 
 

@@ -1,6 +1,6 @@
 """Rebuild Leaflet Qt catalogs with Qt Linguist's lrelease."""
 import argparse
-from importlib.util import find_spec
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,15 +11,16 @@ CATALOGS = Path(__file__).resolve().parents[2] / "pdfeditor" / "catalogs"
 
 
 def _lrelease():
-    package = find_spec("qt5_applications")
-    if package and package.submodule_search_locations:
-        for root in package.submodule_search_locations:
-            exe = Path(root) / "Qt" / "bin" / "lrelease.exe"
-            if exe.is_file():
-                return str(exe)
+    roots = sorted((CATALOGS.parents[1] / "build/qt-sdk").glob("6.*/msvc2022_64"), reverse=True)
+    if os.environ.get("LEAFLET_QT_DIR"):
+        roots.insert(0, Path(os.environ["LEAFLET_QT_DIR"]))
+    for root in roots:
+        exe = root / "bin/lrelease.exe"
+        if exe.is_file():
+            return str(exe)
     exe = shutil.which("lrelease")
     if not exe:
-        raise RuntimeError("Qt lrelease missing. Install requirements-build.txt.")
+        raise RuntimeError("Qt lrelease missing. Set LEAFLET_QT_DIR to the Qt 6 SDK.")
     return exe
 
 

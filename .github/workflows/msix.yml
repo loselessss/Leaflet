@@ -37,6 +37,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install --force-reinstall --no-deps -c requirements-build.txt opencv-python-headless
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare Qt 6 SDK and verified offline OCR models
+        run: |
+          python -m venv build/aqt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/aqt/Scripts/python.exe -m pip install aqtinstall==3.3.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/aqt/Scripts/python.exe -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -O build/qt-sdk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.build.prepare_ocr_models
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmd /c native\build_qt_shell.bat
+
       - name: Build native GPU scene compiler
         run: |
           python native/build_path_packer.py

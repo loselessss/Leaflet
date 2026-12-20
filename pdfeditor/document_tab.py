@@ -1,6 +1,6 @@
 """Assemble document-only dependencies after the first open request."""
 
-from .app import _DocumentTabBase
+from .legacy_app import _DocumentTabBase
 from .annotation_ui import AnnotationPersistenceMixin
 from .annots import AnnotMixin
 from .editing import EditMixin

@@ -28,6 +28,9 @@ class DevelopmentStartupTests(unittest.TestCase):
         shutil.copy2(ROOT / 'pdfeditor/dev_startup.py', package / 'dev_startup.py')
         for entry in ('run.py', 'run.pyw', 'run_cpu.py'):
             shutil.copy2(ROOT / entry, cls.root / entry)
+        # Substitute only the native executable boundary in this venv fixture.
+        with (package / "dev_startup.py").open("a", encoding="utf-8") as f:
+            f.write("\ndef maybe_launch_native_qt(*a, **k): pass\n")
         # The fake GUI records the real interpreter chosen by the copied entry
         # point. No mocks replace prefix selection or process startup.
         (package / '__main__.py').write_text('''
@@ -103,7 +106,7 @@ def main(*,allow_residency=True,development=False):
         else:
             self.assertEqual(ctypes.get_last_error(), 87)  # The child already exited.
         self.assertTrue(Path(value['prefix']).samefile(self.root / '.venv'))
-        self.assertEqual(value['args'], args + (['--workspace', 'reader'] if entry == 'run_cpu.py' else []))
+        self.assertEqual(value['args'], args)
         self.assertFalse(value['native_imported'])
         return value
 

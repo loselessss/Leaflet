@@ -25,6 +25,8 @@ public:
     QString sidebarMode() const;
     void setSidebarMode(const QString& mode);
 
+    QString displayColor() const;
+    void setDisplayColor(const QString& mode);
     QString renderBackend() const;
     void setRenderBackend(const QString& mode);
 

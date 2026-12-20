@@ -47,6 +47,7 @@ class MsixTests(unittest.TestCase):
         self.assertEqual(found, {'.pdf': r'Assets\PdfLogo.png',
                                  '.ai': r'Assets\AiLogo.png',
                                  '.eps': r'Assets\EpsLogo.png',
+                                 '.hwp': r'Assets\HwpLogo.png',
                                  '.hwpx': r'Assets\HwpxLogo.png'})
 
     def test_manifest_identity_is_escaped_and_preserves_version(self):
@@ -92,12 +93,13 @@ class MsixTests(unittest.TestCase):
             from PIL import Image
             with Image.open(target/'Assets/PdfLogo.png') as logo:
                 self.assertEqual(logo.size, (96, 96))
+            self.assertTrue((target/'Assets/HwpLogo.png').is_file())
             self.assertTrue((target/'Assets/HwpxLogo.png').is_file())
             colors = set()
-            for suffix in ('Pdf', 'Ai', 'Eps', 'Hwpx'):
+            for suffix in ('Pdf', 'Ai', 'Eps', 'Hwp', 'Hwpx'):
                 with Image.open(target/'Assets'/(suffix+'Overlay.png')) as icon:
                     colors.add(icon.getpixel((128, 28)))
-            self.assertEqual(len(colors), 4)
+            self.assertEqual(len(colors), 5)
             with self.assertRaises(FileExistsError):
                 self.stage(source,target)
             inventory=source/'_internal/third-party/build-environment.json'
