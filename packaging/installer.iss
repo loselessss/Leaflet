@@ -87,7 +87,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\SOURCE_CODE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\build\legal\*"; DestDir: "{app}\third-party"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\Leaflet\_internal\third-party\*"; DestDir: "{app}\third-party"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{cm:ReaderShortcut}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--workspace reader"; AppUserModelID: "{#MyAppUserModelId}"
