@@ -367,11 +367,17 @@ class NativeQtShellTests(unittest.TestCase):
             self.skipTest("leaflet-qt.exe not built")
         magic = 0x4C525731
         path_bytes = str(self.pdf_path).encode("utf-8")
+        worker_env = dict(
+            os.environ,
+            LEAFLET_NATIVE_BIN=str(NATIVE_BIN),
+            LEAFLET_MUPDF_DIR=str(Path(pymupdf.__file__).parent),
+        )
         procs = []
         try:
             for page in (0, 1):
                 proc = subprocess.Popen(
                     [str(QT_SHELL_EXE), "--raster-worker"],
+                    env=worker_env,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -441,8 +447,14 @@ class NativeQtShellTests(unittest.TestCase):
             self.assertEqual(len(pixels), pbytes)
             return w, h, (al, at, ar, ab), pixels
 
+        worker_env = dict(
+            os.environ,
+            LEAFLET_NATIVE_BIN=str(NATIVE_BIN),
+            LEAFLET_MUPDF_DIR=str(Path(pymupdf.__file__).parent),
+        )
         proc = subprocess.Popen(
             [str(QT_SHELL_EXE), "--raster-worker"],
+            env=worker_env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

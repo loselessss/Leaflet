@@ -10,7 +10,7 @@ from pdfeditor.printing import selected_page_indices
 
 class PrintingTests(unittest.TestCase):
     def test_file_menu_has_one_integrated_print_entry(self):
-        source = (Path(__file__).resolve().parents[1] / "pdfeditor" / "app.py"
+        source = (Path(__file__).resolve().parents[1] / "pdfeditor" / "legacy_app.py"
                   ).read_text(encoding="utf-8")
         self.assertIn('"인쇄...", "Ctrl+P", self.print_document', source)
         self.assertNotIn('self._act(m, "인쇄 미리보기..."', source)

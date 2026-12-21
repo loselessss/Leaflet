@@ -1,5 +1,6 @@
 """Run each DLL layout in a fresh process because backend selection is cached."""
 import ctypes
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -11,7 +12,7 @@ import unittest
 from contextlib import closing
 
 
-@unittest.skipUnless(os.name == "nt", "Windows GPU renderer")
+@unittest.skipUnless(os.name == "nt" and importlib.util.find_spec("PyQt5") is not None, "Windows GPU renderer with PyQt5")
 class D2DIsolationTests(unittest.TestCase):
     def test_d2d_only_with_and_without_dx12(self):
         root = Path(__file__).resolve().parents[1]

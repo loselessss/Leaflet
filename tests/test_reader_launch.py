@@ -1,4 +1,5 @@
 """Reader startup ignores the retired tray preference."""
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import unittest
 
 
+@unittest.skipUnless(importlib.util.find_spec("PyQt5") is not None, "PyQt5 is required")
 class ReaderLaunchTests(unittest.TestCase):
     def test_startup_opens_a_new_application_with_old_tray_setting(self):
         root = Path(__file__).resolve().parents[1]

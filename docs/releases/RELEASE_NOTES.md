@@ -1,6 +1,6 @@
 # Leaflet Release Notes
 
-## 1.41.5 - 2026-12-20
+## 1.41.5 - 2026-12-21
 
 - Migrated the distributed desktop app fully to the **standalone Native Qt 6 runtime** (PyQt5 removed from distributed builds to reduce install size), including a built-in Qt 6 PDF Editor (page management, text editing, notes, bookmarks, watermarks, current-page OCR, Save As, and undo/redo from the original copy) and **View → Display Color** (`Auto` / `CMYK` / `RGB`).
 - Added read-only viewing support for legacy binary **Hangul (`.hwp`, HWP 5.x)** documents via the bundled `rhwp.exe` engine across both the Native Qt 6 GPU reader shell and the PDF Editor shell, with reading, search, copy, print, and PDF export.

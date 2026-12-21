@@ -1,4 +1,5 @@
 """Windowless startup must not invoke the deprecated fitz warning writer."""
+import importlib.util
 import subprocess
 import sys
 import unittest
@@ -6,6 +7,7 @@ from pathlib import Path
 
 
 class StartupImportTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5") is not None, "PyQt5 is required")
     def test_empty_shell_then_pdf_then_ocr(self):
         code = """
 import gc, os, sys, tempfile
@@ -19,7 +21,7 @@ def run():
         os.environ["USERPROFILE"] = root
         from PyQt5.QtWidgets import QApplication
         app = QApplication([])
-        from pdfeditor.app import new_window
+        from pdfeditor.legacy_app import new_window
         from pdfeditor.update_session import restore
         from pdfeditor.filetypes import is_hwpx
         assert is_hwpx("sample.HWPX")
@@ -32,7 +34,7 @@ def run():
         heavy = deferred | {"pymupdf", "pdfeditor.document_tab", "pdfeditor.editing",
                             "pdfeditor.viewer", "pdfeditor.core", "urllib.request"}
         assert not heavy.intersection(sys.modules), heavy.intersection(sys.modules)
-        from pdfeditor.app import DocumentTab
+        from pdfeditor.legacy_app import DocumentTab
         tab = DocumentTab(window)
         assert not deferred.intersection(sys.modules), deferred.intersection(sys.modules)
         with patch.object(tab, "_ocr_available", return_value=False):

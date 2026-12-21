@@ -61,13 +61,18 @@ def _run(test_name, failure_report):
         filter(None, (str(TESTS), env.get("PYTHONPATH", ""))))
     failure_report.unlink(missing_ok=True)
     print("\n=== %s ===" % test_name, flush=True)
-    result = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--single", test_name,
-         str(failure_report)],
-        cwd=ROOT,
-        env=env,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--single", test_name,
+             str(failure_report)],
+            cwd=ROOT,
+            env=env,
+            check=False,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"TIMEOUT: {test_name}", flush=True)
+        return [test_name]
     if result.returncode == 0:
         return []
     if failure_report.is_file():

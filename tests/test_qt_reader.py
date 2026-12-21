@@ -1,4 +1,5 @@
 """Qt Quick reader must run even when Python Qt bindings are unavailable."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -46,7 +47,8 @@ class BlockBindings:
 sys.meta_path.insert(0, BlockBindings())
 runpy.run_path('run.py',run_name='__main__')
 """
-        result = subprocess.run([sys.executable, "-c", command, "--qt", "--qt-smoke",
+        result = subprocess.run([sys.executable, "-c", command, "--smoke",
                                  str(self.path)], cwd=root, timeout=55, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b"Qt Quick verified", result.stdout)
+        payload = json.loads(result.stdout.decode("utf-8", errors="replace").strip().splitlines()[-1])
+        self.assertTrue(payload["ok"], payload)

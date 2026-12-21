@@ -1,4 +1,5 @@
 """Exercise cold reader startup and rapid page transitions in isolated Qt processes."""
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -13,6 +14,7 @@ SAMPLES = {
 }
 
 
+@unittest.skipUnless(importlib.util.find_spec("PyQt5") is not None, "PyQt5 is required")
 class ReaderWheelTests(unittest.TestCase):
     def test_cold_start_wheel(self):
         for font in SAMPLES:
@@ -38,7 +40,7 @@ def exercise(font, folder):
     from PyQt5.QtGui import QWheelEvent
     from PyQt5.QtWidgets import QApplication
     from pdfeditor import settings
-    from pdfeditor.app import new_window
+    from pdfeditor.legacy_app import new_window
 
     settings.PATH = str(folder / "settings.json")
     settings._OLD_PATH = str(folder / "old.json")

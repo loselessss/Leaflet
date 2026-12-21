@@ -43,7 +43,7 @@ class FluentThemeTests(unittest.TestCase):
 
     def test_outer_window_does_not_create_an_empty_status_bar(self):
         source = (
-            Path(__file__).resolve().parents[1] / "pdfeditor" / "app.py"
+            Path(__file__).resolve().parents[1] / "pdfeditor" / "legacy_app.py"
         ).read_text(encoding="utf-8")
         shell = source.split("class AppWindow(", 1)[1]
         shell_init = shell.split("    def show_recovery", 1)[0]
@@ -72,7 +72,7 @@ class FluentThemeTests(unittest.TestCase):
 
     def test_command_bar_is_icon_first(self):
         source = (
-            Path(__file__).resolve().parents[1] / "pdfeditor" / "app.py"
+            Path(__file__).resolve().parents[1] / "pdfeditor" / "legacy_app.py"
         ).read_text(encoding="utf-8")
         self.assertIn("Qt.ToolButtonIconOnly", source)
         self.assertIn("sidebarRibbonButton", source)
@@ -85,26 +85,26 @@ class FluentThemeTests(unittest.TestCase):
 
     def test_command_bar_exposes_sidebar_menu(self):
         source = (
-            Path(__file__).resolve().parents[1] / "pdfeditor" / "app.py"
+            Path(__file__).resolve().parents[1] / "pdfeditor" / "legacy_app.py"
         ).read_text(encoding="utf-8")
         self.assertIn("tool_bar.addWidget(self._sidebar_button)", source)
 
     def test_command_bar_exposes_both_page_rotation_actions(self):
         source = (
-            Path(__file__).resolve().parents[1] / "pdfeditor" / "app.py"
+            Path(__file__).resolve().parents[1] / "pdfeditor" / "legacy_app.py"
         ).read_text(encoding="utf-8")
         self.assertIn("tool_bar.addAction(self._rotate_ccw_act)", source)
         self.assertIn("tool_bar.addAction(self._rotate_cw_act)", source)
 
     def test_command_bar_exposes_two_page_view(self):
         source = (
-            Path(__file__).resolve().parents[1] / "pdfeditor" / "app.py"
+            Path(__file__).resolve().parents[1] / "pdfeditor" / "legacy_app.py"
         ).read_text(encoding="utf-8")
         self.assertIn("tool_bar.addAction(self._two_page_act)", source)
 
     def test_command_bar_exposes_presentation_and_full_screen(self):
         source = (
-            Path(__file__).resolve().parents[1] / "pdfeditor" / "app.py"
+            Path(__file__).resolve().parents[1] / "pdfeditor" / "legacy_app.py"
         ).read_text(encoding="utf-8")
         self.assertIn("tool_bar.addAction(self._presentation_act)", source)
         self.assertIn("tool_bar.addAction(self._full_screen_act)", source)
@@ -130,7 +130,7 @@ class FluentThemeTests(unittest.TestCase):
 
     def test_every_main_menu_action_has_an_icon(self):
         source = (
-            Path(__file__).resolve().parents[1] / "pdfeditor" / "app.py"
+            Path(__file__).resolve().parents[1] / "pdfeditor" / "legacy_app.py"
         ).read_text(encoding="utf-8")
         tree = ast.parse(source)
         calls = [
