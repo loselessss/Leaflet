@@ -1,4 +1,4 @@
-"""Compare tuple versus direct packed merging; stages: extract, encode, decode, upload, total."""
+"""Compare Python versus native text metadata walking; stages: extract, encode, decode, upload, total."""
 import os, gc, ctypes, pickle, time, json, statistics
 from pathlib import Path
 os.environ['QT_QPA_PLATFORM']='offscreen'
@@ -8,7 +8,7 @@ from pdfeditor.gpu_raster import vector_page_from_pymupdf
 from pdfeditor import scene_transfer as wire
 from pdfeditor.d2d_backend import D2DSurface, _path_array
 from pdfeditor.reader_view import ReaderPageView
-from tests.benchmark_geometry_compiler import render_signatures
+from tools.benchmarks.benchmark_geometry_compiler import render_signatures
 app=QApplication([])
 u=ctypes.WinDLL('user32');u.CreateWindowExW.argtypes=[ctypes.c_uint32,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_uint32,*([ctypes.c_int]*4),*([ctypes.c_void_p]*4)];u.CreateWindowExW.restype=ctypes.c_void_p;u.DestroyWindow.argtypes=[ctypes.c_void_p]
 import argparse
@@ -26,7 +26,7 @@ for filename in args.pdf:
  samples={x:[] for x in ('pickle','packed')}
  for n in range(8):
   for mode in (('pickle','packed') if n%2==0 else ('packed','pickle')):
-   gc.collect();pdf=pymupdf.open(filename);page=pdf[0];start=time.perf_counter();scene=vector_page_from_pymupdf(page,packed_paths=(mode=='packed'));t0=time.perf_counter()
+   gc.collect();pdf=pymupdf.open(filename);page=pdf[0];start=time.perf_counter();scene=vector_page_from_pymupdf(page,packed_paths=True,native_paths=True,native_text=(mode=='packed'));t0=time.perf_counter()
    payload=wire.dumps(scene)
    t1=time.perf_counter();restored=pickle.loads(payload);t2=time.perf_counter()
    view._native_vector_draws(0,restored);end=time.perf_counter()

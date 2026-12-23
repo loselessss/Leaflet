@@ -123,7 +123,7 @@ def main():
         for kind in ('preview', 'thumbnail'):
             for run in range(args.runs):
                 for mode in (('legacy', 'rust', 'qt-view') if run % 2 == 0 else ('qt-view', 'rust', 'legacy')):
-                    output = subprocess.check_output([sys.executable, '-m', 'tests.benchmark_raster_handoff', '--child',
+                    output = subprocess.check_output([sys.executable, '-m', 'tools.benchmarks.benchmark_raster_handoff', '--child',
                         '--kind', kind, '--mode', mode, str(pdf)], text=True, timeout=60,
                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                     row = json.loads(output); row['run'] = run; rows.append(row)

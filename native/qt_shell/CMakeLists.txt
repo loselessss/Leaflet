@@ -34,6 +34,9 @@ add_executable(leaflet-qt WIN32
     src/native_profile.cpp
     src/raster_pool.h
     src/raster_pool.cpp
+    src/annotation_dialog.h
+    src/pdf_tools_dialogs.h
+    src/page_organizer_dialog.h
     src/native_editor.h
     src/d2d_api.h
     src/d2d_api.cpp

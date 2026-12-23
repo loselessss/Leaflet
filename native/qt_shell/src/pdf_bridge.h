@@ -30,6 +30,27 @@ struct PdfSelection {
     QString text;
 };
 
+struct PdfLink {
+    QRectF rect;
+    bool external = false;
+    QString uri;
+    int targetPage = -1;
+};
+
+struct PdfWordHit {
+    QRectF rect;
+    QString text;
+};
+
+struct PdfAnnot {
+    int pageIndex = 0;
+    int xref = 0;
+    QString type;
+    QRectF rect;
+    QVector<QRectF> quads;
+    QString contents;
+};
+
 struct PdfClipRender {
     QImage image;
     QRectF actualPageRect;
@@ -55,6 +76,10 @@ public:
         const QString& pdfPath, int pageIndex, float scale, const QRectF& pageClip, int maxDim) const;
     QVector<QRectF> searchPage(const QString& pdfPath, int pageIndex, const QString& query) const;
     PdfSelection selectText(const QString& pdfPath, int pageIndex, QPointF a, QPointF b) const;
+    QVector<PdfLink> pageLinks(const QString& pdfPath, int pageIndex) const;
+    PdfWordHit wordAt(const QString& pdfPath, int pageIndex, QPointF pt) const;
+    QString selectReadingOrderText(const QString& pdfPath, int pageIndex, QPointF a, QPointF b) const;
+    QVector<PdfAnnot> pageAnnots(const QString& pdfPath, int pageIndex) const;
     QVector<PdfOutlineItem> outline(const QString& pdfPath) const;
     const QByteArray& luminosityLut(int* outEdge = nullptr) const;
 
@@ -77,6 +102,9 @@ private:
     using SelectTextFn = int(*)(
         const char*, int, float, float, float, float, float*, int, int*, char**) noexcept;
     using OutlineFn = int(*)(const char*, char**) noexcept;
+    using PageJsonFn = int(*)(const char*, int, char**) noexcept;
+    using WordAtFn = int(*)(const char*, int, float, float, float*, char**) noexcept;
+    using ReadingOrderFn = int(*)(const char*, int, float, float, float, float, char**) noexcept;
     using LuminosityLutFn = int(*)(int, unsigned char**, int*) noexcept;
 
     mutable QMutex mu_;
@@ -102,5 +130,9 @@ private:
     SearchPageFn fnSearch_ = nullptr;
     SelectTextFn fnSelect_ = nullptr;
     OutlineFn fnOutline_ = nullptr;
+    PageJsonFn fnPageLinks_ = nullptr;
+    WordAtFn fnWordAt_ = nullptr;
+    ReadingOrderFn fnReadingOrder_ = nullptr;
+    PageJsonFn fnPageAnnots_ = nullptr;
     LuminosityLutFn fnLuminosityLut_ = nullptr;
 };

@@ -160,6 +160,14 @@ class ReleasePackagingTests(unittest.TestCase):
         setting = "dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false)"
         self.assertLess(editor.index(setting), editor.index("dialog.exec()"))
 
+    def test_spec_excludes_unused_layout_onnx_path_packer_and_editor_numpy(self):
+        spec = (ROOT / "packaging/spdf.spec").read_text(encoding="utf-8")
+        self.assertNotIn('includes=["layout/**"]', spec)
+        self.assertNotIn('hiddenimports=["pdfeditor._path_packer"]', spec)
+        self.assertIn('"numpy"', spec)
+        self.assertIn('"pdfeditor._path_packer"', spec)
+        self.assertIn('"pymupdf_layout"', spec)
+
 
 if __name__ == "__main__":
     unittest.main()

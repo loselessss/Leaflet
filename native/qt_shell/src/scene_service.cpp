@@ -149,10 +149,11 @@ void SceneService::requestScene(
     }
     if (cacheLimitBytes_ > 0 && !cacheDbPath_.isEmpty()) {
         const QFileInfo fi(pdfPath);
-        const QString keyInput = QStringLiteral("%1|%2|%3|%4")
+        const QString keyInput = QStringLiteral("v2|%1|%2|%3|%4|%5")
                                      .arg(QDir::cleanPath(fi.absoluteFilePath()).toLower())
                                      .arg(fi.size())
                                      .arg(fi.lastModified().toMSecsSinceEpoch())
+                                     .arg(pageIndex)
                                      .arg(ink_ ? QStringLiteral("cmyk") : QStringLiteral("rgb"));
         const QString key = QString::fromLatin1(
             QCryptographicHash::hash(keyInput.toUtf8(), QCryptographicHash::Sha256).toHex());

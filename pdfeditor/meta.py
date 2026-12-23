@@ -1,6 +1,6 @@
 APP_NAME = "Leaflet"
 APP_VERSION = "1.41.6"
-RELEASE_DATE = "2026-12-21"
+RELEASE_DATE = "2026-12-23"
 
 
 def qa_suffix():

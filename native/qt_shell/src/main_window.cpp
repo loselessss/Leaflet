@@ -1,3 +1,6 @@
+#include "annotation_dialog.h"
+#include "page_organizer_dialog.h"
+#include "pdf_tools_dialogs.h"
 #include "native_editor.h"
 #include "main_window.h"
 
@@ -13,6 +16,7 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -26,6 +30,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
@@ -63,6 +68,9 @@
 #include <QPrinter>
 #include <QPrinterInfo>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QTextStream>
+#include <QUrl>
 #include <QProcessEnvironment>
 #include <QProgressBar>
 #include <QProgressDialog>
@@ -574,6 +582,14 @@ ReaderTab::ReaderTab(
 
     thumbs_ = new ThumbnailList(sidebarStack_);
 
+    pageList_ = new QListWidget(sidebarStack_);
+    pageList_->setObjectName(QStringLiteral("compactPageList"));
+    connect(pageList_, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row >= 0 && row < canvas_->pageCount() && row != canvas_->currentPage()) {
+            goToPageWithHistory(row);
+        }
+    });
+
     outlineTree_ = new QTreeWidget(sidebarStack_);
     outlineTree_->setObjectName(QStringLiteral("bookmarkTree"));
     outlineTree_->setHeaderHidden(true);
@@ -584,6 +600,7 @@ ReaderTab::ReaderTab(
     searchResultList_->setObjectName(QStringLiteral("searchResultList"));
 
     sidebarStack_->addWidget(thumbs_);
+    sidebarStack_->addWidget(pageList_);
     sidebarStack_->addWidget(outlineTree_);
     sidebarStack_->addWidget(searchResultList_);
     sidebarLayout->addWidget(sidebarStack_, 1);
@@ -683,12 +700,53 @@ ReaderTab::ReaderTab(
             goToPageWithHistory(page);
         }
     });
+    outlineTree_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(outlineTree_, &QTreeWidget::customContextMenuRequested,
+            this, &ReaderTab::onOutlineContextMenu);
+
+    connect(canvas_, &Dx12Canvas::linkActivated, this, [this](const PdfLink& link) {
+        if (!link.external && link.targetPage >= 0 && link.targetPage < canvas_->pageCount()) {
+            goToPageWithHistory(link.targetPage);
+            return;
+        }
+        if (link.external && !link.uri.isEmpty()) {
+            const QUrl url(link.uri);
+            const QString scheme = url.scheme().toLower();
+            if (scheme == QStringLiteral("http") || scheme == QStringLiteral("https") ||
+                scheme == QStringLiteral("mailto")) {
+                QDesktopServices::openUrl(url);
+            } else {
+                emit canvas_->statusMessage(QStringLiteral("지원하지 않거나 안전하지 않은 링크 형식입니다."));
+            }
+        }
+    });
+    connect(canvas_, &Dx12Canvas::notePlaceRequested, this, [this](int pageIndex, const QPointF& pagePt) {
+        bool ok = false;
+        const QString text = QInputDialog::getMultiLineText(
+            this, QStringLiteral("메모 추가"), QStringLiteral("메모 내용"), QString(), &ok);
+        if (!ok || text.trimmed().isEmpty()) return;
+        QJsonArray ops;
+        ops.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("note")},
+            {QStringLiteral("page"), pageIndex},
+            {QStringLiteral("x"), pagePt.x()},
+            {QStringLiteral("y"), pagePt.y()},
+            {QStringLiteral("text"), text},
+        });
+        applyInPlaceEdit(ops, QStringLiteral("메모를 추가했습니다."));
+    });
+    connect(canvas_, &Dx12Canvas::highlightSelectionRequested, this, &ReaderTab::highlightSelection);
 
     connect(canvas_, &Dx12Canvas::pageChanged, this, [this](int page) {
         if (page >= 0 && page < thumbs_->count() && thumbs_->currentRow() != page) {
             thumbs_->blockSignals(true);
             thumbs_->setCurrentRow(page);
             thumbs_->blockSignals(false);
+        }
+        if (pageList_ && page >= 0 && page < pageList_->count() && pageList_->currentRow() != page) {
+            pageList_->blockSignals(true);
+            pageList_->setCurrentRow(page);
+            pageList_->blockSignals(false);
         }
         requestVisibleThumbnails();
         emit tabUpdated();
@@ -767,7 +825,25 @@ bool ReaderTab::openPath(const QString& path, QString* errorOut) {
     isHwpx_ = isHwp || isHwpx;
     hancomLabel_ = isHwp ? QStringLiteral("HWP")
                          : (isHwpx ? QStringLiteral("HWPX") : QString());
+    hwpxReloadTimer_.setSingleShot(true);
+    hwpxReloadTimer_.setInterval(500);
+    connect(&hwpxReloadTimer_, &QTimer::timeout, this, [this]() {
+        if (!isHwpx_ || displayPath_.isEmpty() || !QFileInfo::exists(displayPath_)) return;
+        if (hwpxWatcher_ && !hwpxWatcher_->files().contains(displayPath_)) {
+            hwpxWatcher_->addPath(displayPath_);
+        }
+        hwpxSavedView_ = captureViewState();
+        QString err;
+        startHwpxConversion(displayPath_, &err);
+    });
+    hwpxWatcher_ = new QFileSystemWatcher(this);
+    connect(hwpxWatcher_, &QFileSystemWatcher::fileChanged, this, [this](const QString&) {
+        if (isHwpx_) hwpxReloadTimer_.start();
+    });
     if (isHwpx_) {
+        if (hwpxWatcher_ && !displayPath_.isEmpty() && QFileInfo::exists(displayPath_)) {
+            hwpxWatcher_->addPath(displayPath_);
+        }
         return startHwpxConversion(path, errorOut);
     }
     return openPdfInternal(path, errorOut);
@@ -872,6 +948,9 @@ bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) 
         if (!openPdfInternal(outPdf, &err)) {
             emit openFailed(err.isEmpty() ? QStringLiteral("변환된 %1 문서를 열지 못했습니다.").arg(label) : err);
             emit tabUpdated();
+        } else if (hwpxSavedView_.valid) {
+            applyViewState(hwpxSavedView_);
+            hwpxSavedView_.valid = false;
         }
     });
     connect(rhwpProcess_, &QProcess::errorOccurred, this, [this, label](QProcess::ProcessError err) {
@@ -903,6 +982,10 @@ void ReaderTab::populateThumbnails() {
     thumbs_->setViewportMarker(-1, QRectF());
     thumbs_->blockSignals(true);
     thumbs_->clear();
+    if (pageList_) {
+        pageList_->blockSignals(true);
+        pageList_->clear();
+    }
     const int n = canvas_->pageCount();
     for (int i = 0; i < n; ++i) {
         auto* item = new QListWidgetItem(QString::number(i + 1));
@@ -910,6 +993,9 @@ void ReaderTab::populateThumbnails() {
         const double aspect = (sz.width() > 1.0) ? (sz.height() / sz.width()) : 1.414;
         item->setData(Qt::UserRole + 1, aspect);
         thumbs_->addItem(item);
+        if (pageList_) {
+            pageList_->addItem(QStringLiteral("%1 페이지").arg(i + 1));
+        }
     }
     if (n > 0 && !seededPage0Thumb_.isNull()) {
         if (auto* item0 = thumbs_->item(0)) {
@@ -919,6 +1005,10 @@ void ReaderTab::populateThumbnails() {
         seededPage0Thumb_ = QImage();
     }
     if (n > 0) thumbs_->setCurrentRow(0);
+    if (pageList_) {
+        if (n > 0) pageList_->setCurrentRow(0);
+        pageList_->blockSignals(false);
+    }
     thumbs_->updateItemSizes();
     thumbs_->blockSignals(false);
     requestVisibleThumbnails();
@@ -1010,6 +1100,7 @@ void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
     }
 
     std::stack<std::pair<int, QTreeWidgetItem*>> parents;
+    int flatIndex = 0;
     for (const PdfOutlineItem& item : items) {
         while (!parents.empty() && parents.top().first >= item.level) {
             parents.pop();
@@ -1019,12 +1110,319 @@ void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
                                     : new QTreeWidgetItem(parents.top().second);
         node->setText(0, item.title.isEmpty() ? QStringLiteral("(제목 없음)") : item.title);
         node->setData(0, Qt::UserRole, item.page);
+        node->setData(0, Qt::UserRole + 1, flatIndex);
+        node->setData(0, Qt::UserRole + 2, item.level);
         if (item.page >= 0) {
             node->setToolTip(0, QStringLiteral("%1쪽").arg(item.page + 1));
         }
         parents.push({item.level, node});
+        ++flatIndex;
     }
     outlineTree_->expandToDepth(0);
+}
+
+bool ReaderTab::applyInPlaceEdit(
+    const QJsonArray& ops, const QString& successStatus, bool reloadDocument) {
+    if (renderPdfPath_.isEmpty() || ops.isEmpty()) return false;
+    if (isHwpx_) {
+        QMessageBox::information(this, QStringLiteral("Leaflet"),
+                                 QStringLiteral("한글 문서는 주석이나 책갈피를 직접 저장할 수 없습니다."));
+        return false;
+    }
+    if (!PdfBridge::instance().passwordFor(renderPdfPath_).isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Leaflet"),
+                                 QStringLiteral("암호화된 문서는 현재 주석이나 책갈피를 직접 저장할 수 없습니다."));
+        return false;
+    }
+
+    const ReadingPosition savedPos = captureViewState();
+    QProcess proc;
+    const QString bundled = QCoreApplication::applicationDirPath() + QStringLiteral("/leaflet-editor.exe");
+    QString program = bundled;
+    QStringList args;
+    if (!QFile::exists(program)) {
+        program = qEnvironmentVariable("LEAFLET_PYTHON_EXE", QStringLiteral("python"));
+        const QString repoRoot = qEnvironmentVariable("LEAFLET_REPO_ROOT");
+        if (!repoRoot.isEmpty()) proc.setWorkingDirectory(repoRoot);
+        args << QStringLiteral("-m") << QStringLiteral("pdfeditor.native_editor_worker");
+    }
+    QApplication::setOverrideCursor(Qt::BusyCursor);
+    proc.start(program, args);
+    if (!proc.waitForStarted(5000)) {
+        QApplication::restoreOverrideCursor();
+        QMessageBox::warning(this, QStringLiteral("Leaflet"),
+                             QStringLiteral("문서 저장 작업을 시작할 수 없습니다."));
+        return false;
+    }
+    const QJsonObject req{
+        {QStringLiteral("source"), renderPdfPath_},
+        {QStringLiteral("in_place"), true},
+        {QStringLiteral("operations"), ops},
+    };
+    proc.write(QJsonDocument(req).toJson(QJsonDocument::Compact));
+    proc.closeWriteChannel();
+    const bool finished = proc.waitForFinished(30000);
+    QApplication::restoreOverrideCursor();
+    if (!finished) {
+        proc.kill();
+        QMessageBox::warning(this, QStringLiteral("Leaflet"),
+                             QStringLiteral("문서 저장 시간이 초과되었습니다."));
+        return false;
+    }
+    const QJsonObject reply = QJsonDocument::fromJson(proc.readAllStandardOutput()).object();
+    if (proc.exitCode() != 0 || proc.exitStatus() != QProcess::NormalExit ||
+        reply.isEmpty() || reply.contains(QStringLiteral("error"))) {
+        QMessageBox::warning(this, QStringLiteral("Leaflet"),
+                             reply.value(QStringLiteral("error")).toString(QStringLiteral("문서 저장에 실패했습니다.")));
+        return false;
+    }
+
+    if (reloadDocument) {
+        QString err;
+        if (openPdfInternal(renderPdfPath_, &err)) {
+            applyViewState(savedPos);
+        }
+    } else {
+        startOutlineLoad();
+    }
+    emit canvas_->statusMessage(successStatus);
+    emit tabUpdated();
+    return true;
+}
+
+void ReaderTab::highlightSelection() {
+    if (!canvas_ || !canvas_->hasDocument()) return;
+    const int page = canvas_->selectionPage();
+    const QVector<QRectF> rects = canvas_->selectionRects();
+    if (page < 0 || rects.isEmpty()) {
+        emit canvas_->statusMessage(QStringLiteral("하이라이트할 텍스트를 먼저 선택하세요."));
+        return;
+    }
+    QJsonArray jsonRects;
+    for (const QRectF& r : rects) {
+        jsonRects.append(QJsonArray{r.left(), r.top(), r.right(), r.bottom()});
+    }
+    QJsonArray ops;
+    ops.append(QJsonObject{
+        {QStringLiteral("action"), QStringLiteral("highlight")},
+        {QStringLiteral("page"), page},
+        {QStringLiteral("rects"), jsonRects},
+    });
+    if (applyInPlaceEdit(ops, QStringLiteral("하이라이트를 추가했습니다."))) {
+        canvas_->clearSelection();
+    }
+}
+
+void ReaderTab::startNotePlacement() {
+    if (!canvas_ || !canvas_->hasDocument()) return;
+    canvas_->setNotePlacementMode(!canvas_->isNotePlacementMode());
+}
+
+void ReaderTab::openAnnotationManager() {
+    if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty()) return;
+    showAnnotationManagerDialog(
+        this,
+        renderPdfPath_,
+        canvas_->pageCount(),
+        [this](int pageIndex, const QRectF& rect) {
+            goToPageWithHistory(pageIndex);
+            canvas_->setActiveAnnotationHighlight(pageIndex, rect);
+        },
+        [this](const QJsonArray& ops, const QString& msg) {
+            canvas_->clearActiveAnnotationHighlight();
+            applyInPlaceEdit(ops, msg);
+        });
+    canvas_->clearActiveAnnotationHighlight();
+}
+
+void ReaderTab::addBookmarkAtCurrentPage() {
+    if (!canvas_ || !canvas_->hasDocument()) return;
+    const int page = canvas_->currentPage();
+    bool ok = false;
+    const QString title = QInputDialog::getText(
+        this, QStringLiteral("책갈피 추가"), QStringLiteral("제목"),
+        QLineEdit::Normal, QStringLiteral("페이지 %1").arg(page + 1), &ok);
+    if (!ok || title.trimmed().isEmpty()) return;
+    QJsonArray ops;
+    ops.append(QJsonObject{
+        {QStringLiteral("action"), QStringLiteral("bookmark")},
+        {QStringLiteral("page"), page},
+        {QStringLiteral("text"), title.trimmed()},
+    });
+    applyInPlaceEdit(ops, QStringLiteral("책갈피를 추가했습니다."), false);
+}
+
+void ReaderTab::importBookmarksFromTxt() {
+    if (!canvas_ || !canvas_->hasDocument()) return;
+    const QString file = QFileDialog::getOpenFileName(
+        this, QStringLiteral("TXT에서 책갈피 가져오기"), QString(), QStringLiteral("텍스트 파일 (*.txt);;모든 파일 (*)"));
+    if (file.isEmpty()) return;
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, QStringLiteral("책갈피 가져오기"), QStringLiteral("파일을 열 수 없습니다."));
+        return;
+    }
+    const int maxPage = canvas_->pageCount();
+    QJsonArray entries;
+    QTextStream in(&f);
+    const QRegularExpression re(QStringLiteral(R"(^(\s*)(.+?)[\t ]+(\d+)\s*$)"));
+    while (!in.atEnd()) {
+        const QString line = in.readLine();
+        if (line.trimmed().isEmpty()) continue;
+        const auto m = re.match(line);
+        if (!m.hasMatch()) continue;
+        const QString indent = m.captured(1);
+        int level = 1;
+        for (QChar ch : indent) {
+            level += (ch == QLatin1Char('\t')) ? 1 : 0;
+        }
+        if (level == 1 && indent.size() >= 2) {
+            level = 1 + indent.size() / 2;
+        }
+        const QString title = m.captured(2).trimmed();
+        const int page1 = m.captured(3).toInt();
+        if (title.isEmpty() || page1 < 1 || page1 > maxPage) continue;
+        entries.append(QJsonArray{std::clamp(level, 1, 8), title, page1});
+    }
+    if (entries.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("책갈피 가져오기"),
+                                 QStringLiteral("가져올 수 있는 책갈피 항목이 없습니다. ('제목<탭>페이지' 형식)"));
+        return;
+    }
+    if (QMessageBox::question(
+            this, QStringLiteral("책갈피 가져오기"),
+            QStringLiteral("책갈피 %1개로 기존 책갈피를 교체할까요?").arg(entries.size())) != QMessageBox::Yes) {
+        return;
+    }
+    QJsonArray ops;
+    ops.append(QJsonObject{
+        {QStringLiteral("action"), QStringLiteral("replace_bookmarks")},
+        {QStringLiteral("entries"), entries},
+    });
+    applyInPlaceEdit(ops, QStringLiteral("책갈피 %1개를 가져왔습니다.").arg(entries.size()), false);
+}
+
+void ReaderTab::onOutlineContextMenu(const QPoint& pos) {
+    if (!canvas_ || !canvas_->hasDocument()) return;
+    QTreeWidgetItem* item = outlineTree_->itemAt(pos);
+    const bool validItem = item && !item->isDisabled() && item->data(0, Qt::UserRole + 1).isValid();
+    const int idx = validItem ? item->data(0, Qt::UserRole + 1).toInt() : -1;
+
+    // Count total valid flat bookmark items.
+    int totalCount = 0;
+    QList<QTreeWidgetItem*> stack;
+    for (int i = 0; i < outlineTree_->topLevelItemCount(); ++i) {
+        stack.append(outlineTree_->topLevelItem(i));
+    }
+    while (!stack.isEmpty()) {
+        QTreeWidgetItem* cur = stack.takeFirst();
+        if (!cur->isDisabled() && cur->data(0, Qt::UserRole + 1).isValid()) {
+            ++totalCount;
+        }
+        for (int c = 0; c < cur->childCount(); ++c) {
+            stack.append(cur->child(c));
+        }
+    }
+
+    QMenu menu(outlineTree_);
+    connect(menu.addAction(QStringLiteral("현재 페이지 책갈피 추가 (Ctrl+B)")),
+            &QAction::triggered, this, &ReaderTab::addBookmarkAtCurrentPage);
+    if (validItem) {
+        menu.addSeparator();
+        connect(menu.addAction(QStringLiteral("이름 바꾸기...")), &QAction::triggered, this, [this, item, idx]() {
+            bool ok = false;
+            const QString cur = item->text(0);
+            const QString next = QInputDialog::getText(
+                this, QStringLiteral("책갈피 이름 바꾸기"), QStringLiteral("새 이름"), QLineEdit::Normal, cur, &ok);
+            if (!ok || next.trimmed().isEmpty() || next.trimmed() == cur) return;
+            QJsonArray ops;
+            ops.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("rename_bookmark")},
+                {QStringLiteral("index"), idx},
+                {QStringLiteral("title"), next.trimmed()},
+            });
+            applyInPlaceEdit(ops, QStringLiteral("책갈피 이름을 변경했습니다."), false);
+        });
+        QAction* upAct = menu.addAction(QStringLiteral("위로 이동"));
+        upAct->setEnabled(idx > 0);
+        connect(upAct, &QAction::triggered, this, [this, idx, totalCount]() {
+            QJsonArray order;
+            for (int i = 0; i < totalCount; ++i) order.append(i);
+            order[idx - 1] = idx;
+            order[idx] = idx - 1;
+            QJsonArray ops;
+            ops.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("reorder_bookmarks")},
+                {QStringLiteral("order"), order},
+            });
+            applyInPlaceEdit(ops, QStringLiteral("책갈피 순서를 변경했습니다."), false);
+        });
+        QAction* downAct = menu.addAction(QStringLiteral("아래로 이동"));
+        downAct->setEnabled(idx + 1 < totalCount);
+        connect(downAct, &QAction::triggered, this, [this, idx, totalCount]() {
+            QJsonArray order;
+            for (int i = 0; i < totalCount; ++i) order.append(i);
+            order[idx] = idx + 1;
+            order[idx + 1] = idx;
+            QJsonArray ops;
+            ops.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("reorder_bookmarks")},
+                {QStringLiteral("order"), order},
+            });
+            applyInPlaceEdit(ops, QStringLiteral("책갈피 순서를 변경했습니다."), false);
+        });
+        menu.addSeparator();
+        connect(menu.addAction(QStringLiteral("삭제")), &QAction::triggered, this, [this, idx]() {
+            QJsonArray ops;
+            ops.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("delete_bookmark")},
+                {QStringLiteral("index"), idx},
+            });
+            applyInPlaceEdit(ops, QStringLiteral("책갈피를 삭제했습니다."), false);
+        });
+    }
+    menu.addSeparator();
+    connect(menu.addAction(QStringLiteral("TXT에서 책갈피 가져오기...")),
+            &QAction::triggered, this, &ReaderTab::importBookmarksFromTxt);
+    menu.exec(outlineTree_->viewport()->mapToGlobal(pos));
+}
+
+void ReaderTab::exportHancomPdf() {
+    if (!isHwpx_ || renderPdfPath_.isEmpty() || !QFileInfo::exists(renderPdfPath_)) return;
+    const QFileInfo fi(displayPath_);
+    const QString suggested = fi.dir().filePath(fi.completeBaseName() + QStringLiteral(".pdf"));
+    QString dest = QFileDialog::getSaveFileName(
+        this, QStringLiteral("PDF로 내보내기"), suggested, QStringLiteral("PDF 파일 (*.pdf)"));
+    if (dest.isEmpty()) return;
+    if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
+    QFile src(renderPdfPath_);
+    QSaveFile dst(dest);
+    if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, QStringLiteral("PDF로 내보내기"), QStringLiteral("파일을 저장할 수 없습니다."));
+        return;
+    }
+    while (!src.atEnd()) {
+        const QByteArray chunk = src.read(1048576);
+        if (chunk.isEmpty() || dst.write(chunk) != chunk.size()) {
+            QMessageBox::warning(this, QStringLiteral("PDF로 내보내기"), QStringLiteral("복사 중 오류가 발생했습니다."));
+            return;
+        }
+    }
+    if (!dst.commit()) {
+        QMessageBox::warning(this, QStringLiteral("PDF로 내보내기"), dst.errorString());
+        return;
+    }
+    emit canvas_->statusMessage(QStringLiteral("PDF로 내보냈습니다: %1").arg(QFileInfo(dest).fileName()));
+}
+
+void ReaderTab::reloadFromDiskPreservingView() {
+    if (isHwpx_ || renderPdfPath_.isEmpty()) return;
+    const ReadingPosition pos = captureViewState();
+    QString err;
+    if (openPdfInternal(renderPdfPath_, &err)) {
+        applyViewState(pos);
+        emit tabUpdated();
+    }
 }
 
 void ReaderTab::recordHistory(int pageIndex) {
@@ -1234,6 +1632,7 @@ void ReaderTab::setSidebarMode(const QString& mode) {
     QString normalized = mode.toLower();
     if (normalized != QStringLiteral("none") &&
         normalized != QStringLiteral("thumbnails") &&
+        normalized != QStringLiteral("pages") &&
         normalized != QStringLiteral("bookmarks") &&
         normalized != QStringLiteral("search")) {
         normalized = QStringLiteral("thumbnails");
@@ -1246,6 +1645,11 @@ void ReaderTab::setSidebarMode(const QString& mode) {
     if (normalized == QStringLiteral("none")) {
         sidebarContainer_->setVisible(false);
         searchBar_->setVisible(false);
+    } else if (normalized == QStringLiteral("pages")) {
+        sidebarContainer_->setVisible(true);
+        searchBar_->setVisible(false);
+        sidebarTitleBtn_->setText(QStringLiteral("페이지 번호 목록"));
+        sidebarStack_->setCurrentWidget(pageList_);
     } else if (normalized == QStringLiteral("bookmarks")) {
         sidebarContainer_->setVisible(true);
         searchBar_->setVisible(false);
@@ -1333,6 +1737,22 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result) {
+    if (eventType == "windows_generic_MSG" || eventType == "windows_dispatcher_MSG") {
+        auto* msg = static_cast<MSG*>(message);
+        if (msg && msg->message == 0x02E0 /* WM_DPICHANGED */ && msg->lParam != 0) {
+            const auto* suggested = reinterpret_cast<const RECT*>(msg->lParam);
+            SetWindowPos(reinterpret_cast<HWND>(winId()), nullptr,
+                         suggested->left, suggested->top,
+                         suggested->right - suggested->left,
+                         suggested->bottom - suggested->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            if (auto* tab = currentTab()) {
+                tab->canvas()->update();
+            }
+            if (result) *result = 0;
+            return true;
+        }
+    }
     if (handleNativeFramelessEvent(this, eventType, message, result)) {
         return true;
     }
@@ -1505,6 +1925,51 @@ void MainWindow::setupUi() {
         }
         if (auto* tab = currentTab()) {
             tab->canvas()->copySelection();
+        }
+    });
+
+    copyReadingOrderAct_ = new QAction(fluentIcon(QStringLiteral("copy")), QStringLiteral("읽기 순서로 복사"), this);
+    copyReadingOrderAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C));
+    copyReadingOrderAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(copyReadingOrderAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) {
+            tab->canvas()->copyReadingOrderSelection();
+        }
+    });
+
+    highlightAct_ = new QAction(fluentIcon(QStringLiteral("notes")), QStringLiteral("선택 영역 하이라이트"), this);
+    highlightAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
+    highlightAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(highlightAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) {
+            tab->highlightSelection();
+        }
+    });
+
+    noteAct_ = new QAction(fluentIcon(QStringLiteral("notes")), QStringLiteral("메모 추가"), this);
+    noteAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
+    noteAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(noteAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) {
+            tab->startNotePlacement();
+        }
+    });
+
+    annotManagerAct_ = new QAction(fluentIcon(QStringLiteral("notes")), QStringLiteral("주석 관리..."), this);
+    annotManagerAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M));
+    annotManagerAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(annotManagerAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) {
+            tab->openAnnotationManager();
+        }
+    });
+
+    addBookmarkAct_ = new QAction(fluentIcon(QStringLiteral("notes")), QStringLiteral("책갈피 추가..."), this);
+    addBookmarkAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_B));
+    addBookmarkAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(addBookmarkAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) {
+            tab->addBookmarkAtCurrentPage();
         }
     });
 
@@ -1988,6 +2453,10 @@ void MainWindow::buildMenus() {
     fileMenu->addAction(newTabAct_);
     fileMenu->addAction(newWindowAct_);
     fileMenu->addAction(printAct_);
+    exportPdfAct_ = fileMenu->addAction(fluentIcon(QStringLiteral("save")), QStringLiteral("PDF로 내보내기..."));
+    connect(exportPdfAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) tab->exportHancomPdf();
+    });
     fileMenu->addSeparator();
     recentMenu_ = fileMenu->addMenu(fluentIcon(QStringLiteral("recent")), QStringLiteral("최근 파일"));
     recentMenu_->setToolTipsVisible(true);
@@ -2008,13 +2477,107 @@ void MainWindow::buildMenus() {
     editMenu->addAction(openEditorAct_);
     editMenu->addSeparator();
     editMenu->addAction(copyAct_);
+    editMenu->addAction(copyReadingOrderAct_);
     editMenu->addAction(selectAllAct_);
+    editMenu->addSeparator();
+    editMenu->addAction(highlightAct_);
+    editMenu->addAction(noteAct_);
+    editMenu->addAction(annotManagerAct_);
+    editMenu->addAction(addBookmarkAct_);
     editMenu->addSeparator();
     editMenu->addAction(searchAct_);
     editMenu->addAction(findNextAct_);
     editMenu->addAction(findPrevAct_);
 
     QMenu* viewMenu = menuBar_->addMenu(QStringLiteral("보기(&V)"));
+
+    QMenu* zoomMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("zoom_in")), QStringLiteral("확대 / 축소"));
+    zoomMenu->addAction(zoomInAct_);
+    zoomMenu->addAction(zoomOutAct_);
+    zoomMenu->addAction(zoomInFineAct_);
+    zoomMenu->addAction(zoomOutFineAct_);
+    zoomMenu->addSeparator();
+    zoomMenu->addAction(fitWidthAct_);
+    zoomMenu->addAction(fitPageAct_);
+    zoomMenu->addAction(actualSizeAct_);
+
+    QMenu* navMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("pages")), QStringLiteral("페이지 이동"));
+    navMenu->addAction(gotoPageAct_);
+    navMenu->addAction(prevAct_);
+    navMenu->addAction(nextAct_);
+    navMenu->addSeparator();
+    navMenu->addAction(backViewAct_);
+    navMenu->addAction(forwardViewAct_);
+
+    QMenu* layoutMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("two_page")), QStringLiteral("페이지 배치 · 회전"));
+    scrollModeGroup_ = new QActionGroup(layoutMenu);
+    scrollModeGroup_->setExclusive(true);
+    scrollContinuousAct_ = layoutMenu->addAction(QStringLiteral("연속 스크롤 (부드럽게 연결)"));
+    scrollSingleAct_ = layoutMenu->addAction(QStringLiteral("페이지별 보기 (한 페이지씩)"));
+    for (QAction* act : {scrollContinuousAct_, scrollSingleAct_}) {
+        act->setCheckable(true);
+        scrollModeGroup_->addAction(act);
+    }
+    connect(scrollContinuousAct_, &QAction::triggered, this, [this]() { selectPageScrollMode(QStringLiteral("continuous")); });
+    connect(scrollSingleAct_, &QAction::triggered, this, [this]() { selectPageScrollMode(QStringLiteral("single")); });
+    connect(layoutMenu, &QMenu::aboutToShow, this, [this]() {
+        const QString mode = settings_.pageScrollMode();
+        scrollContinuousAct_->setChecked(mode != QStringLiteral("single"));
+        scrollSingleAct_->setChecked(mode == QStringLiteral("single"));
+    });
+    layoutMenu->addSeparator();
+    layoutMenu->addAction(twoPageAct_);
+    layoutMenu->addSeparator();
+    layoutMenu->addAction(rotateCcwAct_);
+    layoutMenu->addAction(rotateCwAct_);
+
+    viewMenu->addSeparator();
+
+    sidebarMenu_ = viewMenu->addMenu(fluentIcon(QStringLiteral("sidebar_left")), QStringLiteral("왼쪽 패널"));
+    sidebarGroup_ = new QActionGroup(sidebarMenu_);
+    sidebarGroup_->setExclusive(true);
+    sidebarNoneAct_ = sidebarMenu_->addAction(fluentIcon(QStringLiteral("close")), QStringLiteral("없음"));
+    sidebarThumbAct_ = sidebarMenu_->addAction(fluentIcon(QStringLiteral("pages")), QStringLiteral("페이지 미리보기"));
+    sidebarPagesAct_ = sidebarMenu_->addAction(fluentIcon(QStringLiteral("pages")), QStringLiteral("페이지 번호 목록"));
+    sidebarBookmarkAct_ = sidebarMenu_->addAction(fluentIcon(QStringLiteral("notes")), QStringLiteral("책갈피"));
+    sidebarSearchAct_ = sidebarMenu_->addAction(fluentIcon(QStringLiteral("search")), QStringLiteral("찾기"));
+    for (QAction* act : {sidebarNoneAct_, sidebarThumbAct_, sidebarPagesAct_, sidebarBookmarkAct_, sidebarSearchAct_}) {
+        act->setCheckable(true);
+        sidebarGroup_->addAction(act);
+    }
+    connect(sidebarNoneAct_, &QAction::triggered, this, [this]() { selectSidebarMode(QStringLiteral("none")); });
+    connect(sidebarThumbAct_, &QAction::triggered, this, [this]() { selectSidebarMode(QStringLiteral("thumbnails")); });
+    connect(sidebarPagesAct_, &QAction::triggered, this, [this]() { selectSidebarMode(QStringLiteral("pages")); });
+    connect(sidebarBookmarkAct_, &QAction::triggered, this, [this]() { selectSidebarMode(QStringLiteral("bookmarks")); });
+    connect(sidebarSearchAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) {
+            tab->openSearch();
+        }
+    });
+    connect(sidebarMenu_, &QMenu::aboutToShow, this, [this]() {
+        const QString mode = currentTab() ? currentTab()->sidebarMode() : settings_.sidebarMode();
+        sidebarNoneAct_->setChecked(mode == QStringLiteral("none"));
+        sidebarThumbAct_->setChecked(mode == QStringLiteral("thumbnails"));
+        sidebarPagesAct_->setChecked(mode == QStringLiteral("pages"));
+        sidebarBookmarkAct_->setChecked(mode == QStringLiteral("bookmarks"));
+        sidebarSearchAct_->setChecked(mode == QStringLiteral("search"));
+    });
+    sidebarMenu_->addSeparator();
+    sidebarMenu_->addAction(sidebarCycleAct_);
+
+    QMenu* toolModeMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("text_select")), QStringLiteral("마우스 도구"));
+    toolModeMenu->addAction(selectToolAct_);
+    toolModeMenu->addAction(handAct_);
+
+    commandBarToggleAct_ = viewMenu->addAction(fluentIcon(QStringLiteral("settings")), QStringLiteral("명령 모음"));
+    commandBarToggleAct_->setCheckable(true);
+    commandBarToggleAct_->setChecked(!commandBarUserHidden_);
+    connect(commandBarToggleAct_, &QAction::toggled, this, [this](bool visible) {
+        commandBarUserHidden_ = !visible;
+        syncToolbar();
+    });
+
+    viewMenu->addSeparator();
 
     appearanceMenu_ = viewMenu->addMenu(fluentIcon(QStringLiteral("moon")), QStringLiteral("다크 모드"));
     themeGroup_ = new QActionGroup(appearanceMenu_);
@@ -2033,9 +2596,9 @@ void MainWindow::buildMenus() {
     connect(themeDarkUiAct_, &QAction::triggered, this, [this]() { applyAppearanceChoice(QStringLiteral("dark_ui")); });
     connect(appearanceMenu_, &QMenu::aboutToShow, this, &MainWindow::syncAppearanceActions);
 
-    viewMenu->addSeparator();
+    QMenu* displayMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("settings")), QStringLiteral("표시 및 렌더링"));
 
-    QMenu* rendererMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("settings")), QStringLiteral("화면 렌더러"));
+    QMenu* rendererMenu = displayMenu->addMenu(fluentIcon(QStringLiteral("cpu")), QStringLiteral("화면 렌더러"));
     rendererGroup_ = new QActionGroup(rendererMenu);
     rendererGroup_->setExclusive(true);
     renderAutoAct_ = rendererMenu->addAction(QStringLiteral("자동 (권장)"));
@@ -2059,6 +2622,23 @@ void MainWindow::buildMenus() {
         }
         syncToolbar();
     });
+    copyDiagAct_ = rendererMenu->addAction(QStringLiteral("렌더링 진단 정보 복사"));
+    connect(copyDiagAct_, &QAction::triggered, this, [this]() {
+        auto* tab = currentTab();
+        const QString report = tab
+            ? QStringLiteral("파일: %1\n페이지: %2/%3\n렌더러: %4\n어댑터: %5\n폴백 사유: %6")
+                  .arg(QFileInfo(tab->displayPath()).fileName())
+                  .arg(tab->canvas()->currentPage() + 1)
+                  .arg(tab->canvas()->pageCount())
+                  .arg(tab->canvas()->activeRenderDeviceLabel())
+                  .arg(tab->canvas()->adapterName())
+                  .arg(tab->canvas()->currentPageFallbackReason().isEmpty()
+                           ? QStringLiteral("없음")
+                           : tab->canvas()->currentPageFallbackReason())
+            : QStringLiteral("열린 문서 없음");
+        if (auto* cb = QApplication::clipboard()) cb->setText(report);
+        statusBar()->showMessage(QStringLiteral("렌더링 진단 정보를 복사했습니다."), 3000);
+    });
     connect(rendererMenu, &QMenu::aboutToShow, this, [this]() {
         const QString backend = settings_.renderBackend();
         renderAutoAct_->setChecked(backend == QStringLiteral("auto"));
@@ -2069,7 +2649,7 @@ void MainWindow::buildMenus() {
         renderDiagAct_->blockSignals(false);
     });
 
-    auto* colors = viewMenu->addMenu("표시 색상");
+    auto* colors = displayMenu->addMenu(fluentIcon(QStringLiteral("magic_wand")), QStringLiteral("표시 색상"));
     auto* groupColors = new QActionGroup(colors);
     for (const QString mode : {QString("cmyk"),QString("rgb"),QString("auto")}) {
         auto* item=colors->addAction(mode=="auto" ? QStringLiteral("문서에 따라") : mode.toUpper());
@@ -2086,7 +2666,7 @@ void MainWindow::buildMenus() {
             }
         });
     }
-    QMenu* badgeMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("settings")), QStringLiteral("탭 상태 표시"));
+    QMenu* badgeMenu = displayMenu->addMenu(fluentIcon(QStringLiteral("info")), QStringLiteral("탭 상태 표시"));
     tabBadgeGroup_ = new QActionGroup(badgeMenu);
     tabBadgeGroup_->setExclusive(true);
     badgeColorDeviceAct_ = badgeMenu->addAction(QStringLiteral("색 공간 / 렌더러 (RGB/GPU, CMYK/GPU)"));
@@ -2112,90 +2692,63 @@ void MainWindow::buildMenus() {
         badgeNoneAct_->setChecked(mode == QStringLiteral("none"));
     });
 
-    QMenu* scrollModeMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("pages")), QStringLiteral("페이지 넘김 방식"));
-    scrollModeGroup_ = new QActionGroup(scrollModeMenu);
-    scrollModeGroup_->setExclusive(true);
-    scrollContinuousAct_ = scrollModeMenu->addAction(QStringLiteral("연속 스크롤 (부드럽게 연결)"));
-    scrollSingleAct_ = scrollModeMenu->addAction(QStringLiteral("페이지별 보기 (한 페이지씩)"));
-    for (QAction* act : {scrollContinuousAct_, scrollSingleAct_}) {
-        act->setCheckable(true);
-        scrollModeGroup_->addAction(act);
-    }
-    connect(scrollContinuousAct_, &QAction::triggered, this, [this]() { selectPageScrollMode(QStringLiteral("continuous")); });
-    connect(scrollSingleAct_, &QAction::triggered, this, [this]() { selectPageScrollMode(QStringLiteral("single")); });
-    connect(scrollModeMenu, &QMenu::aboutToShow, this, [this]() {
-        const QString mode = settings_.pageScrollMode();
-        scrollContinuousAct_->setChecked(mode != QStringLiteral("single"));
-        scrollSingleAct_->setChecked(mode == QStringLiteral("single"));
-    });
-
-    viewMenu->addSeparator();
-    viewMenu->addAction(rotateCcwAct_);
-    viewMenu->addAction(rotateCwAct_);
-    viewMenu->addSeparator();
-    viewMenu->addAction(backViewAct_);
-    viewMenu->addAction(forwardViewAct_);
-    viewMenu->addSeparator();
-    viewMenu->addAction(zoomInAct_);
-    viewMenu->addAction(zoomOutAct_);
-    viewMenu->addAction(zoomInFineAct_);
-    viewMenu->addAction(zoomOutFineAct_);
-    viewMenu->addAction(fitWidthAct_);
-    viewMenu->addAction(fitPageAct_);
-    viewMenu->addAction(actualSizeAct_);
-    viewMenu->addAction(twoPageAct_);
-    viewMenu->addSeparator();
-
-    sidebarMenu_ = viewMenu->addMenu(fluentIcon(QStringLiteral("sidebar_left")), QStringLiteral("왼쪽 패널"));
-    sidebarGroup_ = new QActionGroup(sidebarMenu_);
-    sidebarGroup_->setExclusive(true);
-    sidebarNoneAct_ = sidebarMenu_->addAction(fluentIcon(QStringLiteral("close")), QStringLiteral("없음"));
-    sidebarThumbAct_ = sidebarMenu_->addAction(fluentIcon(QStringLiteral("pages")), QStringLiteral("페이지 미리보기"));
-    sidebarBookmarkAct_ = sidebarMenu_->addAction(fluentIcon(QStringLiteral("notes")), QStringLiteral("책갈피"));
-    sidebarSearchAct_ = sidebarMenu_->addAction(fluentIcon(QStringLiteral("search")), QStringLiteral("찾기"));
-    for (QAction* act : {sidebarNoneAct_, sidebarThumbAct_, sidebarBookmarkAct_, sidebarSearchAct_}) {
-        act->setCheckable(true);
-        sidebarGroup_->addAction(act);
-    }
-    connect(sidebarNoneAct_, &QAction::triggered, this, [this]() { selectSidebarMode(QStringLiteral("none")); });
-    connect(sidebarThumbAct_, &QAction::triggered, this, [this]() { selectSidebarMode(QStringLiteral("thumbnails")); });
-    connect(sidebarBookmarkAct_, &QAction::triggered, this, [this]() { selectSidebarMode(QStringLiteral("bookmarks")); });
-    connect(sidebarSearchAct_, &QAction::triggered, this, [this]() {
-        if (auto* tab = currentTab()) {
-            tab->openSearch();
-        }
-    });
-    connect(sidebarMenu_, &QMenu::aboutToShow, this, [this]() {
-        const QString mode = currentTab() ? currentTab()->sidebarMode() : settings_.sidebarMode();
-        sidebarNoneAct_->setChecked(mode == QStringLiteral("none"));
-        sidebarThumbAct_->setChecked(mode == QStringLiteral("thumbnails"));
-        sidebarBookmarkAct_->setChecked(mode == QStringLiteral("bookmarks"));
-        sidebarSearchAct_->setChecked(mode == QStringLiteral("search"));
-    });
-    viewMenu->addAction(sidebarCycleAct_);
-
     viewMenu->addSeparator();
     viewMenu->addAction(presentationAct_);
     viewMenu->addAction(fullAct_);
-    viewMenu->addSeparator();
-    viewMenu->addAction(gotoPageAct_);
-    viewMenu->addAction(nextAct_);
-    viewMenu->addAction(prevAct_);
-    viewMenu->addSeparator();
-    viewMenu->addAction(selectToolAct_);
-    viewMenu->addAction(handAct_);
-    viewMenu->addSeparator();
-    commandBarToggleAct_ = viewMenu->addAction(fluentIcon(QStringLiteral("settings")), QStringLiteral("명령 모음"));
-    commandBarToggleAct_->setCheckable(true);
-    commandBarToggleAct_->setChecked(!commandBarUserHidden_);
-    connect(commandBarToggleAct_, &QAction::toggled, this, [this](bool visible) {
-        commandBarUserHidden_ = !visible;
-        syncToolbar();
+
+    QMenu* toolsMenu = menuBar_->addMenu(QStringLiteral("도구(&T)"));
+    pageOrganizerAct_ = toolsMenu->addAction(fluentIcon(QStringLiteral("pages")), QStringLiteral("페이지 구성기..."));
+    pageOrganizerAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P));
+    pageOrganizerAct_->setShortcutContext(Qt::WindowShortcut);
+    pageOrganizerAct_->setToolTip(QStringLiteral("페이지 순서 변경·회전·병합(삽입)·추출·분할·삭제"));
+    connect(pageOrganizerAct_, &QAction::triggered, this, [this]() {
+        auto* tab = currentTab();
+        if (!tab || !tab->canvas()->hasDocument() || tab->isHwpx()) return;
+        showPageOrganizerDialog(this, tab->renderPdfPath(), tab->canvas()->pageCount(), darkTheme_, [tab]() {
+            tab->reloadFromDiskPreservingView();
+        });
+    });
+    fullOcrAct_ = toolsMenu->addAction(fluentIcon(QStringLiteral("search")), QStringLiteral("문서 OCR..."));
+    fullOcrAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R));
+    fullOcrAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(fullOcrAct_, &QAction::triggered, this, [this]() {
+        auto* tab = currentTab();
+        if (!tab || !tab->canvas()->hasDocument() || tab->isHwpx()) return;
+        if (showFullOcrDialog(this, tab->renderPdfPath(), tab->canvas()->pageCount(), tab->canvas()->currentPage())) {
+            tab->reloadFromDiskPreservingView();
+        }
+    });
+    toolsMenu->addSeparator();
+    compressPdfAct_ = toolsMenu->addAction(QStringLiteral("PDF 압축..."));
+    connect(compressPdfAct_, &QAction::triggered, this, [this]() {
+        auto* tab = currentTab();
+        const QString src = (tab && !tab->isHwpx()) ? tab->renderPdfPath() : QString();
+        const QString out = showCompressPdfDialog(this, src);
+        if (!out.isEmpty()) openDocument(out);
+    });
+    pdfToImagesAct_ = toolsMenu->addAction(QStringLiteral("PDF → 이미지..."));
+    connect(pdfToImagesAct_, &QAction::triggered, this, [this]() {
+        auto* tab = currentTab();
+        const QString src = (tab && !tab->isHwpx()) ? tab->renderPdfPath() : QString();
+        showPdfToImagesDialog(this, src, tab ? tab->canvas()->pageCount() : 0,
+                              tab ? tab->canvas()->currentPage() : 0);
+    });
+    imagesToPdfAct_ = toolsMenu->addAction(QStringLiteral("이미지 → PDF..."));
+    connect(imagesToPdfAct_, &QAction::triggered, this, [this]() {
+        const QString out = showImagesToPdfDialog(this);
+        if (!out.isEmpty()) openDocument(out);
+    });
+    toolsMenu->addSeparator();
+    saveOptionsAct_ = toolsMenu->addAction(QStringLiteral("옵션 저장 / 이미지 PDF..."));
+    connect(saveOptionsAct_, &QAction::triggered, this, [this]() {
+        auto* tab = currentTab();
+        if (!tab || !tab->canvas()->hasDocument() || tab->isHwpx()) return;
+        const QString out = showSaveOptionsDialog(this, tab->renderPdfPath());
+        if (!out.isEmpty()) openDocument(out);
     });
 
     QMenu* helpMenu = menuBar_->addMenu(QStringLiteral("도움말(&H)"));
     helpMenu->addAction(helpAct_);
-    helpMenu->addAction(preferencesAct_);
     if (!embeddedMode_ && !isMsixPackagedShell()) {
         helpMenu->addAction(checkUpdateAct_);
     }
@@ -2411,25 +2964,34 @@ void MainWindow::togglePresentationMode() {
         if (!tab || !tab->canvas()->hasDocument()) return;
         presentationActive_ = true;
         presentationPrevFullscreen_ = isFullScreen();
+        presentationPrevMaximized_ = isMaximized();
+        presentationPrevPage_ = tab->canvas()->currentPage();
         presentationPrevZoom_ = tab->canvas()->zoom();
+        presentationPrevScrollX_ = tab->canvas()->scrollX();
+        presentationPrevScrollY_ = tab->canvas()->scrollY();
         presentationPrevSidebar_ = tab->sidebarMode();
 
         tab->setPresentationChromeHidden(true);
         if (chrome_) chrome_->setVisible(false);
         commandBar_->setVisible(false);
         statusBar()->setVisible(false);
-        tab->canvas()->fitPage();
         showFullScreen();
         tab->canvas()->setFocus(Qt::OtherFocusReason);
+
+        QPointer<ReaderTab> targetTab(tab);
+        QTimer::singleShot(0, this, [this, targetTab]() {
+            if (presentationActive_ && targetTab && currentTab() == targetTab &&
+                targetTab->canvas()->hasDocument()) {
+                targetTab->canvas()->fitPage();
+                targetTab->canvas()->setFocus(Qt::OtherFocusReason);
+            }
+        });
     } else {
         presentationActive_ = false;
-        if (tab) {
-            tab->setPresentationChromeHidden(false);
-            tab->setSidebarMode(presentationPrevSidebar_);
-            tab->canvas()->setZoom(presentationPrevZoom_);
-        }
         if (presentationPrevFullscreen_) {
             showFullScreen();
+        } else if (presentationPrevMaximized_) {
+            showMaximized();
         } else {
             showNormal();
         }
@@ -2437,11 +2999,33 @@ void MainWindow::togglePresentationMode() {
         if (fullscreenExitShortcut_) {
             fullscreenExitShortcut_->setEnabled(isFullScreen());
         }
+        if (tab) {
+            tab->setPresentationChromeHidden(false);
+            tab->setSidebarMode(presentationPrevSidebar_);
+        }
     }
     if (presentationExitShortcut_) {
         presentationExitShortcut_->setEnabled(presentationActive_);
     }
     syncToolbar();
+    if (!presentationActive_ && tab) {
+        QPointer<ReaderTab> targetTab(tab);
+        const int prevPage = presentationPrevPage_;
+        const double prevZoom = presentationPrevZoom_;
+        const double prevScrollX = presentationPrevScrollX_;
+        const double prevScrollY = presentationPrevScrollY_;
+        QTimer::singleShot(0, this, [this, targetTab, prevPage, prevZoom, prevScrollX, prevScrollY]() {
+            if (presentationActive_ || !targetTab || !targetTab->canvas()->hasDocument()) return;
+            Dx12Canvas* c = targetTab->canvas();
+            if (c->currentPage() == prevPage) {
+                c->applyViewState(prevPage, prevZoom, prevScrollX, prevScrollY,
+                                  c->isTwoPageMode(), c->viewRotation());
+            } else {
+                c->setZoom(prevZoom);
+            }
+            c->update();
+        });
+    }
 }
 
 void MainWindow::revealInExplorer(const QString& path) {
@@ -3039,7 +3623,14 @@ void MainWindow::openEditor(const QString& pdfPath) {
     QString path = pdfPath;
     if (!path.endsWith(".pdf", Qt::CaseInsensitive))
         path = QFileDialog::getOpenFileName(this, "PDF 편집", {}, "PDF (*.pdf)");
-    if (!path.isEmpty()) editPdf(this, path);
+    if (!path.isEmpty()) {
+        ReaderTab* active = currentTab();
+        editPdf(this, path, darkTheme_, [active, path]() {
+            if (active && QFileInfo(active->renderPdfPath()) == QFileInfo(path)) {
+                active->reloadFromDiskPreservingView();
+            }
+        });
+    }
 }
 
 void MainWindow::showHelpDialog() {
@@ -3147,13 +3738,17 @@ void MainWindow::showDefaultAppDialog() {
 
     auto* edgeCheck = new QCheckBox(QStringLiteral("Microsoft Edge에서 PDF를 항상 외부 앱으로 열기"), &dlg);
     auto* chromeCheck = new QCheckBox(QStringLiteral("Google Chrome에서 PDF를 항상 외부 앱으로 열기"), &dlg);
+    auto* firefoxCheck = new QCheckBox(QStringLiteral("Mozilla Firefox에서 내장 PDF 뷰어 끄기"), &dlg);
     QSettings edgeReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Microsoft\\Edge"), QSettings::NativeFormat);
     QSettings chromeReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Google\\Chrome"), QSettings::NativeFormat);
+    QSettings firefoxReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Mozilla\\Firefox"), QSettings::NativeFormat);
     edgeCheck->setChecked(edgeReg.value(QStringLiteral("AlwaysOpenPdfExternally"), 0).toInt() == 1);
     chromeCheck->setChecked(chromeReg.value(QStringLiteral("AlwaysOpenPdfExternally"), 0).toInt() == 1);
+    firefoxCheck->setChecked(firefoxReg.value(QStringLiteral("DisableBuiltinPDFViewer"), 0).toInt() == 1);
     layout->addSpacing(8);
     layout->addWidget(edgeCheck);
     layout->addWidget(chromeCheck);
+    layout->addWidget(firefoxCheck);
     auto* note = new QLabel(QStringLiteral("※ 브라우저 정책 변경은 브라우저를 다시 시작하면 반영됩니다."), &dlg);
     note->setObjectName(QStringLiteral("subtitle"));
     layout->addWidget(note);
@@ -3175,8 +3770,14 @@ void MainWindow::showDefaultAppDialog() {
         } else {
             chromeReg.remove(QStringLiteral("AlwaysOpenPdfExternally"));
         }
+        if (firefoxCheck->isChecked()) {
+            firefoxReg.setValue(QStringLiteral("DisableBuiltinPDFViewer"), 1);
+        } else {
+            firefoxReg.remove(QStringLiteral("DisableBuiltinPDFViewer"));
+        }
         edgeReg.sync();
         chromeReg.sync();
+        firefoxReg.sync();
         statusBar()->showMessage(QStringLiteral("브라우저 PDF 설정을 저장했습니다."), 3000);
     }
 }
@@ -3816,7 +4417,17 @@ void MainWindow::syncToolbar() {
     if (printAct_) {
         printAct_->setEnabled(hasDoc);
     }
+    const bool editablePdf = hasDoc && tab && !tab->isHwpx();
+    if (exportPdfAct_) exportPdfAct_->setEnabled(hasDoc && tab && tab->isHwpx());
+    if (pageOrganizerAct_) pageOrganizerAct_->setEnabled(editablePdf);
+    if (fullOcrAct_) fullOcrAct_->setEnabled(editablePdf);
+    if (saveOptionsAct_) saveOptionsAct_->setEnabled(editablePdf);
     copyAct_->setEnabled(hasDoc || qobject_cast<QLineEdit*>(QApplication::focusWidget()) != nullptr);
+    if (copyReadingOrderAct_) copyReadingOrderAct_->setEnabled(hasDoc);
+    if (highlightAct_) highlightAct_->setEnabled(hasDoc);
+    if (noteAct_) noteAct_->setEnabled(hasDoc);
+    if (annotManagerAct_) annotManagerAct_->setEnabled(hasDoc);
+    if (addBookmarkAct_) addBookmarkAct_->setEnabled(hasDoc);
     selectAllAct_->setEnabled(hasDoc);
     rotateCcwAct_->setEnabled(hasDoc);
     rotateCwAct_->setEnabled(hasDoc);

@@ -3,7 +3,7 @@
 Build the standalone DLL from a VS Developer shell with
 `cargo build --release --locked --manifest-path native/dx12_experiment/Cargo.toml
 --target-dir .test-runtime/dx12-experiment/target`.
-Run `python -m tests.benchmark_dx12_compute_tiles --help` for measurement options.
+Run `python -m tools.benchmarks.benchmark_dx12_compute_tiles --help` for measurement options.
 The Python harness selects a balanced span from the compiled PDF, supplies the
 same paths to both renderers, and measures fresh frames with resident vectors.
 """

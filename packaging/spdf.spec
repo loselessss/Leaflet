@@ -16,7 +16,7 @@ OCR 모델(korean_PP-OCRv5 등)은 번들 안 함 — 첫 OCR 때 사용자 폴�
 from pathlib import Path
 import sys
 
-from PyInstaller.utils.hooks import collect_all, collect_data_files
+from PyInstaller.utils.hooks import collect_all
 
 # PyInstaller는 spec 파일 폴더를 자동으로 import 경로에 넣지 않는다.
 spec_root = Path(SPEC).resolve().parents[1]
@@ -120,7 +120,7 @@ a_ocr = Analysis(
     datas=ocr_datas + legal_datas,
     hiddenimports=ocr_hidden,
     excludes=["PyQt5", "PySide6", "PyQt6", "qt5_applications", "qt5_tools",
-              "pymupdf", "fitz", "pymupdf4llm", "pymupdf_layout",
+              "pymupdf", "fitz", "pymupdf4llm", "pymupdf_layout", "pdfeditor._path_packer",
               "torch", "transformers", "huggingface_hub", "scipy", "pandas",
               "tools", "pytest", "tkinter", "matplotlib", "onnx", "tensorrt", "paddle",
               "PIL.AvifImagePlugin", "PIL.ImageTk", "PIL.ImageQt",
@@ -156,10 +156,10 @@ a_gui = Analysis(
            (str(spec_root / "assets/leaflet_ai.ico"), "assets"),
            (str(spec_root / "assets/leaflet_eps.ico"), "assets"),
            (str(spec_root / "assets/leaflet_hwp.ico"), "assets"),
-           (str(spec_root / "assets/leaflet_hwpx.ico"), "assets")] + legal_datas + direct_storage_datas
-          + collect_data_files("pymupdf", include_py_files=True, includes=["layout/**"]),
-    hiddenimports=["pdfeditor._path_packer"],
-    excludes=["PyQt5", "pymupdf.layout", "rapidocr", "onnxruntime", "cv2", "onnx", "tensorrt", "paddle",
+           (str(spec_root / "assets/leaflet_hwpx.ico"), "assets")] + legal_datas + direct_storage_datas,
+    hiddenimports=[],
+    excludes=["PyQt5", "pymupdf.layout", "pymupdf_layout", "rapidocr", "onnxruntime", "cv2", "onnx", "tensorrt", "paddle",
+              "numpy", "pdfeditor._path_packer",
               "tkinter", "matplotlib", "PIL.AvifImagePlugin", "pdfeditor.dev_function_inspector",
               "tools", "pdfeditor.qt_reader", "pdfeditor.dev_profile_process",
               "pdfeditor.dev_trace_view", "pdfeditor.ocr_subprocess",

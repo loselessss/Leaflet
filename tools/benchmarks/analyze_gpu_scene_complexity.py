@@ -1,6 +1,6 @@
 """Manual scene-complexity discovery; does not change rendering or input PDFs.
 
-Example: python -m tests.analyze_gpu_scene_complexity input.pdf --output report.json
+Example: python -m tools.benchmarks.analyze_gpu_scene_complexity input.pdf --output report.json
 Counts refer to extracted Python scene items, before native empty-layer removal.
 Illustration compilation is disabled unless --compiled is requested.
 Candidate boxes are discovery hints, not proof that a group can be composited

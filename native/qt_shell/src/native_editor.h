@@ -1,223 +1,547 @@
 #pragma once
+#include "fluent_theme.h"
 #include "main_window.h"
+#include "page_organizer_dialog.h"
+#include "pdf_tools_dialogs.h"
 #include "scene_service.h"
+
+#include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
-#include <functional>
+#include <QCryptographicHash>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QDoubleSpinBox>
+#include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QSaveFile>
+#include <QShortcut>
+#include <QSpinBox>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QToolBar>
 #include <QVBoxLayout>
+#include <functional>
 
 class EditDialog final : public QDialog {
 public:
     using QDialog::QDialog;
-    bool dirty = false, busy = false;
+    bool dirty = false;
+    bool busy = false;
+    QString recoveryPath;
     void reject() override {
-        if (!busy && (!dirty || QMessageBox::question(this, "PDF 편집", "저장하지 않은 변경 사항을 버릴까요?") == QMessageBox::Yes))
-            QDialog::reject();
+        if (busy) return;
+        if (dirty) {
+            const auto btn = QMessageBox::question(
+                this, QStringLiteral("PDF 편집"),
+                QStringLiteral("저장하지 않은 변경 사항을 버릴까요?"));
+            if (btn != QMessageBox::Yes) return;
+        }
+        if (!recoveryPath.isEmpty()) {
+            QFile::remove(recoveryPath);
+        }
+        QDialog::reject();
     }
 };
 
-inline void editPdf(QWidget* parent, const QString& path) {
+inline QString editorRecoveryPathFor(const QString& pdfPath) {
+    const QString local = qEnvironmentVariable("LOCALAPPDATA");
+    QString base = local.isEmpty()
+                       ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+                       : (local + QStringLiteral("/sPDF"));
+    const QString dir = base + QStringLiteral("/recovery");
+    QDir().mkpath(dir);
+    const QByteArray hash = QCryptographicHash::hash(
+        QFileInfo(pdfPath).absoluteFilePath().toLower().toUtf8(),
+        QCryptographicHash::Sha256).toHex();
+    return dir + QLatin1Char('/') + QString::fromLatin1(hash) + QStringLiteral(".json");
+}
+
+inline void writeEditorRecovery(const QString& recoveryPath, const QString& pdfPath, const QJsonArray& ops) {
+    if (recoveryPath.isEmpty()) return;
+    if (ops.isEmpty()) {
+        QFile::remove(recoveryPath);
+        return;
+    }
+    QSaveFile out(recoveryPath);
+    if (!out.open(QIODevice::WriteOnly)) return;
+    const QJsonObject obj{
+        {QStringLiteral("source"), QFileInfo(pdfPath).absoluteFilePath()},
+        {QStringLiteral("operations"), ops},
+    };
+    out.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    out.commit();
+}
+
+inline void editPdf(
+    QWidget* parent,
+    const QString& path,
+    bool darkTheme = false,
+    const std::function<void()>& onSavedInPlace = nullptr) {
     QTemporaryDir tmp;
     EditDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dialog.resize(1100, 800);
-    dialog.setWindowTitle("PDF 편집 · " + QFileInfo(path).fileName());
-    auto warn = [&](QString message){ QMessageBox::warning(&dialog, "PDF 편집", message); };
-    const QString source = tmp.filePath("original.pdf");
-    if (!tmp.isValid() || !QFile::copy(path, source)) return warn("작업 복사본을 만들 수 없습니다.");
+    dialog.resize(1180, 820);
+    dialog.setWindowTitle(QStringLiteral("PDF 편집 · ") + QFileInfo(path).fileName());
+    dialog.recoveryPath = editorRecoveryPathFor(path);
+    applyWindowDarkTitleBar(&dialog, darkTheme);
+
+    auto warn = [&](const QString& message) {
+        QMessageBox::warning(&dialog, QStringLiteral("PDF 편집"), message);
+    };
+    const QString source = tmp.filePath(QStringLiteral("original.pdf"));
+    if (!tmp.isValid() || !QFile::copy(path, source)) {
+        return warn(QStringLiteral("작업 복사본을 만들 수 없습니다."));
+    }
+
     auto* layout = new QVBoxLayout(&dialog);
     auto* bar = new QToolBar(&dialog);
+    bar->setMovable(false);
     layout->addWidget(bar);
+
     SceneService service(nullptr);
     ReaderTab reader(&service, 200, false, false, false, &dialog);
     layout->addWidget(&reader);
     QString error;
-    if (!reader.openPath(source, &error)) return warn(error);
-    QJsonArray history, saved;
-    int cursor = 0, revision = 0;
+    if (!reader.openPath(source, &error)) {
+        return warn(error);
+    }
+
+    QJsonArray history;
+    QJsonArray saved;
+    int cursor = 0;
+    int revision = 0;
     QString current = source;
-    std::function<void(QJsonArray,int,int,bool)> runEdit = [&](QJsonArray ops, int spans, int target, bool append){
-        auto* proc = new QProcess(&dialog);
-        const QString bundled = QCoreApplication::applicationDirPath()+"/leaflet-editor.exe";
-        QString program = bundled;
-        QStringList args;
-        if (!QFile::exists(program)) {
-            program = qEnvironmentVariable("LEAFLET_PYTHON_EXE", "python");
-            proc->setWorkingDirectory(qEnvironmentVariable("LEAFLET_REPO_ROOT"));
-            args << "-m" << "pdfeditor.native_editor_worker";
-        }
-        QString output = tmp.filePath(QString::number(++revision)+".pdf");
-        QJsonObject req{{"source",source},{"operations",ops},{"output",output}};
-        if (spans >= 0) req.insert("spans", spans);
-        dialog.busy = true;
-        bar->setEnabled(false);
-        QObject::connect(proc,&QProcess::errorOccurred,&dialog,[&,proc](QProcess::ProcessError e){
-            if (e != QProcess::FailedToStart) return;
-            dialog.busy=false;
-            bar->setEnabled(true);
-            proc->deleteLater();
-            warn("편집 프로세스를 시작할 수 없습니다.");
-        });
-        QObject::connect(proc,&QProcess::finished,&dialog,[&,proc,output,ops,target,append,spans](int code,QProcess::ExitStatus status){
-            auto reply = QJsonDocument::fromJson(proc->readAllStandardOutput()).object();
-            proc->deleteLater();
-            dialog.busy=false;
-            bar->setEnabled(true);
-            if (code || status != QProcess::NormalExit || reply.isEmpty() || reply.contains("error"))
-                return warn(reply.value("error").toString("편집에 실패했습니다."));
-            if (spans >= 0) {
-                auto texts=reply.value("texts").toArray();
-                QStringList labels;
-                for (int i=0;i<texts.size();++i) labels << QString::number(i+1)+" · "+texts.at(i).toString();
-                if (labels.isEmpty()) return warn("편집 가능한 텍스트가 없습니다.");
-                bool ok=false;
-                QString label=QInputDialog::getItem(&dialog,"텍스트 수정","원문",labels,0,false,&ok);
-                if (!ok) return;
-                int idx=labels.indexOf(label);
-                QString original=texts.at(idx).toString();
-                QString replacement=QInputDialog::getText(&dialog,"텍스트 수정","새 내용",QLineEdit::Normal,original,&ok);
-                if (!ok || replacement==original) return;
-                auto next=ops;
-                next.append(QJsonObject{{"action","replace"},{"page",spans},{"index",idx},{"original",original},{"text",replacement}});
-                runEdit(next, -1, spans, true);
-                return;
-            }
-            if (!reader.openPath(output,&error)) return warn(error);
-            reader.canvas()->goToPage(qBound(0,target,reader.canvas()->pageCount()-1));
-            if (current!=source) QFile::remove(current);
-            current=output;
-            if (append) history=ops;
-            cursor=int(ops.size());
-            dialog.dirty=ops!=saved;
-        });
-        proc->start(program,args);
-        proc->write(QJsonDocument(req).toJson());
-        proc->closeWriteChannel();
-    };
-    auto prefix=[&](int n){
+
+    auto prefix = [&](int n) {
         QJsonArray ops;
-        for(int i=0;i<n;++i) ops.append(history.at(i));
+        for (int i = 0; i < n && i < history.size(); ++i) ops.append(history.at(i));
         return ops;
     };
-    auto action=[&](QString title,QString key){
-        QObject::connect(bar->addAction(title),&QAction::triggered,&dialog,[&,key]{
-            int page=reader.canvas()->currentPage(), target=page;
-            int count=reader.canvas()->pageCount();
-            bool ok=true;
-            auto ops=prefix(cursor);
-            if (key=="save") {
-                auto dest=QFileDialog::getSaveFileName(&dialog,"다른 이름으로 저장",{},"PDF (*.pdf)");
-                if (dest.isEmpty()) return;
-                if (!dest.endsWith(".pdf",Qt::CaseInsensitive)) dest+=".pdf";
-                if (QFileInfo(dest)==QFileInfo(path)) return warn("원본과 다른 파일을 선택하세요.");
-                QFile src(current);
-                QSaveFile dst(dest);
-                if (!src.open(QIODevice::ReadOnly)||!dst.open(QIODevice::WriteOnly)) return warn("저장할 수 없습니다.");
-                while(!src.atEnd()){
-                    auto block=src.read(1048576);
-                    if(block.isEmpty()||dst.write(block)!=block.size()) return warn("복사 오류");
-                }
-                if(!dst.commit()) return warn(dst.errorString());
-                saved=ops;
-                dialog.dirty=false;
-                return;
-            }
-            if(key=="undo" || key=="redo"){
-                int n=cursor+(key=="undo"?-1:1);
-                if(n>=0 && n<=history.size()) runEdit(prefix(n),-1,page,false);
-                return;
-            }
-            if(key=="ocr"){
-                auto* proc=new QProcess(&dialog);
-                const auto appDir=QCoreApplication::applicationDirPath();
-                QString program=appDir+"/ocr/leaflet-ocr.exe";
-                QStringList args;
-                if (!QFile::exists(program)) program=appDir+"/../Leaflet-ocr/leaflet-ocr.exe";
-                if (!QFile::exists(program)) {
-                    program=qEnvironmentVariable("LEAFLET_PYTHON_EXE","python");
-                    proc->setWorkingDirectory(qEnvironmentVariable("LEAFLET_REPO_ROOT"));
-                    args << "-m" << "pdfeditor.ocr_subprocess";
-                }
-                dialog.busy=true;
-                bar->setEnabled(false);
-                dialog.setCursor(Qt::BusyCursor);
-                QObject::connect(proc,&QProcess::errorOccurred,&dialog,[&,proc](QProcess::ProcessError e){
-                    if(e!=QProcess::FailedToStart) return;
-                    dialog.busy=false;
-                    bar->setEnabled(true);
-                    dialog.unsetCursor();
-                    proc->deleteLater();
-                    warn("OCR 워커를 시작할 수 없습니다.");
-                });
-                QObject::connect(proc,&QProcess::finished,&dialog,[&,proc,ops,page](int code,QProcess::ExitStatus status){
-                    auto lines=proc->readAllStandardOutput().split('\n');
-                    proc->deleteLater();
-                    dialog.busy=false;
-                    bar->setEnabled(true);
-                    dialog.unsetCursor();
-                    QJsonArray items;
-                    for(const auto& line:lines){
-                        auto obj=QJsonDocument::fromJson(line).object();
-                        if(obj["type"]=="error") return warn(obj["message"].toString());
-                        if(obj["type"]=="page") items=obj["items"].toArray();
-                    }
-                    if(code || status!=QProcess::NormalExit) return warn("OCR 작업에 실패했습니다.");
-                    if(items.isEmpty()) return warn("인식한 텍스트가 없습니다.");
-                    auto next=ops;
-                    next.append(QJsonObject{{"action","ocr"},{"page",page},{"items",items}});
-                    runEdit(next,-1,page,true);
-                });
-                proc->start(program,args);
-                proc->write(QJsonDocument(QJsonObject{{"path",current},{"pages",QJsonArray{page}}}).toJson(QJsonDocument::Compact)+"\n");
-                proc->closeWriteChannel();
-                return;
-            }
-            if(key=="replace") return runEdit(ops,page,page,false);
-            QJsonObject op{{"action",key},{"page",page}};
-            if(key=="rotate") op.insert("degrees",90);
-            else if(key=="move"){
-                target=QInputDialog::getInt(&dialog,"페이지 이동","대상 페이지",page+1,1,count,1,&ok)-1;
-                op.insert("target",target);
-            } else if(key=="insert"){
-                QString file=QFileDialog::getOpenFileName(&dialog,"현재 페이지 뒤에 삽입",{},"PDF (*.pdf)");
-                if(file.isEmpty()) return;
-                auto copy=tmp.filePath("insert-"+QString::number(++revision)+".pdf");
-                if(!QFile::copy(file,copy)) return warn("삽입 파일 복사 오류");
-                op.insert("file",copy);
-                ++target;
-            } else if(key=="delete"){
-                if(count<=1) return warn("마지막 페이지는 삭제할 수 없습니다.");
-            } else if(key=="crop"){
-                double f=QInputDialog::getInt(&dialog,"자르기","각 변에서 제거할 비율 (%)",5,1,45,1,&ok)/100.;
-                op.insert("fractions",QJsonArray{f,f,1-f,1-f});
-            } else {
-                op.insert("text",QInputDialog::getText(&dialog,"PDF 편집","내용",QLineEdit::Normal,{},&ok));
-                if(!ok || op["text"].toString().isEmpty()) return;
-                if(key=="text" || key=="note"){
-                    for(QString axis : {QString("x"),QString("y")}) {
-                        op.insert(axis,QInputDialog::getInt(&dialog,"위치",axis+" (pt)",72,0,100000,1,&ok));
-                        if(!ok) return;
-                    }
-                    op.insert("size",12);
-                }
-            }
-            if(!ok) return;
-            ops.append(op);
-            runEdit(ops,-1,target,true);
-        });
+
+    auto targetPagesFor = [&](int page, int count, bool allPages) {
+        QJsonArray arr;
+        if (allPages) {
+            for (int i = 0; i < count; ++i) arr.append(i);
+        } else {
+            arr.append(page);
+        }
+        return arr;
     };
-    action("다른 이름으로 저장","save"); action("실행 취소","undo"); action("다시 실행","redo");
+
+    std::function<void(QJsonArray, int, bool)> runEdit = [&](QJsonArray ops, int target, bool append) {
+        const QString output = tmp.filePath(QString::number(++revision) + QStringLiteral(".pdf"));
+        dialog.busy = true;
+        bar->setEnabled(false);
+        QJsonObject reply;
+        QString err;
+        const bool ok = runEditorWorkerSync(&dialog, QJsonObject{
+            {QStringLiteral("source"), source},
+            {QStringLiteral("operations"), ops},
+            {QStringLiteral("output"), output},
+        }, &reply, &err);
+        dialog.busy = false;
+        bar->setEnabled(true);
+        if (!ok) {
+            return warn(err);
+        }
+        if (!reader.openPath(output, &error)) {
+            return warn(error);
+        }
+        reader.canvas()->goToPage(qBound(0, target, reader.canvas()->pageCount() - 1));
+        if (current != source) QFile::remove(current);
+        current = output;
+        if (append) history = ops;
+        cursor = static_cast<int>(ops.size());
+        dialog.dirty = (ops != saved);
+        if (dialog.dirty) {
+            writeEditorRecovery(dialog.recoveryPath, path, ops);
+        } else {
+            QFile::remove(dialog.recoveryPath);
+        }
+    };
+
+    auto saveInPlace = [&]() {
+        const QJsonArray ops = prefix(cursor);
+        QJsonObject reply;
+        QString err;
+        dialog.busy = true;
+        bar->setEnabled(false);
+        const bool ok = runEditorWorkerSync(&dialog, QJsonObject{
+            {QStringLiteral("source"), path},
+            {QStringLiteral("in_place"), true},
+            {QStringLiteral("operations"), ops},
+        }, &reply, &err);
+        dialog.busy = false;
+        bar->setEnabled(true);
+        if (!ok) {
+            warn(err);
+            return;
+        }
+        saved = ops;
+        dialog.dirty = false;
+        QFile::remove(dialog.recoveryPath);
+        if (onSavedInPlace) onSavedInPlace();
+        QMessageBox::information(&dialog, QStringLiteral("PDF 편집"), QStringLiteral("문서를 저장했습니다."));
+    };
+
+    auto saveAs = [&]() {
+        QString dest = QFileDialog::getSaveFileName(
+            &dialog, QStringLiteral("다른 이름으로 저장"), {}, QStringLiteral("PDF (*.pdf)"));
+        if (dest.isEmpty()) return;
+        if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
+        if (QFileInfo(dest) == QFileInfo(path)) {
+            return warn(QStringLiteral("원본과 다른 파일을 선택하세요."));
+        }
+        QFile src(current);
+        QSaveFile dst(dest);
+        if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly)) {
+            return warn(QStringLiteral("저장할 수 없습니다."));
+        }
+        while (!src.atEnd()) {
+            const auto block = src.read(1048576);
+            if (block.isEmpty() || dst.write(block) != block.size()) {
+                return warn(QStringLiteral("복사 오류"));
+            }
+        }
+        if (!dst.commit()) {
+            return warn(dst.errorString());
+        }
+        saved = prefix(cursor);
+        dialog.dirty = false;
+        QFile::remove(dialog.recoveryPath);
+    };
+
+    auto addBtn = [&](const QString& title, const std::function<void()>& fn) {
+        QObject::connect(bar->addAction(title), &QAction::triggered, &dialog, fn);
+    };
+
+    addBtn(QStringLiteral("저장 (Ctrl+S)"), saveInPlace);
+    addBtn(QStringLiteral("다른 이름으로 저장"), saveAs);
+    addBtn(QStringLiteral("옵션 저장..."), [&]() {
+        showSaveOptionsDialog(&dialog, source, prefix(cursor));
+    });
     bar->addSeparator();
-    action("회전","rotate"); action("이동","move"); action("삭제","delete"); action("삽입","insert");
-    action("자르기","crop"); action("텍스트 수정","replace"); action("텍스트 추가","text");
-    action("현재 페이지 OCR","ocr"); action("메모","note"); action("책갈피","bookmark"); action("워터마크","watermark");
+    addBtn(QStringLiteral("실행 취소"), [&]() {
+        if (cursor > 0) runEdit(prefix(cursor - 1), reader.canvas()->currentPage(), false);
+    });
+    addBtn(QStringLiteral("다시 실행"), [&]() {
+        if (cursor < history.size()) runEdit(prefix(cursor + 1), reader.canvas()->currentPage(), false);
+    });
+    bar->addSeparator();
+
+    addBtn(QStringLiteral("페이지 구성기..."), [&]() {
+        showPageOrganizerDialog(&dialog, current, reader.canvas()->pageCount(), darkTheme, [&]() {
+            QString err;
+            reader.openPath(current, &err);
+        });
+    });
+
+    addBtn(QStringLiteral("여백 자르기..."), [&]() {
+        QDialog d(&dialog);
+        d.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        d.setWindowTitle(QStringLiteral("여백 자르기"));
+        auto* f = new QFormLayout(&d);
+        auto* leftSpin = new QDoubleSpinBox(&d);
+        auto* topSpin = new QDoubleSpinBox(&d);
+        auto* rightSpin = new QDoubleSpinBox(&d);
+        auto* bottomSpin = new QDoubleSpinBox(&d);
+        for (auto* sp : {leftSpin, topSpin, rightSpin, bottomSpin}) {
+            sp->setRange(0.0, 45.0);
+            sp->setValue(5.0);
+            sp->setSuffix(QStringLiteral(" %"));
+        }
+        auto* allChk = new QCheckBox(QStringLiteral("모든 페이지에 적용"), &d);
+        f->addRow(QStringLiteral("왼쪽 제거"), leftSpin);
+        f->addRow(QStringLiteral("위쪽 제거"), topSpin);
+        f->addRow(QStringLiteral("오른쪽 제거"), rightSpin);
+        f->addRow(QStringLiteral("아래쪽 제거"), bottomSpin);
+        f->addRow(allChk);
+        auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
+        QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        f->addRow(bb);
+        if (d.exec() != QDialog::Accepted) return;
+        const int page = reader.canvas()->currentPage();
+        QJsonArray ops = prefix(cursor);
+        ops.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("crop_pages")},
+            {QStringLiteral("pages"), targetPagesFor(page, reader.canvas()->pageCount(), allChk->isChecked())},
+            {QStringLiteral("fractions"), QJsonArray{
+                leftSpin->value() / 100.0,
+                topSpin->value() / 100.0,
+                1.0 - rightSpin->value() / 100.0,
+                1.0 - bottomSpin->value() / 100.0,
+            }},
+        });
+        runEdit(ops, page, true);
+    });
+
+    addBtn(QStringLiteral("캔버스/도련..."), [&]() {
+        QDialog d(&dialog);
+        d.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        d.setWindowTitle(QStringLiteral("캔버스 크기 및 도련 설정"));
+        auto* f = new QFormLayout(&d);
+        auto* preset = new QComboBox(&d);
+        preset->addItem(QStringLiteral("A4 (210 × 297 mm)"), QSizeF(210, 297));
+        preset->addItem(QStringLiteral("A3 (297 × 420 mm)"), QSizeF(297, 420));
+        preset->addItem(QStringLiteral("B5 (176 × 250 mm)"), QSizeF(176, 250));
+        preset->addItem(QStringLiteral("Letter (215.9 × 279.4 mm)"), QSizeF(215.9, 279.4));
+        auto* wSpin = new QDoubleSpinBox(&d);
+        auto* hSpin = new QDoubleSpinBox(&d);
+        auto* bleedSpin = new QDoubleSpinBox(&d);
+        wSpin->setRange(20, 2000); wSpin->setValue(210); wSpin->setSuffix(QStringLiteral(" mm"));
+        hSpin->setRange(20, 2000); hSpin->setValue(297); hSpin->setSuffix(QStringLiteral(" mm"));
+        bleedSpin->setRange(0, 50); bleedSpin->setValue(3.0); bleedSpin->setSuffix(QStringLiteral(" mm"));
+        auto* applySize = new QCheckBox(QStringLiteral("캔버스 크기 변경"), &d);
+        applySize->setChecked(true);
+        auto* applyBleed = new QCheckBox(QStringLiteral("도련 여백 추가"), &d);
+        auto* allChk = new QCheckBox(QStringLiteral("모든 페이지에 적용"), &d);
+        QObject::connect(preset, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, [&]() {
+            const QSizeF mm = preset->currentData().toSizeF();
+            wSpin->setValue(mm.width());
+            hSpin->setValue(mm.height());
+        });
+        f->addRow(QStringLiteral("프리셋"), preset);
+        f->addRow(applySize);
+        f->addRow(QStringLiteral("너비"), wSpin);
+        f->addRow(QStringLiteral("높이"), hSpin);
+        f->addRow(applyBleed);
+        f->addRow(QStringLiteral("사방 도련"), bleedSpin);
+        f->addRow(allChk);
+        auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
+        QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        f->addRow(bb);
+        if (d.exec() != QDialog::Accepted) return;
+        const int page = reader.canvas()->currentPage();
+        const QJsonArray pages = targetPagesFor(page, reader.canvas()->pageCount(), allChk->isChecked());
+        constexpr double kMmToPt = 72.0 / 25.4;
+        QJsonArray ops = prefix(cursor);
+        if (applySize->isChecked()) {
+            ops.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("canvas_size")},
+                {QStringLiteral("pages"), pages},
+                {QStringLiteral("width"), wSpin->value() * kMmToPt},
+                {QStringLiteral("height"), hSpin->value() * kMmToPt},
+            });
+        }
+        if (applyBleed->isChecked() && bleedSpin->value() > 0.0) {
+            const double bPt = bleedSpin->value() * kMmToPt;
+            ops.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("bleed")},
+                {QStringLiteral("pages"), pages},
+                {QStringLiteral("left"), bPt},
+                {QStringLiteral("top"), bPt},
+                {QStringLiteral("right"), bPt},
+                {QStringLiteral("bottom"), bPt},
+            });
+        }
+        if (ops.size() != cursor) runEdit(ops, page, true);
+    });
+
+    addBtn(QStringLiteral("제본 안내선..."), [&]() {
+        QDialog d(&dialog);
+        d.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        d.setWindowTitle(QStringLiteral("제본/접지 안내선 추가"));
+        auto* f = new QFormLayout(&d);
+        auto* edgeCombo = new QComboBox(&d);
+        edgeCombo->addItem(QStringLiteral("왼쪽 기준"), QStringLiteral("left"));
+        edgeCombo->addItem(QStringLiteral("오른쪽 기준"), QStringLiteral("right"));
+        edgeCombo->addItem(QStringLiteral("위쪽 기준"), QStringLiteral("top"));
+        edgeCombo->addItem(QStringLiteral("아래쪽 기준"), QStringLiteral("bottom"));
+        edgeCombo->addItem(QStringLiteral("세로 중앙"), QStringLiteral("vertical-center"));
+        edgeCombo->addItem(QStringLiteral("가로 중앙"), QStringLiteral("horizontal-center"));
+        auto* offsetSpin = new QDoubleSpinBox(&d);
+        offsetSpin->setRange(0.0, 200.0); offsetSpin->setValue(15.0); offsetSpin->setSuffix(QStringLiteral(" mm"));
+        auto* insetSpin = new QDoubleSpinBox(&d);
+        insetSpin->setRange(0.0, 100.0); insetSpin->setValue(5.0); insetSpin->setSuffix(QStringLiteral(" mm"));
+        auto* dashedChk = new QCheckBox(QStringLiteral("점선으로 그리기"), &d); dashedChk->setChecked(true);
+        auto* mirrorChk = new QCheckBox(QStringLiteral("홀/짝수 페이지 좌우 대칭"), &d);
+        auto* allChk = new QCheckBox(QStringLiteral("모든 페이지에 적용"), &d); allChk->setChecked(true);
+        f->addRow(QStringLiteral("위치"), edgeCombo);
+        f->addRow(QStringLiteral("가장자리 거리"), offsetSpin);
+        f->addRow(QStringLiteral("끝 여백"), insetSpin);
+        f->addRow(dashedChk);
+        f->addRow(mirrorChk);
+        f->addRow(allChk);
+        auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
+        QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        f->addRow(bb);
+        if (d.exec() != QDialog::Accepted) return;
+        constexpr double kMmToPt = 72.0 / 25.4;
+        const int page = reader.canvas()->currentPage();
+        QJsonArray ops = prefix(cursor);
+        ops.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("binding_guides")},
+            {QStringLiteral("pages"), targetPagesFor(page, reader.canvas()->pageCount(), allChk->isChecked())},
+            {QStringLiteral("edge"), edgeCombo->currentData().toString()},
+            {QStringLiteral("offset"), offsetSpin->value() * kMmToPt},
+            {QStringLiteral("inset"), insetSpin->value() * kMmToPt},
+            {QStringLiteral("dashed"), dashedChk->isChecked()},
+            {QStringLiteral("mirror"), mirrorChk->isChecked()},
+        });
+        runEdit(ops, page, true);
+    });
+
+    addBtn(QStringLiteral("텍스트 수정"), [&]() {
+        const int page = reader.canvas()->currentPage();
+        QJsonObject reply;
+        QString err;
+        if (!runEditorWorkerSync(&dialog, QJsonObject{
+                {QStringLiteral("tool"), QStringLiteral("inspect_spans")},
+                {QStringLiteral("source"), source},
+                {QStringLiteral("operations"), prefix(cursor)},
+                {QStringLiteral("page"), page},
+            }, &reply, &err)) {
+            return warn(err);
+        }
+        const QJsonArray spans = reply.value(QStringLiteral("spans")).toArray();
+        if (spans.isEmpty()) return warn(QStringLiteral("편집 가능한 텍스트가 없습니다."));
+        QStringList labels;
+        for (int i = 0; i < spans.size(); ++i) {
+            const auto o = spans.at(i).toObject();
+            labels << QStringLiteral("%1 · %2 (%3pt)")
+                          .arg(i + 1)
+                          .arg(o.value(QStringLiteral("text")).toString())
+                          .arg(o.value(QStringLiteral("size")).toDouble(), 0, 'f', 1);
+        }
+        bool ok = false;
+        const QString picked = QInputDialog::getItem(
+            &dialog, QStringLiteral("텍스트 수정"), QStringLiteral("원문"), labels, 0, false, &ok);
+        if (!ok) return;
+        const int idx = labels.indexOf(picked);
+        const auto obj = spans.at(idx).toObject();
+        const QString original = obj.value(QStringLiteral("text")).toString();
+        const double origSize = obj.value(QStringLiteral("size")).toDouble(12.0);
+
+        QDialog d(&dialog);
+        d.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        d.setWindowTitle(QStringLiteral("텍스트 수정"));
+        auto* f = new QFormLayout(&d);
+        auto* textEdit = new QLineEdit(original, &d);
+        auto* sizeSpin = new QDoubleSpinBox(&d);
+        sizeSpin->setRange(4.0, 200.0);
+        sizeSpin->setValue(origSize);
+        sizeSpin->setSuffix(QStringLiteral(" pt"));
+        f->addRow(QStringLiteral("새 내용"), textEdit);
+        f->addRow(QStringLiteral("글자 크기"), sizeSpin);
+        auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
+        QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        f->addRow(bb);
+        if (d.exec() != QDialog::Accepted) return;
+        if (textEdit->text() == original && qAbs(sizeSpin->value() - origSize) < 0.05) return;
+        QJsonArray ops = prefix(cursor);
+        ops.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("replace")},
+            {QStringLiteral("page"), page},
+            {QStringLiteral("index"), idx},
+            {QStringLiteral("original"), original},
+            {QStringLiteral("text"), textEdit->text()},
+            {QStringLiteral("size"), sizeSpin->value()},
+        });
+        runEdit(ops, page, true);
+    });
+
+    addBtn(QStringLiteral("텍스트 추가"), [&]() {
+        const int page = reader.canvas()->currentPage();
+        bool ok = false;
+        const QString text = QInputDialog::getText(
+            &dialog, QStringLiteral("텍스트 추가"), QStringLiteral("내용"), QLineEdit::Normal, {}, &ok);
+        if (!ok || text.isEmpty()) return;
+        const int x = QInputDialog::getInt(&dialog, QStringLiteral("위치"), QStringLiteral("X (pt)"), 72, 0, 100000, 1, &ok);
+        if (!ok) return;
+        const int y = QInputDialog::getInt(&dialog, QStringLiteral("위치"), QStringLiteral("Y (pt)"), 72, 0, 100000, 1, &ok);
+        if (!ok) return;
+        const int size = QInputDialog::getInt(&dialog, QStringLiteral("글자 크기"), QStringLiteral("크기 (pt)"), 12, 4, 200, 1, &ok);
+        if (!ok) return;
+        QJsonArray ops = prefix(cursor);
+        ops.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("text")},
+            {QStringLiteral("page"), page},
+            {QStringLiteral("x"), x},
+            {QStringLiteral("y"), y},
+            {QStringLiteral("text"), text},
+            {QStringLiteral("size"), size},
+        });
+        runEdit(ops, page, true);
+    });
+
+    addBtn(QStringLiteral("워터마크..."), [&]() {
+        QDialog d(&dialog);
+        d.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        d.setWindowTitle(QStringLiteral("워터마크 추가"));
+        auto* f = new QFormLayout(&d);
+        auto* textEdit = new QLineEdit(QStringLiteral("DRAFT"), &d);
+        auto* sizeSpin = new QSpinBox(&d); sizeSpin->setRange(8, 200); sizeSpin->setValue(42);
+        auto* opSpin = new QSpinBox(&d); opSpin->setRange(5, 100); opSpin->setValue(20); opSpin->setSuffix(QStringLiteral(" %"));
+        auto* angleSpin = new QSpinBox(&d); angleSpin->setRange(-90, 90); angleSpin->setValue(-35); angleSpin->setSuffix(QStringLiteral("°"));
+        auto* allChk = new QCheckBox(QStringLiteral("모든 페이지에 적용"), &d); allChk->setChecked(true);
+        f->addRow(QStringLiteral("문구"), textEdit);
+        f->addRow(QStringLiteral("글자 크기"), sizeSpin);
+        f->addRow(QStringLiteral("투명도"), opSpin);
+        f->addRow(QStringLiteral("각도"), angleSpin);
+        f->addRow(allChk);
+        auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
+        QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        f->addRow(bb);
+        if (d.exec() != QDialog::Accepted || textEdit->text().trimmed().isEmpty()) return;
+        const int page = reader.canvas()->currentPage();
+        QJsonArray ops = prefix(cursor);
+        ops.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("watermark_pages")},
+            {QStringLiteral("pages"), targetPagesFor(page, reader.canvas()->pageCount(), allChk->isChecked())},
+            {QStringLiteral("text"), textEdit->text().trimmed()},
+            {QStringLiteral("fontsize"), sizeSpin->value()},
+            {QStringLiteral("opacity"), opSpin->value() / 100.0},
+            {QStringLiteral("angle"), angleSpin->value()},
+        });
+        runEdit(ops, page, true);
+    });
+
+    addBtn(QStringLiteral("문서 OCR..."), [&]() {
+        showFullOcrDialog(&dialog, current, reader.canvas()->pageCount(), reader.canvas()->currentPage(),
+                          [&](const QJsonArray& ocrOps) {
+                              QJsonArray ops = prefix(cursor);
+                              for (const auto& v : ocrOps) ops.append(v);
+                              runEdit(ops, reader.canvas()->currentPage(), true);
+                          });
+    });
+
+    auto* saveShortcut = new QShortcut(QKeySequence::Save, &dialog);
+    QObject::connect(saveShortcut, &QShortcut::activated, &dialog, saveInPlace);
+
+    // Check for crash-recovery draft from an interrupted editing session.
+    if (QFile::exists(dialog.recoveryPath)) {
+        QFile rf(dialog.recoveryPath);
+        if (rf.open(QIODevice::ReadOnly)) {
+            const QJsonObject rec = QJsonDocument::fromJson(rf.readAll()).object();
+            const QJsonArray recOps = rec.value(QStringLiteral("operations")).toArray();
+            if (!recOps.isEmpty()) {
+                const auto ans = QMessageBox::question(
+                    &dialog, QStringLiteral("편집본 복구"),
+                    QStringLiteral("이 문서의 저장되지 않은 이전 편집 기록(%1건)을 복구할까요?").arg(recOps.size()));
+                if (ans == QMessageBox::Yes) {
+                    runEdit(recOps, 0, true);
+                } else {
+                    QFile::remove(dialog.recoveryPath);
+                }
+            }
+        }
+    }
+
     dialog.exec();
 }

@@ -663,3 +663,88 @@ class NativeQtShellTests(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+
+    def test_mupdf_bridge_links_word_reading_order_and_annots(self):
+        if not BRIDGE_DLL.is_file():
+            self.skipTest("leaflet_mupdf_path.dll not built")
+        pdf = Path(self.folder.name) / "wave2a.pdf"
+        with pymupdf.open() as doc:
+            doc.new_page(width=600, height=800)
+            doc.new_page(width=600, height=800)
+            doc[1].insert_text((50, 80), "Target Page")
+            p0 = doc[0]
+            p0.insert_text((50, 80), "Hello Leaflet World")
+            p0.insert_text((360, 80), "Right Column")
+            p0.insert_text((50, 110), "Second line")
+            p0.insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(50, 140, 180, 160), "page": 1})
+            p0.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(50, 180, 220, 200), "uri": "https://example.com"})
+            hl_rect = p0.search_for("Leaflet")[0]
+            p0.add_highlight_annot(hl_rect)
+            note = p0.add_text_annot((250, 220), "Sticky memo")
+            note.update()
+            doc.save(pdf)
+
+        mupdf_dir = str(Path(pymupdf.__file__).parent)
+        os.add_dll_directory(mupdf_dir)
+        lib = ctypes.WinDLL(str(BRIDGE_DLL))
+        lib.leaflet_pdf_free.argtypes = [ctypes.c_void_p]
+        lib.leaflet_pdf_page_links.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+        lib.leaflet_pdf_page_links.restype = ctypes.c_int
+        lib.leaflet_pdf_word_at.argtypes = [
+            ctypes.c_char_p, ctypes.c_int, ctypes.c_float, ctypes.c_float,
+            ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_void_p),
+        ]
+        lib.leaflet_pdf_word_at.restype = ctypes.c_int
+        lib.leaflet_pdf_reading_order_text.argtypes = [
+            ctypes.c_char_p, ctypes.c_int,
+            ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        lib.leaflet_pdf_reading_order_text.restype = ctypes.c_int
+        lib.leaflet_pdf_page_annots.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+        lib.leaflet_pdf_page_annots.restype = ctypes.c_int
+
+        def take_str(ptr):
+            try:
+                return ctypes.string_at(ptr).decode("utf-8") if ptr.value else ""
+            finally:
+                if ptr.value:
+                    lib.leaflet_pdf_free(ptr)
+
+        path_b = str(pdf).encode("utf-8")
+        # Links
+        out_p = ctypes.c_void_p()
+        self.assertEqual(lib.leaflet_pdf_page_links(path_b, 0, ctypes.byref(out_p)), 1)
+        links = json.loads(take_str(out_p))
+        self.assertEqual(len(links), 2)
+        self.assertTrue(any((not l["external"]) and l["page"] == 1 for l in links), links)
+        self.assertTrue(any(l["external"] and l["uri"] == "https://example.com" for l in links), links)
+
+        # Double-click word hit
+        cx, cy = (hl_rect.x0 + hl_rect.x1) / 2.0, (hl_rect.y0 + hl_rect.y1) / 2.0
+        out_rect = (ctypes.c_float * 4)()
+        out_p = ctypes.c_void_p()
+        self.assertEqual(lib.leaflet_pdf_word_at(path_b, 0, cx, cy, out_rect, ctypes.byref(out_p)), 1)
+        self.assertEqual(take_str(out_p), "Leaflet")
+
+        # Reading order copy (whole page column-major)
+        out_p = ctypes.c_void_p()
+        self.assertEqual(lib.leaflet_pdf_reading_order_text(path_b, 0, 0.0, 0.0, 0.0, 0.0, ctypes.byref(out_p)), 1)
+        ordered = take_str(out_p)
+        self.assertLess(ordered.index("Second line"), ordered.index("Right Column"), ordered)
+
+        # Annotations
+        out_p = ctypes.c_void_p()
+        self.assertEqual(lib.leaflet_pdf_page_annots(path_b, 0, ctypes.byref(out_p)), 1)
+        annots = json.loads(take_str(out_p))
+        types = {a["type"] for a in annots}
+        self.assertIn("highlight", types, annots)
+        self.assertIn("note", types, annots)
+        self.assertTrue(any(a["type"] == "note" and a["contents"] == "Sticky memo" for a in annots), annots)
+
+    def test_qt_shell_excludes_unused_dxc_compiler_dlls(self):
+        out_dir = QT_SHELL_EXE.parent
+        if not QT_SHELL_EXE.is_file():
+            self.skipTest("leaflet-qt.exe not built")
+        self.assertFalse((out_dir / "dxcompiler.dll").exists(), "dxcompiler.dll should not be deployed")
+        self.assertFalse((out_dir / "dxil.dll").exists(), "dxil.dll should not be deployed")

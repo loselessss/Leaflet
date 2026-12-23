@@ -94,7 +94,14 @@ public:
     void centerOnPageFraction(int pageIndex, const QPointF& normCenter);
 
     void copySelection();
+    void copyReadingOrderSelection();
     void clearSelection();
+    int selectionPage() const { return selectionPage_; }
+    QVector<QRectF> selectionRects() const { return selectionRects_; }
+    void setNotePlacementMode(bool enabled);
+    bool isNotePlacementMode() const { return notePlacementMode_; }
+    void setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect);
+    void clearActiveAnnotationHighlight();
 
     void setSearchHighlights(const QVector<SearchHit>& hits, int activeIndex);
     void scrollToSearchHit(int index);
@@ -117,6 +124,9 @@ signals:
         bool gpuScene, const QString& fallbackReason);
     void statusMessage(const QString& message);
     void cpuPageRendered(int pageIndex, const QImage& image);
+    void linkActivated(const PdfLink& link);
+    void notePlaceRequested(int pageIndex, const QPointF& pagePt);
+    void highlightSelectionRequested();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -127,6 +137,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
@@ -201,6 +212,8 @@ private:
     void markMotion();
     void emitScrollMetrics();
     bool viewportToPagePoint(const QPointF& vpPos, int& outPage, QPointF& outPagePt) const;
+    const QVector<PdfLink>& linksForPage(int pageIndex) const;
+    bool linkAtViewportPos(const QPointF& vpPos, int& outPage, PdfLink& outLink) const;
     void updateSelectionTo(const QPointF& vpPos, bool force);
 
     QSizeF displayPageSize(int pageIndex) const;
@@ -255,13 +268,21 @@ private:
     } pendingViewRestore_;
 
     bool selecting_ = false;
+    bool notePlacementMode_ = false;
     int selectionPage_ = -1;
     QPointF selectAnchorPage_;
+    QPointF selectEndPage_;
     QPointF selectAnchorVp_;
     QVector<QRectF> selectionRects_;
     QString selectedText_;
     QElapsedTimer selectThrottle_;
     QElapsedTimer singlePageWheelTimer_;
+
+    mutable QHash<int, QVector<PdfLink>> pageLinksCache_;
+    int hoveredLinkPage_ = -1;
+    QRectF hoveredLinkRect_;
+    int activeAnnotPage_ = -1;
+    QRectF activeAnnotRect_;
 
     QVector<SearchHit> searchHits_;
     int activeSearchIndex_ = -1;

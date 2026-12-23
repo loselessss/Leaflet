@@ -1,6 +1,12 @@
 # Leaflet Release Notes
 
-## Unreleased (1.41.6)
+## 1.41.6 - 2026-12-23
+
+- Restored automatic session and reading-position persistence across restarts (open tabs, window geometry, page, zoom, scroll, rotation, two-page view, and Reopen Closed Tab `Ctrl+Shift+T`), single-instance Explorer tab opening, New Window (`Ctrl+Shift+N`), tab tear-off, password-protected PDF viewing, and `.ai`/`.eps` opening with multi-file selection.
+- Added in-reader PDF links (`Ctrl+Click` or Hand tool), double-click word selection, multi-column reading-order copy (`Ctrl+Shift+C`), highlights (`Ctrl+H`), sticky notes (`Ctrl+M`), Annotation Manager (`Ctrl+Shift+M`), and editable bookmarks (`Ctrl+B`, rename, delete, reorder, and TXT import).
+- Added the redesigned **Page Organizer (`Ctrl+Shift+P`)** with multi-PDF merge and range split, **Full Document OCR (`Ctrl+Shift+R`)** with progress and cancel, PDF compression, PDF ↔ image conversion, Save Options / Save as Image PDF, HWP/HWPX PDF export with live file reload, and expanded PDF Editor tools (Save `Ctrl+S`, Crop, Canvas/Bleed, Binding Guides, Watermark, font-size text editing, and crash recovery).
+- Reorganized the **View** menu into clearer submenus, added clickable favorite stars on Home cards, UI language switching (Korean/English), left-panel page number list, Firefox default-viewer policy toggle, improved multi-monitor DPI handling, and reduced installer size by removing unused runtime files.
+- Fixed the default taskbar/Alt+Tab icon, multi-page GPU cache key collisions, Home preview & GPU disk-cache persistence, and corrupted/cropped rendering or window/scroll shifts when entering and exiting Presentation mode (`F5`) on high-resolution documents.
 
 ## 1.41.5 - 2026-12-21
 

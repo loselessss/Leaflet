@@ -51,7 +51,7 @@ def main():
     for path in args.pdf:
         for run in range(args.runs):
             for mode in (('reference','rust') if run%2==0 else ('rust','reference')):
-                process=subprocess.run([sys.executable,'-m','tests.benchmark_rust_compiler',str(path),'--child',mode],capture_output=True,text=True,encoding='utf-8',errors='replace',check=True)
+                process=subprocess.run([sys.executable,'-m','tools.benchmarks.benchmark_rust_compiler',str(path),'--child',mode],capture_output=True,text=True,encoding='utf-8',errors='replace',check=True)
                 row=json.loads(process.stdout.strip().splitlines()[-1]);row['run']=run;rows.append(row)
                 print(json.dumps(row),flush=True)
     summaries=[]

@@ -48,6 +48,7 @@ call "%VS_ROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul || (
     popd
     exit /b 1
 )
+set "VSLANG=1033"
 
 set "CMAKE_EXE="
 set "NINJA_EXE="
@@ -74,7 +75,9 @@ if defined NINJA_EXE (
 "%CMAKE_EXE%" --build "%BUILD_DIR%" --config Release || (popd & exit /b 1)
 
 copy /Y "%BUILD_DIR%\leaflet-qt.exe" "%OUT_DIR%\leaflet-qt.exe" >nul || (popd & exit /b 1)
-"%QT_DIR%\bin\windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler --no-compiler-runtime "%OUT_DIR%\leaflet-qt.exe" || (popd & exit /b 1)
+"%QT_DIR%\bin\windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --no-compiler-runtime "%OUT_DIR%\leaflet-qt.exe" || (popd & exit /b 1)
+if exist "%OUT_DIR%\dxcompiler.dll" del /F /Q "%OUT_DIR%\dxcompiler.dll"
+if exist "%OUT_DIR%\dxil.dll" del /F /Q "%OUT_DIR%\dxil.dll"
 
 echo Built and deployed: %OUT_DIR%\leaflet-qt.exe
 popd

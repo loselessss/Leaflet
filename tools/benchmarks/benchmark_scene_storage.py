@@ -72,7 +72,7 @@ def main():
     for path in args.pdf:
         for run in range(args.runs):
             for mode in (('json', 'binary') if run % 2 == 0 else ('binary', 'json')):
-                process = subprocess.run([sys.executable, '-m', 'tests.benchmark_scene_storage',
+                process = subprocess.run([sys.executable, '-m', 'tools.benchmarks.benchmark_scene_storage',
                     str(path), '--child', mode], check=True, capture_output=True,
                     text=True, encoding='utf-8', errors='replace')
                 row = json.loads(process.stdout.strip().splitlines()[-1])

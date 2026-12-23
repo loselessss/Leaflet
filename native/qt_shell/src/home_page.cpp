@@ -22,6 +22,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
 #include <QPen>
@@ -55,6 +56,13 @@ constexpr int kPreviewHeight = 116;
 constexpr int kCellHeight = 198;
 constexpr int kMinCellWidth = 196;
 
+QRect homeCardStarHitRect(const QRect& itemRect) {
+    const QRect card = itemRect.adjusted(9, 9, -9, -9);
+    QRect preview = card.adjusted(9, 8, -9, 0);
+    preview.setHeight(kPreviewHeight);
+    return QRect(preview.right() - 24, preview.top() + 2, 22, 22);
+}
+
 bool isHwpFile(const QString& path) {
     return path.endsWith(QStringLiteral(".hwp"), Qt::CaseInsensitive);
 }
@@ -79,6 +87,7 @@ public:
         const QString hwpIco = findAssetPath(QStringLiteral("assets/leaflet_hwp.ico"));
         hwpIcon_ = hwpIco.isEmpty() ? hwpxIcon_ : QIcon(hwpIco);
         favStarIcon_ = fluentIcon(QStringLiteral("star_filled"), QColor(QStringLiteral("#0f6cbd")), 16);
+        outlineStarIcon_ = fluentIcon(QStringLiteral("star"), QColor(QStringLiteral("#7a7a7a")), 16);
     }
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option,
@@ -159,9 +168,18 @@ public:
             painter->drawText(preview.adjusted(0, 75, 0, 0), Qt::AlignCenter, statusText);
         }
 
-        if (home_ && home_->isFavoritePath(path)) {
-            const QRect starRect(preview.right() - 20, preview.top() + 4, 16, 16);
-            favStarIcon_.paint(painter, starRect);
+        const bool isFav = home_ && home_->isFavoritePath(path);
+        if (isFav || hovered) {
+            const QRect hit = homeCardStarHitRect(option.rect);
+            if (hovered) {
+                painter->setPen(Qt::NoPen);
+                QColor pill = palette.color(QPalette::Base);
+                pill.setAlpha(210);
+                painter->setBrush(pill);
+                painter->drawRoundedRect(QRectF(hit), 5.0, 5.0);
+            }
+            const QRect iconRect(hit.center().x() - 8, hit.center().y() - 8, 16, 16);
+            (isFav ? favStarIcon_ : outlineStarIcon_).paint(painter, iconRect);
         }
 
         const QRect titleRect(card.left() + 10, preview.bottom() + 8, card.width() - 20, 20);
@@ -197,6 +215,7 @@ private:
     QIcon hwpIcon_;
     QIcon hwpxIcon_;
     QIcon favStarIcon_;
+    QIcon outlineStarIcon_;
 };
 
 } // namespace
@@ -206,6 +225,7 @@ class HomeCardList : public QListWidget {
 public:
     HomeCardList(QString emptyText, HomePage* home, QWidget* parent = nullptr)
         : QListWidget(parent)
+        , home_(home)
         , emptyText_(std::move(emptyText)) {
         setObjectName(QStringLiteral("startFileList"));
         setViewMode(QListView::IconMode);
@@ -278,9 +298,41 @@ public:
 
 signals:
     void openRequested(const QString& path);
+    void favoriteToggleRequested(const QString& path);
     void layoutChanged();
 
 protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && home_) {
+            QListWidgetItem* it = itemAt(event->pos());
+            if (it) {
+                const QString p = it->data(Qt::UserRole).toString();
+                if (!p.isEmpty() && homeCardStarHitRect(visualItemRect(it)).contains(event->pos())) {
+                    emit favoriteToggleRequested(p);
+                    event->accept();
+                    return;
+                }
+            }
+        }
+        QListWidget::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (home_) {
+            QListWidgetItem* it = itemAt(event->pos());
+            if (it) {
+                const QString p = it->data(Qt::UserRole).toString();
+                if (!p.isEmpty() && homeCardStarHitRect(visualItemRect(it)).contains(event->pos())) {
+                    viewport()->setCursor(Qt::PointingHandCursor);
+                    QListWidget::mouseMoveEvent(event);
+                    return;
+                }
+            }
+        }
+        viewport()->unsetCursor();
+        QListWidget::mouseMoveEvent(event);
+    }
+
     void resizeEvent(QResizeEvent* event) override {
         QListWidget::resizeEvent(event);
         updateGrid();
@@ -316,6 +368,7 @@ private:
         }
     }
 
+    HomePage* home_ = nullptr;
     QString emptyText_;
     int columns_ = 1;
 };
@@ -360,13 +413,13 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     rootLayout_->addLayout(titleRow);
 
     auto* purpose = new QLabel(
-        QStringLiteral("리더 모드에서 PDF·AI·EPS·HWP·HWPX 문서를 빠르게 읽고 검색할 수 있습니다."), this);
+        QStringLiteral("문서를 빠르게 읽고 검색할 수 있습니다."), this);
     purpose->setObjectName(QStringLiteral("subtitle"));
     purpose->setWordWrap(true);
     rootLayout_->addWidget(purpose);
     rootLayout_->addSpacing(8);
 
-    openBtn_ = new QPushButton(QStringLiteral("PDF / HWP·HWPX 파일 열기..."), this);
+    openBtn_ = new QPushButton(QStringLiteral("파일 열기..."), this);
     openBtn_->setProperty("accent", true);
     openBtn_->setIcon(fluentIcon(QStringLiteral("open"), QColor(QStringLiteral("#ffffff")), 18));
     openBtn_->setIconSize(QSize(18, 18));
@@ -413,11 +466,18 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     rootLayout_->addWidget(fileScroll_, 1);
 
     favList_ = new HomeCardList(
-        QStringLiteral("아직 즐겨찾기가 없습니다 — 최근 파일 카드를 우클릭해 추가하세요."),
+        QStringLiteral("아직 즐겨찾기가 없습니다 — 최근 파일 카드를 우클릭하거나 별을 눌러 추가하세요."),
         this, files);
     recentList_ = new HomeCardList(
         QStringLiteral("최근 연 파일이 없습니다."),
         this, files);
+    for (HomeCardList* list : {favList_, recentList_}) {
+        connect(list, &HomeCardList::favoriteToggleRequested, this, [this](const QString& path) {
+            if (!settings_ || path.isEmpty()) return;
+            settings_->toggleFavorite(path);
+            refresh();
+        });
+    }
 
     auto* favHeading = new QHBoxLayout();
     auto* favTitle = new QLabel(QStringLiteral("★ 즐겨찾기"), files);

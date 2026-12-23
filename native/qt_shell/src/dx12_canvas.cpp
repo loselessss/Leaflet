@@ -105,6 +105,12 @@ void Dx12Canvas::setDocument(const QString& path, const PdfInfo& info) {
     sharpRequested_ = false;
     searchHits_.clear();
     activeSearchIndex_ = -1;
+    pageLinksCache_.clear();
+    hoveredLinkPage_ = -1;
+    hoveredLinkRect_ = QRectF();
+    activeAnnotPage_ = -1;
+    activeAnnotRect_ = QRectF();
+    notePlacementMode_ = false;
     clearSelection();
     if (isVisible() && width() > 200) {
         pendingInitialFitWidth_ = false;
@@ -138,6 +144,12 @@ void Dx12Canvas::clearDocument() {
     firstFrameEmitted_ = false;
     searchHits_.clear();
     activeSearchIndex_ = -1;
+    pageLinksCache_.clear();
+    hoveredLinkPage_ = -1;
+    hoveredLinkRect_ = QRectF();
+    activeAnnotPage_ = -1;
+    activeAnnotRect_ = QRectF();
+    notePlacementMode_ = false;
     clearSelection();
     emitScrollMetrics();
     update();
@@ -253,6 +265,7 @@ void Dx12Canvas::ensureSurface() {
             surfaceW_ = physW;
             surfaceH_ = physH;
             surfaceDpi_ = dpi;
+            sharpRequested_ = false;
         }
     }
 }
@@ -1005,6 +1018,50 @@ void Dx12Canvas::copySelection() {
     emit statusMessage(QStringLiteral("선택한 텍스트를 복사했습니다."));
 }
 
+void Dx12Canvas::copyReadingOrderSelection() {
+    if (pdfPath_.isEmpty() || selectionPage_ < 0 || selectionRects_.isEmpty()) {
+        emit statusMessage(QStringLiteral("복사할 텍스트가 선택되지 않았습니다."));
+        return;
+    }
+    QString ordered = PdfBridge::instance().selectReadingOrderText(
+        pdfPath_, selectionPage_, selectAnchorPage_, selectEndPage_);
+    if (ordered.trimmed().isEmpty()) {
+        ordered = selectedText_;
+    }
+    if (ordered.isEmpty()) {
+        emit statusMessage(QStringLiteral("복사할 텍스트가 선택되지 않았습니다."));
+        return;
+    }
+    if (auto* cb = QApplication::clipboard()) {
+        cb->setText(ordered);
+    }
+    emit statusMessage(QStringLiteral("읽기 순서로 텍스트를 복사했습니다."));
+}
+
+void Dx12Canvas::setNotePlacementMode(bool enabled) {
+    if (notePlacementMode_ == enabled) return;
+    notePlacementMode_ = enabled;
+    if (enabled) {
+        setCursor(Qt::CrossCursor);
+        emit statusMessage(QStringLiteral("메모를 놓을 위치를 클릭하세요 (Esc로 취소)"));
+    } else {
+        setCursor(toolMode_ == ToolMode::HandPan ? Qt::OpenHandCursor : Qt::IBeamCursor);
+    }
+}
+
+void Dx12Canvas::setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect) {
+    activeAnnotPage_ = pageIndex;
+    activeAnnotRect_ = pageRect;
+    update();
+}
+
+void Dx12Canvas::clearActiveAnnotationHighlight() {
+    if (activeAnnotPage_ < 0) return;
+    activeAnnotPage_ = -1;
+    activeAnnotRect_ = QRectF();
+    update();
+}
+
 void Dx12Canvas::clearSelection() {
     if (selectionPage_ == -1 && selectionRects_.isEmpty() && selectedText_.isEmpty()) {
         return;
@@ -1402,6 +1459,9 @@ void Dx12Canvas::onSceneReady(
     if (hr < 0 || !scene) {
         if (sceneCache_.contains(pageIndex)) {
             sceneCache_[pageIndex].failedRefineScale = scale;
+            if (scale > 1.0 && sceneCache_[pageIndex].compiledViewport.isValid()) {
+                update();
+            }
             return;
         }
         const quint32 code = static_cast<quint32>(hr);
@@ -1445,6 +1505,9 @@ void Dx12Canvas::onSceneFailed(int generation, int pageIndex, double scale, cons
     if (!isVisible() || generation != generation_) return;
     if (sceneCache_.contains(pageIndex)) {
         sceneCache_[pageIndex].failedRefineScale = scale;
+        if (scale > 1.0 && sceneCache_[pageIndex].compiledViewport.isValid()) {
+            update();
+        }
         return;
     }
     gpuUnsupportedPages_.insert(pageIndex);
@@ -1547,17 +1610,20 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                 }
                 drewPage = (drew >= 0);
                 drewPageGpu = drewPage;
-                if (!inMotion_ && entry.hasImageDownsample && desiredGpuScale > 1.5 &&
-                    (entry.failedRefineScale <= 0.0 || desiredGpuScale < entry.failedRefineScale * 0.95)) {
+                const bool hasCroppedViewport = entry.compiledViewport.isValid();
+                const bool canScaleUp = entry.hasImageDownsample && desiredGpuScale > 1.5 &&
+                                        (entry.failedRefineScale <= 0.0 ||
+                                         desiredGpuScale < entry.failedRefineScale * 0.95);
+                if (!inMotion_ && (hasCroppedViewport || canScaleUp)) {
                     const QRectF strictVisPage = visiblePageRectFor(r);
                     if (strictVisPage.width() > 0.5 && strictVisPage.height() > 0.5) {
                         const double epsX = std::min(1.5, strictVisPage.width() * 0.25);
                         const double epsY = std::min(1.5, strictVisPage.height() * 0.25);
                         const QRectF innerCheck = strictVisPage.adjusted(epsX, epsY, -epsX, -epsY);
-                        const bool needScale = entry.compiledScale * 1.45 < desiredGpuScale;
-                        const bool needPan = entry.compiledViewport.isValid() && innerCheck.isValid() &&
-                                             !entry.compiledViewport.contains(innerCheck);
-                        if (needScale || needPan) {
+                        const bool needCoverage = hasCroppedViewport && innerCheck.isValid() &&
+                                                  !entry.compiledViewport.contains(innerCheck);
+                        const bool needScale = canScaleUp && (entry.compiledScale * 1.45 < desiredGpuScale);
+                        if (needCoverage || needScale) {
                             const double pw = pageSizes_[r.index].width();
                             const double ph = pageSizes_[r.index].height();
                             const double padX = std::max(64.0 / desiredGpuScale, strictVisPage.width() * 0.15);
@@ -1569,13 +1635,17 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                                         std::min(ph, strictVisPage.bottom() + padY)));
                             const double pageArea = std::max(1.0, pw * ph);
                             const double vpArea = paddedVisPage.width() * paddedVisPage.height();
-                            if (vpArea >= pageArea * 0.85) {
+                            if (desiredGpuScale <= 1.5) {
+                                requestGpuPage(r.index, 1.0, r.index == primary, QRectF());
+                            } else if (vpArea >= pageArea * 0.85) {
                                 const double clampedScale = std::min(desiredGpuScale, 2.0);
-                                if (entry.compiledScale * 1.25 < clampedScale) {
-                                    requestGpuPage(r.index, clampedScale, r.index == primary, QRectF());
+                                if (hasCroppedViewport || (canScaleUp && entry.compiledScale * 1.25 < clampedScale)) {
+                                    requestGpuPage(r.index, canScaleUp ? clampedScale : 1.0,
+                                                   r.index == primary, QRectF());
                                 }
                             } else {
-                                requestGpuPage(r.index, desiredGpuScale, r.index == primary, paddedVisPage);
+                                const double targetScale = canScaleUp ? desiredGpuScale : std::min(desiredGpuScale, 1.5);
+                                requestGpuPage(r.index, targetScale, r.index == primary, paddedVisPage);
                             }
                         }
                     }
@@ -1744,6 +1814,38 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
             }
         }
 
+        // Draw hovered PDF link underline.
+        if (hoveredLinkPage_ >= 0 && hoveredLinkRect_.isValid() && !hoveredLinkRect_.isEmpty()) {
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            for (const PageRect& r : visibleRects) {
+                if (r.index != hoveredLinkPage_) continue;
+                const QRectF vr = pageRectToViewport(r, hoveredLinkRect_);
+                api.fill_rect(surface_,
+                              static_cast<float>(vr.left()),
+                              static_cast<float>(vr.bottom() - 1.5),
+                              static_cast<float>(vr.right()),
+                              static_cast<float>(vr.bottom()),
+                              0xCC2563EBu);
+                break;
+            }
+        }
+
+        // Draw active annotation highlight outline when jumped from Annotation Manager.
+        if (activeAnnotPage_ >= 0 && activeAnnotRect_.isValid() && api.stroke_rect) {
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            for (const PageRect& r : visibleRects) {
+                if (r.index != activeAnnotPage_) continue;
+                const QRectF vr = pageRectToViewport(r, activeAnnotRect_).adjusted(-2.0, -2.0, 2.0, 2.0);
+                api.stroke_rect(surface_,
+                                static_cast<float>(vr.left()),
+                                static_cast<float>(vr.top()),
+                                static_cast<float>(vr.right()),
+                                static_cast<float>(vr.bottom()),
+                                0xFFD97706u, 2.0f);
+                break;
+            }
+        }
+
         // Prefetch immediate neighbor page in GPU mode.
         if (!cpuMode_ && primary + 1 < pageSizes_.size() && !sceneCache_.contains(primary + 1)) {
             requestGpuPage(primary + 1, desiredGpuScale, false);
@@ -1792,6 +1894,35 @@ bool Dx12Canvas::viewportToPagePoint(const QPointF& vpPos, int& outPage, QPointF
     return false;
 }
 
+const QVector<PdfLink>& Dx12Canvas::linksForPage(int pageIndex) const {
+    auto it = pageLinksCache_.constFind(pageIndex);
+    if (it != pageLinksCache_.cend()) {
+        return it.value();
+    }
+    QVector<PdfLink> loaded;
+    if (!pdfPath_.isEmpty() && pageIndex >= 0 && pageIndex < pageSizes_.size()) {
+        loaded = PdfBridge::instance().pageLinks(pdfPath_, pageIndex);
+    }
+    return pageLinksCache_.insert(pageIndex, std::move(loaded)).value();
+}
+
+bool Dx12Canvas::linkAtViewportPos(const QPointF& vpPos, int& outPage, PdfLink& outLink) const {
+    int pageIdx = -1;
+    QPointF pagePt;
+    if (!viewportToPagePoint(vpPos, pageIdx, pagePt)) {
+        return false;
+    }
+    const QVector<PdfLink>& links = linksForPage(pageIdx);
+    for (const PdfLink& link : links) {
+        if (link.rect.contains(pagePt)) {
+            outPage = pageIdx;
+            outLink = link;
+            return true;
+        }
+    }
+    return false;
+}
+
 void Dx12Canvas::updateSelectionTo(const QPointF& vpPos, bool force) {
     if (selectionPage_ < 0 || selectionPage_ >= pageSizes_.size()) return;
     if (!force && selectThrottle_.isValid() && selectThrottle_.elapsed() < 30) {
@@ -1814,8 +1945,9 @@ void Dx12Canvas::updateSelectionTo(const QPointF& vpPos, bool force) {
     const QPointF rawPt = viewportToPage(pageRect, vpPos);
     const double px = std::clamp(rawPt.x(), 0.0, pageSizes_[selectionPage_].width());
     const double py = std::clamp(rawPt.y(), 0.0, pageSizes_[selectionPage_].height());
+    selectEndPage_ = QPointF(px, py);
     const PdfSelection sel = PdfBridge::instance().selectText(
-        pdfPath_, selectionPage_, selectAnchorPage_, QPointF(px, py));
+        pdfPath_, selectionPage_, selectAnchorPage_, selectEndPage_);
     selectionRects_ = sel.rects;
     selectedText_ = sel.text;
     emit selectionChanged(selectedText_);
@@ -1882,6 +2014,7 @@ void Dx12Canvas::resizeEvent(QResizeEvent* event) {
         return;
     }
     clampScroll();
+    sharpRequested_ = false;
     emitScrollMetrics();
     update();
 }
@@ -1989,12 +2122,37 @@ void Dx12Canvas::wheelEvent(QWheelEvent* event) {
 
 void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
     setFocus();
+    if (notePlacementMode_ && event->button() == Qt::LeftButton) {
+        int pageIdx = -1;
+        QPointF pagePt;
+        if (viewportToPagePoint(event->position(), pageIdx, pagePt)) {
+            setNotePlacementMode(false);
+            emit notePlaceRequested(pageIdx, pagePt);
+        }
+        event->accept();
+        return;
+    }
+    const bool linkActive = (event->button() == Qt::LeftButton) &&
+                            ((toolMode_ == ToolMode::HandPan) || (event->modifiers() & Qt::ControlModifier));
+    if (linkActive) {
+        int lp = -1;
+        PdfLink link;
+        if (linkAtViewportPos(event->position(), lp, link)) {
+            lastPanPos_ = event->position();
+            if (event->modifiers() & Qt::ControlModifier) {
+                emit linkActivated(link);
+                event->accept();
+                return;
+            }
+        }
+    }
     const bool wantsPan = (event->button() == Qt::MiddleButton) ||
                           (event->button() == Qt::LeftButton &&
                            (toolMode_ == ToolMode::HandPan || spacePressed_));
     if (wantsPan) {
         panning_ = true;
         lastPanPos_ = event->position();
+        selectAnchorVp_ = event->position();
         setCursor(Qt::ClosedHandCursor);
         event->accept();
         return;
@@ -2006,6 +2164,7 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
             selecting_ = true;
             selectionPage_ = pageIdx;
             selectAnchorPage_ = pagePt;
+            selectEndPage_ = pagePt;
             selectAnchorVp_ = event->position();
             selectionRects_.clear();
             selectedText_.clear();
@@ -2042,12 +2201,46 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
         event->accept();
         return;
     }
+    if (!notePlacementMode_ && hasDocument()) {
+        const bool canFollow = (toolMode_ == ToolMode::HandPan) ||
+                               (event->modifiers() & Qt::ControlModifier);
+        int lp = -1;
+        PdfLink link;
+        if (canFollow && linkAtViewportPos(event->position(), lp, link)) {
+            if (hoveredLinkPage_ != lp || hoveredLinkRect_ != link.rect) {
+                hoveredLinkPage_ = lp;
+                hoveredLinkRect_ = link.rect;
+                setCursor(Qt::PointingHandCursor);
+                const QString hint = link.external
+                                         ? link.uri
+                                         : (link.targetPage >= 0
+                                                ? QStringLiteral("페이지 %1로 이동").arg(link.targetPage + 1)
+                                                : link.uri);
+                emit statusMessage(hint);
+                update();
+            }
+        } else if (hoveredLinkPage_ >= 0) {
+            hoveredLinkPage_ = -1;
+            hoveredLinkRect_ = QRectF();
+            setCursor((spacePressed_ || toolMode_ == ToolMode::HandPan) ? Qt::OpenHandCursor : Qt::IBeamCursor);
+            update();
+        }
+    }
     QWidget::mouseMoveEvent(event);
 }
 
 void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
     if (panning_ && (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton)) {
         panning_ = false;
+        const bool shortClick = (event->button() == Qt::LeftButton) &&
+                                ((event->position() - selectAnchorVp_).manhattanLength() < 4.0);
+        if (shortClick && toolMode_ == ToolMode::HandPan) {
+            int lp = -1;
+            PdfLink link;
+            if (linkAtViewportPos(event->position(), lp, link)) {
+                emit linkActivated(link);
+            }
+        }
         if (spacePressed_ || toolMode_ == ToolMode::HandPan) {
             setCursor(Qt::OpenHandCursor);
         } else {
@@ -2069,11 +2262,39 @@ void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
     QWidget::mouseReleaseEvent(event);
 }
 
+void Dx12Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton && !notePlacementMode_ && hasDocument()) {
+        int pageIdx = -1;
+        QPointF pagePt;
+        if (viewportToPagePoint(event->position(), pageIdx, pagePt)) {
+            const PdfWordHit hit = PdfBridge::instance().wordAt(pdfPath_, pageIdx, pagePt);
+            if (!hit.text.isEmpty() && hit.rect.isValid()) {
+                selectionPage_ = pageIdx;
+                selectAnchorPage_ = hit.rect.topLeft();
+                selectEndPage_ = hit.rect.bottomRight();
+                selectionRects_ = {hit.rect};
+                selectedText_ = hit.text;
+                emit selectionChanged(selectedText_);
+                update();
+                event->accept();
+                return;
+            }
+        }
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
 void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
     QMenu menu(this);
     QAction* copyAct = menu.addAction(QStringLiteral("복사 (Ctrl+C)"));
     copyAct->setEnabled(!selectedText_.isEmpty());
     connect(copyAct, &QAction::triggered, this, &Dx12Canvas::copySelection);
+    QAction* orderedCopyAct = menu.addAction(QStringLiteral("읽기 순서로 복사 (Ctrl+Shift+C)"));
+    orderedCopyAct->setEnabled(!selectedText_.isEmpty());
+    connect(orderedCopyAct, &QAction::triggered, this, &Dx12Canvas::copyReadingOrderSelection);
+    QAction* highlightAct = menu.addAction(QStringLiteral("선택 영역 하이라이트 (Ctrl+H)"));
+    highlightAct->setEnabled(selectionPage_ >= 0 && !selectionRects_.isEmpty());
+    connect(highlightAct, &QAction::triggered, this, &Dx12Canvas::highlightSelectionRequested);
     QAction* selectAllAct = menu.addAction(QStringLiteral("현재 페이지 모두 선택 (Ctrl+A)"));
     selectAllAct->setEnabled(hasDocument());
     connect(selectAllAct, &QAction::triggered, this, &Dx12Canvas::selectAllOnCurrentPage);
@@ -2104,6 +2325,12 @@ void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
 }
 
 void Dx12Canvas::keyPressEvent(QKeyEvent* event) {
+    if (notePlacementMode_ && event->key() == Qt::Key_Escape) {
+        setNotePlacementMode(false);
+        emit statusMessage(QStringLiteral("메모 추가를 취소했습니다."));
+        event->accept();
+        return;
+    }
     if (presentationMode_ &&
         (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::KeypadModifier)) {
         if (event->key() == Qt::Key_Right || event->key() == Qt::Key_Down || event->key() == Qt::Key_Space) {

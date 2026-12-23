@@ -88,6 +88,10 @@ PdfBridge::PdfBridge() {
     fnSearch_ = reinterpret_cast<SearchPageFn>(GetProcAddress(mod, "leaflet_pdf_search_page"));
     fnSelect_ = reinterpret_cast<SelectTextFn>(GetProcAddress(mod, "leaflet_pdf_select_text"));
     fnOutline_ = reinterpret_cast<OutlineFn>(GetProcAddress(mod, "leaflet_pdf_outline"));
+    fnPageLinks_ = reinterpret_cast<PageJsonFn>(GetProcAddress(mod, "leaflet_pdf_page_links"));
+    fnWordAt_ = reinterpret_cast<WordAtFn>(GetProcAddress(mod, "leaflet_pdf_word_at"));
+    fnReadingOrder_ = reinterpret_cast<ReadingOrderFn>(GetProcAddress(mod, "leaflet_pdf_reading_order_text"));
+    fnPageAnnots_ = reinterpret_cast<PageJsonFn>(GetProcAddress(mod, "leaflet_pdf_page_annots"));
     fnLuminosityLut_ = reinterpret_cast<LuminosityLutFn>(GetProcAddress(mod, "leaflet_pdf_luminosity_lut"));
 
     if (!fnVersion_ || !fnFree_ || !fnInspect_ || !fnRender_) {
@@ -330,6 +334,139 @@ PdfSelection PdfBridge::selectText(
         sel.rects.append(QRectF(QPointF(l, t), QPointF(r, bottom)).normalized());
     }
     return sel;
+}
+
+QVector<PdfLink> PdfBridge::pageLinks(const QString& pdfPath, int pageIndex) const {
+    QVector<PdfLink> links;
+    if (!loaded_ || !fnPageLinks_ || pageIndex < 0) {
+        return links;
+    }
+    const QByteArray pathUtf8 = QDir::toNativeSeparators(pdfPath).toUtf8();
+    char* jsonRaw = nullptr;
+    int ok = 0;
+    {
+        QMutexLocker locker(&mu_);
+        ok = fnPageLinks_(pathUtf8.constData(), pageIndex, &jsonRaw);
+    }
+    QByteArray jsonBytes;
+    if (jsonRaw) {
+        if (ok) jsonBytes = QByteArray(jsonRaw);
+        fnFree_(jsonRaw);
+    }
+    if (!ok || jsonBytes.isEmpty()) return links;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
+    if (!doc.isArray()) return links;
+    const QJsonArray arr = doc.array();
+    links.reserve(arr.size());
+    for (const QJsonValue& v : arr) {
+        if (!v.isObject()) continue;
+        const QJsonObject obj = v.toObject();
+        const QJsonArray r = obj.value(QStringLiteral("rect")).toArray();
+        if (r.size() != 4) continue;
+        PdfLink link;
+        link.rect = QRectF(QPointF(r[0].toDouble(), r[1].toDouble()),
+                           QPointF(r[2].toDouble(), r[3].toDouble())).normalized();
+        link.external = obj.value(QStringLiteral("external")).toBool(false);
+        link.uri = obj.value(QStringLiteral("uri")).toString();
+        link.targetPage = obj.value(QStringLiteral("page")).toInt(-1);
+        links.append(link);
+    }
+    return links;
+}
+
+PdfWordHit PdfBridge::wordAt(const QString& pdfPath, int pageIndex, QPointF pt) const {
+    PdfWordHit hit;
+    if (!loaded_ || !fnWordAt_ || pageIndex < 0) {
+        return hit;
+    }
+    const QByteArray pathUtf8 = QDir::toNativeSeparators(pdfPath).toUtf8();
+    float ltrb[4] = {};
+    char* textRaw = nullptr;
+    int ok = 0;
+    {
+        QMutexLocker locker(&mu_);
+        ok = fnWordAt_(pathUtf8.constData(), pageIndex,
+                       static_cast<float>(pt.x()), static_cast<float>(pt.y()),
+                       ltrb, &textRaw);
+    }
+    if (textRaw) {
+        if (ok) {
+            hit.text = QString::fromUtf8(textRaw);
+            hit.rect = QRectF(QPointF(ltrb[0], ltrb[1]), QPointF(ltrb[2], ltrb[3])).normalized();
+        }
+        fnFree_(textRaw);
+    }
+    return hit;
+}
+
+QString PdfBridge::selectReadingOrderText(
+    const QString& pdfPath, int pageIndex, QPointF a, QPointF b) const {
+    if (!loaded_ || !fnReadingOrder_ || pageIndex < 0) {
+        return {};
+    }
+    const QByteArray pathUtf8 = QDir::toNativeSeparators(pdfPath).toUtf8();
+    char* textRaw = nullptr;
+    int ok = 0;
+    {
+        QMutexLocker locker(&mu_);
+        ok = fnReadingOrder_(pathUtf8.constData(), pageIndex,
+                             static_cast<float>(a.x()), static_cast<float>(a.y()),
+                             static_cast<float>(b.x()), static_cast<float>(b.y()),
+                             &textRaw);
+    }
+    QString text;
+    if (textRaw) {
+        if (ok) text = QString::fromUtf8(textRaw);
+        fnFree_(textRaw);
+    }
+    return text;
+}
+
+QVector<PdfAnnot> PdfBridge::pageAnnots(const QString& pdfPath, int pageIndex) const {
+    QVector<PdfAnnot> out;
+    if (!loaded_ || !fnPageAnnots_ || pageIndex < 0) {
+        return out;
+    }
+    const QByteArray pathUtf8 = QDir::toNativeSeparators(pdfPath).toUtf8();
+    char* jsonRaw = nullptr;
+    int ok = 0;
+    {
+        QMutexLocker locker(&mu_);
+        ok = fnPageAnnots_(pathUtf8.constData(), pageIndex, &jsonRaw);
+    }
+    QByteArray jsonBytes;
+    if (jsonRaw) {
+        if (ok) jsonBytes = QByteArray(jsonRaw);
+        fnFree_(jsonRaw);
+    }
+    if (!ok || jsonBytes.isEmpty()) return out;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
+    if (!doc.isArray()) return out;
+    const QJsonArray arr = doc.array();
+    out.reserve(arr.size());
+    for (const QJsonValue& v : arr) {
+        if (!v.isObject()) continue;
+        const QJsonObject obj = v.toObject();
+        const QJsonArray r = obj.value(QStringLiteral("rect")).toArray();
+        if (r.size() != 4) continue;
+        PdfAnnot a;
+        a.pageIndex = pageIndex;
+        a.xref = obj.value(QStringLiteral("xref")).toInt(0);
+        a.type = obj.value(QStringLiteral("type")).toString();
+        a.rect = QRectF(QPointF(r[0].toDouble(), r[1].toDouble()),
+                        QPointF(r[2].toDouble(), r[3].toDouble())).normalized();
+        a.contents = obj.value(QStringLiteral("contents")).toString();
+        const QJsonArray quads = obj.value(QStringLiteral("quads")).toArray();
+        for (const QJsonValue& qv : quads) {
+            const QJsonArray qr = qv.toArray();
+            if (qr.size() == 4) {
+                a.quads.append(QRectF(QPointF(qr[0].toDouble(), qr[1].toDouble()),
+                                      QPointF(qr[2].toDouble(), qr[3].toDouble())).normalized());
+            }
+        }
+        out.append(a);
+    }
+    return out;
 }
 
 QVector<PdfOutlineItem> PdfBridge::outline(const QString& pdfPath) const {

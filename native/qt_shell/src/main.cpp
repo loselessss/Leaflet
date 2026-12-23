@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QLocalSocket>
 #include <QTimer>
+#include <QTranslator>
 #include <cstdio>
 #include <cstring>
 #include <windows.h>
@@ -144,6 +145,13 @@ int main(int argc, char* argv[]) {
     }
     app.setApplicationName(QStringLiteral("Leaflet"));
     applyFluentFont(&app);
+    QTranslator appTranslator;
+    if (SettingsStore().uiLanguage() == QStringLiteral("en")) {
+        const QString qm = findAssetPath(QStringLiteral("pdfeditor/catalogs/leaflet_en.qm"));
+        if (!qm.isEmpty() && appTranslator.load(qm)) {
+            app.installTranslator(&appTranslator);
+        }
+    }
     QString iconPath = findAssetPath(QStringLiteral("assets/spdf.ico"));
     if (iconPath.isEmpty()) {
         iconPath = findAssetPath(QStringLiteral("assets/spdf_256.png"));

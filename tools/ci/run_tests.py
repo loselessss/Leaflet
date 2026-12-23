@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -25,6 +26,12 @@ sys.path.insert(0, str(ROOT))
 TESTS = ROOT / "tests"
 DOCUMENT_WORKFLOW = TESTS / "test_document_workflow.py"
 HAS_PYQT5 = importlib.util.find_spec("PyQt5") is not None
+LEGACY_PYQT5_MODULES = {
+    "test_annotation_manager",
+    "test_artboards",
+    "test_editor_workspace",
+    "test_reader_launch",
+}
 
 
 def _requires_d2d(module, method):
@@ -120,40 +127,89 @@ def _window_tests(path, case):
     raise RuntimeError(f"{case} was not found")
 
 
-def _discover():
+def _imports_pyqt5_top_level(path):
+    """Return True if a test module imports PyQt5 at top level."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Import) and any(
+                alias.name == "PyQt5" or alias.name.startswith("PyQt5.")
+                for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and node.module and (
+                node.module == "PyQt5" or node.module.startswith("PyQt5.")):
+            return True
+    return False
+
+
+def _discover(include_legacy=False):
     test_names = []
+    skipped_legacy = []
     for path in sorted(TESTS.glob("test_*.py")):
         if path == DOCUMENT_WORKFLOW:
-            if HAS_PYQT5:
+            if include_legacy and HAS_PYQT5:
                 test_names.extend(
                     "test_document_workflow.DocumentWorkflowTests.%s" % method
                     for method in _window_tests(path, "DocumentWorkflowTests"))
+            else:
+                skipped_legacy.append("test_document_workflow.DocumentWorkflowTests")
             test_names.append("test_document_workflow.RecoveryStoreTests")
         elif path.stem == "test_embedded_mode":
-            if HAS_PYQT5:
+            if include_legacy and HAS_PYQT5:
                 test_names.extend(
                     f"{path.stem}.LegacyEmbeddedModeTests.{method}"
                     for method in _window_tests(path, "LegacyEmbeddedModeTests"))
+            else:
+                skipped_legacy.append(f"{path.stem}.LegacyEmbeddedModeTests")
             test_names.append(f"{path.stem}.NativeEmbeddedModeTests")
+        elif not include_legacy and (
+                path.stem in LEGACY_PYQT5_MODULES or _imports_pyqt5_top_level(path)):
+            skipped_legacy.append(path.stem)
         else:
             test_names.append(path.stem)
 
-    return test_names
+    return test_names, skipped_legacy
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", nargs="+", metavar="TEST",
                         help="Run only the named unittest modules, classes, or methods")
+    parser.add_argument("--include-legacy", action="store_true",
+                        help="Include legacy PyQt5 GUI test modules")
+    parser.add_argument("--list", action="store_true",
+                        help="List discovered tests and skipped legacy modules without running")
     args = parser.parse_args()
+    if args.only:
+        targets, skipped_legacy = list(args.only), []
+    else:
+        targets, skipped_legacy = _discover(include_legacy=args.include_legacy)
+    if args.list:
+        for name in targets:
+            print(name)
+        print(f"\nDiscovered: {len(targets)} active, {len(skipped_legacy)} legacy skipped",
+              flush=True)
+        if skipped_legacy:
+            print("Legacy skipped:", ", ".join(skipped_legacy), flush=True)
+        return 0
+    started = time.monotonic()
     failures = []
+    passed = 0
+    failed_targets = 0
     with tempfile.TemporaryDirectory(prefix="leaflet-test-results-") as directory:
         report = Path(directory) / "failures.txt"
-        for test_name in args.only or _discover():
-            failures.extend(_run(test_name, report))
+        for test_name in targets:
+            target_failures = _run(test_name, report)
+            if target_failures:
+                failed_targets += 1
+                failures.extend(target_failures)
+            else:
+                passed += 1
+    elapsed = time.monotonic() - started
+    print(f"\nSummary: {passed} passed, {len(skipped_legacy)} legacy skipped, "
+          f"{failed_targets} failed ({elapsed:.1f}s)", flush=True)
     if failures:
         failed_tests = " ".join(dict.fromkeys(failures))
-        print(f"\nRerun failed tests:\npython -m tools.ci.run_tests --only {failed_tests}",
+        print(f"Rerun failed tests:\npython -m tools.ci.run_tests --only {failed_tests}",
               flush=True)
         return 1
     return 0

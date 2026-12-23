@@ -736,3 +736,459 @@ extern "C" __declspec(dllexport) int leaflet_pdf_luminosity_lut(
         return 0;
     }
 }
+
+namespace {
+struct LinkDrop {
+    void operator()(fz_link* p) const noexcept {
+        if (p) mupdf::ll_fz_drop_link(p);
+    }
+};
+
+void appendUtf8Codepoint(std::string& out, int cp) {
+    if (cp <= 0) return;
+    const uint32_t u = static_cast<uint32_t>(cp);
+    if (u <= 0x7Fu) {
+        out.push_back(static_cast<char>(u));
+    } else if (u <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (u >> 6)));
+        out.push_back(static_cast<char>(0x80u | (u & 0x3Fu)));
+    } else if (u <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | (u >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((u >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (u & 0x3Fu)));
+    } else if (u <= 0x10FFFFu) {
+        out.push_back(static_cast<char>(0xF0u | (u >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((u >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((u >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (u & 0x3Fu)));
+    }
+}
+
+bool isWordBreakChar(int cp) {
+    if (cp <= 0x20 || cp == 0x7F || cp == 0xA0) return true;
+    switch (cp) {
+    case '.': case ',': case ';': case ':': case '!': case '?':
+    case '(': case ')': case '[': case ']': case '{': case '}':
+    case '<': case '>': case '"': case '\'': case '`': case '/':
+    case '\\': case '|': case '@': case '#': case '$': case '%':
+    case '^': case '&': case '*': case '+': case '=': case '~':
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::string makeFloatJson(double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.2f", v);
+    return std::string(buf);
+}
+
+void appendRectJson(std::string& out, const fz_rect& r, const fz_rect& bounds) {
+    out.push_back('[');
+    out.append(makeFloatJson(double(r.x0) - double(bounds.x0)));
+    out.push_back(',');
+    out.append(makeFloatJson(double(r.y0) - double(bounds.y0)));
+    out.push_back(',');
+    out.append(makeFloatJson(double(r.x1) - double(bounds.x0)));
+    out.push_back(',');
+    out.append(makeFloatJson(double(r.y1) - double(bounds.y0)));
+    out.push_back(']');
+}
+
+char* dupStringBuffer(const std::string& s) {
+    auto buf = std::make_unique<unsigned char[]>(s.size() + 1);
+    if (!s.empty()) {
+        std::memcpy(buf.get(), s.data(), s.size());
+    }
+    buf[s.size()] = '\0';
+    return reinterpret_cast<char*>(buf.release());
+}
+
+const char* annotTypeName(enum pdf_annot_type t) {
+    switch (t) {
+    case PDF_ANNOT_HIGHLIGHT: return "highlight";
+    case PDF_ANNOT_TEXT: return "note";
+    case PDF_ANNOT_UNDERLINE: return "underline";
+    case PDF_ANNOT_STRIKE_OUT: return "strikeout";
+    case PDF_ANNOT_FREE_TEXT: return "freetext";
+    default: return nullptr;
+    }
+}
+
+bool rectsIntersect(const fz_rect& a, const fz_rect& b) {
+    return a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0;
+}
+
+std::string trimAscii(std::string s) {
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+        s.pop_back();
+    }
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n')) {
+        ++start;
+    }
+    if (start > 0) s.erase(0, start);
+    return s;
+}
+} // namespace
+
+extern "C" __declspec(dllexport) int leaflet_pdf_page_links(
+    const char* filename,
+    int page_index,
+    char** out_json_utf8
+) noexcept {
+    if (!filename || page_index < 0 || !out_json_utf8) return 0;
+    *out_json_utf8 = nullptr;
+    try {
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
+        const int count = mupdf::ll_fz_count_pages(doc.get());
+        if (page_index >= count) return 0;
+        std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
+        if (!page) return 0;
+        const fz_rect bounds = mupdf::ll_fz_bound_page(page.get());
+        std::unique_ptr<fz_link, LinkDrop> links(mupdf::ll_fz_load_links(page.get()));
+        std::string json = "[";
+        bool first = true;
+        int emitted = 0;
+        for (const fz_link* l = links.get(); l && emitted < 2048; l = l->next) {
+            if (!l->uri || l->uri[0] == '\0') continue;
+            const bool external = (mupdf::ll_fz_is_external_link(l->uri) != 0);
+            int targetPage = -1;
+            if (!external) {
+                float xp = 0.0f;
+                float yp = 0.0f;
+                const fz_location loc = mupdf::ll_fz_resolve_link(doc.get(), l->uri, &xp, &yp);
+                if (loc.page >= 0) {
+                    targetPage = mupdf::ll_fz_page_number_from_location(doc.get(), loc);
+                }
+            }
+            if (!first) json.push_back(',');
+            first = false;
+            json.append("{\"rect\":");
+            appendRectJson(json, l->rect, bounds);
+            json.append(",\"external\":");
+            json.append(external ? "true" : "false");
+            json.append(",\"uri\":");
+            appendJsonEscaped(json, l->uri);
+            json.append(",\"page\":");
+            json.append(std::to_string(targetPage));
+            json.push_back('}');
+            ++emitted;
+        }
+        json.push_back(']');
+        *out_json_utf8 = dupStringBuffer(json);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) int leaflet_pdf_word_at(
+    const char* filename,
+    int page_index,
+    float x,
+    float y,
+    float* out_rect_ltrb,
+    char** out_utf8_text
+) noexcept {
+    if (!filename || page_index < 0 || !out_rect_ltrb || !out_utf8_text) return 0;
+    *out_utf8_text = nullptr;
+    out_rect_ltrb[0] = out_rect_ltrb[1] = out_rect_ltrb[2] = out_rect_ltrb[3] = 0.0f;
+    try {
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
+        const int count = mupdf::ll_fz_count_pages(doc.get());
+        if (page_index >= count) return 0;
+        std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
+        if (!page) return 0;
+        const fz_rect bounds = mupdf::ll_fz_bound_page(page.get());
+        std::unique_ptr<fz_stext_page, StextDrop> stext(
+            mupdf::ll_fz_new_stext_page_from_page(page.get(), nullptr));
+        if (!stext) return 0;
+
+        const float px = x + bounds.x0;
+        const float py = y + bounds.y0;
+        std::vector<const fz_stext_char*> lineChars;
+        int hitIdx = -1;
+        double bestDistSq = 36.0; // max 6pt fallback distance
+
+        for (const fz_stext_block* blk = stext->first_block; blk; blk = blk->next) {
+            if (blk->type != FZ_STEXT_BLOCK_TEXT) continue;
+            for (const fz_stext_line* line = blk->u.t.first_line; line; line = line->next) {
+                std::vector<const fz_stext_char*> chars;
+                int exactIdx = -1;
+                int nearIdx = -1;
+                double nearDistSq = bestDistSq;
+                for (const fz_stext_char* ch = line->first_char; ch; ch = ch->next) {
+                    const int idx = static_cast<int>(chars.size());
+                    chars.push_back(ch);
+                    const fz_rect r = mupdf::ll_fz_rect_from_quad(ch->quad);
+                    if (px >= r.x0 - 2.0f && px <= r.x1 + 2.0f &&
+                        py >= r.y0 - 2.0f && py <= r.y1 + 2.0f) {
+                        if (!isWordBreakChar(ch->c) || exactIdx < 0) {
+                            exactIdx = idx;
+                        }
+                    } else {
+                        const double dx = (px < r.x0) ? (r.x0 - px) : ((px > r.x1) ? (px - r.x1) : 0.0);
+                        const double dy = (py < r.y0) ? (r.y0 - py) : ((py > r.y1) ? (py - r.y1) : 0.0);
+                        const double d2 = dx * dx + dy * dy;
+                        if (d2 < nearDistSq && !isWordBreakChar(ch->c)) {
+                            nearDistSq = d2;
+                            nearIdx = idx;
+                        }
+                    }
+                }
+                if (exactIdx >= 0) {
+                    lineChars = std::move(chars);
+                    hitIdx = exactIdx;
+                    break;
+                }
+                if (nearIdx >= 0 && nearDistSq < bestDistSq) {
+                    bestDistSq = nearDistSq;
+                    lineChars = std::move(chars);
+                    hitIdx = nearIdx;
+                }
+            }
+            if (!lineChars.empty() && hitIdx >= 0 && bestDistSq < 0.0) break;
+        }
+        if (hitIdx < 0 || lineChars.empty()) return 1;
+        if (isWordBreakChar(lineChars[static_cast<size_t>(hitIdx)]->c)) return 1;
+
+        int lo = hitIdx;
+        int hi = hitIdx;
+        while (lo > 0 && !isWordBreakChar(lineChars[static_cast<size_t>(lo - 1)]->c)) {
+            --lo;
+        }
+        while (hi + 1 < static_cast<int>(lineChars.size()) &&
+               !isWordBreakChar(lineChars[static_cast<size_t>(hi + 1)]->c)) {
+            ++hi;
+        }
+
+        fz_rect uni = mupdf::ll_fz_rect_from_quad(lineChars[static_cast<size_t>(lo)]->quad);
+        std::string text;
+        for (int i = lo; i <= hi; ++i) {
+            const fz_stext_char* ch = lineChars[static_cast<size_t>(i)];
+            const fz_rect r = mupdf::ll_fz_rect_from_quad(ch->quad);
+            uni.x0 = (std::min)(uni.x0, r.x0);
+            uni.y0 = (std::min)(uni.y0, r.y0);
+            uni.x1 = (std::max)(uni.x1, r.x1);
+            uni.y1 = (std::max)(uni.y1, r.y1);
+            appendUtf8Codepoint(text, ch->c);
+        }
+        out_rect_ltrb[0] = uni.x0 - bounds.x0;
+        out_rect_ltrb[1] = uni.y0 - bounds.y0;
+        out_rect_ltrb[2] = uni.x1 - bounds.x0;
+        out_rect_ltrb[3] = uni.y1 - bounds.y0;
+        *out_utf8_text = dupStringBuffer(text);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) int leaflet_pdf_reading_order_text(
+    const char* filename,
+    int page_index,
+    float ax,
+    float ay,
+    float bx,
+    float by,
+    char** out_utf8_text
+) noexcept {
+    if (!filename || page_index < 0 || !out_utf8_text) return 0;
+    *out_utf8_text = nullptr;
+    try {
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
+        const int count = mupdf::ll_fz_count_pages(doc.get());
+        if (page_index >= count) return 0;
+        std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
+        if (!page) return 0;
+        const fz_rect bounds = mupdf::ll_fz_bound_page(page.get());
+        fz_stext_options opts{};
+        opts.flags = FZ_STEXT_DEHYPHENATE | FZ_STEXT_MEDIABOX_CLIP;
+        std::unique_ptr<fz_stext_page, StextDrop> stext(
+            mupdf::ll_fz_new_stext_page_from_page(page.get(), &opts));
+        if (!stext) return 0;
+
+        const bool wholePage = (ax == bx && ay == by);
+        const fz_rect selBox{
+            (std::min)(ax, bx) + bounds.x0,
+            (std::min)(ay, by) + bounds.y0,
+            (std::max)(ax, bx) + bounds.x0,
+            (std::max)(ay, by) + bounds.y0
+        };
+
+        struct BlockText {
+            fz_rect bbox;
+            std::string text;
+        };
+        std::vector<BlockText> blocks;
+        for (const fz_stext_block* blk = stext->first_block; blk; blk = blk->next) {
+            if (blk->type != FZ_STEXT_BLOCK_TEXT) continue;
+            if (!wholePage && !rectsIntersect(blk->bbox, selBox)) continue;
+            for (const fz_stext_line* line = blk->u.t.first_line; line; line = line->next) {
+                if (!wholePage && !rectsIntersect(line->bbox, selBox)) continue;
+                std::string segStr;
+                fz_rect segBox{};
+                bool hasSeg = false;
+                auto flushSeg = [&]() {
+                    if (!hasSeg) return;
+                    std::string trimmed = trimAscii(segStr);
+                    if (!trimmed.empty()) {
+                        blocks.push_back(BlockText{segBox, std::move(trimmed)});
+                    }
+                    segStr.clear();
+                    hasSeg = false;
+                };
+                for (const fz_stext_char* ch = line->first_char; ch; ch = ch->next) {
+                    const fz_rect cr = mupdf::ll_fz_rect_from_quad(ch->quad);
+                    if (!wholePage && !rectsIntersect(cr, selBox)) continue;
+                    // Split wide horizontal gaps (> 24pt) into separate column segments.
+                    if (hasSeg && cr.x0 - segBox.x1 > 24.0f) {
+                        flushSeg();
+                    }
+                    if (!hasSeg) {
+                        segBox = cr;
+                        hasSeg = true;
+                    } else {
+                        segBox.x0 = (std::min)(segBox.x0, cr.x0);
+                        segBox.y0 = (std::min)(segBox.y0, cr.y0);
+                        segBox.x1 = (std::max)(segBox.x1, cr.x1);
+                        segBox.y1 = (std::max)(segBox.y1, cr.y1);
+                    }
+                    appendUtf8Codepoint(segStr, ch->c);
+                }
+                flushSeg();
+            }
+        }
+
+        // Group segments into columns by X-overlap (gap > 12pt starts a new column).
+        std::vector<size_t> order(blocks.size());
+        for (size_t i = 0; i < blocks.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) {
+            return blocks[lhs].bbox.x0 < blocks[rhs].bbox.x0;
+        });
+        struct Column {
+            float x0 = 0.0f;
+            float x1 = 0.0f;
+            std::vector<size_t> indices;
+        };
+        std::vector<Column> columns;
+        for (size_t idx : order) {
+            const fz_rect& r = blocks[idx].bbox;
+            bool placed = false;
+            for (Column& col : columns) {
+                const float overlap = (std::min)(col.x1, r.x1) - (std::max)(col.x0, r.x0);
+                if (overlap >= -12.0f && ((overlap > 0.0f) || (r.x0 - col.x1 <= 12.0f))) {
+                    col.x0 = (std::min)(col.x0, r.x0);
+                    col.x1 = (std::max)(col.x1, r.x1);
+                    col.indices.push_back(idx);
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) {
+                columns.push_back(Column{r.x0, r.x1, {idx}});
+            }
+        }
+        std::sort(columns.begin(), columns.end(), [](const Column& a, const Column& b) {
+            return a.x0 < b.x0;
+        });
+        std::string result;
+        for (Column& col : columns) {
+            std::sort(col.indices.begin(), col.indices.end(), [&](size_t lhs, size_t rhs) {
+                const float dy = blocks[lhs].bbox.y0 - blocks[rhs].bbox.y0;
+                if (std::fabs(dy) > 2.0f) return dy < 0.0f;
+                return blocks[lhs].bbox.x0 < blocks[rhs].bbox.x0;
+            });
+            std::string colStr;
+            for (size_t idx : col.indices) {
+                if (!colStr.empty()) colStr.push_back('\n');
+                colStr.append(blocks[idx].text);
+            }
+            if (!colStr.empty()) {
+                if (!result.empty()) result.append("\n\n");
+                result.append(colStr);
+            }
+        }
+        *out_utf8_text = dupStringBuffer(result);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) int leaflet_pdf_page_annots(
+    const char* filename,
+    int page_index,
+    char** out_json_utf8
+) noexcept {
+    if (!filename || page_index < 0 || !out_json_utf8) return 0;
+    *out_json_utf8 = nullptr;
+    try {
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
+        const int count = mupdf::ll_fz_count_pages(doc.get());
+        if (page_index >= count) return 0;
+        std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
+        if (!page) return 0;
+        const fz_rect bounds = mupdf::ll_fz_bound_page(page.get());
+        pdf_page* ppage = mupdf::ll_pdf_page_from_fz_page(page.get());
+        if (!ppage) {
+            *out_json_utf8 = dupStringBuffer("[]");
+            return 1;
+        }
+        std::string json = "[";
+        bool first = true;
+        int emitted = 0;
+        for (pdf_annot* a = mupdf::ll_pdf_first_annot(ppage); a && emitted < 2048; a = mupdf::ll_pdf_next_annot(a)) {
+            const enum pdf_annot_type type = mupdf::ll_pdf_annot_type(a);
+            const char* tname = annotTypeName(type);
+            if (!tname) continue;
+            pdf_obj* obj = mupdf::ll_pdf_annot_obj(a);
+            const int xref = obj ? mupdf::ll_pdf_to_num(obj) : 0;
+            const fz_rect r = mupdf::ll_pdf_bound_annot(a);
+            const char* contents = nullptr;
+            try {
+                contents = mupdf::ll_pdf_annot_contents(a);
+            } catch (...) {
+                contents = nullptr;
+            }
+            if (!first) json.push_back(',');
+            first = false;
+            json.append("{\"xref\":");
+            json.append(std::to_string(xref));
+            json.append(",\"type\":");
+            appendJsonEscaped(json, tname);
+            json.append(",\"rect\":");
+            appendRectJson(json, r, bounds);
+            json.append(",\"quads\":[");
+            const bool hasQuads = (type == PDF_ANNOT_HIGHLIGHT ||
+                                   type == PDF_ANNOT_UNDERLINE ||
+                                   type == PDF_ANNOT_STRIKE_OUT);
+            if (hasQuads) {
+                try {
+                    const int qc = mupdf::ll_pdf_annot_quad_point_count(a);
+                    for (int qi = 0; qi < qc && qi < 128; ++qi) {
+                        if (qi > 0) json.push_back(',');
+                        const fz_rect qr = mupdf::ll_fz_rect_from_quad(mupdf::ll_pdf_annot_quad_point(a, qi));
+                        appendRectJson(json, qr, bounds);
+                    }
+                } catch (...) {
+                }
+            }
+            json.append("],\"contents\":");
+            appendJsonEscaped(json, contents ? contents : "");
+            json.push_back('}');
+            ++emitted;
+        }
+        json.push_back(']');
+        *out_json_utf8 = dupStringBuffer(json);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}

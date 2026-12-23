@@ -25,6 +25,7 @@ class DocumentTabs;
 class HomePage;
 class QAction;
 class QActionGroup;
+class QFileSystemWatcher;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -85,6 +86,14 @@ public:
     void applyThumbnail(int gen, int page, const QImage& image);
     void applyOutline(int gen, const QVector<PdfOutlineItem>& items);
     void applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>& hits);
+    bool applyInPlaceEdit(const QJsonArray& ops, const QString& successStatus, bool reloadDocument = true);
+    void highlightSelection();
+    void startNotePlacement();
+    void openAnnotationManager();
+    void addBookmarkAtCurrentPage();
+    void importBookmarksFromTxt();
+    void exportHancomPdf();
+    void reloadFromDiskPreservingView();
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -105,6 +114,7 @@ private:
     void runSearch();
     void updateSearchCountLabel();
     void recordHistory(int pageIndex);
+    void onOutlineContextMenu(const QPoint& pos);
     void syncScrollbars(int maxX, int valX, int pageX, int maxY, int valY, int pageY);
 
     QSplitter* splitter_ = nullptr;
@@ -114,6 +124,7 @@ private:
     QToolButton* sidebarCloseBtn_ = nullptr;
     QStackedWidget* sidebarStack_ = nullptr;
     ThumbnailList* thumbs_ = nullptr;
+    QListWidget* pageList_ = nullptr;
     QTreeWidget* outlineTree_ = nullptr;
     QListWidget* searchResultList_ = nullptr;
     Dx12Canvas* canvas_ = nullptr;
@@ -137,6 +148,9 @@ private:
     bool preparing_ = false;
     std::unique_ptr<QTemporaryDir> hwpxTempDir_;
     QProcess* rhwpProcess_ = nullptr;
+    QFileSystemWatcher* hwpxWatcher_ = nullptr;
+    QTimer hwpxReloadTimer_;
+    ReadingPosition hwpxSavedView_;
 
     QVector<int> navHistory_;
     int navHistoryIdx_ = -1;
@@ -231,7 +245,11 @@ private:
     bool commandBarUserHidden_ = false;
     bool presentationActive_ = false;
     bool presentationPrevFullscreen_ = false;
+    bool presentationPrevMaximized_ = false;
+    int presentationPrevPage_ = 0;
     double presentationPrevZoom_ = 1.0;
+    double presentationPrevScrollX_ = 0.0;
+    double presentationPrevScrollY_ = 0.0;
     QString presentationPrevSidebar_ = QStringLiteral("thumbnails");
     QVector<SessionTabState> closedTabs_;
     bool tabDragActive_ = false;
@@ -263,6 +281,7 @@ private:
     QAction* newWindowAct_ = nullptr;
     QAction* printAct_ = nullptr;
     QAction* openEditorAct_ = nullptr;
+    QAction* exportPdfAct_ = nullptr;
     QAction* homeAct_ = nullptr;
     QAction* openLocationAct_ = nullptr;
     QAction* preferencesAct_ = nullptr;
@@ -270,7 +289,12 @@ private:
     QAction* quitAct_ = nullptr;
 
     QAction* copyAct_ = nullptr;
+    QAction* copyReadingOrderAct_ = nullptr;
     QAction* selectAllAct_ = nullptr;
+    QAction* highlightAct_ = nullptr;
+    QAction* noteAct_ = nullptr;
+    QAction* annotManagerAct_ = nullptr;
+    QAction* addBookmarkAct_ = nullptr;
     QAction* searchAct_ = nullptr;
     QAction* findNextAct_ = nullptr;
     QAction* findPrevAct_ = nullptr;
@@ -286,6 +310,14 @@ private:
     QAction* renderGpuAct_ = nullptr;
     QAction* renderCpuAct_ = nullptr;
     QAction* renderDiagAct_ = nullptr;
+    QAction* copyDiagAct_ = nullptr;
+
+    QAction* pageOrganizerAct_ = nullptr;
+    QAction* fullOcrAct_ = nullptr;
+    QAction* compressPdfAct_ = nullptr;
+    QAction* pdfToImagesAct_ = nullptr;
+    QAction* imagesToPdfAct_ = nullptr;
+    QAction* saveOptionsAct_ = nullptr;
 
     QActionGroup* tabBadgeGroup_ = nullptr;
     QAction* badgeColorDeviceAct_ = nullptr;
@@ -316,6 +348,7 @@ private:
     QActionGroup* sidebarGroup_ = nullptr;
     QAction* sidebarNoneAct_ = nullptr;
     QAction* sidebarThumbAct_ = nullptr;
+    QAction* sidebarPagesAct_ = nullptr;
     QAction* sidebarBookmarkAct_ = nullptr;
     QAction* sidebarSearchAct_ = nullptr;
     QAction* sidebarCycleAct_ = nullptr;
