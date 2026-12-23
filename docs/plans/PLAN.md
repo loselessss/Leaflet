@@ -263,3 +263,12 @@ run.py / run.pyw
    - 현재 암호화 PDF는 임시 `.req`/`.lfsw` 파일과 SQLite 디스크 캐시로의 평문 유출 방지 및 워커 암호 인증 부재로 CPU 래스터 경로(익명 메모리 파이프)를 사용
    - GPU 장면 워커(`leaflet-gpu-scene-worker.exe`)에 익명 메모리 파이프 기반 암호 전달과 디스크 캐시·임시 파일 비활성화(메모리 전용 장면 전송) 경로를 추가해 평문 흔적 없이 GPU 렌더링 지원
    - 검증: 암호화 PDF GPU 열기·확대·이동, `%TEMP%`·SQLite 캐시에 평문 장면·암호 미기록 확인, 잘못된 암호 및 편집 제한 플래그 처리 유지
+ - [ ] 한국어 Windows MSVC 증분 빌드 헤더 의존성 추적 개선 (`native/build_qt_shell.bat`)
+   - 영문 MSVC 언어 팩이 없는 한국어 Windows 환경에서는 `VSLANG=1033`을 설정해도 `cl.exe /showIncludes`가 `참고: 포함 파일:`을 출력해 Ninja 헤더 의존성 추적이 누락될 수 있음(`main_window.h` 등 헤더 레이아웃 변경 시 `main.cpp.obj` 미재컴파일 위험)
+   - `build_qt_shell.bat`에서 실제 `cl.exe /showIncludes` 접두사를 감지해 CMake/Ninja의 `msvc_deps_prefix`와 일치시키거나 헤더 변경 안전 재빌드 경로를 적용
+   - 검증: 한국어 Windows 환경에서 `main_window.h` 수정 후 증분 빌드 시 의존 `.obj`(`main.cpp.obj` 등)가 자동 재컴파일되고 `--smoke`가 정상 종료됨을 확인
+ - [ ] EPUB 문서 직접 열기 및 읽기 지원
+   - 외부 변환기나 웹 엔진 없이 내장 MuPDF 리플로우 문서 경로(`fz_layout_document`)로 `.epub`(EPUB 2/3)을 직접 열어 기존 리더 UI에서 표시
+   - 리플로우 레이아웃에 맞춰 글꼴 크기·페이지 여백·표시 테마(배경/글자색) 변경 시 동적 재페이지네이션과 현재 읽기 위치(챕터/위치) 유지
+   - 목차(TOC)·내부 하이퍼링크·텍스트 선택·검색·북마크·최근 파일·세션 복원·인쇄/PDF 변환을 기존 리더 흐름과 통합하고, 파일 열기 대화상자 및 선택적 파일 연결에 `.epub` 추가
+   - 검증: 한글·영문·이미지 포함 EPUB 2/3 파일 열기, 글꼴 크기·창 크기 변경 시 재페이지네이션과 위치 유지, 목차 이동·검색·복사, 대용량 EPUB 메모리 상한 확인
