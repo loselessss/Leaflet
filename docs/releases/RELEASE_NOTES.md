@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.41.6)
+
 ## 1.41.5 - 2026-12-21
 
 - Migrated the distributed desktop app fully to the **standalone Native Qt 6 runtime** (PyQt5 removed from distributed builds to reduce install size), including a built-in Qt 6 PDF Editor (page management, text editing, notes, bookmarks, watermarks, current-page OCR, Save As, and undo/redo from the original copy) and **View → Display Color** (`Auto` / `CMYK` / `RGB`).
