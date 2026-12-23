@@ -12,9 +12,9 @@ class ReleasePackagingTests(unittest.TestCase):
     def test_standalone_starts_in_reader_workspace(self):
         entry = (ROOT / "native/qt_shell/src/main.cpp").read_text(encoding="utf-8")
         self.assertIn('QString workspace = QStringLiteral("reader")', entry)
-        self.assertIn('args[i] == "--workspace"', entry)
-        self.assertIn('workspace = args[++i]', entry)
-        self.assertIn('if (workspace == "editor")', entry)
+        self.assertIn('arg == QStringLiteral("--workspace")', entry)
+        self.assertIn('workspace = QString::fromLocal8Bit(argv[++i])', entry)
+        self.assertIn('if (workspace == QStringLiteral("editor"))', entry)
         from pdfeditor import settings
         from unittest.mock import patch
         with patch.object(settings, "_load", return_value={}):

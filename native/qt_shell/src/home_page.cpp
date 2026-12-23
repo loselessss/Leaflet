@@ -7,6 +7,8 @@
 #include "settings_store.h"
 
 #include <QApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
@@ -18,6 +20,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QPainter>
 #include <QPalette>
@@ -28,6 +31,12 @@
 #include <QRect>
 #include <QRectF>
 #include <QResizeEvent>
+#include <QSaveFile>
+#include <QThreadPool>
+
+#ifndef LEAFLET_APP_VERSION
+#define LEAFLET_APP_VERSION "1.41.6"
+#endif
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShowEvent>
@@ -336,8 +345,8 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
 
     const QString qaVer = qEnvironmentVariable("LEAFLET_QA_VERSION");
     const QString verText = qaVer.isEmpty()
-                                ? QStringLiteral("v1.41.5 · Native Qt 6 + DX12")
-                                : QStringLiteral("v%1 [QA %1] · Native Qt 6 + DX12").arg(qaVer);
+                                ? QStringLiteral("v%1").arg(QStringLiteral(LEAFLET_APP_VERSION))
+                                : QStringLiteral("v%1 · QA").arg(qaVer);
     auto* ver = new QLabel(verText, this);
     ver->setObjectName(QStringLiteral("subtitle"));
 
@@ -351,7 +360,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     rootLayout_->addLayout(titleRow);
 
     auto* purpose = new QLabel(
-        QStringLiteral("리더 모드에서 PDF·HWP·HWPX 문서를 빠르게 읽고 검색할 수 있습니다."), this);
+        QStringLiteral("리더 모드에서 PDF·AI·EPS·HWP·HWPX 문서를 빠르게 읽고 검색할 수 있습니다."), this);
     purpose->setObjectName(QStringLiteral("subtitle"));
     purpose->setWordWrap(true);
     rootLayout_->addWidget(purpose);
@@ -433,14 +442,30 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     filesLayout->addWidget(recentList_);
     filesLayout->addStretch(1);
 
+    const bool embeddedMode = QCoreApplication::arguments().contains(QStringLiteral("--embedded"));
+    fileScroll_->setVisible(!embeddedMode);
+    if (embeddedMode) {
+        rootLayout_->addStretch(1);
+    }
+
     layoutTimer_.setSingleShot(true);
     layoutTimer_.setInterval(0);
     connect(&layoutTimer_, &QTimer::timeout, this, &HomePage::fitFavorites);
 
     previewTimer_.setSingleShot(true);
     previewTimer_.setInterval(30);
-    connect(&previewTimer_, &QTimer::timeout, this, [this]() {
-        if (smokeMode_ || !isVisible()) return;
+    connect(&previewTimer_, &QTimer::timeout, this, [this, embeddedMode]() {
+        if (smokeMode_ || embeddedMode || !isVisible()) return;
+        const QString cacheDir = settings_ ? settings_->homePreviewCacheDir() : QString();
+        auto cacheFileFor = [&cacheDir](const QString& path, const QFileInfo& fi) -> QString {
+            if (cacheDir.isEmpty()) return {};
+            const QString key = QStringLiteral("%1|%2|%3")
+                                    .arg(QDir::cleanPath(fi.absoluteFilePath()).toLower())
+                                    .arg(fi.size())
+                                    .arg(fi.lastModified().toMSecsSinceEpoch());
+            const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();
+            return QDir(cacheDir).filePath(QString::fromLatin1(digest) + QStringLiteral(".png"));
+        };
         QStringList targets;
         targets.append(favList_->visiblePaths(fileScroll_));
         targets.append(recentList_->visiblePaths(fileScroll_));
@@ -448,6 +473,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
             qint64 size = 0;
             QString path;
             QString key;
+            QString cacheFile;
         };
         QVector<Candidate> jobs;
         QSet<QString> seen;
@@ -464,8 +490,18 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
                 previews_.insert(k, PreviewEntry{PreviewStatus::Unavailable, QImage()});
                 continue;
             }
+            const QString cacheFile = cacheFileFor(p, fi);
+            if (!cacheFile.isEmpty() && QFileInfo::exists(cacheFile)) {
+                QImage cached(cacheFile);
+                if (!cached.isNull()) {
+                    previews_.insert(k, PreviewEntry{PreviewStatus::Ready, cached});
+                    favList_->viewport()->update();
+                    recentList_->viewport()->update();
+                    continue;
+                }
+            }
             previews_.insert(k, PreviewEntry{PreviewStatus::Pending, QImage()});
-            jobs.append(Candidate{fi.size(), p, k});
+            jobs.append(Candidate{fi.size(), p, k, cacheFile});
         }
         std::stable_sort(jobs.begin(), jobs.end(), [](const Candidate& a, const Candidate& b) {
             return a.size > b.size;
@@ -474,6 +510,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
             QPointer<HomePage> target(this);
             const QString p = job.path;
             const QString k = job.key;
+            const QString cacheFile = job.cacheFile;
             RasterWorkerPool::instance().enqueueRenderBgra(
                 2,
                 QStringLiteral("홈 미리보기"),
@@ -483,7 +520,15 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
                 240,
                 false,
                 [target]() { return !target; },
-                [target, k](QImage image) {
+                [target, k, cacheFile](QImage image) {
+                    if (!image.isNull() && !cacheFile.isEmpty()) {
+                        QDir().mkpath(QFileInfo(cacheFile).absolutePath());
+                        QSaveFile out(cacheFile);
+                        if (out.open(QIODevice::WriteOnly)) {
+                            image.save(&out, "PNG");
+                            out.commit();
+                        }
+                    }
                     const PreviewStatus status = image.isNull() ? PreviewStatus::Unavailable : PreviewStatus::Ready;
                     QMetaObject::invokeMethod(
                         qApp,
@@ -506,8 +551,28 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
         scheduleVisiblePreviews();
     });
 
-    connect(favList_, &HomeCardList::openRequested, this, &HomePage::openPathRequested);
-    connect(recentList_, &HomeCardList::openRequested, this, &HomePage::openPathRequested);
+    auto handleOpenRequest = [this](const QString& p) {
+        if (!QFileInfo::exists(p) && settings_) {
+            const auto btn = QMessageBox::question(
+                this,
+                QStringLiteral("파일을 찾을 수 없음"),
+                QStringLiteral("다음 파일이 이동되었거나 삭제되었습니다.\n\n%1\n\n목록에서 제거할까요?")
+                    .arg(QDir::toNativeSeparators(p)),
+                QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::Yes);
+            if (btn == QMessageBox::Yes) {
+                settings_->removeRecent(p);
+                if (settings_->isFavorite(p)) {
+                    settings_->toggleFavorite(p);
+                }
+                refresh();
+            }
+            return;
+        }
+        emit openPathRequested(p);
+    };
+    connect(favList_, &HomeCardList::openRequested, this, handleOpenRequest);
+    connect(recentList_, &HomeCardList::openRequested, this, handleOpenRequest);
     connect(favList_, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         showContextMenu(favList_, pos, true);
     });

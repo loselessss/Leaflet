@@ -6,6 +6,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 #include <vector>
 #include <new>
 
@@ -171,6 +174,61 @@ extern "C" __declspec(dllexport) void leaflet_pdf_free(void* ptr) noexcept {
     delete[] static_cast<unsigned char*>(ptr);
 }
 
+namespace {
+std::mutex gPasswordMu;
+std::unordered_map<std::string, std::string> gPasswords;
+
+std::string passwordFor(const char* filename) {
+    if (!filename) return {};
+    std::lock_guard<std::mutex> lock(gPasswordMu);
+    auto it = gPasswords.find(filename);
+    return (it != gPasswords.end()) ? it->second : std::string();
+}
+
+std::unique_ptr<fz_document, DocDrop> openAndAuthDoc(const char* filename, bool* outNeedsPassword = nullptr) {
+    if (outNeedsPassword) *outNeedsPassword = false;
+    mupdf::ll_fz_register_document_handlers();
+    std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
+    if (!doc) return nullptr;
+    if (mupdf::ll_fz_needs_password(doc.get())) {
+        const std::string pw = passwordFor(filename);
+        if (!pw.empty() && mupdf::ll_fz_authenticate_password(doc.get(), pw.c_str())) {
+            return doc;
+        }
+        if (mupdf::ll_fz_authenticate_password(doc.get(), "")) {
+            return doc;
+        }
+        if (outNeedsPassword) *outNeedsPassword = true;
+        return nullptr;
+    }
+    return doc;
+}
+} // namespace
+
+extern "C" __declspec(dllexport) int leaflet_pdf_authenticate(
+    const char* filename,
+    const char* password
+) noexcept {
+    if (!filename) return 0;
+    try {
+        mupdf::ll_fz_register_document_handlers();
+        std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
+        if (!doc) return 0;
+        if (!mupdf::ll_fz_needs_password(doc.get())) return 1;
+        const char* pw = password ? password : "";
+        if (!mupdf::ll_fz_authenticate_password(doc.get(), pw)) {
+            return 0;
+        }
+        {
+            std::lock_guard<std::mutex> lock(gPasswordMu);
+            gPasswords[filename] = pw;
+        }
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
 extern "C" __declspec(dllexport) int leaflet_pdf_inspect(
     const char* filename,
     int* out_page_count,
@@ -184,13 +242,13 @@ extern "C" __declspec(dllexport) int leaflet_pdf_inspect(
     if (out_is_cmyk) *out_is_cmyk = 0;
     if (out_needs_password) *out_needs_password = 0;
     try {
-        mupdf::ll_fz_register_document_handlers();
-        std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
-        if (!doc) return 0;
-        if (mupdf::ll_fz_needs_password(doc.get())) {
+        bool needsPw = false;
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename, &needsPw);
+        if (needsPw) {
             if (out_needs_password) *out_needs_password = 1;
             return 1;
         }
+        if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         *out_page_count = count;
         const int limit = (out_sizes_xy && max_pages > 0) ? (std::min)(count, max_pages) : 0;
@@ -287,10 +345,9 @@ extern "C" __declspec(dllexport) int leaflet_pdf_render_bgra(
     *out_stride = 0;
     *out_pixels = nullptr;
     try {
-        mupdf::ll_fz_register_document_handlers();
         mupdf::ll_fz_set_aa_level(8);
-        std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
-        if (!doc || mupdf::ll_fz_needs_password(doc.get())) return 0;
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
         std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
@@ -334,10 +391,9 @@ extern "C" __declspec(dllexport) int leaflet_pdf_render_overprint_bgra(
     *out_stride = 0;
     *out_pixels = nullptr;
     try {
-        mupdf::ll_fz_register_document_handlers();
         mupdf::ll_fz_set_aa_level(8);
-        std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
-        if (!doc || mupdf::ll_fz_needs_password(doc.get())) return 0;
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
         std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
@@ -431,10 +487,9 @@ extern "C" __declspec(dllexport) int leaflet_pdf_render_clip_bgra(
         out_actual_ltrb[3] = 0.0f;
     }
     try {
-        mupdf::ll_fz_register_document_handlers();
         mupdf::ll_fz_set_aa_level(8);
-        std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
-        if (!doc || mupdf::ll_fz_needs_password(doc.get())) return 0;
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
         std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
@@ -500,9 +555,8 @@ extern "C" __declspec(dllexport) int leaflet_pdf_search_page(
     *out_count = 0;
     if (query_utf8[0] == '\0') return 1;
     try {
-        mupdf::ll_fz_register_document_handlers();
-        std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
-        if (!doc || mupdf::ll_fz_needs_password(doc.get())) return 0;
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
         std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
@@ -550,9 +604,8 @@ extern "C" __declspec(dllexport) int leaflet_pdf_select_text(
     *out_rect_count = 0;
     if (out_utf8_text) *out_utf8_text = nullptr;
     try {
-        mupdf::ll_fz_register_document_handlers();
-        std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
-        if (!doc || mupdf::ll_fz_needs_password(doc.get())) return 0;
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
         std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
@@ -607,9 +660,8 @@ extern "C" __declspec(dllexport) int leaflet_pdf_outline(
     if (!filename || !out_json_utf8) return 0;
     *out_json_utf8 = nullptr;
     try {
-        mupdf::ll_fz_register_document_handlers();
-        std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
-        if (!doc || mupdf::ll_fz_needs_password(doc.get())) return 0;
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
         std::unique_ptr<fz_outline, OutlineDrop> root(mupdf::ll_fz_load_outline(doc.get()));
         std::string json = "[";
         if (root) {

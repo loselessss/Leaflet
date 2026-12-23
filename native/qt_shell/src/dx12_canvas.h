@@ -85,8 +85,11 @@ public:
     void fitPage();
     void actualSize();
     void goToPage(int pageIndex);
+    double scrollX() const { return scrollX_; }
+    double scrollY() const { return scrollY_; }
     void setScrollX(double x);
     void setScrollY(double y);
+    void applyViewState(int page, double zoom, double scrollX, double scrollY, bool twoPage, int rotation);
     QRectF currentPageVisibleFraction() const;
     void centerOnPageFraction(int pageIndex, const QPointF& normCenter);
 
@@ -241,6 +244,15 @@ private:
     bool inMotion_ = false;
     bool firstFrameEmitted_ = false;
     bool pendingInitialFitWidth_ = false;
+    struct PendingViewRestore {
+        bool active = false;
+        int page = 0;
+        double zoom = 1.0;
+        double scrollX = 0.0;
+        double scrollY = 0.0;
+        bool twoPage = false;
+        int rotation = 0;
+    } pendingViewRestore_;
 
     bool selecting_ = false;
     int selectionPage_ = -1;

@@ -13,14 +13,17 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -30,16 +33,25 @@
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QIcon>
+#include <QInputDialog>
 #include <QIntValidator>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPageLayout>
 #include <QPainter>
 #include <QPalette>
@@ -52,16 +64,19 @@
 #include <QPrinterInfo>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QProgressBar>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QRectF>
 #include <QResizeEvent>
 #include <QRunnable>
+#include <QSaveFile>
+#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSettings>
 #include <QShortcut>
 #include <QShowEvent>
-#include <QTabBar>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -70,20 +85,30 @@
 #include <QStyleOptionViewItem>
 #include <QStyledItemDelegate>
 #include <QTabBar>
+#include <QTabWidget>
+#include <QTextBrowser>
 #include <QThreadPool>
 #include <QToolBar>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QVersionNumber>
 #include <algorithm>
 #include <functional>
 #include <stack>
+#include <windows.h>
+
+#ifndef LEAFLET_APP_VERSION
+#define LEAFLET_APP_VERSION "1.41.6"
+#endif
 
 namespace {
 
 bool isSupportedDocument(const QString& path) {
     return path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) ||
+           path.endsWith(QStringLiteral(".ai"), Qt::CaseInsensitive) ||
+           path.endsWith(QStringLiteral(".eps"), Qt::CaseInsensitive) ||
            path.endsWith(QStringLiteral(".hwp"), Qt::CaseInsensitive) ||
            path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive);
 }
@@ -91,9 +116,47 @@ bool isSupportedDocument(const QString& path) {
 QString formatMainWindowTitle(const QString& docName = QString()) {
     const QString qaVer = qEnvironmentVariable("LEAFLET_QA_VERSION");
     const QString base = qaVer.isEmpty()
-                             ? QStringLiteral("Leaflet [Native Qt]")
+                             ? QStringLiteral("Leaflet")
                              : QStringLiteral("Leaflet [QA %1]").arg(qaVer);
     return docName.isEmpty() ? base : QStringLiteral("%1 — %2").arg(docName, base);
+}
+
+bool isMsixPackagedShell() {
+    using Fn = LONG (WINAPI*)(UINT32*, PWSTR);
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    if (!k32) return false;
+    auto fn = reinterpret_cast<Fn>(GetProcAddress(k32, "GetCurrentPackageFullName"));
+    if (!fn) return false;
+    UINT32 len = 0;
+    const LONG rc = fn(&len, nullptr);
+    return rc == 122 || rc == 0;
+}
+
+void applyWin32WindowIcons(QWidget* widget) {
+    if (!widget) return;
+    const HWND hwnd = reinterpret_cast<HWND>(widget->winId());
+    if (!hwnd) return;
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    HICON hBig = static_cast<HICON>(LoadImageW(
+        hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    HICON hSmall = static_cast<HICON>(LoadImageW(
+        hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    if (hBig) {
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hBig));
+    }
+    if (hSmall) {
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSmall));
+    }
+}
+
+QString readTextAsset(const QString& relativePath) {
+    const QString path = findAssetPath(relativePath);
+    if (path.isEmpty()) return {};
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    return QString::fromUtf8(f.readAll());
 }
 
 class ThumbnailDelegate : public QStyledItemDelegate {
@@ -710,8 +773,50 @@ bool ReaderTab::openPath(const QString& path, QString* errorOut) {
     return openPdfInternal(path, errorOut);
 }
 
+ReadingPosition ReaderTab::captureViewState() const {
+    ReadingPosition pos;
+    if (!canvas_ || !canvas_->hasDocument()) return pos;
+    pos.page = canvas_->currentPage();
+    pos.zoom = canvas_->zoom();
+    pos.scrollX = canvas_->scrollX();
+    pos.scrollY = canvas_->scrollY();
+    pos.twoPage = canvas_->isTwoPageMode();
+    pos.rotation = canvas_->viewRotation();
+    pos.valid = true;
+    return pos;
+}
+
+void ReaderTab::applyViewState(const ReadingPosition& pos) {
+    if (!canvas_ || !canvas_->hasDocument() || !pos.valid) return;
+    canvas_->applyViewState(pos.page, pos.zoom, pos.scrollX, pos.scrollY, pos.twoPage, pos.rotation);
+}
+
 bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
-    const PdfInfo info = PdfBridge::instance().inspect(pdfPath);
+    PdfInfo info = PdfBridge::instance().inspect(pdfPath);
+    bool wasEncrypted = false;
+    if (!info.ok && info.needsPassword) {
+        wasEncrypted = true;
+        QString prompt = QStringLiteral("이 문서는 암호로 보호되어 있습니다.\n암호를 입력하세요:");
+        while (true) {
+            bool accepted = false;
+            const QString pw = QInputDialog::getText(
+                this,
+                QStringLiteral("PDF 암호 입력"),
+                prompt,
+                QLineEdit::Password,
+                QString(),
+                &accepted);
+            if (!accepted) {
+                if (errorOut) *errorOut = QStringLiteral("암호 입력이 취소되었습니다.");
+                return false;
+            }
+            if (PdfBridge::instance().authenticate(pdfPath, pw)) {
+                info = PdfBridge::instance().inspect(pdfPath);
+                break;
+            }
+            prompt = QStringLiteral("암호가 올바르지 않습니다.\n다시 입력하세요:");
+        }
+    }
     if (!info.ok) {
         if (errorOut) *errorOut = info.error;
         return false;
@@ -720,6 +825,9 @@ bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
     renderPdfPath_ = pdfPath;
     navHistory_ = {0};
     navHistoryIdx_ = 0;
+    if (wasEncrypted) {
+        canvas_->setCpuMode(true);
+    }
     canvas_->setDocument(renderPdfPath_, info);
     populateThumbnails();
     startOutlineLoad();
@@ -733,7 +841,7 @@ bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) 
     const QString rhwp = QDir(nativeDir).filePath(QStringLiteral("rhwp.exe"));
     if (!QFileInfo::exists(rhwp)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("%1 변환기(rhwp.exe)를 찾을 수 없습니다.").arg(label);
+            *errorOut = QStringLiteral("%1 문서 변환기를 찾을 수 없습니다.").arg(label);
         }
         return false;
     }
@@ -1183,26 +1291,45 @@ MainWindow::MainWindow(bool smokeMode, QWidget* parent)
                           Qt::WindowSystemMenuHint | Qt::WindowMinMaxButtonsHint)
     , smokeMode_(smokeMode)
     , sceneService_(new SceneService(this)) {
+    embeddedMode_ = QCoreApplication::arguments().contains(QStringLiteral("--embedded"));
     const QString themePref = settings_.themeMode();
     darkTheme_ = (themePref == QStringLiteral("dark")) ||
                  (themePref == QStringLiteral("system") && SettingsStore::isSystemDarkTheme());
     cpuDefault_ = (settings_.renderBackend() == QStringLiteral("cpu"));
 
     setWindowTitle(formatMainWindowTitle());
+    if (!qApp->windowIcon().isNull()) {
+        setWindowIcon(qApp->windowIcon());
+    }
     resize(1240, 840);
     setMinimumSize(720, 480);
     setAcceptDrops(true);
+    applySceneDiskCacheSetting();
     setupUi();
     applyFluentTheme(qApp, darkTheme_);
     if (chrome_) chrome_->applyTheme(darkTheme_);
     homePage_->applyTheme(darkTheme_);
     syncAppearanceActions();
     syncToolbar();
+
+    sessionSaveTimer_.setSingleShot(true);
+    sessionSaveTimer_.setInterval(1500);
+    connect(&sessionSaveTimer_, &QTimer::timeout, this, &MainWindow::persistSessionAndPositions);
 }
 
 void MainWindow::showEvent(QShowEvent* event) {
     QMainWindow::showEvent(event);
+    applyWin32WindowIcons(this);
     applyWindows11RoundedCorners(this);
+    applyWindowDarkTitleBar(this, darkTheme_);
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    sessionSaveTimer_.stop();
+    if (!smokeMode_ && !embeddedMode_) {
+        persistSessionAndPositions();
+    }
+    QMainWindow::closeEvent(event);
 }
 
 bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result) {
@@ -1213,6 +1340,26 @@ bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == captionTabBar_ && captionTabBar_) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            if (me->button() == Qt::LeftButton) {
+                tabDragIndex_ = captionTabBar_->tabAt(me->pos());
+                tabDragStartPos_ = me->pos();
+                tabDragActive_ = (tabDragIndex_ >= 0);
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease && tabDragActive_) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            const int idx = tabDragIndex_;
+            const int dy = std::abs(me->pos().y() - tabDragStartPos_.y());
+            tabDragActive_ = false;
+            tabDragIndex_ = -1;
+            if (idx >= 0 && idx < tabs_->count() && dy > 44 && !captionTabBar_->rect().adjusted(-12, -28, 12, 28).contains(me->pos())) {
+                detachTabToNewWindow(idx);
+                return true;
+            }
+        }
+    }
     if (watched == pageJumpEdit_ && pageJumpEdit_) {
         if (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress) {
             QTimer::singleShot(0, pageJumpEdit_, &QLineEdit::selectAll);
@@ -1237,6 +1384,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
 void MainWindow::setupUi() {
     captionTabBar_ = new QTabBar(this);
     captionTabBar_->setContextMenuPolicy(Qt::CustomContextMenu);
+    captionTabBar_->installEventFilter(this);
     connect(captionTabBar_, &QWidget::customContextMenuRequested,
             this, &MainWindow::onTabBarContextMenu);
 
@@ -1259,11 +1407,14 @@ void MainWindow::setupUi() {
     reopenTabAct_->setShortcutContext(Qt::WindowShortcut);
     reopenTabAct_->setEnabled(false);
     connect(reopenTabAct_, &QAction::triggered, this, [this]() {
-        while (!closedTabPaths_.isEmpty()) {
-            const QString p = closedTabPaths_.takeLast();
-            reopenTabAct_->setEnabled(!closedTabPaths_.isEmpty());
-            if (QFileInfo::exists(p)) {
-                openDocument(p);
+        while (!closedTabs_.isEmpty()) {
+            const SessionTabState closed = closedTabs_.takeLast();
+            reopenTabAct_->setEnabled(!closedTabs_.isEmpty());
+            if (QFileInfo::exists(closed.path)) {
+                openDocument(closed.path, closed.view.valid ? &closed.view : nullptr);
+                if (auto* tab = currentTab(); tab && !closed.sidebarMode.isEmpty()) {
+                    tab->setSidebarMode(closed.sidebarMode);
+                }
                 return;
             }
         }
@@ -1279,6 +1430,18 @@ void MainWindow::setupUi() {
     newTabAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
     newTabAct_->setShortcutContext(Qt::WindowShortcut);
     connect(newTabAct_, &QAction::triggered, this, &MainWindow::onOpenDialog);
+
+    newWindowAct_ = new QAction(fluentIcon(QStringLiteral("external")), QStringLiteral("새 창"), this);
+    newWindowAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
+    newWindowAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(newWindowAct_, &QAction::triggered, this, [this]() {
+        QStringList args{QStringLiteral("--new-window")};
+        if (embeddedMode_) args.append(QStringLiteral("--embedded"));
+        if (QCoreApplication::arguments().contains(QStringLiteral("--read-only"))) {
+            args.append(QStringLiteral("--read-only"));
+        }
+        QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
+    });
 
     printAct_ = new QAction(fluentIcon(QStringLiteral("print")), QStringLiteral("인쇄..."), this);
     printAct_->setShortcut(QKeySequence::Print);
@@ -1613,12 +1776,19 @@ void MainWindow::setupUi() {
     helpAct_->setShortcutContext(Qt::WindowShortcut);
     connect(helpAct_, &QAction::triggered, this, &MainWindow::showHelpDialog);
 
+    licenseAct_ = new QAction(fluentIcon(QStringLiteral("license")), QStringLiteral("오픈소스 라이선스..."), this);
+    connect(licenseAct_, &QAction::triggered, this, &MainWindow::showLicensesDialog);
+
+    checkUpdateAct_ = new QAction(fluentIcon(QStringLiteral("update")), QStringLiteral("업데이트 확인..."), this);
+    checkUpdateAct_->setVisible(!embeddedMode_ && !isMsixPackagedShell());
+    connect(checkUpdateAct_, &QAction::triggered, this, [this]() { checkForUpdates(false); });
+
     aboutAct_ = new QAction(fluentIcon(QStringLiteral("info")), QStringLiteral("Leaflet 정보..."), this);
     connect(aboutAct_, &QAction::triggered, this, [this]() {
         QMessageBox::about(
             this,
             QStringLiteral("Leaflet 정보"),
-            QStringLiteral("Leaflet v1.41.5\nNative Qt 6 + DirectX 12 + MuPDF 리더")
+            QStringLiteral("Leaflet v%1\nPDF 리더 · 편집기").arg(QStringLiteral(LEAFLET_APP_VERSION))
         );
     });
 
@@ -1689,7 +1859,9 @@ void MainWindow::setupUi() {
     stack_ = new QStackedWidget(this);
     homePage_ = new HomePage(&settings_, smokeMode_, stack_);
     connect(homePage_, &HomePage::openFileDialogRequested, this, &MainWindow::onOpenDialog);
-    connect(homePage_, &HomePage::openPathRequested, this, &MainWindow::openDocument);
+    connect(homePage_, &HomePage::openPathRequested, this, [this](const QString& path) {
+        openDocument(path);
+    });
     connect(homePage_, &HomePage::backToDocumentRequested, this, &MainWindow::showTabs);
     connect(homePage_, &HomePage::openEditorRequested, this, [this]() {
         openEditor();
@@ -1814,6 +1986,7 @@ void MainWindow::buildMenus() {
     fileMenu->addAction(reopenTabAct_);
     fileMenu->addAction(openAct_);
     fileMenu->addAction(newTabAct_);
+    fileMenu->addAction(newWindowAct_);
     fileMenu->addAction(printAct_);
     fileMenu->addSeparator();
     recentMenu_ = fileMenu->addMenu(fluentIcon(QStringLiteral("recent")), QStringLiteral("최근 파일"));
@@ -1866,8 +2039,8 @@ void MainWindow::buildMenus() {
     rendererGroup_ = new QActionGroup(rendererMenu);
     rendererGroup_->setExclusive(true);
     renderAutoAct_ = rendererMenu->addAction(QStringLiteral("자동 (권장)"));
-    renderGpuAct_ = rendererMenu->addAction(QStringLiteral("GPU (DirectX 12)"));
-    renderCpuAct_ = rendererMenu->addAction(QStringLiteral("CPU (MuPDF)"));
+    renderGpuAct_ = rendererMenu->addAction(QStringLiteral("GPU"));
+    renderCpuAct_ = rendererMenu->addAction(QStringLiteral("CPU"));
     for (QAction* act : {renderAutoAct_, renderGpuAct_, renderCpuAct_}) {
         act->setCheckable(true);
         rendererGroup_->addAction(act);
@@ -2023,6 +2196,11 @@ void MainWindow::buildMenus() {
     QMenu* helpMenu = menuBar_->addMenu(QStringLiteral("도움말(&H)"));
     helpMenu->addAction(helpAct_);
     helpMenu->addAction(preferencesAct_);
+    if (!embeddedMode_ && !isMsixPackagedShell()) {
+        helpMenu->addAction(checkUpdateAct_);
+    }
+    helpMenu->addSeparator();
+    helpMenu->addAction(licenseAct_);
     helpMenu->addAction(aboutAct_);
 
     chrome_->setMenuBar(menuBar_);
@@ -2037,18 +2215,46 @@ void MainWindow::rebuildRecentMenu() {
         empty->setEnabled(false);
         return;
     }
-    const int limit = std::min<int>(12, static_cast<int>(paths.size()));
+    const int limit = std::min<int>(30, static_cast<int>(paths.size()));
     for (int i = 0; i < limit; ++i) {
         const QString& path = paths[i];
-        QAction* act = recentMenu_->addAction(QFileInfo(path).fileName());
+        const QFileInfo fi(path);
+        const QString parentName = fi.dir().dirName();
+        const QString label = parentName.isEmpty()
+                                  ? fi.fileName()
+                                  : QStringLiteral("%1 — %2").arg(fi.fileName(), parentName);
+        QAction* act = recentMenu_->addAction(label);
         act->setToolTip(QDir::toNativeSeparators(path));
         connect(act, &QAction::triggered, this, [this, path]() { openDocument(path); });
     }
+    recentMenu_->addSeparator();
+    QAction* clearAct = recentMenu_->addAction(QStringLiteral("목록 지우기"));
+    connect(clearAct, &QAction::triggered, this, [this]() {
+        const QStringList all = settings_.recentFiles();
+        for (const QString& p : all) {
+            settings_.removeRecent(p);
+        }
+        homePage_->refresh();
+    });
 }
 
 void MainWindow::rebuildFavMenu() {
     if (!favMenu_) return;
     favMenu_->clear();
+    if (auto* tab = currentTab(); tab && !tab->displayPath().isEmpty()) {
+        const QString curPath = tab->displayPath();
+        const bool isFav = settings_.isFavorite(curPath);
+        QAction* toggleCur = favMenu_->addAction(
+            fluentIcon(isFav ? QStringLiteral("star_filled") : QStringLiteral("star")),
+            isFav ? QStringLiteral("현재 파일을 즐겨찾기에서 제거")
+                  : QStringLiteral("현재 파일을 즐겨찾기에 추가"));
+        connect(toggleCur, &QAction::triggered, this, [this, curPath]() {
+            settings_.toggleFavorite(curPath);
+            homePage_->refresh();
+            syncToolbar();
+        });
+        favMenu_->addSeparator();
+    }
     const QStringList paths = settings_.favorites();
     if (paths.isEmpty()) {
         QAction* empty = favMenu_->addAction(QStringLiteral("(즐겨찾기 없음)"));
@@ -2056,7 +2262,12 @@ void MainWindow::rebuildFavMenu() {
         return;
     }
     for (const QString& path : paths) {
-        QAction* act = favMenu_->addAction(QFileInfo(path).fileName());
+        const QFileInfo fi(path);
+        const QString parentName = fi.dir().dirName();
+        const QString label = parentName.isEmpty()
+                                  ? fi.fileName()
+                                  : QStringLiteral("%1 — %2").arg(fi.fileName(), parentName);
+        QAction* act = favMenu_->addAction(label);
         act->setToolTip(QDir::toNativeSeparators(path));
         connect(act, &QAction::triggered, this, [this, path]() { openDocument(path); });
     }
@@ -2311,8 +2522,8 @@ void MainWindow::showPreferencesDialog() {
 
     auto* backendCombo = new QComboBox(perfGroup);
     backendCombo->addItem(QStringLiteral("자동 (권장)"), QStringLiteral("auto"));
-    backendCombo->addItem(QStringLiteral("GPU (DirectX 12)"), QStringLiteral("gpu"));
-    backendCombo->addItem(QStringLiteral("CPU (MuPDF)"), QStringLiteral("cpu"));
+    backendCombo->addItem(QStringLiteral("GPU"), QStringLiteral("gpu"));
+    backendCombo->addItem(QStringLiteral("CPU"), QStringLiteral("cpu"));
     const int beIdx = backendCombo->findData(settings_.renderBackend());
     backendCombo->setCurrentIndex(beIdx >= 0 ? beIdx : 0);
     perfForm->addRow(QStringLiteral("화면 렌더러"), backendCombo);
@@ -2371,8 +2582,11 @@ void MainWindow::showPreferencesDialog() {
     auto* silentCheck = new QCheckBox(QStringLiteral("업데이트 설치 시 추가 확인 없이 진행"), updateGroup);
     silentCheck->setChecked(settings_.silentInstallEnabled());
     updateForm->addRow(QStringLiteral("자동 업데이트"), silentCheck);
+    auto* defaultAppBtn = new QPushButton(QStringLiteral("PDF 기본 앱 / 브라우저 설정..."), updateGroup);
+    connect(defaultAppBtn, &QPushButton::clicked, this, &MainWindow::showDefaultAppDialog);
+    updateForm->addRow(QStringLiteral("기본 앱"), defaultAppBtn);
     bodyLayout->addWidget(updateGroup);
-    updateGroup->setVisible(!QCoreApplication::arguments().contains("--embedded"));
+    updateGroup->setVisible(!embeddedMode_);
 
     bodyLayout->addStretch(1);
     scroll->setWidget(body);
@@ -2415,9 +2629,10 @@ void MainWindow::showPreferencesDialog() {
         settings_.setRenderDiagnostics(diagCheck->isChecked());
         settings_.setRenderCacheMb(renderCacheCombo->currentData().toInt());
         settings_.setDiskCacheMb(diskCacheCombo->currentData().toInt());
+        applySceneDiskCacheSetting();
         settings_.setStartupWorkspace(workspaceCombo->currentData().toString());
         settings_.setUiLanguage(langCombo->currentData().toString());
-        if (!QCoreApplication::arguments().contains("--embedded")) settings_.setSilentInstallEnabled(silentCheck->isChecked());
+        if (!embeddedMode_) settings_.setSilentInstallEnabled(silentCheck->isChecked());
     }
     applyAppearanceChoice(themeCombo->currentData().toString());
     selectPageScrollMode(scrollCombo->currentData().toString());
@@ -2828,22 +3043,446 @@ void MainWindow::openEditor(const QString& pdfPath) {
 }
 
 void MainWindow::showHelpDialog() {
-    QMessageBox::information(
-        this,
-        QStringLiteral("Leaflet 사용법"),
-        QStringLiteral(
-            "주요 단축키\n\n"
-            "• Ctrl+O: 문서 열기  /  Ctrl+W: 탭 닫기\n"
-            "• Ctrl+F, F3, Shift+F3: 문서 검색 및 이동\n"
-            "• Ctrl+= / Ctrl+-: 확대 · 축소  /  Alt+= / Alt+-: 1% 미세 조절\n"
-            "• Ctrl+0: 폭 맞춤  /  Ctrl+9: 쪽 맞춤  /  Ctrl+1: 100%\n"
-            "• Ctrl+Shift+2: 두 장 보기  /  Ctrl+[ / ]: 보기 회전\n"
-            "• PgUp / PgDown, 방향키, Space+드래그: 이동\n"
-            "• Ctrl+G: 페이지 번호로 바로 이동\n"
-            "• Alt+Left / Alt+Right: 이전/다음 보기 위치\n"
-            "• Ctrl+Shift+B: 왼쪽 패널 전환\n"
-            "• F5: 프레젠테이션 모드  /  F11: 전체화면")
-    );
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Leaflet 사용법"));
+    dlg.resize(620, 520);
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* browser = new QTextBrowser(&dlg);
+    browser->setOpenExternalLinks(true);
+    browser->setHtml(QStringLiteral(
+        "<h2>Leaflet v%1 사용 안내</h2>"
+        "<h3>문서 열기 및 탭</h3>"
+        "<ul>"
+        "<li><b>Ctrl+O</b>: PDF·AI·EPS·HWP·HWPX 열기 (다중 선택 가능)</li>"
+        "<li><b>Ctrl+T / Ctrl+W / Ctrl+Shift+T</b>: 새 탭 / 탭 닫기 / 닫은 탭 다시 열기</li>"
+        "<li><b>Ctrl+Shift+N</b>: 새 창 열기 (탭을 위로/아래로 끌어 분리 가능)</li>"
+        "<li><b>Ctrl+E</b>: PDF 편집 창에서 열기</li>"
+        "</ul>"
+        "<h3>이동 및 확대/축소</h3>"
+        "<ul>"
+        "<li><b>Ctrl+= / Ctrl+-</b> 또는 <b>Ctrl+휠</b>: 확대 / 축소</li>"
+        "<li><b>Alt+= / Alt+-</b> 또는 <b>Alt+휠</b>: 1%% 미세 확대 / 축소</li>"
+        "<li><b>Ctrl+0 / Ctrl+9 / Ctrl+1</b>: 폭 맞춤 / 쪽 맞춤 / 100%%</li>"
+        "<li><b>Ctrl+Shift+2</b>: 두 장 보기 &nbsp;/&nbsp; <b>Ctrl+[ / Ctrl+]</b>: 보기 회전</li>"
+        "<li><b>Ctrl+G</b>: 페이지 번호로 바로 이동</li>"
+        "<li><b>PgUp / PgDown, 방향키, Space+드래그</b>: 화면 이동</li>"
+        "<li><b>Alt+Left / Alt+Right</b>: 이전 / 다음 보기 위치</li>"
+        "</ul>"
+        "<h3>검색 · 출력 · 보기</h3>"
+        "<ul>"
+        "<li><b>Ctrl+F / F3 / Shift+F3</b>: 문서 내 찾기 및 이동</li>"
+        "<li><b>Ctrl+P</b>: 인쇄 미리보기 및 오버프린트(Overprint) 확인</li>"
+        "<li><b>Ctrl+Shift+B</b>: 왼쪽 패널 전환 (미리보기 / 책갈피 / 찾기)</li>"
+        "<li><b>F5 / F11</b>: 프레젠테이션 / 전체화면</li>"
+        "<li><b>Ctrl+,</b>: 환경설정</li>"
+        "</ul>"
+        "<p style='color:#666'>열어 둔 탭, 창 크기·위치, 문서별 마지막 읽은 페이지와 배율은 종료 시 자동 저장되어 다음 실행에서 복원됩니다.</p>"
+    ).arg(QStringLiteral(LEAFLET_APP_VERSION)));
+    layout->addWidget(browser, 1);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
+    layout->addWidget(buttons);
+    applyWindowDarkTitleBar(&dlg, darkTheme_);
+    dlg.exec();
+}
+
+void MainWindow::showLicensesDialog() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("오픈소스 라이선스"));
+    dlg.resize(740, 560);
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* tabs = new QTabWidget(&dlg);
+    const QString sourceUrl = QStringLiteral("https://github.com/loselessss/Leaflet/releases/tag/v%1")
+                                  .arg(QStringLiteral(LEAFLET_APP_VERSION));
+    auto addTextTab = [tabs](const QString& title, const QString& content, bool html = false) {
+        auto* view = new QTextBrowser(tabs);
+        view->setOpenExternalLinks(true);
+        if (html) {
+            view->setHtml(content);
+        } else {
+            view->setPlainText(content.isEmpty() ? QStringLiteral("(라이선스 파일을 찾을 수 없습니다.)") : content);
+        }
+        tabs->addTab(view, title);
+    };
+    const QString summaryHtml = QStringLiteral(
+        "<h3>Leaflet v%1</h3>"
+        "<p>Copyright (c) 2026 loselessss and contributors · MIT License</p>"
+        "<p>이 소프트웨어는 PDF 문서 처리 및 렌더링을 위해 오픈소스 라이브러리를 사용합니다. "
+        "해당 버전의 소스 코드 및 의존성 안내는 아래에서 확인할 수 있습니다.</p>"
+        "<p><a href='%2'>%2</a></p>"
+    ).arg(QStringLiteral(LEAFLET_APP_VERSION), sourceUrl);
+    addTextTab(QStringLiteral("요약"), summaryHtml, true);
+    addTextTab(QStringLiteral("MIT (Leaflet)"), readTextAsset(QStringLiteral("LICENSE")));
+    addTextTab(QStringLiteral("라이선스 목록"), readTextAsset(QStringLiteral("LICENSES.md")));
+    addTextTab(QStringLiteral("AGPL-3.0"), readTextAsset(QStringLiteral("licenses/AGPL-3.0.txt")));
+    addTextTab(QStringLiteral("GPL-3.0"), readTextAsset(QStringLiteral("licenses/GPL-3.0.txt")));
+    addTextTab(QStringLiteral("LGPL-3.0"), readTextAsset(QStringLiteral("licenses/LGPL-3.0.txt")));
+    addTextTab(QStringLiteral("Apache-2.0"), readTextAsset(QStringLiteral("licenses/Apache-2.0.txt")));
+    addTextTab(QStringLiteral("소스 안내"), readTextAsset(QStringLiteral("SOURCE_CODE.md")));
+    layout->addWidget(tabs, 1);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
+    layout->addWidget(buttons);
+    applyWindowDarkTitleBar(&dlg, darkTheme_);
+    dlg.exec();
+}
+
+void MainWindow::showDefaultAppDialog() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("PDF 기본 앱 / 브라우저 설정"));
+    dlg.resize(480, 290);
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* desc = new QLabel(
+        QStringLiteral("Windows 기본 앱에서 PDF 연결 프로그램을 선택하거나, 브라우저에서 PDF를 외부 앱(Leaflet)으로 열도록 사용자별 정책(HKCU)을 전환합니다."),
+        &dlg);
+    desc->setWordWrap(true);
+    layout->addWidget(desc);
+
+    auto* winBtn = new QPushButton(QStringLiteral("Windows 기본 앱 설정 열기"), &dlg);
+    winBtn->setProperty("accent", true);
+    connect(winBtn, &QPushButton::clicked, &dlg, []() {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:defaultapps")));
+    });
+    layout->addWidget(winBtn);
+
+    auto* edgeCheck = new QCheckBox(QStringLiteral("Microsoft Edge에서 PDF를 항상 외부 앱으로 열기"), &dlg);
+    auto* chromeCheck = new QCheckBox(QStringLiteral("Google Chrome에서 PDF를 항상 외부 앱으로 열기"), &dlg);
+    QSettings edgeReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Microsoft\\Edge"), QSettings::NativeFormat);
+    QSettings chromeReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Google\\Chrome"), QSettings::NativeFormat);
+    edgeCheck->setChecked(edgeReg.value(QStringLiteral("AlwaysOpenPdfExternally"), 0).toInt() == 1);
+    chromeCheck->setChecked(chromeReg.value(QStringLiteral("AlwaysOpenPdfExternally"), 0).toInt() == 1);
+    layout->addSpacing(8);
+    layout->addWidget(edgeCheck);
+    layout->addWidget(chromeCheck);
+    auto* note = new QLabel(QStringLiteral("※ 브라우저 정책 변경은 브라우저를 다시 시작하면 반영됩니다."), &dlg);
+    note->setObjectName(QStringLiteral("subtitle"));
+    layout->addWidget(note);
+    layout->addStretch(1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    layout->addWidget(buttons);
+    applyWindowDarkTitleBar(&dlg, darkTheme_);
+    if (dlg.exec() == QDialog::Accepted) {
+        if (edgeCheck->isChecked()) {
+            edgeReg.setValue(QStringLiteral("AlwaysOpenPdfExternally"), 1);
+        } else {
+            edgeReg.remove(QStringLiteral("AlwaysOpenPdfExternally"));
+        }
+        if (chromeCheck->isChecked()) {
+            chromeReg.setValue(QStringLiteral("AlwaysOpenPdfExternally"), 1);
+        } else {
+            chromeReg.remove(QStringLiteral("AlwaysOpenPdfExternally"));
+        }
+        edgeReg.sync();
+        chromeReg.sync();
+        statusBar()->showMessage(QStringLiteral("브라우저 PDF 설정을 저장했습니다."), 3000);
+    }
+}
+
+void MainWindow::applySceneDiskCacheSetting() {
+    if (!sceneService_) return;
+    if (smokeMode_ || embeddedMode_) {
+        sceneService_->setDiskCache(QString(), 0);
+        return;
+    }
+    const qint64 bytes = static_cast<qint64>(settings_.diskCacheMb()) * 1024LL * 1024LL;
+    sceneService_->setDiskCache(settings_.sceneCacheDbPath(), bytes);
+}
+
+void MainWindow::scheduleSessionSave() {
+    if (smokeMode_ || embeddedMode_) return;
+    sessionSaveTimer_.start();
+}
+
+SessionState MainWindow::captureSessionState() const {
+    SessionState state;
+    const QRect g = isMaximized() ? normalGeometry() : geometry();
+    if (g.width() >= 400 && g.height() >= 300) {
+        state.x = g.x();
+        state.y = g.y();
+        state.width = g.width();
+        state.height = g.height();
+        state.hasGeometry = true;
+    }
+    state.maximized = isMaximized();
+    state.activeIndex = tabs_ ? tabs_->currentIndex() : -1;
+    if (tabs_) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
+                SessionTabState ts;
+                ts.path = tab->displayPath();
+                ts.sidebarMode = tab->sidebarMode();
+                ts.view = tab->captureViewState();
+                state.tabs.append(ts);
+            }
+        }
+    }
+    return state;
+}
+
+void MainWindow::persistSessionAndPositions() {
+    if (smokeMode_ || embeddedMode_) return;
+    const SessionState state = captureSessionState();
+    settings_.saveSession(state);
+    for (const SessionTabState& ts : state.tabs) {
+        if (!ts.path.isEmpty() && ts.view.valid) {
+            settings_.saveReadingPosition(ts.path, ts.view);
+        }
+    }
+}
+
+void MainWindow::startSingleInstanceServer(const QString& serverName) {
+    if (singleInstanceServer_ || serverName.isEmpty()) return;
+    QLocalServer::removeServer(serverName);
+    singleInstanceServer_ = new QLocalServer(this);
+    if (!singleInstanceServer_->listen(serverName)) {
+        delete singleInstanceServer_;
+        singleInstanceServer_ = nullptr;
+        return;
+    }
+    connect(singleInstanceServer_, &QLocalServer::newConnection, this, [this]() {
+        while (QLocalSocket* client = singleInstanceServer_->nextPendingConnection()) {
+            connect(client, &QLocalSocket::readyRead, this, [this, client]() {
+                const QByteArray raw = client->readAll();
+                for (const QByteArray& line : raw.split('\n')) {
+                    if (line.trimmed().isEmpty()) continue;
+                    const QJsonDocument doc = QJsonDocument::fromJson(line);
+                    if (!doc.isObject()) continue;
+                    const QJsonArray paths = doc.object().value(QStringLiteral("paths")).toArray();
+                    for (const QJsonValue& val : paths) {
+                        const QString p = val.toString();
+                        if (!p.isEmpty() && isSupportedDocument(p) && QFileInfo::exists(p)) {
+                            openDocument(p);
+                        }
+                    }
+                    if (isMinimized()) showNormal();
+                    raise();
+                    activateWindow();
+                }
+            });
+            connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+        }
+    });
+}
+
+void MainWindow::restoreStartupSession(const QString& initialPdf, bool restoreSessionTabs) {
+    if (smokeMode_ || embeddedMode_) {
+        if (!initialPdf.isEmpty()) openDocument(initialPdf);
+        return;
+    }
+    SessionState state = settings_.takeUpdateSession();
+    const bool fromUpdate = !state.tabs.isEmpty() || state.hasGeometry;
+    if (!fromUpdate) {
+        state = settings_.loadSession();
+    }
+    if (state.hasGeometry) {
+        QRect rect(state.x, state.y, state.width, state.height);
+        bool onScreen = false;
+        for (QScreen* s : QGuiApplication::screens()) {
+            if (s && s->availableGeometry().intersects(rect)) {
+                onScreen = true;
+                break;
+            }
+        }
+        if (onScreen) {
+            setGeometry(rect);
+        } else {
+            resize(std::min(state.width, 1400), std::min(state.height, 900));
+        }
+    }
+    if (state.maximized) {
+        setWindowState(windowState() | Qt::WindowMaximized);
+    }
+
+    if (restoreSessionTabs || fromUpdate) {
+        int restoredActive = -1;
+        for (int i = 0; i < state.tabs.size(); ++i) {
+            const SessionTabState& ts = state.tabs[i];
+            if (ts.path.isEmpty() || !QFileInfo::exists(ts.path) || !isSupportedDocument(ts.path)) {
+                continue;
+            }
+            if (openDocument(ts.path, ts.view.valid ? &ts.view : nullptr)) {
+                if (auto* tab = currentTab(); tab && !ts.sidebarMode.isEmpty()) {
+                    tab->setSidebarMode(ts.sidebarMode);
+                }
+                if (i == state.activeIndex) {
+                    restoredActive = tabs_->currentIndex();
+                }
+            }
+        }
+        if (restoredActive >= 0 && restoredActive < tabs_->count()) {
+            tabs_->setCurrentIndex(restoredActive);
+            showTabs();
+        }
+    }
+
+    if (!initialPdf.isEmpty() && QFileInfo::exists(initialPdf)) {
+        openDocument(initialPdf);
+    }
+}
+
+void MainWindow::scheduleAutoUpdateCheck() {
+    if (smokeMode_ || embeddedMode_ || isMsixPackagedShell()) return;
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    if (now - settings_.lastUpdateCheckEpoch() < 86400) return;
+    QTimer::singleShot(4000, this, [this]() { checkForUpdates(true); });
+}
+
+void MainWindow::checkForUpdates(bool silent) {
+    if (smokeMode_ || embeddedMode_ || isMsixPackagedShell() || updateCheckInFlight_) return;
+    if (!network_) {
+        network_ = new QNetworkAccessManager(this);
+    }
+    updateCheckInFlight_ = true;
+    settings_.setLastUpdateCheckEpoch(QDateTime::currentSecsSinceEpoch());
+    QNetworkRequest req(QUrl(QStringLiteral("https://api.github.com/repos/loselessss/Leaflet/releases/latest")));
+    req.setRawHeader("User-Agent", QByteArray("Leaflet/") + QByteArrayLiteral(LEAFLET_APP_VERSION));
+    req.setRawHeader("Accept", "application/vnd.github+json");
+    QNetworkReply* reply = network_->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, silent]() {
+        updateCheckInFlight_ = false;
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            if (!silent) {
+                QMessageBox::warning(
+                    this,
+                    QStringLiteral("업데이트 확인 실패"),
+                    QStringLiteral("최신 버전 정보를 확인할 수 없습니다.\n%1").arg(reply->errorString()));
+            }
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject()) return;
+        const QJsonObject rel = doc.object();
+        const QString tag = rel.value(QStringLiteral("tag_name")).toString();
+        const QString remoteVerStr = tag.startsWith(QLatin1Char('v')) ? tag.mid(1) : tag;
+        const QVersionNumber curVer = QVersionNumber::fromString(QStringLiteral(LEAFLET_APP_VERSION));
+        const QVersionNumber remVer = QVersionNumber::fromString(remoteVerStr);
+        if (remVer <= curVer) {
+            if (!silent) {
+                QMessageBox::information(
+                    this,
+                    QStringLiteral("업데이트 확인"),
+                    QStringLiteral("현재 최신 버전(v%1)을 사용 중입니다.").arg(QStringLiteral(LEAFLET_APP_VERSION)));
+            }
+            return;
+        }
+        const QString expectedName = QStringLiteral("Leaflet_Setup_%1.exe").arg(remoteVerStr);
+        QString downloadUrl;
+        const QJsonArray assets = rel.value(QStringLiteral("assets")).toArray();
+        for (const QJsonValue& a : assets) {
+            const QJsonObject obj = a.toObject();
+            if (obj.value(QStringLiteral("name")).toString() == expectedName) {
+                downloadUrl = obj.value(QStringLiteral("browser_download_url")).toString();
+                break;
+            }
+        }
+        if (downloadUrl.isEmpty()) {
+            if (!silent) {
+                QDesktopServices::openUrl(QUrl(rel.value(QStringLiteral("html_url")).toString()));
+            }
+            return;
+        }
+        showUpdateDialog(remoteVerStr, rel.value(QStringLiteral("body")).toString(), downloadUrl);
+    });
+}
+
+void MainWindow::showUpdateDialog(
+    const QString& version, const QString& notes, const QString& installerUrl) {
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Leaflet 업데이트"));
+    dlg.resize(520, 380);
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* head = new QLabel(
+        QStringLiteral("<b>새 버전(v%1)을 사용할 수 있습니다.</b><br>현재 버전: v%2")
+            .arg(version, QStringLiteral(LEAFLET_APP_VERSION)),
+        &dlg);
+    layout->addWidget(head);
+    auto* notesView = new QTextBrowser(&dlg);
+    notesView->setPlainText(notes.isEmpty() ? QStringLiteral("(릴리스 노트 없음)") : notes);
+    layout->addWidget(notesView, 1);
+    auto* bar = new QProgressBar(&dlg);
+    bar->setVisible(false);
+    layout->addWidget(bar);
+
+    auto* btnRow = new QHBoxLayout();
+    auto* dlBtn = new QPushButton(QStringLiteral("다운로드 및 설치"), &dlg);
+    dlBtn->setProperty("accent", true);
+    auto* laterBtn = new QPushButton(QStringLiteral("나중에"), &dlg);
+    btnRow->addStretch(1);
+    btnRow->addWidget(laterBtn);
+    btnRow->addWidget(dlBtn);
+    layout->addLayout(btnRow);
+    connect(laterBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+    QPointer<QNetworkReply> activeReply;
+    connect(dlBtn, &QPushButton::clicked, &dlg, [&]() {
+        dlBtn->setEnabled(false);
+        bar->setVisible(true);
+        bar->setRange(0, 0);
+        const QString targetPath = QDir::temp().filePath(QStringLiteral("Leaflet_Setup_%1.exe").arg(version));
+        QNetworkRequest req{QUrl(installerUrl)};
+        req.setRawHeader("User-Agent", QByteArray("Leaflet/") + QByteArrayLiteral(LEAFLET_APP_VERSION));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        activeReply = network_->get(req);
+        connect(activeReply, &QNetworkReply::downloadProgress, &dlg, [bar](qint64 got, qint64 total) {
+            if (total > 0) {
+                bar->setRange(0, 100);
+                bar->setValue(static_cast<int>((got * 100) / total));
+            }
+        });
+        connect(activeReply, &QNetworkReply::finished, &dlg, [this, activeReply, targetPath, &dlg, dlBtn, bar]() {
+            if (!activeReply) return;
+            const auto err = activeReply->error();
+            const QByteArray payload = activeReply->readAll();
+            const QString errStr = activeReply->errorString();
+            activeReply->deleteLater();
+            if (err != QNetworkReply::NoError || payload.isEmpty()) {
+                bar->setVisible(false);
+                dlBtn->setEnabled(true);
+                QMessageBox::warning(&dlg, QStringLiteral("다운로드 실패"), errStr);
+                return;
+            }
+            QSaveFile out(targetPath);
+            if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(payload) != payload.size() || !out.commit()) {
+                bar->setVisible(false);
+                dlBtn->setEnabled(true);
+                QMessageBox::warning(&dlg, QStringLiteral("저장 실패"), QStringLiteral("설치 파일을 저장할 수 없습니다."));
+                return;
+            }
+            settings_.writeUpdateSession(captureSessionState());
+            QStringList args;
+            if (settings_.silentInstallEnabled()) {
+                args << QStringLiteral("/VERYSILENT") << QStringLiteral("/NORESTART");
+            }
+            QProcess::startDetached(targetPath, args);
+            dlg.accept();
+            close();
+        });
+    });
+    applyWindowDarkTitleBar(&dlg, darkTheme_);
+    dlg.exec();
+    if (activeReply) {
+        activeReply->abort();
+    }
+}
+
+void MainWindow::detachTabToNewWindow(int index) {
+    if (index < 0 || index >= tabs_->count()) return;
+    auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(index));
+    if (!tab || tab->displayPath().isEmpty()) return;
+    const QString path = tab->displayPath();
+    settings_.saveReadingPosition(path, tab->captureViewState());
+    QStringList args{QStringLiteral("--new-window"), path};
+    if (embeddedMode_) args.append(QStringLiteral("--embedded"));
+    if (QCoreApplication::arguments().contains(QStringLiteral("--read-only"))) {
+        args.append(QStringLiteral("--read-only"));
+    }
+    if (QProcess::startDetached(QCoreApplication::applicationFilePath(), args)) {
+        onCloseTab(index);
+    }
 }
 
 void MainWindow::updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc) {
@@ -2858,7 +3497,7 @@ void MainWindow::updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc
     if (tab->isPreparing()) {
         const QString docLabel = tab->hancomLabel().isEmpty() ? QStringLiteral("HWPX") : tab->hancomLabel();
         renderDiagLabel_->setText(QStringLiteral("%1 변환 중...").arg(docLabel));
-        renderDiagLabel_->setToolTip(QStringLiteral("rhwp.exe로 %1 문서를 PDF로 변환하는 중입니다.").arg(docLabel));
+        renderDiagLabel_->setToolTip(QStringLiteral("%1 문서를 변환하는 중입니다.").arg(docLabel));
         return;
     }
     if (!hasDoc) {
@@ -2889,7 +3528,7 @@ void MainWindow::updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc
 
     QString summary;
     if (cpuMode) {
-        summary = QStringLiteral("CPU 렌더링 · MuPDF");
+        summary = QStringLiteral("CPU 렌더링");
     } else if (fallback) {
         summary = QStringLiteral("CPU 렌더링 · 폴백");
         if (!shortReason.isEmpty()) {
@@ -2961,13 +3600,16 @@ ReaderTab* MainWindow::currentTab() const {
     return qobject_cast<ReaderTab*>(tabs_->currentWidget());
 }
 
-bool MainWindow::openDocument(const QString& path) {
+bool MainWindow::openDocument(const QString& path, const ReadingPosition* overrideView) {
     const QString targetCanon = QFileInfo(path).canonicalFilePath();
     for (int i = 0; i < tabs_->count(); ++i) {
         auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i));
         if (tab && !targetCanon.isEmpty() &&
             QFileInfo(tab->displayPath()).canonicalFilePath() == targetCanon) {
             tabs_->setCurrentIndex(i);
+            if (overrideView && overrideView->valid) {
+                tab->applyViewState(*overrideView);
+            }
             showTabs();
             return true;
         }
@@ -2988,9 +3630,20 @@ bool MainWindow::openDocument(const QString& path) {
     QString err;
     if (!tab->openPath(path, &err)) {
         delete tab;
-        QMessageBox::warning(this, QStringLiteral("문서 열기 실패"),
-                             err.isEmpty() ? QStringLiteral("문서를 열 수 없습니다.") : err);
+        if (!err.isEmpty() && err != QStringLiteral("암호 입력이 취소되었습니다.")) {
+            QMessageBox::warning(this, QStringLiteral("문서 열기 실패"), err);
+        }
         return false;
+    }
+    if (!smokeMode_ && !embeddedMode_) {
+        if (overrideView && overrideView->valid) {
+            tab->applyViewState(*overrideView);
+        } else {
+            const ReadingPosition saved = settings_.readingPosition(path);
+            if (saved.valid) {
+                tab->applyViewState(saved);
+            }
+        }
     }
 
     connect(tab, &ReaderTab::tabUpdated, this, [this, tab]() {
@@ -3000,6 +3653,7 @@ bool MainWindow::openDocument(const QString& path) {
             tabs_->setTabToolTip(idx, QDir::toNativeSeparators(tab->displayPath()));
         }
         syncToolbar();
+        scheduleSessionSave();
     });
     connect(tab, &ReaderTab::sidebarModeChanged, this, [this](const QString& mode) {
         if (!smokeMode_ && mode != QStringLiteral("search")) {
@@ -3037,18 +3691,21 @@ bool MainWindow::openDocument(const QString& path) {
     tabs_->setCurrentIndex(idx);
     homePage_->setCurrentDocName(QFileInfo(path).fileName());
     showTabs();
+    scheduleSessionSave();
     return true;
 }
 
 void MainWindow::onOpenDialog() {
-    const QString path = QFileDialog::getOpenFileName(
+    const QStringList paths = QFileDialog::getOpenFileNames(
         this,
         QStringLiteral("문서 열기"),
         QString(),
-        QStringLiteral("지원 문서 (*.pdf *.hwp *.hwpx);;PDF 파일 (*.pdf);;한글 문서 (*.hwp *.hwpx)")
+        QStringLiteral("지원 문서 (*.pdf *.ai *.eps *.hwp *.hwpx);;PDF 파일 (*.pdf);;Illustrator / EPS (*.ai *.eps);;한글 문서 (*.hwp *.hwpx);;모든 파일 (*.*)")
     );
-    if (!path.isEmpty()) {
-        openDocument(path);
+    for (const QString& path : paths) {
+        if (!path.isEmpty()) {
+            openDocument(path);
+        }
     }
 }
 
@@ -3056,9 +3713,15 @@ void MainWindow::onCloseTab(int index) {
     if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(index))) {
         const QString p = tab->displayPath();
         if (!p.isEmpty()) {
-            closedTabPaths_.removeAll(p);
-            closedTabPaths_.append(p);
-            if (closedTabPaths_.size() > 16) closedTabPaths_.removeFirst();
+            const ReadingPosition pos = tab->captureViewState();
+            if (!smokeMode_ && !embeddedMode_ && pos.valid) {
+                settings_.saveReadingPosition(p, pos);
+            }
+            for (int i = closedTabs_.size() - 1; i >= 0; --i) {
+                if (closedTabs_[i].path == p) closedTabs_.removeAt(i);
+            }
+            closedTabs_.append(SessionTabState{p, pos, tab->sidebarMode()});
+            if (closedTabs_.size() > 16) closedTabs_.removeFirst();
             reopenTabAct_->setEnabled(true);
         }
     }
@@ -3073,6 +3736,7 @@ void MainWindow::onCloseTab(int index) {
         }
         syncToolbar();
     }
+    scheduleSessionSave();
 }
 
 void MainWindow::onCurrentTabChanged(int /*index*/) {
@@ -3083,6 +3747,7 @@ void MainWindow::onCurrentTabChanged(int /*index*/) {
         }
     }
     syncToolbar();
+    scheduleSessionSave();
 }
 
 void MainWindow::onTabBarContextMenu(const QPoint& pos) {
@@ -3092,18 +3757,38 @@ void MainWindow::onTabBarContextMenu(const QPoint& pos) {
     if (!tab) return;
 
     QMenu menu(this);
+    QAction* printHereAct = menu.addAction(fluentIcon(QStringLiteral("print")), QStringLiteral("인쇄..."));
+    printHereAct->setEnabled(tab->canvas()->hasDocument());
+    QAction* detachAct = menu.addAction(fluentIcon(QStringLiteral("external")), QStringLiteral("새 창으로 탭 이동"));
+    detachAct->setEnabled(!tab->displayPath().isEmpty());
     QAction* revealAct = menu.addAction(
         fluentIcon(QStringLiteral("external")), QStringLiteral("탐색기에서 현재 위치 열기"));
     revealAct->setEnabled(!tab->displayPath().isEmpty());
+    menu.addSeparator();
+    QAction* reopenAct = menu.addAction(QStringLiteral("닫은 탭 다시 열기"));
+    reopenAct->setEnabled(!closedTabs_.isEmpty());
     QAction* closeAct = menu.addAction(fluentIcon(QStringLiteral("close")), QStringLiteral("탭 닫기"));
+    QAction* closeRightAct = menu.addAction(QStringLiteral("오른쪽 탭 닫기"));
+    closeRightAct->setEnabled(idx + 1 < tabs_->count());
     QAction* closeOthersAct = menu.addAction(QStringLiteral("다른 탭 모두 닫기"));
     closeOthersAct->setEnabled(tabs_->count() > 1);
 
     QAction* chosen = menu.exec(captionTabBar_->mapToGlobal(pos));
-    if (chosen == revealAct) {
+    if (chosen == printHereAct) {
+        tabs_->setCurrentIndex(idx);
+        printCurrentDocument();
+    } else if (chosen == detachAct) {
+        detachTabToNewWindow(idx);
+    } else if (chosen == revealAct) {
         revealInExplorer(tab->displayPath());
+    } else if (chosen == reopenAct) {
+        reopenTabAct_->trigger();
     } else if (chosen == closeAct) {
         onCloseTab(idx);
+    } else if (chosen == closeRightAct) {
+        for (int i = tabs_->count() - 1; i > idx; --i) {
+            onCloseTab(i);
+        }
     } else if (chosen == closeOthersAct) {
         for (int i = tabs_->count() - 1; i >= 0; --i) {
             if (i != idx) {

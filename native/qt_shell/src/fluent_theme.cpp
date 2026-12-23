@@ -15,8 +15,10 @@
 QString findAssetPath(const QString& relativePath) {
     QDir dir(QCoreApplication::applicationDirPath());
     for (int i = 0; i < 6; ++i) {
-        const QString c = dir.filePath(relativePath);
-        if (QFileInfo::exists(c)) return c;
+        const QString direct = dir.filePath(relativePath);
+        if (QFileInfo::exists(direct)) return direct;
+        const QString bundled = dir.filePath(QStringLiteral("_internal/") + relativePath);
+        if (QFileInfo::exists(bundled)) return bundled;
         if (!dir.cdUp()) break;
     }
     return {};

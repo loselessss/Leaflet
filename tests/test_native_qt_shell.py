@@ -585,3 +585,81 @@ class NativeQtShellTests(unittest.TestCase):
         self.assertTrue(cpu_payload["ok"], cpu_payload)
         self.assertEqual(cpu_payload.get("backend"), "CPU", cpu_payload)
         self.assertFalse(cpu_payload.get("gpu_scene"), cpu_payload)
+
+    def test_exe_embeds_group_icon_and_version_info(self):
+        if not QT_SHELL_EXE.is_file():
+            self.skipTest("leaflet-qt.exe not built")
+        import pefile
+        from pdfeditor.meta import APP_VERSION
+        pe = pefile.PE(str(QT_SHELL_EXE))
+        try:
+            res_types = {e.id for e in pe.DIRECTORY_ENTRY_RESOURCE.entries if e.id is not None}
+            # RT_GROUP_ICON = 14, RT_VERSION = 16
+            self.assertIn(14, res_types, "Missing RT_GROUP_ICON resource in leaflet-qt.exe")
+            self.assertIn(16, res_types, "Missing RT_VERSION resource in leaflet-qt.exe")
+            info = pe.VS_FIXEDFILEINFO[0]
+            ver = f"{info.FileVersionMS >> 16}.{info.FileVersionMS & 65535}.{info.FileVersionLS >> 16}"
+            self.assertEqual(ver, APP_VERSION)
+        finally:
+            pe.close()
+
+    def test_encrypted_pdf_auth_and_raster_worker(self):
+        if not QT_SHELL_EXE.is_file() or not BRIDGE_DLL.is_file():
+            self.skipTest("native binaries not built")
+        enc_pdf = Path(self.folder.name) / "protected.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=300, height=400)
+            page.insert_text((30, 80), "Secret Page")
+            doc.save(enc_pdf, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pass123", owner_pw="owner123")
+
+        mupdf_dir = str(Path(pymupdf.__file__).parent)
+        os.add_dll_directory(mupdf_dir)
+        lib = ctypes.WinDLL(str(BRIDGE_DLL))
+        lib.leaflet_pdf_inspect.argtypes = [
+            ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+        ]
+        lib.leaflet_pdf_inspect.restype = ctypes.c_int
+        lib.leaflet_pdf_authenticate.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        lib.leaflet_pdf_authenticate.restype = ctypes.c_int
+
+        cnt, cmyk, needs_pw = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        sizes = (ctypes.c_double * 4)()
+        self.assertEqual(lib.leaflet_pdf_inspect(str(enc_pdf).encode("utf-8"), ctypes.byref(cnt), sizes, 2, ctypes.byref(cmyk), ctypes.byref(needs_pw)), 1)
+        self.assertEqual(needs_pw.value, 1)
+        self.assertEqual(lib.leaflet_pdf_authenticate(str(enc_pdf).encode("utf-8"), b"wrong"), 0)
+        self.assertEqual(lib.leaflet_pdf_authenticate(str(enc_pdf).encode("utf-8"), b"pass123"), 1)
+        self.assertEqual(lib.leaflet_pdf_inspect(str(enc_pdf).encode("utf-8"), ctypes.byref(cnt), sizes, 2, ctypes.byref(cmyk), ctypes.byref(needs_pw)), 1)
+        self.assertEqual(needs_pw.value, 0)
+        self.assertEqual(cnt.value, 1)
+
+        magic = 0x4C525731
+        path_bytes = str(enc_pdf).encode("utf-8")
+        pw_bytes = b"pass123"
+        worker_env = dict(os.environ, LEAFLET_NATIVE_BIN=str(NATIVE_BIN), LEAFLET_MUPDF_DIR=mupdf_dir)
+        proc = subprocess.Popen(
+            [str(QT_SHELL_EXE), "--raster-worker"],
+            env=worker_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        try:
+            req = struct.pack(
+                "<IIiifIffffII",
+                magic, 0, 0, 512, 1.0, 0, 0.0, 0.0, 0.0, 0.0, len(path_bytes), len(pw_bytes),
+            )
+            proc.stdin.write(req + path_bytes + pw_bytes)
+            proc.stdin.flush()
+            hdr = proc.stdout.read(56)
+            self.assertEqual(len(hdr), 56)
+            resp_magic, ok, w, h, _l, _t, _r, _b, _wall, _cpu, pbytes, _res = struct.unpack("<IIiiffffqqII", hdr)
+            self.assertEqual(resp_magic, magic)
+            self.assertEqual(ok, 1)
+            self.assertGreater(w, 0)
+            self.assertGreater(h, 0)
+            self.assertEqual(len(proc.stdout.read(pbytes)), pbytes)
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=10), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)

@@ -1,6 +1,6 @@
 #include "settings_store.h"
 #include <QCoreApplication>
-
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QSettings>
+#include <algorithm>
 
 namespace {
 
@@ -427,4 +428,218 @@ bool SettingsStore::isSystemDarkTheme() {
         QSettings::NativeFormat
     );
     return reg.value(QStringLiteral("AppsUseLightTheme"), 1).toInt() == 0;
+}
+
+QString SettingsStore::localDataDir() const {
+    const QString localApp = qEnvironmentVariable("LOCALAPPDATA");
+    const QString base = localApp.isEmpty() ? QDir::homePath() : localApp;
+    return QDir(base).filePath(QStringLiteral("sPDF"));
+}
+
+QString SettingsStore::positionsPath() const {
+    const QString sp = settingsPath();
+    if (sp.isEmpty()) return {};
+    return sp + QStringLiteral(".positions.json");
+}
+
+QString SettingsStore::sessionPath() const {
+    const QString sp = settingsPath();
+    if (sp.isEmpty()) return {};
+    return sp + QStringLiteral(".session.json");
+}
+
+QString SettingsStore::updateSessionPath() const {
+    if (settingsPath().isEmpty()) return {};
+    return QDir(localDataDir()).filePath(QStringLiteral("update-sessions/qt-handoff.json"));
+}
+
+QString SettingsStore::homePreviewCacheDir() const {
+    if (settingsPath().isEmpty()) return {};
+    return QDir(localDataDir()).filePath(QStringLiteral("home-previews"));
+}
+
+QString SettingsStore::sceneCacheDbPath() const {
+    if (settingsPath().isEmpty()) return {};
+    return QDir(localDataDir()).filePath(QStringLiteral("scene-cache.sqlite3"));
+}
+
+namespace {
+
+QJsonObject readingPosToJson(const ReadingPosition& p) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("page"), p.page);
+    obj.insert(QStringLiteral("zoom"), p.zoom);
+    obj.insert(QStringLiteral("scroll_x"), p.scrollX);
+    obj.insert(QStringLiteral("scroll_y"), p.scrollY);
+    obj.insert(QStringLiteral("two_page"), p.twoPage);
+    obj.insert(QStringLiteral("rotation"), p.rotation);
+    obj.insert(QStringLiteral("updated_ms"), QDateTime::currentMSecsSinceEpoch());
+    return obj;
+}
+
+ReadingPosition readingPosFromJson(const QJsonObject& obj) {
+    ReadingPosition p;
+    if (obj.isEmpty()) return p;
+    p.page = std::max(0, obj.value(QStringLiteral("page")).toInt(0));
+    const double z = obj.value(QStringLiteral("zoom")).toDouble(1.0);
+    p.zoom = (z >= 0.25 && z <= 32.0) ? z : 1.0;
+    p.scrollX = std::max(0.0, obj.value(QStringLiteral("scroll_x")).toDouble(0.0));
+    p.scrollY = std::max(0.0, obj.value(QStringLiteral("scroll_y")).toDouble(0.0));
+    p.twoPage = obj.value(QStringLiteral("two_page")).toBool(false);
+    const int rot = obj.value(QStringLiteral("rotation")).toInt(0) % 360;
+    p.rotation = (rot < 0) ? (rot + 360) : rot;
+    p.rotation = (p.rotation / 90) * 90;
+    p.valid = true;
+    return p;
+}
+
+QJsonObject sessionToJson(const SessionState& state) {
+    QJsonArray tabs;
+    for (const SessionTabState& t : state.tabs) {
+        if (t.path.isEmpty()) continue;
+        QJsonObject entry;
+        entry.insert(QStringLiteral("path"), t.path);
+        entry.insert(QStringLiteral("sidebar_mode"), t.sidebarMode);
+        if (t.view.valid) {
+            entry.insert(QStringLiteral("view"), readingPosToJson(t.view));
+        }
+        tabs.append(entry);
+    }
+    QJsonObject obj;
+    obj.insert(QStringLiteral("tabs"), tabs);
+    obj.insert(QStringLiteral("active_index"), state.activeIndex);
+    obj.insert(QStringLiteral("maximized"), state.maximized);
+    if (state.hasGeometry) {
+        QJsonObject geom;
+        geom.insert(QStringLiteral("x"), state.x);
+        geom.insert(QStringLiteral("y"), state.y);
+        geom.insert(QStringLiteral("width"), state.width);
+        geom.insert(QStringLiteral("height"), state.height);
+        obj.insert(QStringLiteral("geometry"), geom);
+    }
+    return obj;
+}
+
+SessionState sessionFromJson(const QJsonObject& obj) {
+    SessionState state;
+    if (obj.isEmpty()) return state;
+    state.activeIndex = obj.value(QStringLiteral("active_index")).toInt(-1);
+    state.maximized = obj.value(QStringLiteral("maximized")).toBool(false);
+    const QJsonValue geomVal = obj.value(QStringLiteral("geometry"));
+    if (geomVal.isObject()) {
+        const QJsonObject g = geomVal.toObject();
+        const int w = g.value(QStringLiteral("width")).toInt(0);
+        const int h = g.value(QStringLiteral("height")).toInt(0);
+        if (w >= 400 && h >= 300) {
+            state.x = g.value(QStringLiteral("x")).toInt(0);
+            state.y = g.value(QStringLiteral("y")).toInt(0);
+            state.width = w;
+            state.height = h;
+            state.hasGeometry = true;
+        }
+    }
+    const QJsonArray arr = obj.value(QStringLiteral("tabs")).toArray();
+    for (const QJsonValue& item : arr) {
+        if (!item.isObject()) continue;
+        const QJsonObject t = item.toObject();
+        const QString path = t.value(QStringLiteral("path")).toString();
+        if (path.isEmpty()) continue;
+        SessionTabState ts;
+        ts.path = path;
+        ts.sidebarMode = t.value(QStringLiteral("sidebar_mode")).toString();
+        const QJsonValue v = t.value(QStringLiteral("view"));
+        if (v.isObject()) {
+            ts.view = readingPosFromJson(v.toObject());
+        }
+        state.tabs.append(ts);
+    }
+    return state;
+}
+
+QJsonObject loadJsonObjectFile(const QString& path) {
+    if (path.isEmpty()) return {};
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    return doc.isObject() ? doc.object() : QJsonObject();
+}
+
+void saveJsonObjectFile(const QString& path, const QJsonObject& obj) {
+    if (path.isEmpty()) return;
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+    file.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    file.commit();
+}
+
+} // namespace
+
+ReadingPosition SettingsStore::readingPosition(const QString& path) const {
+    const QString pp = positionsPath();
+    if (pp.isEmpty() || path.isEmpty()) return {};
+    const QJsonObject all = loadJsonObjectFile(pp);
+    const QJsonValue val = all.value(normalizePathKey(path));
+    return val.isObject() ? readingPosFromJson(val.toObject()) : ReadingPosition{};
+}
+
+void SettingsStore::saveReadingPosition(const QString& path, const ReadingPosition& pos) const {
+    const QString pp = positionsPath();
+    if (pp.isEmpty() || path.isEmpty() || !pos.valid || isTemporaryFile(path)) return;
+    QJsonObject all = loadJsonObjectFile(pp);
+    all.insert(normalizePathKey(path), readingPosToJson(pos));
+    constexpr int kMaxPositions = 100;
+    if (all.size() > kMaxPositions) {
+        struct Entry { QString key; qint64 ts; };
+        QVector<Entry> entries;
+        entries.reserve(all.size());
+        for (auto it = all.constBegin(); it != all.constEnd(); ++it) {
+            entries.append(Entry{
+                it.key(),
+                it.value().toObject().value(QStringLiteral("updated_ms")).toInteger(0)
+            });
+        }
+        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+            return a.ts < b.ts;
+        });
+        const int removeCount = all.size() - kMaxPositions;
+        for (int i = 0; i < removeCount; ++i) {
+            all.remove(entries[i].key);
+        }
+    }
+    saveJsonObjectFile(pp, all);
+}
+
+SessionState SettingsStore::loadSession() const {
+    return sessionFromJson(loadJsonObjectFile(sessionPath()));
+}
+
+void SettingsStore::saveSession(const SessionState& state) const {
+    const QString sp = sessionPath();
+    if (sp.isEmpty()) return;
+    saveJsonObjectFile(sp, sessionToJson(state));
+}
+
+SessionState SettingsStore::takeUpdateSession() const {
+    const QString up = updateSessionPath();
+    if (up.isEmpty() || !QFileInfo::exists(up)) return {};
+    const SessionState state = sessionFromJson(loadJsonObjectFile(up));
+    QFile::remove(up);
+    return state;
+}
+
+void SettingsStore::writeUpdateSession(const SessionState& state) const {
+    const QString up = updateSessionPath();
+    if (up.isEmpty()) return;
+    saveJsonObjectFile(up, sessionToJson(state));
+}
+
+qint64 SettingsStore::lastUpdateCheckEpoch() const {
+    return load().value(QStringLiteral("last_update_check")).toInteger(0);
+}
+
+void SettingsStore::setLastUpdateCheckEpoch(qint64 epochSecs) const {
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("last_update_check"), epochSecs);
+    save(obj);
 }

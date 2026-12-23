@@ -12,6 +12,10 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QCloseEvent>
+#include <QLocalServer>
+#include <QNetworkAccessManager>
+#include <QPoint>
 #include <QTimer>
 #include <QVector>
 #include <atomic>
@@ -50,6 +54,8 @@ public:
 
     bool openPath(const QString& path, QString* errorOut = nullptr);
     void setInitialPage0Preview(const QImage& preview) { seededPage0Thumb_ = preview; }
+    ReadingPosition captureViewState() const;
+    void applyViewState(const ReadingPosition& pos);
     Dx12Canvas* canvas() const { return canvas_; }
     QString displayPath() const { return displayPath_; }
     QString renderPdfPath() const { return renderPdfPath_; }
@@ -152,7 +158,10 @@ public:
     explicit MainWindow(bool smokeMode = false, QWidget* parent = nullptr);
     ~MainWindow() override = default;
 
-    bool openDocument(const QString& path);
+    bool openDocument(const QString& path, const ReadingPosition* overrideView = nullptr);
+    void startSingleInstanceServer(const QString& serverName);
+    void restoreStartupSession(const QString& initialPdf, bool restoreSessionTabs);
+    void scheduleAutoUpdateCheck();
     qint64 profileVideoUsage() const {
         return currentTab() ? currentTab()->canvas()->videoUsage() : -1;
     }
@@ -168,6 +177,7 @@ signals:
 
 protected:
     void showEvent(QShowEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
     bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -199,13 +209,23 @@ private:
     void printCurrentDocument();
     void openEditor(const QString& pdfPath = QString());
     void showPreferencesDialog();
+    void showDefaultAppDialog();
     void showHelpDialog();
+    void showLicensesDialog();
+    void checkForUpdates(bool silent);
+    void showUpdateDialog(const QString& version, const QString& notes, const QString& installerUrl);
+    void applySceneDiskCacheSetting();
+    void scheduleSessionSave();
+    SessionState captureSessionState() const;
+    void persistSessionAndPositions();
+    void detachTabToNewWindow(int index);
     void updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc);
     void showHome();
     void showTabs();
 
     SettingsStore settings_;
     bool smokeMode_ = false;
+    bool embeddedMode_ = false;
     bool darkTheme_ = false;
     bool cpuDefault_ = false;
     bool commandBarUserHidden_ = false;
@@ -213,7 +233,14 @@ private:
     bool presentationPrevFullscreen_ = false;
     double presentationPrevZoom_ = 1.0;
     QString presentationPrevSidebar_ = QStringLiteral("thumbnails");
-    QStringList closedTabPaths_;
+    QVector<SessionTabState> closedTabs_;
+    bool tabDragActive_ = false;
+    int tabDragIndex_ = -1;
+    QPoint tabDragStartPos_;
+    QTimer sessionSaveTimer_;
+    QLocalServer* singleInstanceServer_ = nullptr;
+    QNetworkAccessManager* network_ = nullptr;
+    bool updateCheckInFlight_ = false;
 
     SceneService* sceneService_ = nullptr;
     QTabBar* captionTabBar_ = nullptr;
@@ -233,6 +260,7 @@ private:
     QAction* reopenTabAct_ = nullptr;
     QAction* openAct_ = nullptr;
     QAction* newTabAct_ = nullptr;
+    QAction* newWindowAct_ = nullptr;
     QAction* printAct_ = nullptr;
     QAction* openEditorAct_ = nullptr;
     QAction* homeAct_ = nullptr;
@@ -305,6 +333,8 @@ private:
     QAction* favAct_ = nullptr;
 
     QAction* helpAct_ = nullptr;
+    QAction* licenseAct_ = nullptr;
+    QAction* checkUpdateAct_ = nullptr;
     QAction* aboutAct_ = nullptr;
 
     QShortcut* fullscreenExitShortcut_ = nullptr;

@@ -3,6 +3,34 @@
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#include <QVector>
+
+struct ReadingPosition {
+    int page = 0;
+    double zoom = 1.0;
+    double scrollX = 0.0;
+    double scrollY = 0.0;
+    bool twoPage = false;
+    int rotation = 0;
+    bool valid = false;
+};
+
+struct SessionTabState {
+    QString path;
+    ReadingPosition view;
+    QString sidebarMode;
+};
+
+struct SessionState {
+    QVector<SessionTabState> tabs;
+    int activeIndex = -1;
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    bool hasGeometry = false;
+    bool maximized = false;
+};
 
 class SettingsStore {
 public:
@@ -60,10 +88,28 @@ public:
     QString printDuplexMode() const;
     void setPrintDuplexMode(const QString& mode);
 
+    ReadingPosition readingPosition(const QString& path) const;
+    void saveReadingPosition(const QString& path, const ReadingPosition& pos) const;
+
+    SessionState loadSession() const;
+    void saveSession(const SessionState& state) const;
+    SessionState takeUpdateSession() const;
+    void writeUpdateSession(const SessionState& state) const;
+
+    qint64 lastUpdateCheckEpoch() const;
+    void setLastUpdateCheckEpoch(qint64 epochSecs) const;
+
+    QString homePreviewCacheDir() const;
+    QString sceneCacheDbPath() const;
+
     static bool isSystemDarkTheme();
 
 private:
     QString settingsPath() const;
+    QString positionsPath() const;
+    QString sessionPath() const;
+    QString updateSessionPath() const;
+    QString localDataDir() const;
     QJsonObject load() const;
     void save(const QJsonObject& obj) const;
     bool isTemporaryFile(const QString& path) const;

@@ -80,6 +80,7 @@ PdfBridge::PdfBridge() {
     fnVersion_ = reinterpret_cast<VersionFn>(GetProcAddress(mod, "leaflet_path_version"));
     fnFree_ = reinterpret_cast<FreeFn>(GetProcAddress(mod, "leaflet_pdf_free"));
     fnInspect_ = reinterpret_cast<InspectFn>(GetProcAddress(mod, "leaflet_pdf_inspect"));
+    fnAuth_ = reinterpret_cast<AuthFn>(GetProcAddress(mod, "leaflet_pdf_authenticate"));
     proof_ = reinterpret_cast<void(*)(int)>(GetProcAddress(mod, "leaflet_pdf_proof_cmyk"));
     fnRender_ = reinterpret_cast<RenderFn>(GetProcAddress(mod, "leaflet_pdf_render_bgra"));
     fnRenderOverprint_ = reinterpret_cast<RenderFn>(GetProcAddress(mod, "leaflet_pdf_render_overprint_bgra"));
@@ -123,7 +124,7 @@ PdfInfo PdfBridge::inspect(const QString& pdfPath) const {
         }
         if (needsPassword) {
             info.needsPassword = true;
-            info.error = QStringLiteral("암호로 보호된 PDF는 아직 네이티브 Qt 리더에서 지원하지 않습니다.");
+            info.error = QStringLiteral("암호로 보호된 PDF 문서입니다.");
             return info;
         }
         if (pageCount > capacity) {
@@ -148,6 +149,28 @@ PdfInfo PdfBridge::inspect(const QString& pdfPath) const {
                                      sizes[static_cast<size_t>(i) * 2 + 1]));
     }
     return info;
+}
+
+bool PdfBridge::authenticate(const QString& pdfPath, const QString& password) const {
+    if (!loaded_ || !fnAuth_) {
+        return false;
+    }
+    const QString nativePath = QDir::toNativeSeparators(pdfPath);
+    const QByteArray pathUtf8 = nativePath.toUtf8();
+    const QByteArray pwUtf8 = password.toUtf8();
+    QMutexLocker locker(&mu_);
+    const int ok = fnAuth_(pathUtf8.constData(), pwUtf8.constData());
+    if (ok) {
+        passwords_.insert(nativePath, password);
+        return true;
+    }
+    return false;
+}
+
+QString PdfBridge::passwordFor(const QString& pdfPath) const {
+    const QString nativePath = QDir::toNativeSeparators(pdfPath);
+    QMutexLocker locker(&mu_);
+    return passwords_.value(nativePath);
 }
 
 QImage PdfBridge::renderWithFn(

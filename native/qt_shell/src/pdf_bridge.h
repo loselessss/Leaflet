@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QImage>
 #include <QMutex>
 #include <QPointF>
@@ -46,6 +47,8 @@ public:
     QString mupdfVersion() const { return mupdfVersion_; }
 
     PdfInfo inspect(const QString& pdfPath) const;
+    bool authenticate(const QString& pdfPath, const QString& password) const;
+    QString passwordFor(const QString& pdfPath) const;
     QImage renderBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
     QImage renderOverprintBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
     PdfClipRender renderClipBgra(
@@ -62,6 +65,7 @@ private:
     using VersionFn = const char*(*)() noexcept;
     using FreeFn = void(*)(void*) noexcept;
     using InspectFn = int(*)(const char*, int*, double*, int, int*, int*) noexcept;
+    using AuthFn = int(*)(const char*, const char*) noexcept;
     using RenderFn = int(*)(
         const char*, int, float, int, int*, int*, int*, unsigned char**) noexcept;
 
@@ -76,6 +80,7 @@ private:
     using LuminosityLutFn = int(*)(int, unsigned char**, int*) noexcept;
 
     mutable QMutex mu_;
+    mutable QHash<QString, QString> passwords_;
     bool loaded_ = false;
     QString loadError_;
     QString bridgeDll_;
@@ -89,6 +94,7 @@ private:
     VersionFn fnVersion_ = nullptr;
     FreeFn fnFree_ = nullptr;
     InspectFn fnInspect_ = nullptr;
+    AuthFn fnAuth_ = nullptr;
     void (*proof_)(int) = nullptr;
     RenderFn fnRender_ = nullptr;
     RenderFn fnRenderOverprint_ = nullptr;

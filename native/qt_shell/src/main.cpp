@@ -3,11 +3,14 @@
 #include "main_window.h"
 #include "fluent_theme.h"
 #include "raster_pool.h"
+#include "settings_store.h"
 
 #include <QApplication>
 #include <QIcon>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalSocket>
 #include <QTimer>
 #include <cstdio>
 #include <cstring>
@@ -23,12 +26,100 @@ void writeSmokeJson(const QJsonObject& obj) {
     std::fflush(stdout);
 }
 
+bool isMsixPackaged() {
+    using Fn = LONG (WINAPI*)(UINT32*, PWSTR);
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    if (!k32) return false;
+    auto fn = reinterpret_cast<Fn>(GetProcAddress(k32, "GetCurrentPackageFullName"));
+    if (!fn) return false;
+    UINT32 len = 0;
+    const LONG rc = fn(&len, nullptr);
+    return rc == 122 /* ERROR_INSUFFICIENT_BUFFER */ || rc == 0 /* ERROR_SUCCESS */;
+}
+
+QString packagedWorkspaceHint() {
+    using Fn = LONG (WINAPI*)(UINT32*, PWSTR);
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    if (!k32) return {};
+    auto fn = reinterpret_cast<Fn>(GetProcAddress(k32, "GetCurrentApplicationUserModelId"));
+    if (!fn) return {};
+    UINT32 len = 0;
+    if (fn(&len, nullptr) != 122 || len == 0 || len > 512) return {};
+    std::wstring buf(len, L'\0');
+    if (fn(&len, buf.data()) != 0) return {};
+    const QString aumid = QString::fromWCharArray(buf.c_str());
+    if (aumid.endsWith(QStringLiteral("!Editor"), Qt::CaseInsensitive)) {
+        return QStringLiteral("editor");
+    }
+    return QStringLiteral("reader");
+}
+
+QString singleInstanceName() {
+    const QString user = qEnvironmentVariable("USERNAME");
+    return QStringLiteral("Leaflet-SingleInstance-%1").arg(user.isEmpty() ? QStringLiteral("default") : user);
+}
+
+bool tryForwardToExistingInstance(const QString& pdfPath) {
+    QLocalSocket socket;
+    socket.connectToServer(singleInstanceName());
+    if (!socket.waitForConnected(200)) {
+        return false;
+    }
+    QJsonObject msg;
+    msg.insert(QStringLiteral("action"), QStringLiteral("open"));
+    QJsonArray paths;
+    if (!pdfPath.isEmpty()) {
+        paths.append(QFileInfo(pdfPath).absoluteFilePath());
+    }
+    msg.insert(QStringLiteral("paths"), paths);
+    socket.write(QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n');
+    socket.flush();
+    socket.waitForBytesWritten(300);
+    socket.disconnectFromServer();
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
     if (argc >= 2 && std::strcmp(argv[1], "--raster-worker") == 0) {
         return runRasterWorker(argc, argv);
     }
+
+    // Parse workspace / mode flags before creating QApplication so AppUserModelID
+    // is locked in before Windows Shell sees any window handle.
+    bool smoke = false;
+    bool embedded = false;
+    bool newWindow = false;
+    bool hasExplicitWorkspace = false;
+    QString workspace = QStringLiteral("reader");
+    for (int i = 1; i < argc; ++i) {
+        const QString arg = QString::fromLocal8Bit(argv[i]);
+        if (arg == QStringLiteral("--workspace") && i + 1 < argc) {
+            workspace = QString::fromLocal8Bit(argv[++i]);
+            hasExplicitWorkspace = true;
+        } else if (arg.startsWith(QStringLiteral("--workspace="))) {
+            workspace = arg.section(QLatin1Char('='), 1);
+            hasExplicitWorkspace = true;
+        } else if (arg == QStringLiteral("--smoke")) {
+            smoke = true;
+        } else if (arg == QStringLiteral("--embedded")) {
+            embedded = true;
+        } else if (arg == QStringLiteral("--new-window")) {
+            newWindow = true;
+        }
+    }
+
+    const bool packaged = isMsixPackaged();
+    if (!hasExplicitWorkspace && packaged) {
+        const QString hint = packagedWorkspaceHint();
+        if (!hint.isEmpty()) workspace = hint;
+    }
+    if (!embedded && !packaged) {
+        SetCurrentProcessExplicitAppUserModelID(
+            workspace == QStringLiteral("editor") ? L"sPDF.Desktop.Editor" : L"sPDF.Desktop");
+    }
+
     if (qEnvironmentVariable("LEAFLET_DX12_TILES") != QStringLiteral("0")) {
         if (!qEnvironmentVariableIsSet("LEAFLET_DX12_COLOR_IMPORT")) {
             qputenv("LEAFLET_DX12_COLOR_IMPORT", "1");
@@ -46,10 +137,10 @@ int main(int argc, char* argv[]) {
     QObject::connect(&app, &QCoreApplication::aboutToQuit, []() {
         RasterWorkerPool::instance().shutdown();
     });
-    const QString packagedBin = QCoreApplication::applicationDirPath() + "/_internal/native";
-    if (QFileInfo::exists(packagedBin + "/spdf_d2d_renderer.dll")) {
+    const QString packagedBin = QCoreApplication::applicationDirPath() + QStringLiteral("/_internal/native");
+    if (QFileInfo::exists(packagedBin + QStringLiteral("/spdf_d2d_renderer.dll"))) {
         qputenv("LEAFLET_NATIVE_BIN", packagedBin.toUtf8());
-        qputenv("LEAFLET_MUPDF_DIR", (QCoreApplication::applicationDirPath()+"/_internal/pymupdf").toUtf8());
+        qputenv("LEAFLET_MUPDF_DIR", (QCoreApplication::applicationDirPath() + QStringLiteral("/_internal/pymupdf")).toUtf8());
     }
     app.setApplicationName(QStringLiteral("Leaflet"));
     applyFluentFont(&app);
@@ -61,30 +152,41 @@ int main(int argc, char* argv[]) {
         app.setWindowIcon(QIcon(iconPath));
     }
 
-    bool smoke = false;
-    QString workspace = QStringLiteral("reader");
     QString initialPdf;
     const QStringList args = app.arguments();
-    if (args.size()==3 && args[1]=="--profile-inspector")
+    if (args.size() == 3 && args[1] == QStringLiteral("--profile-inspector")) {
         return NativeProfile::inspect(app, args[2]);
+    }
     for (int i = 1; i < args.size(); ++i) {
-        if (args[i] == "--workspace" && i+1 < args.size()) {
-            workspace = args[++i];
-        } else if (args[i].startsWith("--workspace=")) {
-            workspace = args[i].section('=',1);
-        } else if (args[i] == QStringLiteral("--smoke")) {
-            smoke = true;
-        } else if (initialPdf.isEmpty() && !args[i].startsWith(QStringLiteral("--"))) {
+        if (args[i] == QStringLiteral("--workspace") && i + 1 < args.size()) {
+            ++i;
+        } else if (args[i].startsWith(QStringLiteral("--"))) {
+            continue;
+        } else if (initialPdf.isEmpty()) {
             initialPdf = args[i];
         }
     }
 
-    if (!args.contains("--embedded"))
-        SetCurrentProcessExplicitAppUserModelID(workspace=="editor" ? L"sPDF.Desktop.Editor" : L"sPDF.Desktop");
+    // Reuse existing instance when user double-clicks a PDF from Explorer.
+    if (!smoke && !embedded && !newWindow && !initialPdf.isEmpty() && workspace != QStringLiteral("editor")) {
+        if (tryForwardToExistingInstance(initialPdf)) {
+            return 0;
+        }
+    }
+
+    // Respect startup_workspace preference when launched with no explicit file or flag.
+    if (!smoke && !embedded && !newWindow && !hasExplicitWorkspace && initialPdf.isEmpty()) {
+        workspace = SettingsStore().startupWorkspace();
+    }
+
     MainWindow window(smoke);
-    const bool profiling = args.contains("--native-profile");
-    if (profiling && !smoke) NativeProfile::launch(&window, [&window]{return window.profileVideoUsage();});
-    if (profiling && smoke) NativeProfile::running = true;
+    const bool profiling = args.contains(QStringLiteral("--native-profile"));
+    if (profiling && !smoke) {
+        NativeProfile::launch(&window, [&window] { return window.profileVideoUsage(); });
+    }
+    if (profiling && smoke) {
+        NativeProfile::running = true;
+    }
     if (smoke) {
         if (initialPdf.isEmpty()) {
             writeSmokeJson(QJsonObject{
@@ -103,7 +205,7 @@ int main(int argc, char* argv[]) {
             writeSmokeJson(QJsonObject{
                 {QStringLiteral("ok"), true},
                 {QStringLiteral("pages"), pages},
-                {"displayColor", window.effectiveColor()},
+                {QStringLiteral("displayColor"), window.effectiveColor()},
                 {QStringLiteral("profileScopes"), NativeProfile::scopeCount()},
                 {QStringLiteral("backend"), backend},
                 {QStringLiteral("adapter"), adapter},
@@ -139,11 +241,16 @@ int main(int argc, char* argv[]) {
         return app.exec();
     }
 
+    if (!embedded && !newWindow) {
+        window.startSingleInstanceServer(singleInstanceName());
+    }
+    window.restoreStartupSession(initialPdf, !embedded && !newWindow && workspace != QStringLiteral("editor"));
     window.show();
-    if (workspace == "editor") {
-        QTimer::singleShot(0,&window,[&window,initialPdf]{ window.launchEditor(initialPdf); });
-    } else if (!initialPdf.isEmpty()) {
-        window.openDocument(initialPdf);
+    if (!embedded && !packaged) {
+        window.scheduleAutoUpdateCheck();
+    }
+    if (workspace == QStringLiteral("editor")) {
+        QTimer::singleShot(0, &window, [&window, initialPdf] { window.launchEditor(initialPdf); });
     }
     return app.exec();
 }

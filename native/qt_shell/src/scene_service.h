@@ -21,6 +21,7 @@ public:
     void requestScene(
         int generation, const QString& pdfPath, int pageIndex, double scale,
         bool foreground, const QRectF& viewport = QRectF(), bool cmyk = false);
+    void setDiskCache(const QString& dbPath, qint64 limitBytes);
     void cancelGeneration(int generation);
     void cancelAll();
 
@@ -54,6 +55,8 @@ private:
     QString workerExe_;
     QString unavailableReason_;
     QTemporaryDir serviceDir_;
+    QString cacheDbPath_;
+    qint64 cacheLimitBytes_ = 0;
     QProcess* process_ = nullptr;
     QTimer* pollTimer_ = nullptr;
     QHash<QString, PendingJob> pending_;

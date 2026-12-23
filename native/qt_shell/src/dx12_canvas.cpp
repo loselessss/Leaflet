@@ -1407,7 +1407,7 @@ void Dx12Canvas::onSceneReady(
         const quint32 code = static_cast<quint32>(hr);
         QString reason;
         if (code == 0x887A0004u) {
-            reason = QStringLiteral("DX12 미지원 페이지 요소 (0x887A0004)");
+            reason = QStringLiteral("GPU 미지원 페이지 요소 (0x887A0004)");
         } else if (code == 0x8007000Eu) {
             reason = QStringLiteral("GPU 장면 메모리 부족 (0x8007000E)");
         } else {
@@ -1822,8 +1822,60 @@ void Dx12Canvas::updateSelectionTo(const QPointF& vpPos, bool force) {
     update();
 }
 
+void Dx12Canvas::applyViewState(
+    int page, double zoom, double scrollX, double scrollY, bool twoPage, int rotation) {
+    if (pageSizes_.isEmpty()) return;
+    pendingInitialFitWidth_ = false;
+    const int n = pageSizes_.size();
+    const int clampedPage = std::clamp(page, 0, n - 1);
+    const double clampedZoom = std::clamp(zoom, kMinZoom, kMaxZoom);
+    int normRot = rotation % 360;
+    if (normRot < 0) normRot += 360;
+    normRot = (normRot / 90) * 90;
+
+    if (width() <= 200) {
+        pendingViewRestore_ = PendingViewRestore{
+            true, clampedPage, clampedZoom, scrollX, scrollY, twoPage, normRot
+        };
+        currentPage_ = clampedPage;
+        twoPageMode_ = twoPage;
+        viewRotation_ = normRot;
+        zoom_ = clampedZoom;
+        return;
+    }
+
+    pendingViewRestore_.active = false;
+    twoPageMode_ = twoPage;
+    viewRotation_ = normRot;
+    zoom_ = clampedZoom;
+    currentPage_ = clampedPage;
+    if (!continuousScroll_) {
+        scrollX_ = std::max(0.0, scrollX);
+        scrollY_ = std::max(0.0, scrollY);
+    } else if (scrollX > 0.0 || scrollY > 0.0) {
+        scrollX_ = scrollX;
+        scrollY_ = scrollY;
+    } else {
+        goToPage(clampedPage);
+        emit zoomChanged(zoom_);
+        return;
+    }
+    clampScroll();
+    sharpRequested_ = false;
+    emit pageChanged(currentPage_);
+    emit zoomChanged(zoom_);
+    emitScrollMetrics();
+    update();
+}
+
 void Dx12Canvas::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    if (pendingViewRestore_.active && hasDocument() && width() > 200) {
+        const auto s = pendingViewRestore_;
+        pendingViewRestore_.active = false;
+        applyViewState(s.page, s.zoom, s.scrollX, s.scrollY, s.twoPage, s.rotation);
+        return;
+    }
     if (pendingInitialFitWidth_ && hasDocument() && width() > 200) {
         pendingInitialFitWidth_ = false;
         fitWidth();
@@ -1836,7 +1888,11 @@ void Dx12Canvas::resizeEvent(QResizeEvent* event) {
 
 void Dx12Canvas::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
-    if (pendingInitialFitWidth_ && hasDocument() && width() > 200) {
+    if (pendingViewRestore_.active && hasDocument() && width() > 200) {
+        const auto s = pendingViewRestore_;
+        pendingViewRestore_.active = false;
+        applyViewState(s.page, s.zoom, s.scrollX, s.scrollY, s.twoPage, s.rotation);
+    } else if (pendingInitialFitWidth_ && hasDocument() && width() > 200) {
         pendingInitialFitWidth_ = false;
         fitWidth();
     }
@@ -1873,6 +1929,13 @@ void Dx12Canvas::wheelEvent(QWheelEvent* event) {
     const double delta = (numDeg.y() != 0) ? numDeg.y() : numDeg.x();
     if (event->modifiers() & Qt::ControlModifier) {
         const double factor = std::pow(1.15, delta / 120.0);
+        const QPointF pos = event->position();
+        setZoom(zoom_ * factor, &pos);
+        event->accept();
+        return;
+    }
+    if (event->modifiers() & Qt::AltModifier) {
+        const double factor = std::pow(1.01, delta / 120.0);
         const QPointF pos = event->position();
         setZoom(zoom_ * factor, &pos);
         event->accept();

@@ -196,7 +196,9 @@ WindowChrome::WindowChrome(QWidget* ownerWindow, QTabBar* tabBar, QWidget* paren
 
     brand_ = new QToolButton(caption_);
     brand_->setObjectName(QStringLiteral("captionBrand"));
-    brand_->setText(QStringLiteral("Leaflet"));
+    const QString qaVer = qEnvironmentVariable("LEAFLET_QA_VERSION");
+    brand_->setText(qaVer.isEmpty() ? QStringLiteral("Leaflet")
+                                    : QStringLiteral("Leaflet [QA %1]").arg(qaVer));
     const QString ico = findAssetPath(QStringLiteral("assets/spdf.ico"));
     if (!ico.isEmpty()) {
         brand_->setIcon(QIcon(ico));

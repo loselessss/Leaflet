@@ -5,7 +5,9 @@
 #include "pdf_bridge.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <algorithm>
@@ -88,6 +90,14 @@ bool SceneService::ensureWorkerRunning() {
     return process_->waitForStarted(3000);
 }
 
+void SceneService::setDiskCache(const QString& dbPath, qint64 limitBytes) {
+    cacheDbPath_ = dbPath;
+    cacheLimitBytes_ = std::max<qint64>(0, limitBytes);
+    if (inkService_) {
+        inkService_->setDiskCache(dbPath, limitBytes);
+    }
+}
+
 void SceneService::requestScene(
     int generation, const QString& pdfPath, int pageIndex, double scale,
     bool foreground, const QRectF& viewport, bool cmyk) {
@@ -95,6 +105,7 @@ void SceneService::requestScene(
         if (!inkService_) {
             inkService_ = new SceneService(this);
             inkService_->ink_ = true;
+            inkService_->setDiskCache(cacheDbPath_, cacheLimitBytes_);
             connect(inkService_, &SceneService::sceneReady, this, &SceneService::sceneReady);
             connect(inkService_, &SceneService::sceneFailed, this, &SceneService::sceneFailed);
         }
@@ -135,6 +146,19 @@ void SceneService::requestScene(
         argv << QStringLiteral("--transfer-workers") << QStringLiteral("1")
              << QStringLiteral("--prepare-workers") << QStringLiteral("1")
              << QStringLiteral("--background");
+    }
+    if (cacheLimitBytes_ > 0 && !cacheDbPath_.isEmpty()) {
+        const QFileInfo fi(pdfPath);
+        const QString keyInput = QStringLiteral("%1|%2|%3|%4")
+                                     .arg(QDir::cleanPath(fi.absoluteFilePath()).toLower())
+                                     .arg(fi.size())
+                                     .arg(fi.lastModified().toMSecsSinceEpoch())
+                                     .arg(ink_ ? QStringLiteral("cmyk") : QStringLiteral("rgb"));
+        const QString key = QString::fromLatin1(
+            QCryptographicHash::hash(keyInput.toUtf8(), QCryptographicHash::Sha256).toHex());
+        argv << QStringLiteral("--cache-db") << QDir::toNativeSeparators(cacheDbPath_)
+             << QStringLiteral("--cache-limit") << QString::number(cacheLimitBytes_)
+             << QStringLiteral("--disk-cache-key") << key;
     }
     const QString traceFlag = QDir(serviceDir_.path()).filePath(QStringLiteral("trace.on"));
     const bool traceOn = NativeProfile::running.load(std::memory_order_relaxed);

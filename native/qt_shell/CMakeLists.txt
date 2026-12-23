@@ -5,9 +5,30 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets PrintSupport)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets PrintSupport Network)
+
+set(LEAFLET_VERSION_STR "1.41.6")
+set(LEAFLET_META_PY "${CMAKE_CURRENT_SOURCE_DIR}/../../pdfeditor/meta.py")
+if(EXISTS "${LEAFLET_META_PY}")
+    file(READ "${LEAFLET_META_PY}" LEAFLET_META_TEXT)
+    if(LEAFLET_META_TEXT MATCHES "APP_VERSION[ \t]*=[ \t]*\"([0-9]+\\.[0-9]+\\.[0-9]+)\"")
+        set(LEAFLET_VERSION_STR "${CMAKE_MATCH_1}")
+    endif()
+endif()
+string(REPLACE "." ";" LEAFLET_VER_PARTS "${LEAFLET_VERSION_STR}")
+list(GET LEAFLET_VER_PARTS 0 LEAFLET_VER_MAJOR)
+list(GET LEAFLET_VER_PARTS 1 LEAFLET_VER_MINOR)
+list(GET LEAFLET_VER_PARTS 2 LEAFLET_VER_PATCH)
+set(LEAFLET_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/spdf.ico")
+file(TO_CMAKE_PATH "${LEAFLET_ICON_PATH}" LEAFLET_ICON_PATH)
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/leaflet.rc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/leaflet.rc"
+    @ONLY
+)
 
 add_executable(leaflet-qt WIN32
+    "${CMAKE_CURRENT_BINARY_DIR}/leaflet.rc"
     src/main.cpp
     src/native_profile.h
     src/native_profile.cpp
@@ -47,6 +68,7 @@ target_link_libraries(leaflet-qt PRIVATE
     Qt6::Gui
     Qt6::Widgets
     Qt6::PrintSupport
+    Qt6::Network
     shell32
     user32
     kernel32
@@ -54,6 +76,9 @@ target_link_libraries(leaflet-qt PRIVATE
 )
 
 if(MSVC)
-    target_compile_definitions(leaflet-qt PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_definitions(leaflet-qt PRIVATE
+        NOMINMAX WIN32_LEAN_AND_MEAN
+        LEAFLET_APP_VERSION="${LEAFLET_VERSION_STR}"
+    )
     target_compile_options(leaflet-qt PRIVATE /W4 /permissive- /utf-8)
 endif()

@@ -31,7 +31,7 @@ struct RequestHeader {
     float clipR;
     float clipB;
     quint32 pathBytes;
-    quint32 reserved;
+    quint32 passwordBytes;
 };
 
 struct ResponseHeader {
@@ -131,6 +131,16 @@ int runRasterWorker(int argc, char* argv[]) {
             return 0;
         }
         const QString pdfPath = QString::fromUtf8(pathUtf8);
+        if (req.passwordBytes > 0) {
+            if (req.passwordBytes > 4096u) {
+                return 1;
+            }
+            QByteArray pwUtf8(static_cast<qsizetype>(req.passwordBytes), Qt::Uninitialized);
+            if (!readExact(inPipe, pwUtf8.data(), req.passwordBytes)) {
+                return 0;
+            }
+            bridge.authenticate(pdfPath, QString::fromUtf8(pwUtf8));
+        }
 
         const qint64 startWall = NativeProfile::now();
         const qint64 startCpu = NativeProfile::cpu();
@@ -707,12 +717,15 @@ bool RasterWorkerPool::executeJobOnProcess(
     req.clipT = static_cast<float>(job.pageClip.top());
     req.clipR = static_cast<float>(job.pageClip.right());
     req.clipB = static_cast<float>(job.pageClip.bottom());
+    const QByteArray pwUtf8 = PdfBridge::instance().passwordFor(job.pdfPath).toUtf8();
     req.pathBytes = static_cast<quint32>(pathUtf8.size());
+    req.passwordBytes = static_cast<quint32>(std::min<qsizetype>(pwUtf8.size(), 4096));
 
     HANDLE wPipe = static_cast<HANDLE>(h.stdinWrite);
     HANDLE rPipe = static_cast<HANDLE>(h.stdoutRead);
     if (!writeExact(wPipe, &req, sizeof(req)) ||
-        !writeExact(wPipe, pathUtf8.constData(), req.pathBytes)) {
+        !writeExact(wPipe, pathUtf8.constData(), req.pathBytes) ||
+        (req.passwordBytes > 0 && !writeExact(wPipe, pwUtf8.constData(), req.passwordBytes))) {
         return false;
     }
 
