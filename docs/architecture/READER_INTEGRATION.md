@@ -3,6 +3,32 @@
 외부 앱에서 Leaflet 리더를 재사용하기 위한 API와 동작을 설명합니다.
 대상은 읽기 전용 보기와 선택적 주석 기능이며, 외부 앱 자체의 기능·설정 UI·개발 계획은 다루지 않습니다.
 
+## 현재 내장 API (1.41.5+ 아웃오브프로세스)
+
+1.41.5부터 `pdfeditor.app`의 `new_window()`와 `AppWindow`는 호스트 프로세스에 PyQt5 등 GUI 바인딩을 임포트하지 않고 독립 실행 셸(`native/bin/qt_shell/leaflet-qt.exe`)을 별도 OS 프로세스로 실행합니다. 호스트에 `QApplication`을 준비할 필요가 없습니다.
+
+```python
+from pdfeditor.app import new_window, AppWindow
+
+viewer = new_window(
+    pdf_path,
+    updates_enabled=False,  # 기본값: 내장 모드에서는 자체 업데이트 OFF
+    read_only=True,         # 선택: 읽기 전용 모드 (--read-only)
+)
+viewer.isVisible()          # 자식 프로세스 실행 여부
+child = viewer.new_window(other_pdf_path)  # 업데이트/읽기 전용 모드 상속
+viewer.close()              # WM_CLOSE 요청 (미저장 변경 확인 허용)
+```
+
+- `updates_enabled=False`(기본값)이면 `--embedded` 인자를 전달해 자체 업데이트 확인·메뉴를 끄고 홈 화면의 최근 파일·즐겨찾기 기록을 숨깁니다.
+- `read_only=True`이면 `--read-only` 인자를 전달합니다.
+- `viewer.new_window(path)`로 여는 자식 창은 부모의 `updates_enabled`와 `read_only` 값을 그대로 상속합니다.
+- 환경변수 `LEAFLET_REPO_ROOT`와 `LEAFLET_PYTHON_EXE`를 자식 프로세스에 전달해 보조 워커 경로를 맞춥니다.
+
+## 1.41.4 이하 호환 이력 (in-process PyQt5, `legacy_app.py`)
+
+아래 내용은 배포본에서 PyQt5를 제거하기 전(`1.41.4` 이하) 호스트 프로세스 내부에서 동작하던 `legacy_app.py` 계약입니다. 현재 `pdfeditor.app.new_window()`에서는 `annotations_enabled`, `autosave_annotations`, `force_new` 인자를 받지 않습니다.
+
 Leaflet 1.20.0의 독립 실행 리더·편집기는 서로 다른 OS 프로세스로 동작합니다.
 아래 내장 API는 기존처럼 호스트의 `QApplication`과 프로세스 안에서 동작합니다.
 `workspace_mode`를 생략하면 독립 실행용 편집 프로세스 버튼을 만들지 않으며,

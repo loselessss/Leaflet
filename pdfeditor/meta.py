@@ -1,5 +1,5 @@
 APP_NAME = "Leaflet"
-APP_VERSION = "1.41.6"
+APP_VERSION = "1.41.7"
 RELEASE_DATE = "2026-12-23"
 
 

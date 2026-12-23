@@ -36,7 +36,7 @@
 #include <QThreadPool>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.41.6"
+#define LEAFLET_APP_VERSION "1.41.7"
 #endif
 #include <QScrollArea>
 #include <QScrollBar>
@@ -267,7 +267,6 @@ public:
             for (const QString& p : paths) {
                 const QFileInfo fi(p);
                 auto* it = new QListWidgetItem(fi.fileName());
-                it->setToolTip(QDir::toNativeSeparators(p));
                 it->setData(Qt::UserRole, p);
                 addItem(it);
             }

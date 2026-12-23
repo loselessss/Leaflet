@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets PrintSupport Network)
 
-set(LEAFLET_VERSION_STR "1.41.6")
+set(LEAFLET_VERSION_STR "1.41.7")
 set(LEAFLET_META_PY "${CMAKE_CURRENT_SOURCE_DIR}/../../pdfeditor/meta.py")
 if(EXISTS "${LEAFLET_META_PY}")
     file(READ "${LEAFLET_META_PY}" LEAFLET_META_TEXT)

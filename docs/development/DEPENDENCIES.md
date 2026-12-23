@@ -5,6 +5,12 @@ Run `python -m tools.ci.run_tests` with output redirected to a file; inspect fai
 cases only. After library changes, verify a packaged GPU page and actual OCR,
 and compare installation size. Preserve the independent OCR DLL directory.
 
+2026-12-24 update (`1.41.6`):
+
+- Distributed desktop builds removed PyQt5 and switched to the standalone Qt 6.8.3 MSVC 64-bit SDK (`aqtinstall==3.3.0`, built via `native\build_qt_shell.bat`).
+- Bundled offline Korean RapidOCR models (`PP-OCRv6_det_small.onnx`, `ch_ppocr_mobile_v2.0_cls_mobile.onnx`, `korean_PP-OCRv5_rec_mobile.onnx` with SHA-256 verification) and the `rhwp.exe` engine for read-only `.hwp`/`.hwpx` viewing.
+- Removed unused runtime payloads: `dxcompiler.dll`, `dxil.dll`, unused layout ONNX models, duplicate `_path_packer`, and editor-side `numpy`. Final official `v1.41.6` installer size is **107.34 MiB** (`112,552,287 B`), down from `130.17 MiB` in `v1.41.5` and `140.29 MiB` in `v1.41.3`.
+
 2026-11-04 update: Pillow 13.0.0, NumPy 2.5.4, ONNX Runtime 1.31.1,
 RapidOCR 3.10.0, PyInstaller 6.22.3, hooks 2026.9, PyQt5-sip 12.20.0,
 certifi 2026.10.23 and setuptools 84.2.1. Local pip is updated to 26.3.

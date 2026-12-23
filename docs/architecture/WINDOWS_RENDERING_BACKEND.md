@@ -1,5 +1,17 @@
 # Windows 렌더링 백엔드 설계
 
+## 1.41.6 현재 구현 현황 (2026-12-24)
+
+독립 C++ Qt 6 셸(`native/qt_shell/`)은 다음 구성으로 문서를 렌더링한다.
+
+- **`Dx12Canvas` (`dx12_canvas.cpp`)** — DX12(`leaflet_dx12_experiment.dll`)를 기본 GPU 경로로 사용하고, Direct2D(`spdf_d2d_renderer.dll`) 전용 GPU 경로와 CPU 폴백을 함께 지원한다. 확대 배율 `> 1.5×`에서는 뷰포트 크롭 고배율 장면을 비동기로 요청하고, 프레젠테이션 모드(`F5`) 등으로 배율이 내려가면 `compiledViewport`를 검사해 전체 장면으로 갱신한다.
+- **`SceneService` (`scene_service.cpp`)** — `leaflet-gpu-scene-worker.exe`를 호출해 장면을 컴파일하고 SQLite 디스크 캐시(`v2|...|pageIndex|...`)에 저장·재사용한다. 다중 페이지 PDF에서 페이지 번호별로 캐시 키를 구분한다.
+- **`RasterWorkerPool` (`raster_pool.cpp`)** — `leaflet-qt.exe --raster-worker` 상주 프로세스 풀(기본 `clamp(cores / 2, 2, 4)`, `LEAFLET_CPU_WORKERS`로 조정 가능)을 익명 메모리 파이프(`LRW1`)로 구동해 CPU 래스터화(4밴드 가로 분할 병렬), 홈 미리보기, 암호화 PDF 메모리 전용 암호 인증을 처리한다.
+- **표시 색상 · 오버프린트 · 진단** — `자동 / CMYK / RGB` 표시 색상과 오버프린트 인쇄 미리보기를 지원한다. **보기 → 표시 및 렌더링 → 렌더링 진단**과 **렌더링 진단 정보 복사**로 현재 페이지의 백엔드, 어댑터, CPU 폴백 사유를 확인할 수 있다.
+- **배포 정리** — 런타임에 사용하지 않는 `dxcompiler.dll`·`dxil.dll`을 `windeployqt` 배포 단계와 테스트에서 제외했다.
+
+아래 내용은 이전 Python/Direct2D 설계 및 실험 이력이다.
+
 ## 로컬 QA · 이동 중 미세 도형 생략
 
 `python run.py --dx12-only --adaptive-lod`로 실험한다. 기본값은 꺼짐이다. FPS 목표를 두지 않는다. 줌 애니메이션이나 스크롤 중 GPU 오케스트레이터가 경로 수와 연속 입력을 보고 기준을 선택한다. DX12 경로가 256개 미만이면 생략하지 않는다. 나머지는 0.25 물리 픽셀, 연속 입력·큰 줌 변화 또는 4,096개 이상이면 0.5 물리 픽셀을 쓴다.

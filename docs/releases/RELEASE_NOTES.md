@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.41.7)
+
 ## 1.41.6 - 2026-12-23
 
 - Restored automatic session and reading-position persistence across restarts (open tabs, window geometry, page, zoom, scroll, rotation, two-page view, and Reopen Closed Tab `Ctrl+Shift+T`), single-instance Explorer tab opening, New Window (`Ctrl+Shift+N`), tab tear-off, password-protected PDF viewing, and `.ai`/`.eps` opening with multi-file selection.

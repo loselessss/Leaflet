@@ -1,8 +1,18 @@
 # 리더·편집기 프로세스 분리
 
-## 1.41.3 워커 경계
+## 1.41.6 프로세스 경계
 
-리더와 편집기의 창 분리와 PDF 렌더링 작업의 분리는 서로 독립적이다. `ReaderRaster`는 문서마다 Python을 새로 시작하는 비용을 줄이기 위해 상주 워커 풀을 사용한다. `pdf_raster_worker.py`는 PDF 페이지를 이미지로 만드는 역할을 맡는다. 사이드바와 페이지 구성은 보이는 썸네일을 우선 요청하고 캐시가 허용되면 디스크 결과를 공유한다. OCR 인식은 별도 프로세스에서 실행한다.
+1.41.5~1.41.6부터 배포용 데스크톱 앱은 독립 C++ Qt 6 셸과 역할별 자식 프로세스로 분리된다.
+
+| 프로세스 | 역할 | 통신 / 격리 |
+|---|---|---|
+| `leaflet-qt.exe` | 리더 UI, DX12/D2D 표시, 탭·세션 복원, 단일 인스턴스 서버(`Leaflet-SingleInstance-<USER>`) | `QLocalServer` / `QLocalSocket` (탐색기 더블클릭 시 기존 창 탭 열기) |
+| `leaflet-qt.exe --raster-worker` | 상주 CPU 래스터 워커 풀(4밴드 가로 분할 병렬 렌더링, 홈 미리보기, 암호화 PDF) | 익명 메모리 파이프(`LRW1` 프로토콜, 평문 경로·암호를 디스크에 남기지 않음) |
+| `leaflet-qt.exe --profile-inspector` | 개발용 함수 검사기(0.5초 주기 이벤트 수신, 워커별 레인 표시) | 별도 프로세스 IPC |
+| `leaflet-gpu-scene-worker.exe` | 독립 Rust GPU 장면 컴파일러(`--transfer-workers 2`, `leaflet_mupdf_path.dll`) | `.lfsw` 패킷 출력 · SQLite 디스크 캐시 |
+| `leaflet-editor.exe` | PDF 편집 작업 공간(텍스트 수정, 여백/도련, 제본 안내선, 워터마크, 페이지 구성, 복구) | 별도 OS 프로세스 (저장 완료 후 리더 갱신) |
+| `leaflet-ocr.exe` | 오프라인 RapidOCR 워커(`onnxruntime`, `cv2`, 한국어 모델 번들) | 별도 폴더(`ocr/`) 및 콘솔 서브프로세스 |
+| `rhwp.exe` | `.hwp` / `.hwpx` 읽기 전용 변환 엔진 | 서브프로세스 변환 후 PDF 표시·내보내기 |
 
 ## 초기 구현 이력
 

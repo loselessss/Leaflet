@@ -1,21 +1,27 @@
 # Development runtime
 
+Built with C++ Qt 6 (`native/bin/qt_shell/leaflet-qt.exe`), Rust GPU scene compiler,
+MuPDF bridge, DX12/Direct2D renderers, Python editor/OCR workers, and `rhwp.exe` (HWP/HWPX).
 
-Built with Python, PyQt5, PyMuPDF, Direct2D, and RapidOCR.
-
-`run.py` and `run.pyw` select the repository's `.venv` interpreter, when present,
-before importing GUI/native modules. This prevents Windows' default Python from
-loading a different MuPDF version than the native bridge was built against.
-Without a local `.venv`, build native modules against the explicitly selected Python's SDK.
+`run.py`, `run.pyw`, and `run_profile.pyw` select the repository's `.venv` interpreter
+when present via `pdfeditor/dev_startup.py`, then launch the compiled `leaflet-qt.exe`
+shell with the pending QA version marker (`[QA VERSION]`) on the home screen and window title.
 Packaged and embedded launches retain their own runtimes.
 
-`run.py` opens the development build with a console, and `run.pyw` opens it
-without one. Leaflet exits when its last window closes. Open the function
-inspector with `python run.py --profile` or `python run_profile.pyw`.
+`run.py` opens the development build with a console, `run.pyw` opens it without one,
+and `run_profile.pyw` (or `python run.py --profile`) launches with the out-of-process
+function inspector (`--profile-inspector`). Leaflet exits when its last window closes.
 
-Source windows opened through `app.py` bypass the disk cache for document GPU scenes and first-page previews. RAM caching and home thumbnails are available during source runs. Packaged windows use the saved disk cache preference.
+Before launching from source after changing the desktop shell, rebuild and deploy
+`native/bin/qt_shell/leaflet-qt.exe` using `native\build_qt_shell.bat`. Rebuild the
+Rust extension and GPU scene worker with `python native/build_path_packer.py`, and
+the MuPDF bridge with `python native/build_mupdf_path.py`.
 
-Build the Rust extension with `python native/build_path_packer.py` before launching from source. The reader uses it for viewport geometry in both CPU and GPU modes. Rerun the build after changing the reader viewport, prefetch, or scene compiler. When diagnosing page transitions, `LEAFLET_SCENE_PREFETCH=0` disables background page preparation for that launch.
+Useful diagnostic environment variables:
+
+- `LEAFLET_RENDER_BACKEND` (`auto`, `gpu`, `cpu`): override the display renderer for one launch.
+- `LEAFLET_CPU_WORKERS` (`1`–`8`): override the `--raster-worker` process pool size (default `clamp(cores / 2, 2, 4)`).
+- `LEAFLET_SCENE_PREFETCH=0`: disable background page preparation when diagnosing page transitions.
 
 See [source and build instructions](../../SOURCE_CODE.md),
 [reader integration](../architecture/READER_INTEGRATION.md),
