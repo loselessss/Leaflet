@@ -56,6 +56,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QNetworkAccessManager>
+#include <QNetworkInformation>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPageLayout>
@@ -3956,8 +3957,26 @@ void MainWindow::restoreStartupSession(const QString& initialPdf, bool restoreSe
     }
 }
 
+bool leafletIsMeteredConnection() {
+    const QByteArray overrideVal = qgetenv("LEAFLET_METERED_CONNECTION");
+    if (overrideVal == "1") return true;
+    if (overrideVal == "0") return false;
+    static const bool backendLoaded =
+        QNetworkInformation::loadBackendByFeatures(QNetworkInformation::Feature::Metered) ||
+        QNetworkInformation::loadDefaultBackend();
+    if (backendLoaded) {
+        if (const auto* info = QNetworkInformation::instance()) {
+            if (info->supports(QNetworkInformation::Feature::Metered)) {
+                return info->isMetered();
+            }
+        }
+    }
+    return false;
+}
+
 void MainWindow::scheduleAutoUpdateCheck() {
     if (smokeMode_ || embeddedMode_ || isMsixPackagedShell()) return;
+    if (leafletIsMeteredConnection()) return;
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     if (now - settings_.lastUpdateCheckEpoch() < 86400) return;
     QTimer::singleShot(4000, this, [this]() { checkForUpdates(true); });
@@ -3965,6 +3984,7 @@ void MainWindow::scheduleAutoUpdateCheck() {
 
 void MainWindow::checkForUpdates(bool silent) {
     if (smokeMode_ || embeddedMode_ || isMsixPackagedShell() || updateCheckInFlight_) return;
+    if (silent && leafletIsMeteredConnection()) return;
     if (!network_) {
         network_ = new QNetworkAccessManager(this);
     }
@@ -4018,6 +4038,7 @@ void MainWindow::checkForUpdates(bool silent) {
             }
             return;
         }
+        if (silent && leafletIsMeteredConnection()) return;
         showUpdateDialog(remoteVerStr, rel.value(QStringLiteral("body")).toString(), downloadUrl);
     });
 }

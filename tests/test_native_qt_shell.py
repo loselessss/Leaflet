@@ -826,3 +826,35 @@ class NativeQtShellTests(unittest.TestCase):
             self.assertTrue(payload.get("ok"), payload)
             self.assertIs(payload.get("powerSaver"), expected, payload)
             self.assertGreaterEqual(int(payload.get("pages", 0)), 1, payload)
+
+    def test_metered_connection_skips_auto_update_check(self):
+        main_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        self.assertIn("QNetworkInformation::Feature::Metered", main_cpp)
+        self.assertIn("info->isMetered()", main_cpp)
+        sched_start = main_cpp.index("void MainWindow::scheduleAutoUpdateCheck()")
+        sched_end = main_cpp.index("void MainWindow::checkForUpdates(bool silent)")
+        sched_body = main_cpp[sched_start:sched_end]
+        self.assertIn("if (leafletIsMeteredConnection()) return;", sched_body)
+        chk_end = main_cpp.index("void MainWindow::showUpdateDialog(")
+        chk_body = main_cpp[sched_end:chk_end]
+        self.assertGreaterEqual(chk_body.count("if (silent && leafletIsMeteredConnection()) return;"), 2)
+        if not QT_SHELL_EXE.is_file():
+            self.skipTest("leaflet-qt.exe not built")
+        pdf = self.pdf_path
+        for override, expected in (("1", True), ("0", False)):
+            env = dict(
+                os.environ,
+                LEAFLET_NATIVE_BIN=str(NATIVE_BIN),
+                LEAFLET_MUPDF_DIR=str(Path(pymupdf.__file__).parent),
+                LEAFLET_METERED_CONNECTION=override,
+            )
+            env.pop("QT_QPA_PLATFORM", None)
+            proc = subprocess.run(
+                [str(QT_SHELL_EXE), "--smoke", str(pdf)],
+                env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, f"override={override} stderr={proc.stderr}\nstdout={proc.stdout}")
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(payload.get("ok"), payload)
+            self.assertIs(payload.get("meteredConnection"), expected, payload)

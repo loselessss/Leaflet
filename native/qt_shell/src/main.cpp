@@ -18,6 +18,8 @@
 #include <windows.h>
 #include <shobjidl.h>
 
+bool leafletIsMeteredConnection();
+
 namespace {
 
 void writeSmokeJson(const QJsonObject& obj) {
@@ -226,6 +228,7 @@ int main(int argc, char* argv[]) {
                     {QStringLiteral("gpu_scene"), gpuScene},
                     {QStringLiteral("fallback_reason"), fallbackReason},
                     {QStringLiteral("powerSaver"), window.isPowerSaver()},
+                    {QStringLiteral("meteredConnection"), leafletIsMeteredConnection()},
                 });
                 QTimer::singleShot(50, &app, &QApplication::quit);
                 return;
@@ -271,6 +274,7 @@ int main(int argc, char* argv[]) {
                                 {QStringLiteral("sharp_request_hr"), static_cast<qint64>(sharpHr)},
                                 {QStringLiteral("zoom_after_fit"), canvas ? canvas->zoom() : 0.0},
                                 {QStringLiteral("powerSaver"), window.isPowerSaver()},
+                                {QStringLiteral("meteredConnection"), leafletIsMeteredConnection()},
                             });
                             QTimer::singleShot(50, &app, &QApplication::quit);
                         });
