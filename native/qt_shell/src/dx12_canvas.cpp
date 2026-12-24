@@ -161,7 +161,15 @@ void Dx12Canvas::releaseSurfaceResources() {
         if (surface_ && api.cancel_sharp) {
             api.cancel_sharp(surface_);
         }
+        if (surface_ && overviewPage_ >= 0 && api.retain_scene_overview) {
+            api.retain_scene_overview(surface_, nullptr);
+        }
         for (const SceneEntry& e : sceneCache_) {
+            if (e.scene && api.destroy_scene) {
+                api.destroy_scene(e.scene);
+            }
+        }
+        for (const SceneEntry& e : baseSceneCache_) {
             if (e.scene && api.destroy_scene) {
                 api.destroy_scene(e.scene);
             }
@@ -183,6 +191,8 @@ void Dx12Canvas::releaseSurfaceResources() {
         }
     }
     sceneCache_.clear();
+    baseSceneCache_.clear();
+    overviewPage_ = -1;
     bitmapCache_.clear();
     cpuSharpCache_.clear();
     nightMaskCache_.clear();
@@ -305,6 +315,18 @@ void Dx12Canvas::evictScenesIfNeeded(int maxKeep) {
         SceneEntry removed = sceneCache_.take(oldestPage);
         if (removed.scene && api.isLoaded() && api.destroy_scene) {
             api.destroy_scene(removed.scene);
+        }
+        if (baseSceneCache_.contains(oldestPage)) {
+            SceneEntry baseRemoved = baseSceneCache_.take(oldestPage);
+            if (baseRemoved.scene && api.isLoaded() && api.destroy_scene) {
+                api.destroy_scene(baseRemoved.scene);
+            }
+        }
+        if (overviewPage_ == oldestPage) {
+            if (surface_ && api.isLoaded() && api.retain_scene_overview) {
+                api.retain_scene_overview(surface_, nullptr);
+            }
+            overviewPage_ = -1;
         }
     }
 }
@@ -1484,9 +1506,32 @@ void Dx12Canvas::onSceneReady(
         return;
     }
     gpuFallbackReasons_.remove(pageIndex);
-    if (sceneCache_.contains(pageIndex)) {
+    if (!viewport.isValid()) {
+        if (sceneCache_.contains(pageIndex)) {
+            SceneEntry old = sceneCache_.take(pageIndex);
+            if (old.scene) api.destroy_scene(old.scene);
+        }
+        if (baseSceneCache_.contains(pageIndex)) {
+            SceneEntry oldBase = baseSceneCache_.take(pageIndex);
+            if (oldBase.scene) api.destroy_scene(oldBase.scene);
+        }
+        if (overviewPage_ == pageIndex) {
+            if (surface_ && api.retain_scene_overview) {
+                api.retain_scene_overview(surface_, nullptr);
+            }
+            overviewPage_ = -1;
+        }
+    } else if (sceneCache_.contains(pageIndex)) {
         SceneEntry old = sceneCache_.take(pageIndex);
-        if (old.scene) api.destroy_scene(old.scene);
+        if (!old.compiledViewport.isValid()) {
+            if (baseSceneCache_.contains(pageIndex)) {
+                SceneEntry prevBase = baseSceneCache_.take(pageIndex);
+                if (prevBase.scene) api.destroy_scene(prevBase.scene);
+            }
+            baseSceneCache_.insert(pageIndex, old);
+        } else if (old.scene) {
+            api.destroy_scene(old.scene);
+        }
     }
     sceneCache_.insert(
         pageIndex,
@@ -1539,6 +1584,8 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
 
     bool drewRealPageContent = false;
     bool drewGpuScene = false;
+    void* pendingSharpScene = nullptr;
+    SpdfD2DTransform pendingSharpTx{};
     if (!pageSizes_.isEmpty()) {
         const QVector<PageRect> rects = computeLayout();
         const int primary = continuousScroll_
@@ -1588,46 +1635,72 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
             const SpdfD2DTransform tx = pageTransform(r);
 
             if (useGpu && sceneCache_.contains(r.index)) {
+                if (sceneCache_[r.index].compiledViewport.isValid() && desiredGpuScale <= 1.5 &&
+                    baseSceneCache_.contains(r.index)) {
+                    SceneEntry cropped = sceneCache_.take(r.index);
+                    if (cropped.scene) api.destroy_scene(cropped.scene);
+                    sceneCache_.insert(r.index, baseSceneCache_.take(r.index));
+                }
                 SceneEntry& entry = sceneCache_[r.index];
                 entry.lastUsed = ++useTick_;
 
-                if (!inMotion_ && r.index == primary && !sharpRequested_) {
-                    { NativeProfile::Scope request("DX12::request_sharp"); api.request_sharp(surface_, entry.scene, &tx); }
-                    sharpRequested_ = true;
+                const QRectF strictVisPage = visiblePageRectFor(r);
+                const bool hasCroppedViewport = entry.compiledViewport.isValid();
+                bool cropCoversVisible = !hasCroppedViewport;
+                if (hasCroppedViewport && strictVisPage.width() > 0.5 && strictVisPage.height() > 0.5) {
+                    const double epsX = std::min(1.5, strictVisPage.width() * 0.25);
+                    const double epsY = std::min(1.5, strictVisPage.height() * 0.25);
+                    const QRectF innerCheck = strictVisPage.adjusted(epsX, epsY, -epsX, -epsY);
+                    cropCoversVisible = innerCheck.isValid() && entry.compiledViewport.contains(innerCheck);
                 }
 
-                std::int32_t drew = api.draw_sharp(surface_, entry.scene, &tx);
-                if (drew != 0) {
-                    drew = api.draw_sharp_partial(surface_, entry.scene, &tx);
+                void* baseScene = baseSceneCache_.contains(r.index)
+                                      ? baseSceneCache_[r.index].scene
+                                      : nullptr;
+                if (baseScene) {
+                    baseSceneCache_[r.index].lastUsed = entry.lastUsed;
                 }
+                void* drawScene = (cropCoversVisible || !baseScene) ? entry.scene : baseScene;
+
+                if (!inMotion_ && r.index == primary && !sharpRequested_) {
+                    pendingSharpScene = drawScene;
+                    pendingSharpTx = tx;
+                }
+
+                std::int32_t drew = api.draw_sharp(surface_, drawScene, &tx);
                 if (drew != 0) {
-                    NativeProfile::Scope draw("DX12::draw_scene");
-                    if (api.draw_scene_motion) {
-                        drew = api.draw_scene_motion(surface_, entry.scene, &tx, inMotion_ ? 1u : 0u);
-                    } else {
-                        drew = api.draw_scene(surface_, entry.scene, &tx);
+                    if (inMotion_ && api.draw_scene_preview && baseScene && !cropCoversVisible) {
+                        drew = api.draw_scene_preview(surface_, baseScene, &tx);
+                    } else if (inMotion_ && api.draw_scene_preview && overviewPage_ == r.index) {
+                        drew = api.draw_scene_preview(surface_, nullptr, &tx);
+                    }
+                    if (drew != 0) {
+                        NativeProfile::Scope draw("DX12::draw_scene");
+                        if (api.draw_scene_motion) {
+                            drew = api.draw_scene_motion(surface_, drawScene, &tx, inMotion_ ? 1u : 0u);
+                        } else {
+                            drew = api.draw_scene(surface_, drawScene, &tx);
+                        }
+                    }
+                    if (drew >= 0 && api.draw_sharp_partial &&
+                        (cropCoversVisible || entry.compiledViewport.intersects(strictVisPage))) {
+                        api.draw_sharp_partial(surface_, entry.scene, &tx);
                     }
                 }
                 drewPage = (drew >= 0);
                 drewPageGpu = drewPage;
-                const bool hasCroppedViewport = entry.compiledViewport.isValid();
                 const bool canScaleUp = entry.hasImageDownsample && desiredGpuScale > 1.5 &&
                                         (entry.failedRefineScale <= 0.0 ||
                                          desiredGpuScale < entry.failedRefineScale * 0.95);
                 if (!inMotion_ && (hasCroppedViewport || canScaleUp)) {
-                    const QRectF strictVisPage = visiblePageRectFor(r);
                     if (strictVisPage.width() > 0.5 && strictVisPage.height() > 0.5) {
-                        const double epsX = std::min(1.5, strictVisPage.width() * 0.25);
-                        const double epsY = std::min(1.5, strictVisPage.height() * 0.25);
-                        const QRectF innerCheck = strictVisPage.adjusted(epsX, epsY, -epsX, -epsY);
-                        const bool needCoverage = hasCroppedViewport && innerCheck.isValid() &&
-                                                  !entry.compiledViewport.contains(innerCheck);
+                        const bool needCoverage = hasCroppedViewport && !cropCoversVisible;
                         const bool needScale = canScaleUp && (entry.compiledScale * 1.45 < desiredGpuScale);
                         if (needCoverage || needScale) {
                             const double pw = pageSizes_[r.index].width();
                             const double ph = pageSizes_[r.index].height();
-                            const double padX = std::max(64.0 / desiredGpuScale, strictVisPage.width() * 0.15);
-                            const double padY = std::max(64.0 / desiredGpuScale, strictVisPage.height() * 0.15);
+                            const double padX = std::max(64.0 / desiredGpuScale, strictVisPage.width() * 0.50);
+                            const double padY = std::max(64.0 / desiredGpuScale, strictVisPage.height() * 0.50);
                             const QRectF paddedVisPage(
                                 QPointF(std::max(0.0, strictVisPage.left() - padX),
                                         std::max(0.0, strictVisPage.top() - padY)),
@@ -1853,6 +1926,12 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
     }
 
     { NativeProfile::Scope end("DX12::end_frame"); api.end_frame(surface_); }
+
+    if (pendingSharpScene != nullptr && api.request_sharp) {
+        NativeProfile::Scope request("DX12::request_sharp");
+        lastSharpRequestHr_ = api.request_sharp(surface_, pendingSharpScene, &pendingSharpTx);
+        sharpRequested_ = true;
+    }
 
     if (api.take_drawn_tile_backends) {
         const std::uint32_t mask = api.take_drawn_tile_backends(surface_);

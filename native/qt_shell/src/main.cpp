@@ -90,6 +90,7 @@ int main(int argc, char* argv[]) {
     // Parse workspace / mode flags before creating QApplication so AppUserModelID
     // is locked in before Windows Shell sees any window handle.
     bool smoke = false;
+    bool smokePanZoom = false;
     bool embedded = false;
     bool newWindow = false;
     bool hasExplicitWorkspace = false;
@@ -104,6 +105,9 @@ int main(int argc, char* argv[]) {
             hasExplicitWorkspace = true;
         } else if (arg == QStringLiteral("--smoke")) {
             smoke = true;
+        } else if (arg == QStringLiteral("--smoke-pan-zoom")) {
+            smoke = true;
+            smokePanZoom = true;
         } else if (arg == QStringLiteral("--embedded")) {
             embedded = true;
         } else if (arg == QStringLiteral("--new-window")) {
@@ -205,23 +209,72 @@ int main(int argc, char* argv[]) {
         }
         bool finished = false;
         QObject::connect(&window, &MainWindow::smokeFrameReady, &app,
-                         [&app, &finished, &window](int pages, const QString& backend,
+                         [&app, &finished, &window, smokePanZoom](int pages, const QString& backend,
                                            const QString& adapter, bool isDx12,
                                            bool gpuScene, const QString& fallbackReason) {
             if (finished) return;
             finished = true;
-            writeSmokeJson(QJsonObject{
-                {QStringLiteral("ok"), true},
-                {QStringLiteral("pages"), pages},
-                {QStringLiteral("displayColor"), window.effectiveColor()},
-                {QStringLiteral("profileScopes"), NativeProfile::scopeCount()},
-                {QStringLiteral("backend"), backend},
-                {QStringLiteral("adapter"), adapter},
-                {QStringLiteral("dx12"), isDx12},
-                {QStringLiteral("gpu_scene"), gpuScene},
-                {QStringLiteral("fallback_reason"), fallbackReason},
+            if (!smokePanZoom) {
+                writeSmokeJson(QJsonObject{
+                    {QStringLiteral("ok"), true},
+                    {QStringLiteral("pages"), pages},
+                    {QStringLiteral("displayColor"), window.effectiveColor()},
+                    {QStringLiteral("profileScopes"), NativeProfile::scopeCount()},
+                    {QStringLiteral("backend"), backend},
+                    {QStringLiteral("adapter"), adapter},
+                    {QStringLiteral("dx12"), isDx12},
+                    {QStringLiteral("gpu_scene"), gpuScene},
+                    {QStringLiteral("fallback_reason"), fallbackReason},
+                });
+                QTimer::singleShot(50, &app, &QApplication::quit);
+                return;
+            }
+            QTimer::singleShot(150, &app, [&app, &window, pages, backend, adapter, isDx12, gpuScene, fallbackReason]() {
+                Dx12Canvas* canvas = window.activeCanvas();
+                if (!canvas) {
+                    writeSmokeJson(QJsonObject{
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("No active canvas for --smoke-pan-zoom")},
+                    });
+                    app.exit(1);
+                    return;
+                }
+                const qint32 sharpHr = canvas->lastSharpRequestHr();
+                canvas->setZoom(2.5);
+                canvas->repaint();
+                QApplication::processEvents();
+                QTimer::singleShot(150, &app, [&app, &window, pages, backend, adapter, isDx12, gpuScene, fallbackReason, sharpHr]() {
+                    Dx12Canvas* canvas = window.activeCanvas();
+                    if (!canvas) { app.exit(1); return; }
+                    canvas->setScrollX(120.0);
+                    canvas->setScrollY(120.0);
+                    canvas->repaint();
+                    QApplication::processEvents();
+                    QTimer::singleShot(150, &app, [&app, &window, pages, backend, adapter, isDx12, gpuScene, fallbackReason, sharpHr]() {
+                        Dx12Canvas* canvas = window.activeCanvas();
+                        if (!canvas) { app.exit(1); return; }
+                        canvas->fitPage();
+                        canvas->repaint();
+                        QApplication::processEvents();
+                        QTimer::singleShot(150, &app, [&app, &window, pages, backend, adapter, isDx12, gpuScene, fallbackReason, sharpHr]() {
+                            Dx12Canvas* canvas = window.activeCanvas();
+                            writeSmokeJson(QJsonObject{
+                                {QStringLiteral("ok"), true},
+                                {QStringLiteral("pages"), pages},
+                                {QStringLiteral("displayColor"), window.effectiveColor()},
+                                {QStringLiteral("backend"), backend},
+                                {QStringLiteral("adapter"), adapter},
+                                {QStringLiteral("dx12"), isDx12},
+                                {QStringLiteral("gpu_scene"), gpuScene},
+                                {QStringLiteral("fallback_reason"), fallbackReason},
+                                {QStringLiteral("sharp_request_hr"), static_cast<qint64>(sharpHr)},
+                                {QStringLiteral("zoom_after_fit"), canvas ? canvas->zoom() : 0.0},
+                            });
+                            QTimer::singleShot(50, &app, &QApplication::quit);
+                        });
+                    });
+                });
             });
-            QTimer::singleShot(50, &app, &QApplication::quit);
         });
 
         QTimer::singleShot(15000, &app, [&app, &finished]() {

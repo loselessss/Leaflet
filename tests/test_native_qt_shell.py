@@ -748,3 +748,44 @@ class NativeQtShellTests(unittest.TestCase):
             self.skipTest("leaflet-qt.exe not built")
         self.assertFalse((out_dir / "dxcompiler.dll").exists(), "dxcompiler.dll should not be deployed")
         self.assertFalse((out_dir / "dxil.dll").exists(), "dxil.dll should not be deployed")
+
+    def test_pan_zoom_smoke_and_sharp_request_after_end_frame(self):
+        d2d_api_cpp = (ROOT / "native" / "qt_shell" / "src" / "d2d_api.cpp").read_text(encoding="utf-8")
+        dx12_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        self.assertIn("spdf_d2d_draw_scene_preview", d2d_api_cpp)
+        self.assertIn("spdf_d2d_retain_scene_overview", d2d_api_cpp)
+        paint_start = dx12_cpp.index("void Dx12Canvas::paintEvent(")
+        paint_body = dx12_cpp[paint_start:]
+        end_frame_idx = paint_body.index("api.end_frame(surface_);")
+        req_sharp_idx = paint_body.index("api.request_sharp(")
+        self.assertGreater(
+            req_sharp_idx, end_frame_idx,
+            "api.request_sharp must run after api.end_frame(surface_) when drawing_ is false",
+        )
+        draw_partial_idx = paint_body.index("api.draw_sharp_partial(")
+        draw_motion_idx = paint_body.index("api.draw_scene_motion(")
+        self.assertGreater(
+            draw_partial_idx, draw_motion_idx,
+            "api.draw_sharp_partial must overlay after draw_scene_motion, never skip it",
+        )
+        if not QT_SHELL_EXE.is_file():
+            self.skipTest("leaflet-qt.exe not built")
+        pdf = self.pdf_path
+        env = dict(
+            os.environ,
+            LEAFLET_NATIVE_BIN=str(NATIVE_BIN),
+            LEAFLET_MUPDF_DIR=str(Path(pymupdf.__file__).parent),
+        )
+        env.pop("QT_QPA_PLATFORM", None)
+        proc = subprocess.run(
+            [str(QT_SHELL_EXE), "--smoke-pan-zoom", str(pdf)],
+            env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}\nstdout={proc.stdout}")
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(payload.get("ok"), payload)
+        self.assertTrue(payload.get("gpu_scene"), payload)
+        hr = int(payload.get("sharp_request_hr", -1))
+        self.assertNotEqual(hr, -2147024809, f"request_sharp returned E_INVALIDARG: {payload}")
+        self.assertGreaterEqual(hr, 0, f"request_sharp failed: {payload}")

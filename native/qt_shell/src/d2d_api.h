@@ -44,6 +44,7 @@ struct D2dApi {
         void*, void*, const SpdfD2DTransform*) noexcept;
     using DrawSceneMotionFn = std::int32_t(*)(
         void*, void*, const SpdfD2DTransform*, std::uint32_t) noexcept;
+    using RetainOverviewFn = std::int32_t(*)(void*, void*) noexcept;
     using SharpEventFn = void*(*)(void*) noexcept;
     using SharpStatusFn = std::int32_t(*)(void*) noexcept;
     using FlagsFn = std::uint32_t(*)(void*) noexcept;
@@ -70,6 +71,8 @@ struct D2dApi {
     DestroyFn destroy_scene = nullptr;
     DrawSceneFn draw_scene = nullptr;
     DrawSceneMotionFn draw_scene_motion = nullptr;
+    DrawSceneFn draw_scene_preview = nullptr;
+    RetainOverviewFn retain_scene_overview = nullptr;
     DrawSceneFn request_sharp = nullptr;
     DrawSceneFn draw_sharp = nullptr;
     DrawSceneFn draw_sharp_partial = nullptr;

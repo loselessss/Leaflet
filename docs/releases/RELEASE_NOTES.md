@@ -1,6 +1,9 @@
 # Leaflet Release Notes
 
-## Unreleased (1.41.7)
+## 1.41.7 - 2026-12-24
+
+- Fixed partial blank regions when panning or zooming out after zooming in by scheduling background sharp-atlas requests after frame presentation, keeping the full-page GPU scene available as a background fallback, overlaying partial sharp tiles on top of the full background, and widening the high-zoom pan margin.
+- Removed redundant full-path hover tooltips on Home screen Favorites and Recent Files thumbnail cards.
 
 ## 1.41.6 - 2026-12-23
 

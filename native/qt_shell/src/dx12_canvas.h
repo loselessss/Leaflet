@@ -102,6 +102,8 @@ public:
     bool isNotePlacementMode() const { return notePlacementMode_; }
     void setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect);
     void clearActiveAnnotationHighlight();
+    std::int32_t lastSharpRequestHr() const { return lastSharpRequestHr_; }
+    bool hasBaseScene(int pageIndex) const { return baseSceneCache_.contains(pageIndex); }
 
     void setSearchHighlights(const QVector<SearchHit>& hits, int activeIndex);
     void scrollToSearchHit(int index);
@@ -293,6 +295,9 @@ private:
 
     qint64 useTick_ = 0;
     QHash<int, SceneEntry> sceneCache_;
+    QHash<int, SceneEntry> baseSceneCache_;
+    int overviewPage_ = -1;
+    std::int32_t lastSharpRequestHr_ = 1;
     QHash<int, BitmapEntry> bitmapCache_;
     QHash<int, CpuSharpEntry> cpuSharpCache_;
     QHash<int, NightMaskEntry> nightMaskCache_;

@@ -105,6 +105,8 @@ const D2dApi& loadD2dApi() {
 
     resolveOptional(mod, "spdf_d2d_import_packed_rust_scene", api.import_packed_rust_scene);
     resolveOptional(mod, "spdf_d2d_draw_scene_motion", api.draw_scene_motion);
+    resolveOptional(mod, "spdf_d2d_draw_scene_preview", api.draw_scene_preview);
+    resolveOptional(mod, "spdf_d2d_retain_scene_overview", api.retain_scene_overview);
     resolveOptional(mod, "spdf_d2d_stroke_rect", api.stroke_rect);
     resolveOptional(mod, "spdf_d2d_set_document_night_lut", api.set_document_night_lut);
     resolveOptional(mod, "spdf_d2d_set_luminosity_lut", api.set_luminosity_lut);

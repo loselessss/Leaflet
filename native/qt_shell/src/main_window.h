@@ -182,6 +182,9 @@ public:
     QString effectiveColor() const {
         return currentTab() && currentTab()->canvas()->isCmyk() ? "cmyk" : "rgb";
     }
+    Dx12Canvas* activeCanvas() const {
+        return currentTab() ? currentTab()->canvas() : nullptr;
+    }
     void launchEditor(const QString& path) { openEditor(path); }
 
 signals:
