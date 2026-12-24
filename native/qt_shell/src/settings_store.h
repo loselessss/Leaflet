@@ -43,6 +43,7 @@ public:
     QStringList favorites() const;
     bool isFavorite(const QString& path) const;
     bool toggleFavorite(const QString& path);
+    void setFavorites(const QStringList& paths);
 
     QString themeMode() const;
     void setThemeMode(const QString& mode);

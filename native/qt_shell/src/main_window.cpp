@@ -2874,7 +2874,8 @@ void MainWindow::rebuildFavMenu() {
         });
         favMenu_->addSeparator();
     }
-    const QStringList paths = settings_.favorites();
+    QStringList paths = settings_.favorites();
+    std::reverse(paths.begin(), paths.end());
     if (paths.isEmpty()) {
         QAction* empty = favMenu_->addAction(QStringLiteral("(즐겨찾기 없음)"));
         empty->setEnabled(false);

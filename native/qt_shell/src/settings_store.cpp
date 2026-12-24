@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QSet>
 #include <QSettings>
 #include <algorithm>
 
@@ -191,6 +192,22 @@ bool SettingsStore::toggleFavorite(const QString& path) {
     obj.insert(QStringLiteral("favorites"), stringsToArray(updated));
     save(obj);
     return !removed;
+}
+
+void SettingsStore::setFavorites(const QStringList& paths) {
+    QStringList cleaned;
+    QSet<QString> seen;
+    for (const QString& p : paths) {
+        if (p.isEmpty()) continue;
+        const QString absPath = QDir::toNativeSeparators(QFileInfo(p).absoluteFilePath());
+        const QString key = normalizePathKey(absPath);
+        if (seen.contains(key)) continue;
+        seen.insert(key);
+        cleaned.append(absPath);
+    }
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("favorites"), stringsToArray(cleaned));
+    save(obj);
 }
 
 QString SettingsStore::themeMode() const {

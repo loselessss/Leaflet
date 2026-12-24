@@ -257,6 +257,7 @@ public:
     }
 
     int columns() const { return columns_; }
+    void setReorderable(bool enabled) { reorderable_ = enabled; }
 
     void populate(const QStringList& paths) {
         clear();
@@ -299,6 +300,7 @@ public:
 signals:
     void openRequested(const QString& path);
     void favoriteToggleRequested(const QString& path);
+    void orderChanged(const QStringList& paths);
     void layoutChanged();
 
 protected:
@@ -314,10 +316,39 @@ protected:
                 }
             }
         }
+        if (reorderable_ && event->button() == Qt::LeftButton) {
+            QListWidgetItem* it = itemAt(event->pos());
+            if (it && !it->isHidden() && !it->data(Qt::UserRole).toString().isEmpty()) {
+                dragRow_ = row(it);
+                dragStartPos_ = event->pos();
+                dragging_ = false;
+                dropTargetRow_ = -1;
+            } else {
+                dragRow_ = -1;
+                dragging_ = false;
+                dropTargetRow_ = -1;
+            }
+        }
         QListWidget::mousePressEvent(event);
     }
 
     void mouseMoveEvent(QMouseEvent* event) override {
+        if (reorderable_ && dragRow_ >= 0 && (event->buttons() & Qt::LeftButton)) {
+            if (!dragging_ &&
+                (event->pos() - dragStartPos_).manhattanLength() >= QApplication::startDragDistance()) {
+                dragging_ = true;
+            }
+            if (dragging_) {
+                viewport()->setCursor(Qt::ClosedHandCursor);
+                const int target = dropRowForPos(event->pos());
+                if (target != dropTargetRow_) {
+                    dropTargetRow_ = target;
+                    viewport()->update();
+                }
+                event->accept();
+                return;
+            }
+        }
         if (home_) {
             QListWidgetItem* it = itemAt(event->pos());
             if (it) {
@@ -331,6 +362,59 @@ protected:
         }
         viewport()->unsetCursor();
         QListWidget::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (dragging_) {
+            const int from = dragRow_;
+            const int to = dropTargetRow_;
+            dragging_ = false;
+            dragRow_ = -1;
+            dropTargetRow_ = -1;
+            viewport()->unsetCursor();
+            viewport()->update();
+            if (from >= 0 && to >= 0 && from != to && from < count() && to < count()) {
+                QListWidgetItem* moved = takeItem(from);
+                insertItem(to, moved);
+                setCurrentItem(moved);
+                updateGrid();
+                QStringList ordered;
+                for (int r = 0; r < count(); ++r) {
+                    const QString p = item(r)->data(Qt::UserRole).toString();
+                    if (!p.isEmpty()) {
+                        ordered.append(p);
+                    }
+                }
+                emit orderChanged(ordered);
+            }
+            event->accept();
+            return;
+        }
+        dragRow_ = -1;
+        dropTargetRow_ = -1;
+        QListWidget::mouseReleaseEvent(event);
+    }
+
+    void paintEvent(QPaintEvent* event) override {
+        QListWidget::paintEvent(event);
+        if (!dragging_ || dragRow_ < 0 || dragRow_ >= count()) {
+            return;
+        }
+        QPainter p(viewport());
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRect srcRect = visualItemRect(item(dragRow_)).adjusted(6, 6, -6, -6);
+        QColor overlay = palette().color(QPalette::Highlight);
+        overlay.setAlpha(38);
+        p.setPen(QPen(palette().color(QPalette::Highlight), 1.5, Qt::DashLine));
+        p.setBrush(overlay);
+        p.drawRoundedRect(QRectF(srcRect), 8.0, 8.0);
+        if (dropTargetRow_ >= 0 && dropTargetRow_ < count() && dropTargetRow_ != dragRow_) {
+            const QRect targetRect = visualItemRect(item(dropTargetRow_)).adjusted(6, 6, -6, -6);
+            const int barX = (dropTargetRow_ < dragRow_) ? (targetRect.left() - 3) : (targetRect.right() + 1);
+            p.setPen(Qt::NoPen);
+            p.setBrush(palette().color(QPalette::Highlight));
+            p.drawRoundedRect(QRectF(barX, targetRect.top() + 4, 3.0, std::max(8, targetRect.height() - 8)), 1.5, 1.5);
+        }
     }
 
     void resizeEvent(QResizeEvent* event) override {
@@ -368,9 +452,40 @@ private:
         }
     }
 
+    int dropRowForPos(const QPoint& pos) const {
+        if (count() == 0 || item(0)->data(Qt::UserRole).toString().isEmpty()) {
+            return -1;
+        }
+        int lastVisible = -1;
+        for (int r = count() - 1; r >= 0; --r) {
+            if (!item(r)->isHidden() && !item(r)->data(Qt::UserRole).toString().isEmpty()) {
+                lastVisible = r;
+                break;
+            }
+        }
+        if (lastVisible < 0) {
+            return -1;
+        }
+        if (QListWidgetItem* hit = itemAt(pos)) {
+            if (!hit->isHidden() && !hit->data(Qt::UserRole).toString().isEmpty()) {
+                return row(hit);
+            }
+        }
+        const QSize cell = gridSize();
+        const int cols = std::max(1, columns_);
+        const int col = std::clamp(pos.x() / std::max(1, cell.width()), 0, cols - 1);
+        const int gridRow = std::max(0, pos.y() / std::max(1, cell.height()));
+        return std::clamp(gridRow * cols + col, 0, lastVisible);
+    }
+
     HomePage* home_ = nullptr;
     QString emptyText_;
     int columns_ = 1;
+    bool reorderable_ = false;
+    int dragRow_ = -1;
+    int dropTargetRow_ = -1;
+    bool dragging_ = false;
+    QPoint dragStartPos_;
 };
 
 HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
@@ -468,6 +583,15 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     favList_ = new HomeCardList(
         QStringLiteral("아직 즐겨찾기가 없습니다 — 최근 파일 카드를 우클릭하거나 별을 눌러 추가하세요."),
         this, files);
+    favList_->setReorderable(true);
+    connect(favList_, &HomeCardList::orderChanged, this, [this](const QStringList& displayOrder) {
+        if (!settings_ || displayOrder.isEmpty()) return;
+        QStringList stored = displayOrder;
+        std::reverse(stored.begin(), stored.end());
+        settings_->setFavorites(stored);
+        fitFavorites();
+        scheduleVisiblePreviews();
+    });
     recentList_ = new HomeCardList(
         QStringLiteral("최근 연 파일이 없습니다."),
         this, files);

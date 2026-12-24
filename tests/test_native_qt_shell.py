@@ -880,3 +880,23 @@ class NativeQtShellTests(unittest.TestCase):
             "데이터 요금제(종량제·테더링) 연결 중입니다",
         ):
             self.assertIn(token, main_cpp)
+
+    def test_home_favorites_drag_reorder_wiring(self):
+        settings_h = (ROOT / "native" / "qt_shell" / "src" / "settings_store.h").read_text(encoding="utf-8")
+        settings_cpp = (ROOT / "native" / "qt_shell" / "src" / "settings_store.cpp").read_text(encoding="utf-8")
+        home_cpp = (ROOT / "native" / "qt_shell" / "src" / "home_page.cpp").read_text(encoding="utf-8")
+        main_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        self.assertIn("void setFavorites(const QStringList& paths);", settings_h)
+        self.assertIn("void SettingsStore::setFavorites(const QStringList& paths)", settings_cpp)
+        for token in (
+            "favList_->setReorderable(true);",
+            "void orderChanged(const QStringList& paths);",
+            "int dropRowForPos(const QPoint& pos) const",
+            "Qt::ClosedHandCursor",
+            "settings_->setFavorites(stored);",
+        ):
+            self.assertIn(token, home_cpp)
+        fav_start = main_cpp.index("void MainWindow::rebuildFavMenu()")
+        fav_end = main_cpp.index("QStringList paths = settings_.favorites();", fav_start)
+        fav_body = main_cpp[fav_end:fav_end + 160]
+        self.assertIn("std::reverse(paths.begin(), paths.end());", fav_body)
