@@ -4004,27 +4004,27 @@ private:
 
 struct SceneCommand {
     SpdfD2DSceneCommand command{};
+    StrokeParams stroke;
     // Immutable device resources, with no Surface owner or mutable brush.
     // Worker contexts belong to this same D2D device.
     mutable ComPtr<ID2D1Bitmap1> bitmap;
-    std::shared_ptr<Surface::JpegImage> jpeg;
-    std::shared_ptr<const Surface::ImagePlanes> planes;
-    std::shared_ptr<const Surface::PatternData> pattern;
     mutable ComPtr<ID2D1Geometry> geometry;
     ComPtr<ID2D1GeometryRealization> fill_realization;
     ComPtr<ID2D1StrokeStyle1> stroke_style;
+    std::shared_ptr<Surface::JpegImage> jpeg;
+    std::shared_ptr<const Surface::ImagePlanes> planes;
+    std::shared_ptr<const Surface::PatternData> pattern;
+    std::shared_ptr<const std::vector<SpdfD2DPathCommand>> tile_path;
+    std::shared_ptr<const std::vector<float>> dashes;
+    std::shared_ptr<const Surface::CpuBitmap> cpu_bitmap;
     std::vector<SpdfD2DGradientStop> stops;
     std::vector<float> transfer;
     std::vector<float> mesh_vertices;
     std::uint32_t binding_index = UINT32_MAX;
+    float dash_offset = 0.0f;
     bool rectangle = false;
-    StrokeParams stroke;
-    std::shared_ptr<const std::vector<SpdfD2DPathCommand>> tile_path;
     bool even_odd = false;
     bool hairline = false;
-    float dash_offset = 0.0f;
-    std::shared_ptr<const std::vector<float>> dashes;
-    std::shared_ptr<const Surface::CpuBitmap> cpu_bitmap;
 };
 
 struct SceneData {

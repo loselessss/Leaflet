@@ -20,7 +20,7 @@
 
 <!-- Header -->
 <text x="32" y="37" class="title">Leaflet 아키텍처 — 멀티 프로세스 · 하이브리드 GPU/CPU 렌더링 (1.41.7)</text>
-<text x="32" y="57" class="subtitle">독립 Qt 6 셸  ·  Rust GPU 장면 컴파일러  ·  DX12 Async Copy/Compute  ·  4밴드 병렬 CPU 래스터  ·  역할별 격리 워커</text>
+<text x="32" y="57" class="subtitle">독립 Qt 6 셸  ·  Rust CPU 장면 컴파일러  ·  DX12 Async Copy/Compute  ·  4밴드 병렬 CPU 래스터  ·  역할별 격리 워커</text>
 
 <!-- ================= LAYER 1: 진입점 및 입력 ================= -->
 <rect x="32" y="74" width="392" height="74" rx="9" fill="#ffffff" stroke="#b9cce0" stroke-width="1.3"/>
@@ -108,21 +108,21 @@
 <text x="60" y="472" class="card-sub">scene-cache.sqlite3 · 홈 PNG · DirectStorage</text>
 <text x="60" y="485" style="font-size:9.5px;fill:#6b6294">※ 개발·QA(LEAFLET_QA_VERSION) 및 암호 PDF는 제외</text>
 
-<!-- 3B: Rust GPU Scene Worker -->
+<!-- 3B: Rust CPU Scene Compiler Worker -->
 <rect x="444" y="344" width="392" height="156" rx="10" fill="#e6f0fb" stroke="#8fb3d9" stroke-width="1.4"/>
-<text x="460" y="366" class="layer-label">Rust GPU 장면 워커 (별도 프로세스)</text>
-<rect x="738" y="351" width="84" height="19" rx="9" fill="#2b6cb0"/>
-<text x="780" y="364" class="badge" text-anchor="middle">비동기 컴파일</text>
+<text x="460" y="366" class="layer-label">CPU 장면 컴파일 워커 (Rust)</text>
+<rect x="742" y="351" width="80" height="19" rx="9" fill="#2b6cb0"/>
+<text x="782" y="364" class="badge" text-anchor="middle">CPU 컴파일</text>
 <rect x="458" y="378" width="364" height="112" rx="7" fill="#ffffff" stroke="#b3cce6" stroke-width="1.1"/>
-<text x="472" y="399" class="mono" style="font-weight:700">leaflet-gpu-scene-worker.exe</text>
+<text x="472" y="399" class="mono" style="font-weight:700">leaflet-gpu-scene-worker.exe (GPU용 장면 생성)</text>
 <text x="472" y="420" class="card-sub">• MuPDF 네이티브 입력 (leaflet_mupdf_path.dll)</text>
-<text x="472" y="438" class="card-sub">• 병렬 전송 (--transfer-workers 2) · LZ4 .lfsw</text>
+<text x="472" y="438" class="card-sub">• CPU 멀티스레드 패킹 (--transfer-workers 2) · LZ4 .lfsw</text>
 <text x="472" y="456" class="card-sub">• 반복 글자 윤곽 참조 (입력 크기 74~81% 절감)</text>
 <text x="472" y="474" class="card-sub">• 캐시 키 v2|…|pageIndex|… (페이지 충돌 방지)</text>
 
 <!-- 3C: CPU Worker Pool -->
 <rect x="856" y="344" width="392" height="156" rx="10" fill="#e0f5ef" stroke="#75bca8" stroke-width="1.4"/>
-<text x="872" y="366" class="layer-label" style="fill:#156153">상주 CPU 워커 풀 (2~4 프로세스)</text>
+<text x="872" y="366" class="layer-label" style="fill:#156153">CPU 래스터 워커 풀 (2~4 프로세스)</text>
 <rect x="1150" y="351" width="84" height="19" rx="9" fill="#1e7d6c"/>
 <text x="1192" y="364" class="badge" text-anchor="middle">병렬 래스터</text>
 <rect x="870" y="378" width="364" height="112" rx="7" fill="#ffffff" stroke="#9fd3c4" stroke-width="1.1"/>
@@ -150,7 +150,7 @@
 <polygon points="360,531 355.5,523 364.5,523" fill="#4c6b87"/>
 <line x1="640" y1="500" x2="640" y2="525" stroke="#4c6b87" stroke-width="1.8"/>
 <polygon points="640,531 635.5,523 644.5,523" fill="#4c6b87"/>
-<text x="649" y="519" class="edge-label">GPU 장면 업로드</text>
+<text x="649" y="519" class="edge-label">컴파일된 장면 업로드</text>
 
 <line x1="1052" y1="500" x2="1052" y2="525" stroke="#1e7d6c" stroke-width="1.8"/>
 <polygon points="1052,531 1047.5,523 1056.5,523" fill="#1e7d6c"/>

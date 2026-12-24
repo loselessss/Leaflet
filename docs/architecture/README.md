@@ -9,7 +9,7 @@
 | 단계 | 담당 | 동작 |
 |---|---|---|
 | 창과 입력 | C++ Qt 6 셸 (`leaflet-qt.exe`, `Dx12Canvas`) | 탭, 단일 인스턴스(`QLocalServer`), 세션·읽기 위치 복원, 주석·책갈피, 프레젠테이션, 오버프린트 인쇄 미리보기를 담당한다. 배포본에는 PyQt5를 포함하지 않는다. |
-| 장면 준비 | `SceneService`, 독립 Rust GPU 장면 워커 | `leaflet-gpu-scene-worker.exe`(`--transfer-workers 2`)와 `leaflet_mupdf_path.dll`로 장면을 컴파일하고, SQLite 디스크 캐시(`v2\|...\|pageIndex\|...`)와 고배율(>1.5×) 뷰포트 크롭 장면을 관리한다. |
+| 장면 준비 | `SceneService`, 독립 Rust CPU 장면 컴파일 워커 | CPU에서 `leaflet-gpu-scene-worker.exe`(`--transfer-workers 2`)와 `leaflet_mupdf_path.dll`로 GPU용 장면을 컴파일하고, SQLite 디스크 캐시(`v2\|...\|pageIndex\|...`)와 고배율(>1.5×) 뷰포트 크롭 장면을 관리한다. |
 | 화면 제출 | DX12, Direct2D 또는 CPU | 지원 환경에서는 DX12(`leaflet_dx12_experiment.dll`)로 타일을 렌더링·합성하고, Direct2D(`spdf_d2d_renderer.dll`) 전용 GPU 경로와 CPU 래스터 폴백(`RasterWorkerPool`)도 제공한다. |
 | CPU 래스터 · 썸네일 | 상주 `--raster-worker` 멀티 프로세스 풀 | 익명 메모리 파이프(`LRW1`)로 통신하며 단일 페이지 4밴드 가로 분할 병렬 렌더링, 암호화 PDF 메모리 전용 암호 전달, 홈 미리보기 디스크 캐시를 수행한다. |
 | 보조 프로세스 | 편집기, OCR, 한글 변환기, 검사기 | 편집기(`leaflet-editor.exe`), 오프라인 OCR 워커(`leaflet-ocr.exe`), `.hwp`/`.hwpx` 변환기(`rhwp.exe`), 개발용 함수 검사기(`--profile-inspector`)를 별도 프로세스로 격리한다. |
