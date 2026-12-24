@@ -803,3 +803,26 @@ class NativeQtShellTests(unittest.TestCase):
             home_cpp,
         )
         self.assertIn('env.setdefault("LEAFLET_DIRECT_STORAGE", "0")', dev_startup)
+
+    def test_battery_saver_mode_override_smoke(self):
+        if not QT_SHELL_EXE.is_file():
+            self.skipTest("leaflet-qt.exe not built")
+        pdf = self.pdf_path
+        for override, expected in (("1", True), ("0", False)):
+            env = dict(
+                os.environ,
+                LEAFLET_NATIVE_BIN=str(NATIVE_BIN),
+                LEAFLET_MUPDF_DIR=str(Path(pymupdf.__file__).parent),
+                LEAFLET_POWER_SAVER=override,
+            )
+            env.pop("QT_QPA_PLATFORM", None)
+            proc = subprocess.run(
+                [str(QT_SHELL_EXE), "--smoke", str(pdf)],
+                env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, f"override={override} stderr={proc.stderr}\nstdout={proc.stdout}")
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(payload.get("ok"), payload)
+            self.assertIs(payload.get("powerSaver"), expected, payload)
+            self.assertGreaterEqual(int(payload.get("pages", 0)), 1, payload)

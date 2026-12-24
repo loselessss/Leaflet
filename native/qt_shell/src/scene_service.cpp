@@ -3,6 +3,7 @@
 #include "d2d_api.h"
 #include "native_profile.h"
 #include "pdf_bridge.h"
+#include "power_mode.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -12,6 +13,7 @@
 #include <QFileInfo>
 #include <algorithm>
 #include <cstring>
+#include <windows.h>
 
 namespace {
 
@@ -57,8 +59,9 @@ SceneService::SceneService(QObject* parent)
         }
     });
 
+    powerSaver_ = spdf_power::is_battery_saver_active();
     pollTimer_ = new QTimer(this);
-    pollTimer_->setInterval(12);
+    pollTimer_->setInterval(powerSaver_ ? 30 : 12);
     connect(pollTimer_, &QTimer::timeout, this, &SceneService::pollRequests);
 }
 
@@ -87,7 +90,37 @@ bool SceneService::ensureWorkerRunning() {
         env.insert(key, ink_ ? "1" : "0");
     process_->setProcessEnvironment(env);
     process_->start(workerExe_, args);
-    return process_->waitForStarted(3000);
+    const bool started = process_->waitForStarted(3000);
+    if (started) {
+        applyWorkerPowerMode();
+    }
+    return started;
+}
+
+void SceneService::applyWorkerPowerMode() {
+    if (!process_ || process_->state() != QProcess::Running) {
+        return;
+    }
+    const qint64 pid = process_->processId();
+    if (pid <= 0) {
+        return;
+    }
+    HANDLE hProc = OpenProcess(PROCESS_SET_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (hProc) {
+        spdf_power::apply_process_eco_qos(hProc, powerSaver_);
+        CloseHandle(hProc);
+    }
+}
+
+void SceneService::setPowerSaver(bool enabled) {
+    powerSaver_ = enabled;
+    if (pollTimer_) {
+        pollTimer_->setInterval(enabled ? 30 : 12);
+    }
+    applyWorkerPowerMode();
+    if (inkService_) {
+        inkService_->setPowerSaver(enabled);
+    }
 }
 
 void SceneService::setDiskCache(const QString& dbPath, qint64 limitBytes) {
@@ -106,6 +139,7 @@ void SceneService::requestScene(
             inkService_ = new SceneService(this);
             inkService_->ink_ = true;
             inkService_->setDiskCache(cacheDbPath_, cacheLimitBytes_);
+            inkService_->setPowerSaver(powerSaver_);
             connect(inkService_, &SceneService::sceneReady, this, &SceneService::sceneReady);
             connect(inkService_, &SceneService::sceneFailed, this, &SceneService::sceneFailed);
         }

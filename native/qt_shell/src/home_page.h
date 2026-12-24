@@ -36,6 +36,8 @@ public:
     void applyTheme(bool dark);
     void setHasOpenTabs(bool hasTabs);
     void setCurrentDocName(const QString& docName);
+    void setPowerSaver(bool enabled);
+    void setWindowMinimized(bool minimized);
 
     PreviewEntry lookupPreview(const QString& path) const;
     bool isFavoritePath(const QString& path) const;
@@ -64,6 +66,8 @@ private:
     bool smokeMode_ = false;
     bool dark_ = false;
     bool favoritesExpanded_ = false;
+    bool powerSaver_ = false;
+    bool windowMinimized_ = false;
 
     QVBoxLayout* rootLayout_ = nullptr;
     QPushButton* openBtn_ = nullptr;

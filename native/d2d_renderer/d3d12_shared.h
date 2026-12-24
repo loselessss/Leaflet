@@ -1,5 +1,7 @@
 #pragma once
 
+#include "power_mode.h"
+
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <dxgi1_6.h>
@@ -146,11 +148,14 @@ public:
 
         ComPtr<IDXGIFactory6> factory6;
         const bool has_factory6 = SUCCEEDED(ctx->dxgi_factory.As(&factory6));
+        const DXGI_GPU_PREFERENCE gpu_pref = spdf_power::prefer_minimum_power_gpu()
+            ? DXGI_GPU_PREFERENCE_MINIMUM_POWER
+            : DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
         for (UINT index = 0;; ++index) {
             ComPtr<IDXGIAdapter1> candidate;
             const HRESULT enum_hr = has_factory6
                 ? factory6->EnumAdapterByGpuPreference(
-                    index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&candidate))
+                    index, gpu_pref, IID_PPV_ARGS(&candidate))
                 : ctx->dxgi_factory->EnumAdapters1(index, &candidate);
             if (FAILED(enum_hr)) {
                 break;

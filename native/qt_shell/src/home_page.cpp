@@ -3,6 +3,7 @@
 #include "fluent_icons.h"
 #include "fluent_theme.h"
 #include "pdf_bridge.h"
+#include "power_mode.h"
 #include "raster_pool.h"
 #include "settings_store.h"
 
@@ -511,10 +512,11 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     layoutTimer_.setInterval(0);
     connect(&layoutTimer_, &QTimer::timeout, this, &HomePage::fitFavorites);
 
+    powerSaver_ = spdf_power::is_battery_saver_active();
     previewTimer_.setSingleShot(true);
-    previewTimer_.setInterval(30);
+    previewTimer_.setInterval(powerSaver_ ? 120 : 30);
     connect(&previewTimer_, &QTimer::timeout, this, [this, embeddedMode]() {
-        if (smokeMode_ || embeddedMode || !isVisible()) return;
+        if (smokeMode_ || embeddedMode || !isVisible() || windowMinimized_) return;
         const bool qaNoDiskCache = !qEnvironmentVariableIsEmpty("LEAFLET_QA_VERSION");
         const QString cacheDir = (!qaNoDiskCache && settings_) ? settings_->homePreviewCacheDir() : QString();
         auto cacheFileFor = [&cacheDir](const QString& path, const QFileInfo& fi) -> QString {
@@ -705,6 +707,20 @@ void HomePage::resizeEvent(QResizeEvent* event) {
 void HomePage::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     scheduleVisiblePreviews();
+}
+
+void HomePage::setPowerSaver(bool enabled) {
+    powerSaver_ = enabled;
+    previewTimer_.setInterval(enabled ? 120 : 30);
+}
+
+void HomePage::setWindowMinimized(bool minimized) {
+    windowMinimized_ = minimized;
+    if (minimized) {
+        previewTimer_.stop();
+    } else if (isVisible()) {
+        scheduleVisiblePreviews();
+    }
 }
 
 void HomePage::fitFavorites() {

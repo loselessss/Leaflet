@@ -22,6 +22,8 @@ public:
         int generation, const QString& pdfPath, int pageIndex, double scale,
         bool foreground, const QRectF& viewport = QRectF(), bool cmyk = false);
     void setDiskCache(const QString& dbPath, qint64 limitBytes);
+    void setPowerSaver(bool enabled);
+    bool powerSaver() const { return powerSaver_; }
     void cancelGeneration(int generation);
     void cancelAll();
 
@@ -46,12 +48,14 @@ private:
     };
 
     bool ensureWorkerRunning();
+    void applyWorkerPowerMode();
     bool parseResultFile(
         const QString& path, QByteArray& outLfsc, quint32& outCommands,
         bool& outHasImageDownsample, QString& outError) const;
 
     SceneService* inkService_ = nullptr;
     bool ink_ = false;
+    bool powerSaver_ = false;
     QString workerExe_;
     QString unavailableReason_;
     QTemporaryDir serviceDir_;

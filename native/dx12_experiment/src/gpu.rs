@@ -10,6 +10,7 @@ use windows::Win32::{
             Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
             CreateDXGIFactory2, IDXGIAdapter1, IDXGIFactory6, DXGI_ADAPTER_FLAG_SOFTWARE,
             DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+            DXGI_GPU_PREFERENCE_MINIMUM_POWER,
         },
     },
     System::Threading::{CreateEventW, WaitForSingleObject},
@@ -328,6 +329,43 @@ impl Queue {
     }
 }
 
+#[repr(C)]
+struct SystemPowerStatus {
+    ac_line_status: u8,
+    battery_flag: u8,
+    battery_life_percent: u8,
+    system_status_flag: u8,
+    battery_life_time: u32,
+    battery_full_life_time: u32,
+}
+
+extern "system" {
+    fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32;
+}
+
+fn prefer_minimum_power_gpu() -> bool {
+    if let Ok(val) = std::env::var("LEAFLET_POWER_SAVER") {
+        if val == "1" {
+            return true;
+        }
+        if val == "0" {
+            return false;
+        }
+    }
+    let mut status = SystemPowerStatus {
+        ac_line_status: 1,
+        battery_flag: 0,
+        battery_life_percent: 255,
+        system_status_flag: 0,
+        battery_life_time: u32::MAX,
+        battery_full_life_time: u32::MAX,
+    };
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        return false;
+    }
+    status.ac_line_status == 0 || status.system_status_flag != 0
+}
+
 unsafe fn create_device(adapter_luid: Option<LUID>) -> Result<(ID3D12Device, String)> {
     let factory: IDXGIFactory6 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
     if let Some(luid) = adapter_luid {
@@ -336,9 +374,14 @@ unsafe fn create_device(adapter_luid: Option<LUID>) -> Result<(ID3D12Device, Str
         D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)?;
         return Ok((device.ok_or_else(|| Error::from(E_FAIL))?, String::new()));
     }
+    let gpu_pref = if prefer_minimum_power_gpu() {
+        DXGI_GPU_PREFERENCE_MINIMUM_POWER
+    } else {
+        DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE
+    };
     for index in 0.. {
         let Ok(adapter) = factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
-            index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+            index, gpu_pref,
         ) else { break; };
         let desc = adapter.GetDesc1()?;
         if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {

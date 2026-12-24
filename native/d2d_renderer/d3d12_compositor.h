@@ -1,6 +1,7 @@
 #pragma once
 
 #include "d3d12_shared.h"
+#include "power_mode.h"
 #include "leaflet_dx12_quad_vs.h"
 #include "leaflet_dx12_solid_ps.h"
 #include "leaflet_dx12_tex_nearest_ps.h"
@@ -1153,6 +1154,7 @@ public:
         HRESULT hr = frame_list_->Close();
         frame_open_ = false;
         if (FAILED(hr)) return hr;
+        const bool allow_immediate = sharp_pending && !spdf_power::is_battery_saver_active();
         if (asynchronous_ && swap_chain) {
             {
                 std::lock_guard<std::mutex> lock(delivery_mutex_);
@@ -1160,7 +1162,7 @@ public:
                 before_frame_ = copies_.size();
                 present_chain_ = swap_chain;
                 hold_present_ = hold_next_;
-                immediate_ = sharp_pending;
+                immediate_ = allow_immediate;
                 busy_ = true;
             }
             delivery_cv_.notify_one();
@@ -1175,7 +1177,7 @@ public:
 
         const auto present_started = timings ? Clock::now() : Clock::time_point{};
         if (swap_chain) {
-            hr = swap_chain->Present(sharp_pending ? 0 : 1, 0);
+            hr = swap_chain->Present(allow_immediate ? 0 : 1, 0);
         }
         const auto sig = ctx_->signal_graphics();
         frame_fences_[current_back_buffer_] = sig;

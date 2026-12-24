@@ -1,5 +1,6 @@
 #include "native_profile.h"
 #include "dx12_canvas.h"
+#include "power_mode.h"
 #include "raster_pool.h"
 #include "settings_store.h"
 
@@ -60,8 +61,9 @@ Dx12Canvas::Dx12Canvas(SceneService* service, QWidget* parent)
     setMouseTracking(true);
     setCursor(Qt::IBeamCursor);
 
+    powerSaver_ = spdf_power::is_battery_saver_active();
     settleTimer_.setSingleShot(true);
-    settleTimer_.setInterval(120);
+    settleTimer_.setInterval(settleIntervalMs());
     connect(&settleTimer_, &QTimer::timeout, this, &Dx12Canvas::onSettleTimeout);
 
     if (service_) {
@@ -1141,6 +1143,11 @@ void Dx12Canvas::scrollToSearchHit(int index) {
     update();
 }
 
+void Dx12Canvas::setPowerSaver(bool enabled) {
+    powerSaver_ = enabled;
+    settleTimer_.setInterval(settleIntervalMs());
+}
+
 void Dx12Canvas::markMotion() {
     inMotion_ = true;
     settleTimer_.start();
@@ -1540,7 +1547,7 @@ void Dx12Canvas::onSceneReady(
     sharpRequested_ = false;
     emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
     if (!inMotion_) {
-        settleTimer_.start(20);
+        settleTimer_.start(powerSaver_ ? 60 : 20);
     }
     update();
 }
@@ -1919,8 +1926,8 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
             }
         }
 
-        // Prefetch immediate neighbor page in GPU mode.
-        if (!cpuMode_ && primary + 1 < pageSizes_.size() && !sceneCache_.contains(primary + 1)) {
+        // Prefetch immediate neighbor page in GPU mode (disabled in Battery Saver).
+        if (!cpuMode_ && !powerSaver_ && primary + 1 < pageSizes_.size() && !sceneCache_.contains(primary + 1)) {
             requestGpuPage(primary + 1, desiredGpuScale, false);
         }
     }

@@ -70,6 +70,8 @@ public:
     QString activeRenderDeviceLabel() const;
 
     void setCpuMode(bool cpu);
+    void setPowerSaver(bool enabled);
+    bool powerSaver() const { return powerSaver_; }
     void setToolMode(ToolMode mode);
     void setDarkTheme(bool dark);
     void setDocumentNight(bool enabled);
@@ -308,6 +310,8 @@ private:
     QSet<int> gpuUnsupportedPages_;
     QHash<int, QString> gpuFallbackReasons_;
 
+    int settleIntervalMs() const { return powerSaver_ ? 260 : 120; }
+    bool powerSaver_ = false;
     QTimer settleTimer_;
     bool sharpRequested_ = false;
 };

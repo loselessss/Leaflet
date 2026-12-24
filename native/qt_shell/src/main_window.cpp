@@ -8,6 +8,7 @@
 #include "fluent_icons.h"
 #include "fluent_theme.h"
 #include "home_page.h"
+#include "power_mode.h"
 #include "raster_pool.h"
 #include "scene_service.h"
 #include "window_chrome.h"
@@ -1715,6 +1716,7 @@ MainWindow::MainWindow(bool smokeMode, QWidget* parent)
     homePage_->applyTheme(darkTheme_);
     syncAppearanceActions();
     syncToolbar();
+    refreshPowerMode();
 
     sessionSaveTimer_.setSingleShot(true);
     sessionSaveTimer_.setInterval(1500);
@@ -1736,9 +1738,39 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     QMainWindow::closeEvent(event);
 }
 
+void MainWindow::changeEvent(QEvent* event) {
+    QMainWindow::changeEvent(event);
+    if (event && event->type() == QEvent::WindowStateChange && homePage_) {
+        homePage_->setWindowMinimized(isMinimized());
+    }
+}
+
+void MainWindow::refreshPowerMode() {
+    const bool saver = spdf_power::is_battery_saver_active();
+    powerSaver_ = saver;
+    RasterWorkerPool::instance().setPowerSaver(saver);
+    if (sceneService_) {
+        sceneService_->setPowerSaver(saver);
+    }
+    if (homePage_) {
+        homePage_->setPowerSaver(saver);
+    }
+    if (tabs_) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
+                tab->canvas()->setPowerSaver(saver);
+            }
+        }
+    }
+}
+
 bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result) {
     if (eventType == "windows_generic_MSG" || eventType == "windows_dispatcher_MSG") {
         auto* msg = static_cast<MSG*>(message);
+        if (msg && msg->message == 0x0218 /* WM_POWERBROADCAST */ &&
+            msg->wParam == 0x000A /* PBT_APMPOWERSTATUSCHANGE */) {
+            refreshPowerMode();
+        }
         if (msg && msg->message == 0x02E0 /* WM_DPICHANGED */ && msg->lParam != 0) {
             const auto* suggested = reinterpret_cast<const RECT*>(msg->lParam);
             SetWindowPos(reinterpret_cast<HWND>(winId()), nullptr,
@@ -4219,6 +4251,7 @@ bool MainWindow::openDocument(const QString& path, const ReadingPosition* overri
     const bool docNight = darkTheme_ && settings_.documentNight();
     auto* tab = new ReaderTab(
         sceneService_, settings_.thumbnailWidth(), cpuDefault_, darkTheme_, docNight, tabs_);
+    tab->canvas()->setPowerSaver(powerSaver_);
     tab->canvas()->setContinuousScroll(settings_.pageScrollMode() != QStringLiteral("single"));
     tab->setSidebarMode(settings_.sidebarMode());
     if (homePage_) {

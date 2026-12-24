@@ -185,6 +185,7 @@ public:
     Dx12Canvas* activeCanvas() const {
         return currentTab() ? currentTab()->canvas() : nullptr;
     }
+    bool isPowerSaver() const { return powerSaver_; }
     void launchEditor(const QString& path) { openEditor(path); }
 
 signals:
@@ -195,6 +196,7 @@ signals:
 protected:
     void showEvent(QShowEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    void changeEvent(QEvent* event) override;
     bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -237,6 +239,7 @@ private:
     void persistSessionAndPositions();
     void detachTabToNewWindow(int index);
     void updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc);
+    void refreshPowerMode();
     void showHome();
     void showTabs();
 
@@ -245,6 +248,7 @@ private:
     bool embeddedMode_ = false;
     bool darkTheme_ = false;
     bool cpuDefault_ = false;
+    bool powerSaver_ = false;
     bool commandBarUserHidden_ = false;
     bool presentationActive_ = false;
     bool presentationPrevFullscreen_ = false;

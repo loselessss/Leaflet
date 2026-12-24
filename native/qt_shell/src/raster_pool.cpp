@@ -1,6 +1,7 @@
 #include "raster_pool.h"
 
 #include "native_profile.h"
+#include "power_mode.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -213,7 +214,19 @@ RasterWorkerPool& RasterWorkerPool::instance() {
 }
 
 RasterWorkerPool::RasterWorkerPool()
-    : workerCount_(resolveWorkerCount()) {}
+    : workerCount_(resolveWorkerCount())
+    , powerSaver_(spdf_power::is_battery_saver_active()) {}
+
+void RasterWorkerPool::setPowerSaver(bool enabled) {
+    powerSaver_.store(enabled, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const WorkerHandle& h : handles_) {
+        if (h.process) {
+            spdf_power::apply_process_eco_qos(static_cast<HANDLE>(h.process), enabled);
+        }
+    }
+    cv_.notify_all();
+}
 
 RasterWorkerPool::~RasterWorkerPool() {
     shutdown();
@@ -664,6 +677,9 @@ bool RasterWorkerPool::startProcess(WorkerHandle& h) const {
 
     CloseHandle(pi.hThread);
     h.process = pi.hProcess;
+    if (powerSaver_.load(std::memory_order_relaxed)) {
+        spdf_power::apply_process_eco_qos(static_cast<HANDLE>(h.process), true);
+    }
     h.stdinWrite = parentInWrite;
     h.stdoutRead = parentOutRead;
     return true;
@@ -759,7 +775,12 @@ void RasterWorkerPool::workerLoop(int workerIdx) {
         Job job;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait(lock, [this]() { return stopping_ || !queue_.empty(); });
+            cv_.wait(lock, [this, workerIdx]() {
+                if (stopping_) return true;
+                if (queue_.empty()) return false;
+                const int limit = powerSaver_.load(std::memory_order_relaxed) ? 1 : workerCount_;
+                return workerIdx < limit;
+            });
             if (stopping_) break;
             job = std::move(queue_.front());
             queue_.pop_front();

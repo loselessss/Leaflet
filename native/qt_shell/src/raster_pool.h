@@ -22,6 +22,8 @@ public:
     static RasterWorkerPool& instance();
 
     int workerCount() const { return workerCount_; }
+    void setPowerSaver(bool enabled);
+    bool powerSaver() const { return powerSaver_.load(std::memory_order_relaxed); }
 
     void enqueueRenderBgra(
         int priority,
@@ -109,6 +111,7 @@ private:
                              qint64& outWallUs, qint64& outCpuUs, bool& outOk) const;
 
     int workerCount_ = 2;
+    std::atomic<bool> powerSaver_{false};
     std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<Job> queue_;

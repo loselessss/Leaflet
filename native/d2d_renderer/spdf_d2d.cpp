@@ -39,6 +39,7 @@
 using Microsoft::WRL::ComPtr;
 
 #include "mask_lerp_effect.h"
+#include "power_mode.h"
 #include "d3d12_shared.h"
 #include "d3d12_compositor.h"
 
@@ -3151,7 +3152,8 @@ public:
         if (multithread_) multithread_->Enter();
         // Do not hold the factory-wide resource lock for a full vsync while
         // another context is trying to finish the exact frame.
-        result = swap_chain_->Present(sharp_pending() ? 0 : 1, 0);
+        const UINT sync_interval = (sharp_pending() && !spdf_power::is_battery_saver_active()) ? 0u : 1u;
+        result = swap_chain_->Present(sync_interval, 0);
         if (multithread_) multithread_->Leave();
         if (timings) timings[1] = Milliseconds(Clock::now() - present_started).count();
         return result;
