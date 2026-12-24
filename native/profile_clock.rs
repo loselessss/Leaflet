@@ -1,6 +1,7 @@
 #[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
+    #[allow(dead_code)]
     fn QueryPerformanceCounter(value: *mut i64) -> i32;
     fn QueryPerformanceFrequency(value: *mut i64) -> i32;
 }
@@ -17,6 +18,7 @@ pub fn counter_ns(value: u64) -> u64 {
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn now_ns() -> u64 {
     let mut value = 0;
     unsafe { QueryPerformanceCounter(&mut value) };

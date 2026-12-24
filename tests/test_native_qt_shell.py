@@ -858,3 +858,25 @@ class NativeQtShellTests(unittest.TestCase):
             payload = json.loads(proc.stdout.strip().splitlines()[-1])
             self.assertTrue(payload.get("ok"), payload)
             self.assertIs(payload.get("meteredConnection"), expected, payload)
+
+    def test_navigation_touchpad_tab_and_power_ui_polish(self):
+        dx12_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        main_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        for token in (
+            "QNativeGestureEvent",
+            "Qt::ZoomNativeGesture",
+            "event->pixelDelta()",
+            "Qt::BackButton",
+            "Qt::ForwardButton",
+        ):
+            self.assertIn(token, dx12_cpp)
+        for token in (
+            "navigateBackRequested",
+            "navigateForwardRequested",
+            "Qt::MiddleButton",
+            "Qt::Key_Tab",
+            "Qt::Key_Backtab",
+            " · 절전",
+            "데이터 요금제(종량제·테더링) 연결 중입니다",
+        ):
+            self.assertIn(token, main_cpp)

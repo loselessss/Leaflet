@@ -607,6 +607,7 @@ fn inverse([a, b, c, d, x, y]: Matrix) -> Result<Matrix, &'static str> {
 impl Scene {
     // Experimental rule for sampled vector spans. Dense opaque strips inside
     // a fractional-opacity group benefit from resolving coverage together.
+    #[allow(dead_code)]
     pub fn needs_sample_compositing(&self) -> bool {
         self.needs_sample_compositing_in(0, self.commands.len())
     }

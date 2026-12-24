@@ -722,6 +722,8 @@ ReaderTab::ReaderTab(
             }
         }
     });
+    connect(canvas_, &Dx12Canvas::navigateBackRequested, this, [this]() { navigateHistory(true); });
+    connect(canvas_, &Dx12Canvas::navigateForwardRequested, this, [this]() { navigateHistory(false); });
     connect(canvas_, &Dx12Canvas::notePlaceRequested, this, [this](int pageIndex, const QPointF& pagePt) {
         bool ok = false;
         const QString text = QInputDialog::getMultiLineText(
@@ -1763,6 +1765,7 @@ void MainWindow::refreshPowerMode() {
             }
         }
     }
+    syncToolbar();
 }
 
 bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result) {
@@ -1810,6 +1813,15 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             if (idx >= 0 && idx < tabs_->count() && dy > 44 && !captionTabBar_->rect().adjusted(-12, -28, 12, 28).contains(me->pos())) {
                 detachTabToNewWindow(idx);
                 return true;
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            if (me->button() == Qt::MiddleButton) {
+                const int idx = captionTabBar_->tabAt(me->pos());
+                if (idx >= 0 && idx < tabs_->count()) {
+                    onCloseTab(idx);
+                    return true;
+                }
             }
         }
     }
@@ -1941,6 +1953,27 @@ void MainWindow::setupUi() {
             onCloseTab(tabs_->currentIndex());
         }
     });
+
+    auto* nextTabSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Tab), this);
+    nextTabSc->setContext(Qt::WindowShortcut);
+    connect(nextTabSc, &QShortcut::activated, this, [this]() {
+        if (tabs_ && tabs_->count() > 1) {
+            showTabs();
+            tabs_->setCurrentIndex((tabs_->currentIndex() + 1) % tabs_->count());
+        }
+    });
+    auto prevTabSlot = [this]() {
+        if (tabs_ && tabs_->count() > 1) {
+            showTabs();
+            tabs_->setCurrentIndex((tabs_->currentIndex() - 1 + tabs_->count()) % tabs_->count());
+        }
+    };
+    auto* prevTabSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab), this);
+    prevTabSc->setContext(Qt::WindowShortcut);
+    connect(prevTabSc, &QShortcut::activated, this, prevTabSlot);
+    auto* prevBacktabSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Backtab), this);
+    prevBacktabSc->setContext(Qt::WindowShortcut);
+    connect(prevBacktabSc, &QShortcut::activated, this, prevTabSlot);
 
     quitAct_ = new QAction(fluentIcon(QStringLiteral("power")), QStringLiteral("종료"), this);
     quitAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Q));
@@ -4061,6 +4094,15 @@ void MainWindow::showUpdateDialog(
     bar->setVisible(false);
     layout->addWidget(bar);
 
+    if (leafletIsMeteredConnection()) {
+        auto* meteredNotice = new QLabel(
+            QStringLiteral("데이터 요금제(종량제·테더링) 연결 중입니다. 설치 파일(약 110 MB) 다운로드 시 데이터가 사용됩니다."),
+            &dlg);
+        meteredNotice->setWordWrap(true);
+        meteredNotice->setStyleSheet(QStringLiteral("color: #B45309; font-weight: 600; padding: 4px 0;"));
+        layout->addWidget(meteredNotice);
+    }
+
     auto* btnRow = new QHBoxLayout();
     auto* dlBtn = new QPushButton(QStringLiteral("다운로드 및 설치"), &dlg);
     dlBtn->setProperty("accent", true);
@@ -4196,6 +4238,9 @@ void MainWindow::updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc
     if (c->isDocumentNight()) {
         summary += QStringLiteral(" · 야간");
     }
+    if (powerSaver_) {
+        summary += QStringLiteral(" · 절전");
+    }
     renderDiagLabel_->setText(summary);
 
     const bool cpuPath = cpuMode || fallback;
@@ -4215,6 +4260,9 @@ void MainWindow::updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc
     }
     if (fallback && !rawReason.isEmpty()) {
         lines << QStringLiteral("폴백 사유: %1").arg(rawReason);
+    }
+    if (powerSaver_) {
+        lines << QStringLiteral("전원 모드: 배터리 절약 모드 활성 (저전력 GPU·EcoQoS·프리페치 절제)");
     }
     renderDiagLabel_->setToolTip(lines.join(QLatin1Char('\n')));
 }

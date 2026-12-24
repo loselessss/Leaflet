@@ -15,6 +15,7 @@
 #include <QMenu>
 #include <QMetaObject>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QPointer>
 #include <QResizeEvent>
 #include <QWheelEvent>
@@ -2138,6 +2139,22 @@ void Dx12Canvas::hideEvent(QHideEvent* event) {
     QWidget::hideEvent(event);
 }
 
+bool Dx12Canvas::event(QEvent* event) {
+    if (event && event->type() == QEvent::NativeGesture) {
+        auto* nge = static_cast<QNativeGestureEvent*>(event);
+        if (nge->gestureType() == Qt::ZoomNativeGesture) {
+            if (!pageSizes_.isEmpty()) {
+                const double factor = std::clamp(1.0 + nge->value(), 0.5, 2.0);
+                const QPointF pos = nge->position();
+                setZoom(zoom_ * factor, &pos);
+                nge->accept();
+                return true;
+            }
+        }
+    }
+    return QWidget::event(event);
+}
+
 void Dx12Canvas::wheelEvent(QWheelEvent* event) {
     NativeProfile::Scope sample("Dx12Canvas::wheelEvent");
     if (pageSizes_.isEmpty()) {
@@ -2145,7 +2162,10 @@ void Dx12Canvas::wheelEvent(QWheelEvent* event) {
         return;
     }
     const QPoint numDeg = event->angleDelta();
-    const double delta = (numDeg.y() != 0) ? numDeg.y() : numDeg.x();
+    const QPoint pix = event->pixelDelta();
+    const double delta = !numDeg.isNull()
+                             ? ((numDeg.y() != 0) ? numDeg.y() : numDeg.x())
+                             : ((pix.y() != 0) ? pix.y() * 4.0 : pix.x() * 4.0);
     if (event->modifiers() & Qt::ControlModifier) {
         const double factor = std::pow(1.15, delta / 120.0);
         const QPointF pos = event->position();
@@ -2157,6 +2177,21 @@ void Dx12Canvas::wheelEvent(QWheelEvent* event) {
         const double factor = std::pow(1.01, delta / 120.0);
         const QPointF pos = event->position();
         setZoom(zoom_ * factor, &pos);
+        event->accept();
+        return;
+    }
+    if (!pix.isNull() && continuousScroll_) {
+        if ((event->modifiers() & Qt::ShiftModifier) && pix.x() == 0) {
+            scrollX_ -= pix.y();
+        } else {
+            scrollX_ -= pix.x();
+            scrollY_ -= pix.y();
+        }
+        clampScroll();
+        sharpRequested_ = false;
+        markMotion();
+        emitScrollMetrics();
+        update();
         event->accept();
         return;
     }
@@ -2208,6 +2243,16 @@ void Dx12Canvas::wheelEvent(QWheelEvent* event) {
 
 void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
     setFocus();
+    if (event->button() == Qt::BackButton) {
+        emit navigateBackRequested();
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::ForwardButton) {
+        emit navigateForwardRequested();
+        event->accept();
+        return;
+    }
     if (notePlacementMode_ && event->button() == Qt::LeftButton) {
         int pageIdx = -1;
         QPointF pagePt;

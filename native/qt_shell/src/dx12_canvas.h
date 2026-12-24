@@ -131,8 +131,11 @@ signals:
     void linkActivated(const PdfLink& link);
     void notePlaceRequested(int pageIndex, const QPointF& pagePt);
     void highlightSelectionRequested();
+    void navigateBackRequested();
+    void navigateForwardRequested();
 
 protected:
+    bool event(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void showEvent(QShowEvent* event) override;

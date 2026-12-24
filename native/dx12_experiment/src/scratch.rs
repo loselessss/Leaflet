@@ -1,8 +1,7 @@
 use std::{
-    ffi::c_void,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::windows::{ffi::{OsStrExt, OsStringExt}, fs::OpenOptionsExt},
+    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{atomic::{AtomicU64, Ordering}, mpsc::{self, SyncSender}, OnceLock},
 };
@@ -174,12 +173,12 @@ impl WriteEntry {
     }
 }
 
-pub use runtime::{probe, ready, ready_adapter};
+pub use runtime::{probe, ready_adapter};
 
 #[cfg(leaflet_direct_storage)]
 mod runtime {
     use super::*;
-    use std::{collections::HashMap, sync::Mutex};
+    use std::{collections::HashMap, ffi::c_void, os::windows::ffi::OsStrExt, sync::Mutex};
     use windows::core::Interface;
 
     extern "C" {
@@ -218,6 +217,7 @@ mod runtime {
         }).is_some()
     }
 
+    #[allow(dead_code)]
     pub fn ready(device: &ID3D12Device) -> bool {
         ready_adapter(unsafe { device.GetAdapterLuid() })
     }
@@ -239,6 +239,7 @@ mod runtime {
 mod runtime {
     use super::*;
     pub fn probe(_: &ID3D12Device) -> bool { false }
+    #[allow(dead_code)]
     pub fn ready(_: &ID3D12Device) -> bool { false }
     pub fn ready_adapter(_: LUID) -> bool { false }
     pub fn read(_: &ID3D12Device, _: &Path, _: u64, _: u32, _: &ID3D12Resource) -> bool { false }
