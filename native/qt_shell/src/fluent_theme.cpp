@@ -123,6 +123,17 @@ QLineEdit:focus, QSpinBox:focus {
     border-color: #0f6cbd;
 }
 
+QLineEdit QToolButton {
+    min-width: 0;
+    max-width: 16777215px;
+    min-height: 0;
+    max-height: 16777215px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: transparent;
+}
+
 QMenuBar {
     background: #ffffff;
     border: 0;
@@ -385,7 +396,7 @@ QWidget#searchBar {
     border-right: 1px solid #e5e5e5;
 }
 
-QWidget#searchBar QToolButton {
+QWidget#searchBar > QToolButton {
     min-width: 28px;
     max-width: 28px;
     min-height: 28px;
@@ -396,7 +407,7 @@ QWidget#searchBar QToolButton {
     padding: 0;
 }
 
-QWidget#searchBar QToolButton:hover {
+QWidget#searchBar > QToolButton:hover {
     background: #e9e9e9;
 }
 
@@ -610,6 +621,17 @@ QLineEdit:hover, QSpinBox:hover {
 
 QLineEdit:focus, QSpinBox:focus {
     border-color: #60b4ff;
+}
+
+QLineEdit QToolButton {
+    min-width: 0;
+    max-width: 16777215px;
+    min-height: 0;
+    max-height: 16777215px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: transparent;
 }
 
 QMenuBar {
@@ -888,7 +910,7 @@ QWidget#searchBar {
     border-right: 1px solid #383838;
 }
 
-QWidget#searchBar QToolButton {
+QWidget#searchBar > QToolButton {
     min-width: 28px;
     max-width: 28px;
     min-height: 28px;
@@ -899,7 +921,7 @@ QWidget#searchBar QToolButton {
     padding: 0;
 }
 
-QWidget#searchBar QToolButton:hover {
+QWidget#searchBar > QToolButton:hover {
     background: #383838;
 }
 

@@ -542,7 +542,8 @@ ReaderTab::ReaderTab(
         }
     });
 
-    headerLayout->addWidget(sidebarTitleBtn_, 1);
+    headerLayout->addWidget(sidebarTitleBtn_);
+    headerLayout->addStretch(1);
     headerLayout->addWidget(sidebarCloseBtn_);
     sidebarLayout->addWidget(sidebarHeader_);
 
