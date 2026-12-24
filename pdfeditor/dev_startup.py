@@ -82,6 +82,7 @@ def maybe_launch_native_qt(entry_script, *, default=False, windowless=False):
         try:
             from .meta import APP_VERSION
             env.setdefault("LEAFLET_QA_VERSION", APP_VERSION)
+            env.setdefault("LEAFLET_DIRECT_STORAGE", "0")
         except Exception:
             pass
 

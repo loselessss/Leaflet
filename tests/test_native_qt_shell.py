@@ -789,3 +789,17 @@ class NativeQtShellTests(unittest.TestCase):
         hr = int(payload.get("sharp_request_hr", -1))
         self.assertNotEqual(hr, -2147024809, f"request_sharp returned E_INVALIDARG: {payload}")
         self.assertGreaterEqual(hr, 0, f"request_sharp failed: {payload}")
+
+    def test_qa_launch_bypasses_disk_caches(self):
+        main_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        home_cpp = (ROOT / "native" / "qt_shell" / "src" / "home_page.cpp").read_text(encoding="utf-8")
+        dev_startup = (ROOT / "pdfeditor" / "dev_startup.py").read_text(encoding="utf-8")
+        self.assertIn(
+            'smokeMode_ || embeddedMode_ || !qEnvironmentVariableIsEmpty("LEAFLET_QA_VERSION")',
+            main_cpp,
+        )
+        self.assertIn(
+            'qaNoDiskCache = !qEnvironmentVariableIsEmpty("LEAFLET_QA_VERSION")',
+            home_cpp,
+        )
+        self.assertIn('env.setdefault("LEAFLET_DIRECT_STORAGE", "0")', dev_startup)

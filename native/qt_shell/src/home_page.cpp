@@ -36,7 +36,7 @@
 #include <QThreadPool>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.41.7"
+#define LEAFLET_APP_VERSION "1.41.8"
 #endif
 #include <QScrollArea>
 #include <QScrollBar>
@@ -515,7 +515,8 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     previewTimer_.setInterval(30);
     connect(&previewTimer_, &QTimer::timeout, this, [this, embeddedMode]() {
         if (smokeMode_ || embeddedMode || !isVisible()) return;
-        const QString cacheDir = settings_ ? settings_->homePreviewCacheDir() : QString();
+        const bool qaNoDiskCache = !qEnvironmentVariableIsEmpty("LEAFLET_QA_VERSION");
+        const QString cacheDir = (!qaNoDiskCache && settings_) ? settings_->homePreviewCacheDir() : QString();
         auto cacheFileFor = [&cacheDir](const QString& path, const QFileInfo& fi) -> QString {
             if (cacheDir.isEmpty()) return {};
             const QString key = QStringLiteral("%1|%2|%3")

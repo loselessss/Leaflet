@@ -108,7 +108,7 @@
 #include <windows.h>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.41.7"
+#define LEAFLET_APP_VERSION "1.41.8"
 #endif
 
 namespace {
@@ -3784,7 +3784,7 @@ void MainWindow::showDefaultAppDialog() {
 
 void MainWindow::applySceneDiskCacheSetting() {
     if (!sceneService_) return;
-    if (smokeMode_ || embeddedMode_) {
+    if (smokeMode_ || embeddedMode_ || !qEnvironmentVariableIsEmpty("LEAFLET_QA_VERSION")) {
         sceneService_->setDiskCache(QString(), 0);
         return;
     }

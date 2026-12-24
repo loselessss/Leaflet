@@ -7,6 +7,7 @@ MuPDF bridge, DX12/Direct2D renderers, Python editor/OCR workers, and `rhwp.exe`
 when present via `pdfeditor/dev_startup.py`, then launch the compiled `leaflet-qt.exe`
 shell with the pending QA version marker (`[QA VERSION]`) on the home screen and window title.
 Packaged and embedded launches retain their own runtimes.
+During dev/QA runs (`LEAFLET_QA_VERSION` set), in-session RAM caches remain enabled while the GPU scene SQLite disk cache, home preview disk cache, and DirectStorage scratch cache are bypassed.
 
 `run.py` opens the development build with a console, `run.pyw` opens it without one,
 and `run_profile.pyw` (or `python run.py --profile`) launches with the out-of-process
