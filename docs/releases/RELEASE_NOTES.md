@@ -1,6 +1,11 @@
 # Leaflet Release Notes
 
-## Unreleased (1.41.8)
+## 1.41.8 - 2026-12-24
+
+- Added automatic Windows battery and power-efficiency mode detection (including Windows 11 Best Power Efficiency), preferring low-power GPUs, lowering background worker priority and concurrency, locking VSync, skipping next-page prefetch, easing scroll/zoom settling, pausing Home previews when minimized, and showing live 4-state power diagnostics (`전원 · 성능` / `전원 · 절전` / `배터리 · 성능` / `배터리 · 절전`) with exact cause tooltips.
+- Skipped automatic update checks and update popup dialogs on metered or tethering connections while keeping manual **Help → Check for Updates...** available with a metered-connection notice.
+- Added Precision Touchpad two-finger smooth scrolling and pinch zoom, mouse Back/Forward history navigation, `Ctrl+Tab` / `Ctrl+Shift+Tab` tab cycling, middle-click tab closing, and drag-and-drop reordering of Home Favorites cards synced with the Favorites menu.
+- Refined the status bar with flat `[ − ] [ % ] [ + ]` vector zoom buttons and single most-visible-page numbering, replaced the tab close icon with a grayscale `×` button, fixed search bar icon and sidebar header alignment, and cleared open tabs on normal window close while preserving per-document reading positions and crash/update recovery.
 
 ## 1.41.7 - 2026-12-24
 
