@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.42.0)
+
 ## 1.41.8 - 2026-12-24
 
 - Added automatic Windows battery and power-efficiency mode detection (including Windows 11 Best Power Efficiency), preferring low-power GPUs, lowering background worker priority and concurrency, locking VSync, skipping next-page prefetch, easing scroll/zoom settling, pausing Home previews when minimized, and showing live 4-state power diagnostics (`전원 · 성능` / `전원 · 절전` / `배터리 · 성능` / `배터리 · 절전`) with exact cause tooltips.
