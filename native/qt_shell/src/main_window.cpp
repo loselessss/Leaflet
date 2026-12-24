@@ -1719,11 +1719,32 @@ MainWindow::MainWindow(bool smokeMode, QWidget* parent)
     homePage_->applyTheme(darkTheme_);
     syncAppearanceActions();
     syncToolbar();
-    refreshPowerMode();
+    refreshPowerMode(true);
+
+    if (!smokeMode_) {
+        powerPollTimer_.setInterval(3000);
+        connect(&powerPollTimer_, &QTimer::timeout, this, [this]() {
+            if (isVisible() && !isMinimized()) {
+                refreshPowerMode(false);
+            }
+        });
+        powerPollTimer_.start();
+    }
 
     sessionSaveTimer_.setSingleShot(true);
     sessionSaveTimer_.setInterval(1500);
     connect(&sessionSaveTimer_, &QTimer::timeout, this, &MainWindow::persistSessionAndPositions);
+}
+
+MainWindow::~MainWindow() {
+    if (powerNotifyAcDc_) {
+        UnregisterPowerSettingNotification(static_cast<HPOWERNOTIFY>(powerNotifyAcDc_));
+        powerNotifyAcDc_ = nullptr;
+    }
+    if (powerNotifySaver_) {
+        UnregisterPowerSettingNotification(static_cast<HPOWERNOTIFY>(powerNotifySaver_));
+        powerNotifySaver_ = nullptr;
+    }
 }
 
 void MainWindow::showEvent(QShowEvent* event) {
@@ -1731,37 +1752,83 @@ void MainWindow::showEvent(QShowEvent* event) {
     applyWin32WindowIcons(this);
     applyWindows11RoundedCorners(this);
     applyWindowDarkTitleBar(this, darkTheme_);
+    if (!smokeMode_ && !powerNotifyAcDc_) {
+        static const GUID kGuidAcDc = {
+            0x5d3e9a59u, 0xe9d5u, 0x4b00u,
+            {0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48}
+        };
+        static const GUID kGuidPowerSaving = {
+            0xe00958c0u, 0xc213u, 0x4aceu,
+            {0xac, 0x77, 0xfe, 0xcc, 0xed, 0x2e, 0xee, 0xa5}
+        };
+        const HWND hwnd = reinterpret_cast<HWND>(winId());
+        powerNotifyAcDc_ = RegisterPowerSettingNotification(hwnd, &kGuidAcDc, DEVICE_NOTIFY_WINDOW_HANDLE);
+        powerNotifySaver_ = RegisterPowerSettingNotification(hwnd, &kGuidPowerSaving, DEVICE_NOTIFY_WINDOW_HANDLE);
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
     sessionSaveTimer_.stop();
     if (!smokeMode_ && !embeddedMode_) {
-        persistSessionAndPositions();
+        SessionState state = captureSessionState();
+        for (const SessionTabState& ts : state.tabs) {
+            if (!ts.path.isEmpty() && ts.view.valid) {
+                settings_.saveReadingPosition(ts.path, ts.view);
+            }
+        }
+        state.tabs.clear();
+        state.activeIndex = -1;
+        settings_.saveSession(state);
     }
     QMainWindow::closeEvent(event);
 }
 
 void MainWindow::changeEvent(QEvent* event) {
     QMainWindow::changeEvent(event);
-    if (event && event->type() == QEvent::WindowStateChange && homePage_) {
-        homePage_->setWindowMinimized(isMinimized());
+    if (!event) return;
+    if (event->type() == QEvent::WindowStateChange) {
+        if (homePage_) {
+            homePage_->setWindowMinimized(isMinimized());
+        }
+        if (!smokeMode_) {
+            if (isMinimized()) {
+                powerPollTimer_.stop();
+            } else if (!powerPollTimer_.isActive()) {
+                powerPollTimer_.start();
+                refreshPowerMode(false);
+            }
+        }
+    }
+    if (event->type() == QEvent::WindowActivate ||
+        (event->type() == QEvent::ActivationChange && isActiveWindow())) {
+        refreshPowerMode(false);
     }
 }
 
-void MainWindow::refreshPowerMode() {
-    const bool saver = spdf_power::is_battery_saver_active();
-    powerSaver_ = saver;
-    RasterWorkerPool::instance().setPowerSaver(saver);
-    if (sceneService_) {
-        sceneService_->setPowerSaver(saver);
+void MainWindow::refreshPowerMode(bool force) {
+    const auto ps = spdf_power::query_power_status();
+    const bool coreChanged = (ps.battery_saver != powerSaver_) || (ps.on_battery != onBattery_);
+    const bool reasonChanged = (ps.energy_saver != powerEnergySaver_) || (ps.efficiency_overlay != powerEfficiencyOverlay_);
+    if (!force && !coreChanged && !reasonChanged) {
+        return;
     }
-    if (homePage_) {
-        homePage_->setPowerSaver(saver);
-    }
-    if (tabs_) {
-        for (int i = 0; i < tabs_->count(); ++i) {
-            if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
-                tab->canvas()->setPowerSaver(saver);
+    powerSaver_ = ps.battery_saver;
+    onBattery_ = ps.on_battery;
+    powerEnergySaver_ = ps.energy_saver;
+    powerEfficiencyOverlay_ = ps.efficiency_overlay;
+    if (force || coreChanged) {
+        RasterWorkerPool::instance().setPowerSaver(powerSaver_);
+        if (sceneService_) {
+            sceneService_->setPowerSaver(powerSaver_);
+        }
+        if (homePage_) {
+            homePage_->setPowerSaver(powerSaver_);
+        }
+        if (tabs_) {
+            for (int i = 0; i < tabs_->count(); ++i) {
+                if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
+                    tab->canvas()->setPowerSaver(powerSaver_);
+                }
             }
         }
     }
@@ -1772,7 +1839,8 @@ bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr
     if (eventType == "windows_generic_MSG" || eventType == "windows_dispatcher_MSG") {
         auto* msg = static_cast<MSG*>(message);
         if (msg && msg->message == 0x0218 /* WM_POWERBROADCAST */ &&
-            msg->wParam == 0x000A /* PBT_APMPOWERSTATUSCHANGE */) {
+            (msg->wParam == 0x000A /* PBT_APMPOWERSTATUSCHANGE */ ||
+             msg->wParam == 0x8013 /* PBT_POWERSETTINGCHANGE */)) {
             refreshPowerMode();
         }
         if (msg && msg->message == 0x02E0 /* WM_DPICHANGED */ && msg->lParam != 0) {
@@ -2464,7 +2532,7 @@ void MainWindow::setupUi() {
     pageJumpEdit_ = new QLineEdit(pageJumpBox_);
     pageJumpValidator_ = new QIntValidator(1, 999999, this);
     pageJumpEdit_->setValidator(pageJumpValidator_);
-    pageJumpEdit_->setFixedWidth(48);
+    pageJumpEdit_->setFixedSize(48, 22);
     pageJumpEdit_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     pageJumpEdit_->setToolTip(QStringLiteral("페이지 번호를 입력하고 Enter를 누르면 바로 이동합니다 (Ctrl+G)"));
     pageJumpEdit_->installEventFilter(this);
@@ -2490,12 +2558,28 @@ void MainWindow::setupUi() {
     pageJumpLayout->addWidget(pageJumpEdit_);
     pageJumpLayout->addWidget(pageTotalLabel_);
 
-    zoomSpin_ = new QSpinBox(this);
+    zoomBox_ = new QWidget(this);
+    zoomBox_->setObjectName(QStringLiteral("statusZoomBox"));
+    auto* zoomLayout = new QHBoxLayout(zoomBox_);
+    zoomLayout->setContentsMargins(0, 0, 0, 0);
+    zoomLayout->setSpacing(2);
+
+    zoomStepOutBtn_ = new QToolButton(zoomBox_);
+    zoomStepOutBtn_->setIcon(fluentIcon(QStringLiteral("minus"), QColor(), 12));
+    zoomStepOutBtn_->setIconSize(QSize(12, 12));
+    zoomStepOutBtn_->setAutoRepeat(true);
+    zoomStepOutBtn_->setFixedSize(22, 22);
+    zoomStepOutBtn_->setCursor(Qt::PointingHandCursor);
+    zoomStepOutBtn_->setToolTip(QStringLiteral("축소 (-1%)"));
+
+    zoomSpin_ = new QSpinBox(zoomBox_);
     zoomSpin_->setRange(25, 3200);
     zoomSpin_->setSingleStep(1);
     zoomSpin_->setSuffix(QStringLiteral("%"));
+    zoomSpin_->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    zoomSpin_->setAlignment(Qt::AlignCenter);
     zoomSpin_->setKeyboardTracking(false);
-    zoomSpin_->setFixedWidth(74);
+    zoomSpin_->setFixedSize(56, 22);
     zoomSpin_->setValue(100);
     zoomSpin_->setToolTip(QStringLiteral("화면의 물리 DPI 기준으로 1% 단위로 확대·축소합니다"));
     connect(zoomSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
@@ -2505,9 +2589,24 @@ void MainWindow::setupUi() {
         }
     });
 
+    zoomStepInBtn_ = new QToolButton(zoomBox_);
+    zoomStepInBtn_->setIcon(fluentIcon(QStringLiteral("plus"), QColor(), 12));
+    zoomStepInBtn_->setIconSize(QSize(12, 12));
+    zoomStepInBtn_->setAutoRepeat(true);
+    zoomStepInBtn_->setFixedSize(22, 22);
+    zoomStepInBtn_->setCursor(Qt::PointingHandCursor);
+    zoomStepInBtn_->setToolTip(QStringLiteral("확대 (+1%)"));
+
+    connect(zoomStepOutBtn_, &QToolButton::clicked, zoomSpin_, &QSpinBox::stepDown);
+    connect(zoomStepInBtn_, &QToolButton::clicked, zoomSpin_, &QSpinBox::stepUp);
+
+    zoomLayout->addWidget(zoomStepOutBtn_);
+    zoomLayout->addWidget(zoomSpin_);
+    zoomLayout->addWidget(zoomStepInBtn_);
+
     statusBar()->addPermanentWidget(renderDiagLabel_);
     statusBar()->addPermanentWidget(pageJumpBox_);
-    statusBar()->addPermanentWidget(zoomSpin_);
+    statusBar()->addPermanentWidget(zoomBox_);
 }
 
 void MainWindow::buildMenus() {
@@ -4239,9 +4338,9 @@ void MainWindow::updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc
     if (c->isDocumentNight()) {
         summary += QStringLiteral(" · 야간");
     }
-    if (powerSaver_) {
-        summary += QStringLiteral(" · 절전");
-    }
+    const QString powerSource = onBattery_ ? QStringLiteral("배터리") : QStringLiteral("전원");
+    const QString powerProfile = powerSaver_ ? QStringLiteral("절전") : QStringLiteral("성능");
+    summary += QStringLiteral(" · %1 · %2").arg(powerSource, powerProfile);
     renderDiagLabel_->setText(summary);
 
     const bool cpuPath = cpuMode || fallback;
@@ -4263,7 +4362,22 @@ void MainWindow::updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc
         lines << QStringLiteral("폴백 사유: %1").arg(rawReason);
     }
     if (powerSaver_) {
-        lines << QStringLiteral("전원 모드: 배터리 절약 모드 활성 (저전력 GPU·EcoQoS·프리페치 절제)");
+        QStringList causes;
+        if (powerEnergySaver_) {
+            causes << QStringLiteral("Windows 에너지 절약 모드");
+        }
+        if (powerEfficiencyOverlay_) {
+            causes << QStringLiteral("Windows 전원 모드: 최고의 전원 효율성");
+        }
+        const QString causeText = causes.isEmpty()
+                                      ? QStringLiteral("절전")
+                                      : causes.join(QStringLiteral(", "));
+        lines << QStringLiteral("전원 상태: %1 · 절전 (%2 — 저전력 GPU·EcoQoS·프리페치 절제)")
+                     .arg(powerSource, causeText);
+    } else if (onBattery_) {
+        lines << QStringLiteral("전원 상태: 배터리 · 성능 (배터리 구동, 저전력 GPU 우선)");
+    } else {
+        lines << QStringLiteral("전원 상태: 전원 · 성능");
     }
     renderDiagLabel_->setToolTip(lines.join(QLatin1Char('\n')));
 }
@@ -4546,6 +4660,8 @@ void MainWindow::syncToolbar() {
     zoomOutFineAct_->setEnabled(hasDoc);
     zoomInFineAct_->setEnabled(hasDoc);
     zoomSpin_->setEnabled(hasDoc);
+    if (zoomStepOutBtn_) zoomStepOutBtn_->setEnabled(hasDoc);
+    if (zoomStepInBtn_) zoomStepInBtn_->setEnabled(hasDoc);
     fitWidthAct_->setEnabled(hasDoc);
     fitPageAct_->setEnabled(hasDoc);
     actualSizeAct_->setEnabled(hasDoc);
@@ -4625,7 +4741,6 @@ void MainWindow::syncToolbar() {
     }
 
     Dx12Canvas* c = tab->canvas();
-    const QVector<int> vis = c->visiblePages();
     const int pageCount = std::max(1, c->pageCount());
     const int curPage1 = c->currentPage() + 1;
     if (pageJumpValidator_) {
@@ -4638,12 +4753,7 @@ void MainWindow::syncToolbar() {
         }
     }
     if (pageTotalLabel_) {
-        if (vis.size() > 1 && vis.first() == c->currentPage()) {
-            pageTotalLabel_->setText(
-                QStringLiteral("–%1 / %2 ").arg(vis.last() + 1).arg(pageCount));
-        } else {
-            pageTotalLabel_->setText(QStringLiteral(" / %1 ").arg(pageCount));
-        }
+        pageTotalLabel_->setText(QStringLiteral(" / %1 ").arg(pageCount));
     }
 
     zoomSpin_->blockSignals(true);

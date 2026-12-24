@@ -57,5 +57,5 @@
 ## 4. 관련 문서
 
 - 현재 기능 안내: [README.md](../../README.md)
-- 세부 계획: [LAYOUT_EDITING_PLAN.md](LAYOUT_EDITING_PLAN.md) · [EDITOR_UPDATE_PLAN.md](EDITOR_UPDATE_PLAN.md) · [GPU_SCENE_COMPILER_PLAN.md](GPU_SCENE_COMPILER_PLAN.md)
+- 세부 계획: [LAYOUT_EDITING_PLAN.md](LAYOUT_EDITING_PLAN.md) · [EDITOR_UPDATE_PLAN.md](EDITOR_UPDATE_PLAN.md)
 - 아키텍처·성능: [아키텍처 개요](../architecture/README.md) · [프로세스 격리](../architecture/PROCESS_ISOLATION.md) · [Windows 렌더링 백엔드](../architecture/WINDOWS_RENDERING_BACKEND.md)

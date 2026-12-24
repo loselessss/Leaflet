@@ -170,7 +170,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(bool smokeMode = false, QWidget* parent = nullptr);
-    ~MainWindow() override = default;
+    ~MainWindow() override;
 
     bool openDocument(const QString& path, const ReadingPosition* overrideView = nullptr);
     void startSingleInstanceServer(const QString& serverName);
@@ -239,7 +239,7 @@ private:
     void persistSessionAndPositions();
     void detachTabToNewWindow(int index);
     void updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc);
-    void refreshPowerMode();
+    void refreshPowerMode(bool force = false);
     void showHome();
     void showTabs();
 
@@ -249,6 +249,12 @@ private:
     bool darkTheme_ = false;
     bool cpuDefault_ = false;
     bool powerSaver_ = false;
+    bool onBattery_ = false;
+    bool powerEnergySaver_ = false;
+    bool powerEfficiencyOverlay_ = false;
+    void* powerNotifyAcDc_ = nullptr;
+    void* powerNotifySaver_ = nullptr;
+    QTimer powerPollTimer_;
     bool commandBarUserHidden_ = false;
     bool presentationActive_ = false;
     bool presentationPrevFullscreen_ = false;
@@ -385,5 +391,8 @@ private:
     QLineEdit* pageJumpEdit_ = nullptr;
     QIntValidator* pageJumpValidator_ = nullptr;
     QLabel* pageTotalLabel_ = nullptr;
+    QWidget* zoomBox_ = nullptr;
+    QToolButton* zoomStepOutBtn_ = nullptr;
     QSpinBox* zoomSpin_ = nullptr;
+    QToolButton* zoomStepInBtn_ = nullptr;
 };

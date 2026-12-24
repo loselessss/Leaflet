@@ -43,3 +43,5 @@ GitHub Releases 공식 배포 설치 파일 기준:
 ## 벤치마크 스크립트
 
 성능 측정·감사 스크립트는 `tools/benchmarks/`에 모여 있습니다. 예: `python -m tools.benchmarks.benchmark_dx12_compute_tiles --help`
+
+- 채택·검증 기준: [GPU 장면 컴파일러 벤치마킹 · 채택 기준](../architecture/README.md#gpu-장면-컴파일러-구조-및-벤치마킹-기준)

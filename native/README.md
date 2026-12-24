@@ -271,7 +271,7 @@ rules. Clip/mask transitions, COPY, knockout and nonisolated dependencies stay
 live. Only harmless empty isolated Normal captures may disappear. Plans are
 temporary, limited to 1,048,576 input commands and depth 4096. Limit or allocation
 failures use the complete replay/binding path. No rendered-page cache is added.
-These are the first stages of the [scene compiler project](../docs/plans/GPU_SCENE_COMPILER_PLAN.md);
+These are the first stages of the [GPU scene compiler architecture & benchmark criteria](../docs/architecture/README.md#gpu-장면-컴파일러-구조-및-벤치마킹-기준);
 compact command encoding and a dedicated compositor remain future work.
 
 

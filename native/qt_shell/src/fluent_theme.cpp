@@ -112,18 +112,15 @@ QLineEdit, QSpinBox {
     padding: 0 8px;
     background: #ffffff;
     border: 1px solid #d1d1d1;
-    border-bottom: 2px solid #8a8a8a;
-    border-radius: 6px;
+    border-radius: 5px;
 }
 
 QLineEdit:hover, QSpinBox:hover {
-    border-color: #b8b8b8;
-    border-bottom-color: #777777;
+    border-color: #b5b5b5;
 }
 
 QLineEdit:focus, QSpinBox:focus {
-    border-color: #b8b8b8;
-    border-bottom-color: #0f6cbd;
+    border-color: #0f6cbd;
 }
 
 QMenuBar {
@@ -413,10 +410,51 @@ QStatusBar::item {
     border: 0;
 }
 
-QStatusBar QSpinBox {
-    min-height: 20px;
+QStatusBar QLineEdit, QStatusBar QSpinBox {
+    min-height: 22px;
     max-height: 22px;
-    padding: 0 6px;
+    padding: 0 5px;
+    background: #ffffff;
+    border: 1px solid #d5d5d5;
+    border-radius: 4px;
+}
+
+QStatusBar QLineEdit:hover, QStatusBar QSpinBox:hover {
+    border-color: #b8b8b8;
+}
+
+QStatusBar QLineEdit:focus, QStatusBar QSpinBox:focus {
+    border-color: #0f6cbd;
+}
+
+QWidget#statusZoomBox QToolButton {
+    min-width: 22px;
+    max-width: 22px;
+    min-height: 22px;
+    max-height: 22px;
+    background: #ffffff;
+    border: 1px solid #d5d5d5;
+    border-radius: 4px;
+    color: #242424;
+    padding: 0;
+    margin: 0;
+}
+
+QWidget#statusZoomBox QToolButton:hover {
+    background: #edf3fb;
+    border-color: #8ab4e8;
+    color: #0f6cbd;
+}
+
+QWidget#statusZoomBox QToolButton:pressed {
+    background: #dbe8f7;
+    border-color: #0f6cbd;
+}
+
+QWidget#statusZoomBox QToolButton:disabled {
+    background: #f3f3f3;
+    border-color: #e0e0e0;
+    color: #a0a0a0;
 }
 
 QSplitter::handle {
@@ -562,19 +600,16 @@ QLineEdit, QSpinBox {
     min-height: 28px;
     padding: 0 8px;
     background: #262626;
-    border: 1px solid #555555;
-    border-bottom: 2px solid #858585;
-    border-radius: 6px;
+    border: 1px solid #4a4a4a;
+    border-radius: 5px;
 }
 
 QLineEdit:hover, QSpinBox:hover {
-    border-color: #616161;
-    border-bottom-color: #9b9b9b;
+    border-color: #666666;
 }
 
 QLineEdit:focus, QSpinBox:focus {
-    border-color: #616161;
-    border-bottom-color: #0f6cbd;
+    border-color: #60b4ff;
 }
 
 QMenuBar {
@@ -878,10 +913,51 @@ QStatusBar::item {
     border: 0;
 }
 
-QStatusBar QSpinBox {
-    min-height: 20px;
+QStatusBar QLineEdit, QStatusBar QSpinBox {
+    min-height: 22px;
     max-height: 22px;
-    padding: 0 6px;
+    padding: 0 5px;
+    background: #2d2d2d;
+    border: 1px solid #4a4a4a;
+    border-radius: 4px;
+}
+
+QStatusBar QLineEdit:hover, QStatusBar QSpinBox:hover {
+    border-color: #666666;
+}
+
+QStatusBar QLineEdit:focus, QStatusBar QSpinBox:focus {
+    border-color: #60b4ff;
+}
+
+QWidget#statusZoomBox QToolButton {
+    min-width: 22px;
+    max-width: 22px;
+    min-height: 22px;
+    max-height: 22px;
+    background: #2d2d2d;
+    border: 1px solid #4a4a4a;
+    border-radius: 4px;
+    color: #f0f0f0;
+    padding: 0;
+    margin: 0;
+}
+
+QWidget#statusZoomBox QToolButton:hover {
+    background: #3a3a3a;
+    border-color: #6ea8fe;
+    color: #9ec5fe;
+}
+
+QWidget#statusZoomBox QToolButton:pressed {
+    background: #464646;
+    border-color: #0f6cbd;
+}
+
+QWidget#statusZoomBox QToolButton:disabled {
+    background: #262626;
+    border-color: #3a3a3a;
+    color: #6b6b6b;
 }
 
 QSplitter::handle {

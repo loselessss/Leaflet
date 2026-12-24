@@ -710,15 +710,32 @@ QVector<int> Dx12Canvas::visiblePages() const {
 
 int Dx12Canvas::primaryVisiblePage(const QVector<PageRect>& rects) const {
     if (rects.isEmpty()) return 0;
-    const double midY = static_cast<double>(height()) * 0.5;
+    const double viewW = static_cast<double>(std::max(1, width()));
+    const double viewH = static_cast<double>(std::max(1, height()));
+    const double midY = viewH * 0.5;
     int best = rects.first().index;
+    double bestArea = 0.0;
     double bestDist = std::numeric_limits<double>::max();
     for (const PageRect& r : rects) {
+        const double overlapW = std::max(0.0, std::min(r.left + r.width, viewW) - std::max(r.left, 0.0));
+        const double overlapH = std::max(0.0, std::min(r.top + r.height, viewH) - std::max(r.top, 0.0));
+        const double area = overlapW * overlapH;
         const double center = r.top + r.height * 0.5;
         const double dist = std::abs(center - midY);
-        if (dist < bestDist) {
+        if (area > bestArea + 0.5) {
+            bestArea = area;
             bestDist = dist;
             best = r.index;
+        } else if (std::abs(area - bestArea) <= 0.5) {
+            if (bestArea > 0.5) {
+                if (dist + 0.5 < bestDist || (std::abs(dist - bestDist) <= 0.5 && r.index < best)) {
+                    bestDist = dist;
+                    best = r.index;
+                }
+            } else if (dist < bestDist) {
+                bestDist = dist;
+                best = r.index;
+            }
         }
     }
     return best;

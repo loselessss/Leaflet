@@ -267,6 +267,15 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
     } else if (name == QLatin1String("close")) {
         line(5.8, 5.8, 18.2, 18.2);
         line(18.2, 5.8, 5.8, 18.2);
+    } else if (name == QLatin1String("minus")) {
+        QPen p(color, 1.8, Qt::SolidLine, Qt::RoundCap);
+        painter->setPen(p);
+        line(6.0, 12.0, 18.0, 12.0);
+    } else if (name == QLatin1String("plus")) {
+        QPen p(color, 1.8, Qt::SolidLine, Qt::RoundCap);
+        painter->setPen(p);
+        line(6.0, 12.0, 18.0, 12.0);
+        line(12.0, 6.0, 12.0, 18.0);
     } else if (name == QLatin1String("copy")) {
         painter->setBrush(softFill);
         painter->drawRoundedRect(QRectF(7.6, 7.2, 12.2, 13.4), 1.8, 1.8);

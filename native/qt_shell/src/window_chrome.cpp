@@ -2,6 +2,7 @@
 
 #include "fluent_theme.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QColor>
 #include <QEvent>
@@ -23,6 +24,67 @@
 #include <windows.h>
 #include <windowsx.h>
 
+namespace {
+
+class TabCloseButton : public QAbstractButton {
+public:
+    explicit TabCloseButton(QWidget* parent = nullptr)
+        : QAbstractButton(parent) {
+        setObjectName(QStringLiteral("tabCloseButton"));
+        setFixedSize(18, 18);
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover, true);
+        setToolTip(QStringLiteral("탭 닫기"));
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const bool dark = palette().color(QPalette::Window).lightness() < 128;
+        if (isDown() || underMouse()) {
+            const QColor bg = isDown()
+                                  ? (dark ? QColor(255, 255, 255, 42) : QColor(0, 0, 0, 32))
+                                  : (dark ? QColor(255, 255, 255, 26) : QColor(0, 0, 0, 20));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(bg);
+            painter.drawRoundedRect(QRectF(1.0, 1.0, width() - 2.0, height() - 2.0), 4.0, 4.0);
+        }
+        const QColor stroke = dark
+                                  ? (underMouse() ? QColor(QStringLiteral("#f3f3f3"))
+                                                  : QColor(QStringLiteral("#9e9e9e")))
+                                  : (underMouse() ? QColor(QStringLiteral("#242424"))
+                                                  : QColor(QStringLiteral("#737373")));
+        painter.setPen(QPen(stroke, 1.35, Qt::SolidLine, Qt::RoundCap));
+        const qreal cx = width() * 0.5;
+        const qreal cy = height() * 0.5;
+        constexpr qreal r = 3.25;
+        painter.drawLine(QPointF(cx - r, cy - r), QPointF(cx + r, cy + r));
+        painter.drawLine(QPointF(cx + r, cy - r), QPointF(cx - r, cy + r));
+    }
+};
+
+void attachGrayscaleTabCloseButton(DocumentTabs* owner, QTabBar* bar, int index) {
+    if (!owner || !bar || index < 0 || index >= bar->count()) return;
+    if (QWidget* existing = bar->tabButton(index, QTabBar::RightSide);
+        existing && existing->objectName() == QLatin1String("tabCloseButton")) {
+        return;
+    }
+    auto* btn = new TabCloseButton(bar);
+    QObject::connect(btn, &QAbstractButton::clicked, owner, [owner, bar, btn]() {
+        for (int i = 0; i < bar->count(); ++i) {
+            if (bar->tabButton(i, QTabBar::RightSide) == btn) {
+                emit owner->tabCloseRequested(i);
+                return;
+            }
+        }
+    });
+    bar->setTabButton(index, QTabBar::RightSide, btn);
+}
+
+} // namespace
+
 DocumentTabs::DocumentTabs(QTabBar* bar, QWidget* parent)
     : QStackedWidget(parent)
     , bar_(bar) {
@@ -40,6 +102,11 @@ DocumentTabs::DocumentTabs(QTabBar* bar, QWidget* parent)
 
 void DocumentTabs::setTabsClosable(bool enabled) {
     bar_->setTabsClosable(enabled);
+    if (enabled) {
+        for (int i = 0; i < bar_->count(); ++i) {
+            attachGrayscaleTabCloseButton(this, bar_, i);
+        }
+    }
 }
 
 void DocumentTabs::setMovable(bool enabled) {
@@ -60,6 +127,9 @@ int DocumentTabs::insertTab(int index, QWidget* widget, const QString& title) {
     bar_->blockSignals(true);
     index = insertWidget(index, widget);
     bar_->insertTab(index, title);
+    if (bar_->tabsClosable()) {
+        attachGrayscaleTabCloseButton(this, bar_, index);
+    }
     bar_->setCurrentIndex(currentIndex());
     bar_->blockSignals(false);
     blockSignals(false);
@@ -307,6 +377,11 @@ void WindowChrome::applyTheme(bool dark) {
     minimize_->update();
     maximize_->update();
     closeBtn_->update();
+    for (int i = 0; i < bar_->count(); ++i) {
+        if (QWidget* btn = bar_->tabButton(i, QTabBar::RightSide)) {
+            btn->update();
+        }
+    }
     refreshCaption();
 }
 

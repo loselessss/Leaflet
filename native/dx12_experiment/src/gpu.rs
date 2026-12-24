@@ -341,6 +341,37 @@ struct SystemPowerStatus {
 
 extern "system" {
     fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32;
+    fn GetModuleHandleW(name: *const u16) -> *mut std::ffi::c_void;
+    fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
+    fn GetProcAddress(module: *mut std::ffi::c_void, proc_name: *const u8) -> *mut std::ffi::c_void;
+}
+
+fn is_best_power_efficiency_overlay() -> bool {
+    const POWRPROF: [u16; 13] = [
+        b'p' as u16, b'o' as u16, b'w' as u16, b'r' as u16,
+        b'p' as u16, b'r' as u16, b'o' as u16, b'f' as u16,
+        b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+    ];
+    const BEST_EFFICIENCY_GUID: [u8; 16] = [
+        0x77, 0xc7, 0x1c, 0x96, 0x47, 0x25, 0x9d, 0x4f,
+        0x81, 0x74, 0x7d, 0x86, 0x18, 0x1b, 0x8a, 0x7a,
+    ];
+    unsafe {
+        let mut module = GetModuleHandleW(POWRPROF.as_ptr());
+        if module.is_null() {
+            module = LoadLibraryW(POWRPROF.as_ptr());
+        }
+        if module.is_null() {
+            return false;
+        }
+        let proc = GetProcAddress(module, b"PowerGetEffectiveOverlayScheme\0".as_ptr());
+        if proc.is_null() {
+            return false;
+        }
+        let func: extern "system" fn(*mut [u8; 16]) -> u32 = std::mem::transmute(proc);
+        let mut active = [0u8; 16];
+        func(&mut active) == 0 && active == BEST_EFFICIENCY_GUID
+    }
 }
 
 fn prefer_minimum_power_gpu() -> bool {
@@ -360,10 +391,9 @@ fn prefer_minimum_power_gpu() -> bool {
         battery_life_time: u32::MAX,
         battery_full_life_time: u32::MAX,
     };
-    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
-        return false;
-    }
-    status.ac_line_status == 0 || status.system_status_flag != 0
+    let has_sps = unsafe { GetSystemPowerStatus(&mut status) } != 0;
+    (has_sps && (status.ac_line_status == 0 || status.system_status_flag != 0))
+        || is_best_power_efficiency_overlay()
 }
 
 unsafe fn create_device(adapter_luid: Option<LUID>) -> Result<(ID3D12Device, String)> {

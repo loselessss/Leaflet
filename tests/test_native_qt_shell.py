@@ -362,6 +362,59 @@ class NativeQtShellTests(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
 
+    def test_external_inspector_handles_out_of_order_workers_and_nested_scopes(self):
+        profile_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_profile.cpp").read_text(encoding="utf-8")
+        for token in (
+            "setSortingEnabled(true)",
+            "struct SortableItem",
+            "kSortRole",
+            "sortItems(sortCol, sortOrder)",
+        ):
+            self.assertIn(token, profile_cpp)
+        if not QT_SHELL_EXE.is_file():
+            self.skipTest("leaflet-qt.exe not built")
+        import time
+        from ctypes import wintypes
+        user = ctypes.WinDLL("user32")
+        seen = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def inspect(hwnd, _):
+            pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+            if pid.value == proc.pid:
+                title = ctypes.create_unicode_buffer(256)
+                user.GetWindowTextW(wintypes.HWND(hwnd), title, len(title))
+                if title.value.endswith("(4)"):
+                    seen.append(title.value)
+            return True
+
+        env = os.environ.copy()
+        env.pop("QT_QPA_PLATFORM", None)
+        with subprocess.Popen([str(QT_SHELL_EXE), "--profile-inspector", str(os.getpid())],
+                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as proc:
+            try:
+                packet = [
+                    1500, 7, 0, -1,
+                    ["DX12::draw_scene", 2, 1, 1020, 40, 40, 10, 7],
+                    ["Dx12Canvas::paintEvent", 1, 0, 1000, 100, 60, 15, 7],
+                    ["장면 준비 · p.1", 10, 0, 900, 120, 120, 0, 0, "CPU Worker #0"],
+                    ["orphan_child", 11, 9999, 1050, 20, 20, 5, 7],
+                ]
+                proc.stdin.write(json.dumps(packet).encode() + b"\n")
+                proc.stdin.flush()
+                deadline = time.monotonic() + 20
+                while not seen and proc.poll() is None and time.monotonic() < deadline:
+                    user.EnumWindows(inspect, 0)
+                    time.sleep(.1)
+                self.assertTrue(seen, "Inspector did not process all 4 events cleanly")
+                proc.stdin.close()
+                self.assertEqual(proc.wait(timeout=10), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
     def test_raster_worker_renders_concurrently_and_exits_on_eof(self):
         if not QT_SHELL_EXE.is_file():
             self.skipTest("leaflet-qt.exe not built")
@@ -876,10 +929,45 @@ class NativeQtShellTests(unittest.TestCase):
             "Qt::MiddleButton",
             "Qt::Key_Tab",
             "Qt::Key_Backtab",
-            " · 절전",
+            " · %1 · %2",
+            "Windows 에너지 절약 모드",
+            "Windows 전원 모드: 최고의 전원 효율성",
+            "전원 상태: 전원 · 성능",
+            "전원 상태: 배터리 · 성능",
+            "statusZoomBox",
+            "QAbstractSpinBox::NoButtons",
+            "zoomStepOutBtn_",
+            "zoomStepInBtn_",
+            "RegisterPowerSettingNotification",
+            'pageTotalLabel_->setText(QStringLiteral(" / %1 ").arg(pageCount));',
             "데이터 요금제(종량제·테더링) 연결 중입니다",
         ):
             self.assertIn(token, main_cpp)
+        self.assertNotIn("–%1 / %2", main_cpp)
+        self.assertNotIn(" ~ %1 / %2 ", main_cpp)
+        self.assertIn("overlapW * overlapH", dx12_cpp)
+        close_start = main_cpp.index("void MainWindow::closeEvent(QCloseEvent* event)")
+        close_end = main_cpp.index("void MainWindow::changeEvent(QEvent* event)", close_start)
+        close_body = main_cpp[close_start:close_end]
+        self.assertIn("saveReadingPosition", close_body)
+        self.assertIn("state.tabs.clear();", close_body)
+        self.assertIn("settings_.saveSession(state);", close_body)
+        power_h = (ROOT / "native" / "d2d_renderer" / "power_mode.h").read_text(encoding="utf-8")
+        self.assertIn("PowerGetEffectiveOverlayScheme", power_h)
+        self.assertIn("0x961cc777u", power_h)
+        self.assertIn("energy_saver", power_h)
+        self.assertIn("efficiency_overlay", power_h)
+        theme_cpp = (ROOT / "native" / "qt_shell" / "src" / "fluent_theme.cpp").read_text(encoding="utf-8")
+        self.assertNotIn("border-bottom: 2px solid #8a8a8a", theme_cpp)
+        self.assertNotIn("border-bottom: 2px solid #858585", theme_cpp)
+        self.assertIn("QStatusBar QLineEdit, QStatusBar QSpinBox", theme_cpp)
+        self.assertIn("min-height: 22px;", theme_cpp)
+        icons_cpp = (ROOT / "native" / "qt_shell" / "src" / "fluent_icons.cpp").read_text(encoding="utf-8")
+        self.assertIn('"minus"', icons_cpp)
+        self.assertIn('"plus"', icons_cpp)
+        chrome_cpp = (ROOT / "native" / "qt_shell" / "src" / "window_chrome.cpp").read_text(encoding="utf-8")
+        self.assertIn("class TabCloseButton", chrome_cpp)
+        self.assertIn("tabCloseButton", chrome_cpp)
 
     def test_home_favorites_drag_reorder_wiring(self):
         settings_h = (ROOT / "native" / "qt_shell" / "src" / "settings_store.h").read_text(encoding="utf-8")
