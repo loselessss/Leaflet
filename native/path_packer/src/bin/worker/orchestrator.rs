@@ -8,7 +8,7 @@ use _path_packer::scene_compiler::{
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, VecDeque},
-    sync::{mpsc, Arc, Condvar, Mutex, OnceLock},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Condvar, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -249,7 +249,18 @@ impl SceneEstimate {
     }
 }
 
+fn is_cancelled(
+    cancel: &Option<std::path::PathBuf>,
+    cancel_flag: &Option<Arc<AtomicBool>>,
+) -> bool {
+    cancel_flag.as_ref().is_some_and(|f| f.load(Ordering::Acquire))
+        || cancel.as_ref().is_some_and(|p| p.exists())
+}
+
 pub fn report_first_frame_route(args: &Args, direct: bool) {
+    if args.memory_only {
+        return;
+    }
     if args.priority == 0 {
         // The reader polls alongside the scene result. An absent or empty
         // hint is harmless with older workers and while the file is written.
@@ -379,7 +390,7 @@ pub fn compile(
         && std::env::var("LEAFLET_SCENE_PREP_ORDER").as_deref() == Ok("layer");
     let measure = std::env::var_os("LEAFLET_SCENE_PREP_STATS").is_some();
     let prep_start = Instant::now();
-    let stream_enabled = args.stream_resources && (count > 1 || metadata.len() / 48 >= 8192);
+    let stream_enabled = !args.memory_only && args.stream_resources && (count > 1 || metadata.len() / 48 >= 8192);
     let mut lanes: Vec<_> = (0..count).map(|_| Mutex::new(None)).collect();
     let source = if count > 1 {
         Some(job.captured())
@@ -399,18 +410,20 @@ pub fn compile(
         .cloned();
     let plan = Arc::new(plan);
     let cancel = args.cancel.clone();
+    let cancel_flag = args.cancel_flag.clone();
     let deadline = start + Duration::from_secs_f64(args.timeout);
     let mut color_ready = warm_color.map(|source| {
         let (done, ready) = mpsc::channel();
         let plan = Arc::clone(&plan);
         let cancel = cancel.clone();
+        let cancel_flag = cancel_flag.clone();
         pool().submit(
             args.priority,
             args.cancel
                 .as_ref()
                 .map(|path| path.with_extension("foreground")),
             Box::new(move || {
-                if Instant::now() < deadline && !cancel.as_ref().is_some_and(|path| path.exists()) {
+                if Instant::now() < deadline && !is_cancelled(&cancel, &cancel_flag) {
                     source.warm_raster_color(&plan);
                 }
                 drop(source);
@@ -441,7 +454,7 @@ pub fn compile(
     let mut command_cursor = 0;
     let mut seen_paths = std::collections::HashSet::new();
     let mut resource_budget = 32 * MIB;
-    let trace_enabled = args.trace_lanes.is_some();
+    let trace_enabled = !args.memory_only && args.trace_lanes.is_some();
     let mut lane_spans: Vec<(usize, &'static str, u64, u64)> = Vec::new();
     let mut active_m_spans: Vec<Option<(u64, u64)>> = vec![None; count];
     let mut builder = NativeSceneBuilder::new(bounds_workers, args.pack_images);
@@ -450,7 +463,7 @@ pub fn compile(
             if Instant::now() >= deadline {
                 return Err("GPU scene time budget exceeded".into());
             }
-            if cancel.as_ref().is_some_and(|path| path.exists()) {
+            if is_cancelled(&cancel, &cancel_flag) {
                 return Err("GPU scene preparation cancelled".into());
             }
             if color_ready
@@ -490,6 +503,7 @@ pub fn compile(
                 let plan = Arc::clone(&plan);
                 let sender = sender.clone();
                 let cancel = cancel.clone();
+                let cancel_flag = cancel_flag.clone();
                 pool().submit(
                     args.priority,
                     args.cancel
@@ -498,7 +512,7 @@ pub fn compile(
                     Box::new(move || {
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             if Instant::now() >= deadline
-                                || cancel.as_ref().is_some_and(|p| p.exists())
+                                || is_cancelled(&cancel, &cancel_flag)
                             {
                                 return Err("GPU scene preparation cancelled or timed out".into());
                             }
@@ -667,7 +681,7 @@ pub fn compile(
     if let Some(ready) = color_ready {
         let _ = ready.recv();
     }
-    if result.is_ok() {
+    if result.is_ok() && !args.memory_only {
         if let Some(path) = &args.trace_lanes {
             if !lane_spans.is_empty() {
                 use std::fmt::Write as _;

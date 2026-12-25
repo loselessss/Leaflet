@@ -35,10 +35,12 @@ signals:
 
 private slots:
     void pollRequests();
+    void onPipeReadyRead();
 
 private:
     struct PendingJob {
         QString id;
+        quint64 seq = 0;
         int generation = 0;
         int pageIndex = 0;
         double scale = 1.0;
@@ -48,9 +50,18 @@ private:
     };
 
     bool ensureWorkerRunning();
+    bool ensurePipeWorkerRunning();
     void applyWorkerPowerMode();
+    void applyWorkerPowerModeTo(QProcess* proc);
+    void submitPipeRequest(
+        int generation, const QString& pdfPath, int pageIndex, double clampedScale,
+        bool foreground, const QRectF& viewport, const QString& password);
+    void sendPipeCancel(quint64 seq);
     bool parseResultFile(
         const QString& path, QByteArray& outLfsc, quint32& outCommands,
+        bool& outHasImageDownsample, QString& outError) const;
+    bool parseResultBlob(
+        const QByteArray& blob, QByteArray& outLfsc, quint32& outCommands,
         bool& outHasImageDownsample, QString& outError) const;
 
     SceneService* inkService_ = nullptr;
@@ -62,7 +73,10 @@ private:
     QString cacheDbPath_;
     qint64 cacheLimitBytes_ = 0;
     QProcess* process_ = nullptr;
+    QProcess* pipeProcess_ = nullptr;
+    QByteArray pipeReadBuf_;
     QTimer* pollTimer_ = nullptr;
     QHash<QString, PendingJob> pending_;
+    QHash<quint64, PendingJob> pipePending_;
     quint64 nextSeq_ = 1;
 };

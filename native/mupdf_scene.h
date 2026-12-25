@@ -994,7 +994,8 @@ extern "C" __declspec(dllexport) Result* leaflet_scene_materialize(leaflet_scene
 extern "C" __declspec(dllexport) const char* leaflet_scene_error() noexcept{return leaflet_scene::error.c_str();}
 
 // Standalone reader worker input. All SDK ownership remains on this thread.
-extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_open(const char* filename,int page_index,double timeout,
+extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_open_with_password(
+    const char* filename,const char* password,int page_index,double timeout,
     double* bounds,const unsigned char** data,size_t* size) noexcept {
     using namespace leaflet_scene;
     fz_document* doc=nullptr;fz_page* page=nullptr;
@@ -1003,7 +1004,12 @@ extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_open(const ch
         if(!filename||!bounds||page_index<0)return nullptr;
         mupdf::ll_fz_register_document_handlers();mupdf::ll_fz_set_aa_level(8);
         doc=mupdf::ll_fz_open_document(filename);
-        if(mupdf::ll_fz_needs_password(doc))throw std::runtime_error("password required for worker input");
+        if(mupdf::ll_fz_needs_password(doc)){
+            const bool authed=
+                (password&&password[0]!='\0'&&mupdf::ll_fz_authenticate_password(doc,password))||
+                mupdf::ll_fz_authenticate_password(doc,"");
+            if(!authed)throw std::runtime_error("password required for worker input");
+        }
         page=mupdf::ll_fz_load_page(doc,page_index);
         const auto r=mupdf::ll_fz_bound_page(page);
         const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
@@ -1014,6 +1020,11 @@ extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_open(const ch
         return job;
     }catch(const std::exception& e){error=e.what();}catch(...){error="native PDF open failure";}
     mupdf::ll_fz_drop_page(page);mupdf::ll_fz_drop_document(doc);return nullptr;
+}
+
+extern "C" __declspec(dllexport) leaflet_scene::Job* leaflet_scene_open(const char* filename,int page_index,double timeout,
+    double* bounds,const unsigned char** data,size_t* size) noexcept {
+    return leaflet_scene_open_with_password(filename,nullptr,page_index,timeout,bounds,data,size);
 }
 
 // Each lane only allocates its mutable preparation state.

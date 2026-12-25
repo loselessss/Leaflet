@@ -7,11 +7,12 @@ compile_error!("Build worker with --no-default-features --features worker");
 #[cfg(windows)] #[path="worker/orchestrator.rs"] mod orchestrator;
 #[cfg(windows)] #[path="worker/service.rs"] mod service;
 #[cfg(windows)]
-use std::{path::PathBuf,time::Instant,io::Write};
+use std::{path::PathBuf,sync::{atomic::AtomicBool,Arc},time::Instant,io::Write};
 
 #[cfg(windows)]
 struct Args{input:PathBuf,output:PathBuf,bridge:PathBuf,sdk:PathBuf,version:String,page:i32,scale:f64,timeout:f64,
-    viewport:Option<[f64;4]>,cache:Option<PathBuf>,key:Option<String>,budget:usize,workers:usize,prepare_workers:usize,pack_images:bool,priority:u8,cancel:Option<PathBuf>,trace_lanes:Option<PathBuf>,stream_resources:bool}
+    viewport:Option<[f64;4]>,cache:Option<PathBuf>,key:Option<String>,budget:usize,workers:usize,prepare_workers:usize,pack_images:bool,priority:u8,cancel:Option<PathBuf>,trace_lanes:Option<PathBuf>,stream_resources:bool,
+    password:Option<String>,memory_only:bool,cancel_flag:Option<Arc<AtomicBool>>}
 #[cfg(windows)]
 impl Args{
     fn parse()->Result<Self,String>{
@@ -20,7 +21,8 @@ impl Args{
     fn parse_words(words:Vec<String>)->Result<Self,String>{
         if words.iter().any(|s|s=="--help"){return Err("Leaflet GPU scene worker: INPUT RESULT --bridge DLL --mupdf DLL --expected-mupdf VERSION [--page N --scale S --timeout T --viewport x0 y0 x1 y1 --cache-db DB --cache-limit BYTES --disk-cache-key KEY]".into());}
         let mut a=Self{input:PathBuf::new(),output:PathBuf::new(),bridge:PathBuf::new(),sdk:PathBuf::new(),version:String::new(),
-            page:0,scale:1.,timeout:10.,viewport:None,cache:None,key:None,budget:0,workers:2,prepare_workers:std::env::var("LEAFLET_PREPARE_WORKERS").ok().and_then(|s|s.parse().ok()).filter(|n|(1..=8).contains(n)).unwrap_or_else(||(std::thread::available_parallelism().map_or(1,|n|n.get())/2).clamp(1,8)),pack_images:false,priority:0,cancel:None,trace_lanes:None,stream_resources:false};
+            page:0,scale:1.,timeout:10.,viewport:None,cache:None,key:None,budget:0,workers:2,prepare_workers:std::env::var("LEAFLET_PREPARE_WORKERS").ok().and_then(|s|s.parse().ok()).filter(|n|(1..=8).contains(n)).unwrap_or_else(||(std::thread::available_parallelism().map_or(1,|n|n.get())/2).clamp(1,8)),pack_images:false,priority:0,cancel:None,trace_lanes:None,stream_resources:false,
+            password:None,memory_only:false,cancel_flag:None};
         let mut i=0;let mut positional=0;
         while i<words.len(){let name=&words[i];i+=1;
             if !name.starts_with("--"){match positional{0=>a.input=PathBuf::from(name),1=>a.output=PathBuf::from(name),_=>return Err("too many worker paths".into())}positional+=1;continue;}
@@ -63,10 +65,12 @@ struct ScratchWrite {
 
 #[cfg(windows)]
 fn compile(a:&Args,start:Instant)->Result<SceneOutput,String>{
-    let use_scratch = a.viewport.is_none() && a.key.is_some() && a.cache.is_some() && a.budget > 0;
+    let has_user_pw = a.password.as_deref().is_some_and(|p| !p.is_empty());
+    let allow_cache = !a.memory_only || has_user_pw;
+    let use_scratch = allow_cache && a.viewport.is_none() && a.key.is_some() && a.cache.is_some() && a.budget > 0;
     let cache = a.cache.as_ref().filter(|_| use_scratch)
         .and_then(|path| cache::Cache::open(path, a.budget, false).ok());
-    if let (Some(cache),Some(key))=(&cache,&a.key){if let Ok(Some((scene,encoded)))=cache.load(key,a.scale,a.workers!=0){
+    if let (Some(cache),Some(key))=(&cache,&a.key){if let Ok(Some((scene,encoded)))=cache.load(key,a.scale,a.workers!=0,a.password.as_deref()){
         let direct = scene.commands <= 2_048 && scene.packet.len() <= 4 * 1024 * 1024
             && !scene.features.iter().any(|name| matches!(name.as_str(),
                 "gpu-mask" | "gpu-backdrop" | "rgb-transparency-approximation" | "cpu-island"));
@@ -81,7 +85,7 @@ fn compile(a:&Args,start:Instant)->Result<SceneOutput,String>{
     let mut viewport=a.viewport;
     use _path_packer::scene_compiler::native_input::{self,NativeSceneBuilder};
     let compiled={
-        let mut job=native.open(&a.input,a.page,(a.timeout-start.elapsed().as_secs_f64()).max(0.))?;
+        let mut job=native.open(&a.input,a.password.as_deref(),a.page,(a.timeout-start.elapsed().as_secs_f64()).max(0.))?;
         viewport=viewport.map(|r|[r[0].max(job.area[0]),r[1].max(job.area[1]),r[2].min(job.area[2]),r[3].min(job.area[3])]);
         if viewport.is_some_and(|r|r[2]<=r[0]||r[3]<=r[1]){return Err("invalid worker viewport".into());}
         let metadata = job.metadata()?;
@@ -128,6 +132,73 @@ fn compile(a:&Args,start:Instant)->Result<SceneOutput,String>{
     Ok(SceneOutput { payload, viewport, scratch })
 }
 #[cfg(windows)]
+fn doc_cache_scope(path:&PathBuf)->String{
+    let meta = std::fs::metadata(path).ok();
+    let size = meta.as_ref().map_or(0, |m| m.len());
+    let mtime = meta.and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis());
+    format!("{}|{}|{}", path.to_string_lossy().to_lowercase(), size, mtime)
+}
+#[cfg(windows)]
+fn save_scratch(a:&Args, write:ScratchWrite, payload:&[u8]){
+    let has_user_pw = a.password.as_deref().is_some_and(|p| !p.is_empty());
+    if a.memory_only && !has_user_pw { return; }
+    if let (Some(key), Some(path)) = (&a.key, &a.cache) {
+        let data = match write.raw_scene {
+            Some(scene) => packet::encode(&scene, 2),
+            None => Ok(payload.to_vec()),
+        };
+        if let Ok(data) = data {
+            if let Ok(cache) = cache::Cache::open(path, a.budget, true) {
+                let scope = doc_cache_scope(&a.input);
+                let _ = cache.save(key, &data, write.rebuild_ms, &scope, a.password.as_deref());
+            }
+        }
+    }
+}
+#[cfg(windows)]
+pub(crate) fn run_pipe(a:&Args, ready:impl FnOnce(u32, Vec<u8>)){
+    use std::sync::atomic::Ordering;
+    if a.cancel_flag.as_ref().is_some_and(|f| f.load(Ordering::Acquire)) {
+        ready(2, Vec::new());
+        return;
+    }
+    let started = Instant::now();
+    let (output, error, cancelled) = match compile(a, started) {
+        Ok(output) => (output, false, false),
+        Err(message) => {
+            if a.cancel_flag.as_ref().is_some_and(|f| f.load(Ordering::Acquire))
+                || message.contains("cancelled")
+            {
+                (SceneOutput { payload: Vec::new(), viewport: a.viewport, scratch: None }, false, true)
+            } else {
+                let reason = if started.elapsed().as_secs_f64() >= a.timeout
+                    || message.contains("GPU scene time budget exceeded")
+                {
+                    "GPU scene time budget exceeded".to_string()
+                } else {
+                    format!("unsupported Rust GPU scene: {message}")
+                };
+                let payload = reason.chars().take(1024).collect::<String>().into_bytes();
+                (SceneOutput { payload, viewport: a.viewport, scratch: None }, true, false)
+            }
+        }
+    };
+    if cancelled {
+        ready(2, Vec::new());
+        return;
+    }
+    let mut frame = Vec::with_capacity(64 + output.payload.len());
+    frame.extend_from_slice(&packet::result_header(a.scale, output.viewport, error, output.payload.len()));
+    frame.extend_from_slice(&output.payload);
+    // Flush the encrypted/decrypted result to the reader before SQLite write.
+    ready(if error { 1 } else { 0 }, frame);
+    if let Some(write) = output.scratch {
+        save_scratch(a, write, &output.payload);
+    }
+}
+#[cfg(windows)]
 fn run(a:&Args,ready:impl FnOnce())->Result<(),String>{
     let started=Instant::now();
     let (output,error)=match compile(a,started){Ok(output)=>(output,false),Err(message)=>{
@@ -148,16 +219,8 @@ fn run(a:&Args,ready:impl FnOnce())->Result<(),String>{
     // The render can consume the atomic result before scratch compression
     // and SQLite eviction. The worker still holds its existing capacity slot.
     ready();
-    if let (Some(write), Some(key), Some(path)) = (output.scratch, &a.key, &a.cache) {
-        let data = match write.raw_scene {
-            Some(scene) => packet::encode(&scene, 2),
-            None => Ok(output.payload),
-        };
-        if let Ok(data) = data {
-            if let Ok(cache) = cache::Cache::open(path, a.budget, true) {
-                let _ = cache.save(key, &data, write.rebuild_ms);
-            }
-        }
+    if let Some(write) = output.scratch {
+        save_scratch(a, write, &output.payload);
     }
     Ok(())
 }
@@ -169,6 +232,14 @@ fn main(){
                 let directory=words.get(1).ok_or("missing service directory")?;
                 let parent=words.get(2).ok_or("missing service parent")?.parse::<u32>().map_err(|_|"invalid parent")?;
                 service::serve(PathBuf::from(directory),parent)
+            })();
+            if let Err(error)=result{eprintln!("{error}");std::process::exit(1);}
+            return;
+        }
+        if words.first().is_some_and(|s|s=="--pipe-service"){
+            let result=(||{
+                let parent=words.get(1).ok_or("missing service parent")?.parse::<u32>().map_err(|_|"invalid parent")?;
+                service::serve_pipe(parent)
             })();
             if let Err(error)=result{eprintln!("{error}");std::process::exit(1);}
             return;

@@ -676,7 +676,8 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
                 previews_.insert(k, PreviewEntry{PreviewStatus::Unavailable, QImage()});
                 continue;
             }
-            const QString cacheFile = cacheFileFor(p, fi);
+            const bool encrypted = PdfBridge::instance().isEncrypted(p);
+            const QString cacheFile = encrypted ? QString() : cacheFileFor(p, fi);
             if (!cacheFile.isEmpty() && QFileInfo::exists(cacheFile)) {
                 QImage cached(cacheFile);
                 if (!cached.isNull()) {

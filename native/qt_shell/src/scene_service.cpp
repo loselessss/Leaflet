@@ -17,6 +17,18 @@
 
 namespace {
 
+constexpr quint32 kPipeReqMagic = 0x5053464Cu; // "LFSP"
+constexpr quint32 kPipeResMagic = 0x5253464Cu; // "LFSR"
+constexpr qsizetype kPipeHeaderLen = 24;
+constexpr quint32 kPipeKindSubmit = 1;
+constexpr quint32 kPipeKindCancel = 2;
+constexpr quint32 kPipeKindShutdown = 3;
+
+template <typename T>
+void appendLe(QByteArray& out, T value) {
+    out.append(reinterpret_cast<const char*>(&value), static_cast<qsizetype>(sizeof(T)));
+}
+
 template <typename T>
 bool readLe(const QByteArray& data, qsizetype& offset, T& value) {
     if (offset + static_cast<qsizetype>(sizeof(T)) > data.size()) {
@@ -71,6 +83,21 @@ SceneService::~SceneService() {
         process_->kill();
         process_->waitForFinished(1500);
     }
+    if (pipeProcess_ && pipeProcess_->state() != QProcess::NotRunning) {
+        QByteArray frame;
+        frame.reserve(kPipeHeaderLen);
+        appendLe<quint32>(frame, kPipeReqMagic);
+        appendLe<quint32>(frame, kPipeKindShutdown);
+        appendLe<quint64>(frame, 0);
+        appendLe<quint32>(frame, 0);
+        appendLe<quint32>(frame, 0);
+        pipeProcess_->write(frame);
+        pipeProcess_->closeWriteChannel();
+        if (!pipeProcess_->waitForFinished(1000)) {
+            pipeProcess_->kill();
+            pipeProcess_->waitForFinished(1000);
+        }
+    }
 }
 
 bool SceneService::ensureWorkerRunning() {
@@ -92,16 +119,58 @@ bool SceneService::ensureWorkerRunning() {
     process_->start(workerExe_, args);
     const bool started = process_->waitForStarted(3000);
     if (started) {
-        applyWorkerPowerMode();
+        applyWorkerPowerModeTo(process_);
     }
     return started;
 }
 
-void SceneService::applyWorkerPowerMode() {
-    if (!process_ || process_->state() != QProcess::Running) {
+bool SceneService::ensurePipeWorkerRunning() {
+    if (workerExe_.isEmpty()) {
+        return false;
+    }
+    if (!pipeProcess_) {
+        pipeProcess_ = new QProcess(this);
+        pipeProcess_->setProcessChannelMode(QProcess::SeparateChannels);
+        connect(pipeProcess_, &QProcess::readyReadStandardOutput,
+                this, &SceneService::onPipeReadyRead);
+        connect(pipeProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                this, [this](int, QProcess::ExitStatus) {
+            pipeReadBuf_.clear();
+            if (!pipePending_.isEmpty()) {
+                const auto copy = pipePending_;
+                pipePending_.clear();
+                for (const PendingJob& job : copy) {
+                    emit sceneFailed(job.generation, job.pageIndex, job.scale,
+                                     QStringLiteral("Encrypted GPU scene worker exited unexpectedly"));
+                }
+            }
+        });
+    }
+    if (pipeProcess_->state() == QProcess::Running) {
+        return true;
+    }
+    pipeReadBuf_.clear();
+    const QStringList args{
+        QStringLiteral("--pipe-service"),
+        QString::number(QCoreApplication::applicationPid()),
+    };
+    auto env = QProcessEnvironment::systemEnvironment();
+    for (const auto* key : {"LEAFLET_CMYK_PAGE","LEAFLET_DX12_CMYK","LEAFLET_FORCE_CMYK"})
+        env.insert(key, ink_ ? "1" : "0");
+    pipeProcess_->setProcessEnvironment(env);
+    pipeProcess_->start(workerExe_, args);
+    const bool started = pipeProcess_->waitForStarted(3000);
+    if (started) {
+        applyWorkerPowerModeTo(pipeProcess_);
+    }
+    return started;
+}
+
+void SceneService::applyWorkerPowerModeTo(QProcess* proc) {
+    if (!proc || proc->state() != QProcess::Running) {
         return;
     }
-    const qint64 pid = process_->processId();
+    const qint64 pid = proc->processId();
     if (pid <= 0) {
         return;
     }
@@ -110,6 +179,11 @@ void SceneService::applyWorkerPowerMode() {
         spdf_power::apply_process_eco_qos(hProc, powerSaver_);
         CloseHandle(hProc);
     }
+}
+
+void SceneService::applyWorkerPowerMode() {
+    applyWorkerPowerModeTo(process_);
+    applyWorkerPowerModeTo(pipeProcess_);
 }
 
 void SceneService::setPowerSaver(bool enabled) {
@@ -149,6 +223,12 @@ void SceneService::requestScene(
     const auto& bridge = PdfBridge::instance();
     if (!bridge.isLoaded()) {
         emit sceneFailed(generation, pageIndex, clampedScale, bridge.loadError());
+        return;
+    }
+    if (bridge.isEncrypted(pdfPath)) {
+        submitPipeRequest(
+            generation, pdfPath, pageIndex, clampedScale, foreground, viewport,
+            bridge.passwordFor(pdfPath));
         return;
     }
     if (!ensureWorkerRunning()) {
@@ -248,6 +328,185 @@ void SceneService::requestScene(
     }
 }
 
+void SceneService::sendPipeCancel(quint64 seq) {
+    if (!pipeProcess_ || pipeProcess_->state() != QProcess::Running) {
+        return;
+    }
+    QByteArray frame;
+    frame.reserve(kPipeHeaderLen);
+    appendLe<quint32>(frame, kPipeReqMagic);
+    appendLe<quint32>(frame, kPipeKindCancel);
+    appendLe<quint64>(frame, seq);
+    appendLe<quint32>(frame, 0);
+    appendLe<quint32>(frame, 0);
+    pipeProcess_->write(frame);
+}
+
+void SceneService::submitPipeRequest(
+    int generation, const QString& pdfPath, int pageIndex, double clampedScale,
+    bool foreground, const QRectF& viewport, const QString& password) {
+    const auto& bridge = PdfBridge::instance();
+    if (!ensurePipeWorkerRunning()) {
+        emit sceneFailed(generation, pageIndex, clampedScale,
+                         unavailableReason_.isEmpty()
+                             ? QStringLiteral("Failed to start encrypted GPU scene worker")
+                             : unavailableReason_);
+        return;
+    }
+    const quint64 seq = nextSeq_++;
+    QStringList argv{
+        QDir::toNativeSeparators(pdfPath),
+        QStringLiteral("-"),
+        QStringLiteral("--bridge"), QDir::toNativeSeparators(bridge.bridgeDllPath()),
+        QStringLiteral("--mupdf"), QDir::toNativeSeparators(bridge.mupdfDllPath()),
+        QStringLiteral("--expected-mupdf"), bridge.mupdfVersion(),
+        QStringLiteral("--page"), QString::number(pageIndex),
+        QStringLiteral("--scale"), QString::number(clampedScale, 'g', 8),
+        QStringLiteral("--timeout"), QStringLiteral("30"),
+    };
+    if (foreground) {
+        argv << QStringLiteral("--transfer-workers") << QStringLiteral("2");
+    } else {
+        argv << QStringLiteral("--transfer-workers") << QStringLiteral("1")
+             << QStringLiteral("--prepare-workers") << QStringLiteral("1")
+             << QStringLiteral("--background");
+    }
+    const bool hasUserPw = !password.isEmpty();
+    if (hasUserPw && cacheLimitBytes_ > 0 && !cacheDbPath_.isEmpty()) {
+        const QFileInfo fi(pdfPath);
+        const QString keyInput = QStringLiteral("v2-enc|%1|%2|%3|%4|%5")
+                                     .arg(QDir::cleanPath(fi.absoluteFilePath()).toLower())
+                                     .arg(fi.size())
+                                     .arg(fi.lastModified().toMSecsSinceEpoch())
+                                     .arg(pageIndex)
+                                     .arg(ink_ ? QStringLiteral("cmyk") : QStringLiteral("rgb"));
+        const QString key = QString::fromLatin1(
+            QCryptographicHash::hash(keyInput.toUtf8(), QCryptographicHash::Sha256).toHex());
+        argv << QStringLiteral("--cache-db") << QDir::toNativeSeparators(cacheDbPath_)
+             << QStringLiteral("--cache-limit") << QString::number(cacheLimitBytes_)
+             << QStringLiteral("--disk-cache-key") << key;
+    }
+    const bool useViewport = viewport.isValid() && !viewport.isEmpty();
+    if (useViewport) {
+        argv << QStringLiteral("--viewport")
+             << QString::number(viewport.left(), 'g', 8)
+             << QString::number(viewport.top(), 'g', 8)
+             << QString::number(viewport.right(), 'g', 8)
+             << QString::number(viewport.bottom(), 'g', 8);
+    }
+    QByteArray argvBytes;
+    for (int i = 0; i < argv.size(); ++i) {
+        if (i > 0) argvBytes.append('\0');
+        argvBytes.append(argv[i].toUtf8());
+    }
+    QByteArray pwUtf8 = password.toUtf8();
+    if (pwUtf8.size() > 4096) {
+        std::memset(pwUtf8.data(), 0, static_cast<size_t>(pwUtf8.size()));
+        emit sceneFailed(generation, pageIndex, clampedScale, QStringLiteral("PDF password exceeds pipe limit"));
+        return;
+    }
+    QByteArray frame;
+    frame.reserve(kPipeHeaderLen + argvBytes.size() + pwUtf8.size());
+    appendLe<quint32>(frame, kPipeReqMagic);
+    appendLe<quint32>(frame, kPipeKindSubmit);
+    appendLe<quint64>(frame, seq);
+    appendLe<quint32>(frame, static_cast<quint32>(argvBytes.size()));
+    appendLe<quint32>(frame, static_cast<quint32>(pwUtf8.size()));
+    frame.append(argvBytes);
+    frame.append(pwUtf8);
+
+    const qint64 written = pipeProcess_->write(frame);
+    if (!pwUtf8.isEmpty()) {
+        std::memset(pwUtf8.data(), 0, static_cast<size_t>(pwUtf8.size()));
+    }
+    if (frame.size() > kPipeHeaderLen + argvBytes.size()) {
+        std::memset(frame.data() + kPipeHeaderLen + argvBytes.size(), 0,
+                    static_cast<size_t>(frame.size() - kPipeHeaderLen - argvBytes.size()));
+    }
+    if (written != frame.size()) {
+        emit sceneFailed(generation, pageIndex, clampedScale,
+                         QStringLiteral("Failed to submit encrypted scene worker request"));
+        return;
+    }
+
+    PendingJob job;
+    job.seq = seq;
+    job.generation = generation;
+    job.pageIndex = pageIndex;
+    job.scale = clampedScale;
+    job.viewport = useViewport ? viewport : QRectF();
+    job.submitUs = NativeProfile::now();
+    pipePending_.insert(seq, job);
+}
+
+void SceneService::onPipeReadyRead() {
+    if (!pipeProcess_) {
+        return;
+    }
+    pipeReadBuf_.append(pipeProcess_->readAllStandardOutput());
+    while (pipeReadBuf_.size() >= kPipeHeaderLen) {
+        qsizetype off = 0;
+        quint32 magic = 0;
+        quint32 status = 0;
+        quint64 seq = 0;
+        quint64 payloadLen = 0;
+        if (!readLe(pipeReadBuf_, off, magic) || !readLe(pipeReadBuf_, off, status) ||
+            !readLe(pipeReadBuf_, off, seq) || !readLe(pipeReadBuf_, off, payloadLen) ||
+            magic != kPipeResMagic) {
+            pipeReadBuf_.clear();
+            return;
+        }
+        if (payloadLen > static_cast<quint64>(512 * 1024 * 1024)) {
+            pipeReadBuf_.clear();
+            return;
+        }
+        const qsizetype totalLen = kPipeHeaderLen + static_cast<qsizetype>(payloadLen);
+        if (pipeReadBuf_.size() < totalLen) {
+            return;
+        }
+        const QByteArray payload = pipeReadBuf_.mid(kPipeHeaderLen, static_cast<qsizetype>(payloadLen));
+        pipeReadBuf_.remove(0, totalLen);
+
+        const auto it = pipePending_.find(seq);
+        if (it == pipePending_.end()) {
+            continue;
+        }
+        const PendingJob job = it.value();
+        pipePending_.erase(it);
+        if (status == 2) {
+            continue;
+        }
+        const qint64 finishedUs = NativeProfile::now();
+        if (NativeProfile::running.load(std::memory_order_relaxed)) {
+            NativeProfile::recordWorker(
+                QStringLiteral("CPU Worker #0"),
+                QStringLiteral("암호 장면 컴파일 · p.%1").arg(job.pageIndex + 1),
+                job.submitUs,
+                std::max<qint64>(1, finishedUs - job.submitUs),
+                0);
+        }
+        QByteArray lfsc;
+        quint32 commands = 0;
+        bool hasImageDownsample = false;
+        QString err;
+        if (status == 0) {
+            if (parseResultBlob(payload, lfsc, commands, hasImageDownsample, err)) {
+                emit sceneReady(job.generation, job.pageIndex, job.scale, job.viewport,
+                                hasImageDownsample, lfsc, commands);
+            } else {
+                emit sceneFailed(job.generation, job.pageIndex, job.scale, err);
+            }
+        } else {
+            if (payload.size() >= 64 && std::memcmp(payload.constData(), "LFSW\x01\0\0\0", 8) == 0) {
+                parseResultBlob(payload, lfsc, commands, hasImageDownsample, err);
+            } else {
+                err = QString::fromUtf8(payload);
+            }
+            emit sceneFailed(job.generation, job.pageIndex, job.scale, err);
+        }
+    }
+}
+
 void SceneService::cancelGeneration(int generation) {
     if (inkService_) inkService_->cancelGeneration(generation);
     for (auto it = pending_.begin(); it != pending_.end();) {
@@ -259,6 +518,14 @@ void SceneService::cancelGeneration(int generation) {
             QFile::remove(it.value().resultPath);
             QFile::remove(QDir(serviceDir_.path()).filePath(it.value().id + QStringLiteral(".lanes")));
             it = pending_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = pipePending_.begin(); it != pipePending_.end();) {
+        if (it.value().generation == generation) {
+            sendPipeCancel(it.key());
+            it = pipePending_.erase(it);
         } else {
             ++it;
         }
@@ -282,6 +549,10 @@ void SceneService::cancelAll() {
         QFile::remove(QDir(serviceDir_.path()).filePath(job.id + QStringLiteral(".lanes")));
     }
     pending_.clear();
+    for (auto it = pipePending_.cbegin(); it != pipePending_.cend(); ++it) {
+        sendPipeCancel(it.key());
+    }
+    pipePending_.clear();
 }
 
 void SceneService::pollRequests() {
@@ -374,6 +645,13 @@ bool SceneService::parseResultFile(
     }
     const QByteArray blob = file.readAll();
     file.close();
+    return parseResultBlob(blob, outLfsc, outCommands, outHasImageDownsample, outError);
+}
+
+bool SceneService::parseResultBlob(
+    const QByteArray& blob, QByteArray& outLfsc, quint32& outCommands,
+    bool& outHasImageDownsample, QString& outError) const {
+    outHasImageDownsample = false;
 
     // LFSW\x01\0\0\0 header: 64 bytes
     // 8 (magic) + 4 (error) + 8 (scale) + 4 (has_viewport) + 32 (viewport[4]) + 8 (payload_len)

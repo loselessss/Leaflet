@@ -75,27 +75,48 @@ impl Cache {
         let key=CString::new(key).map_err(|_|"invalid cache key")?;let s=self.prepare(sql)?;
         unsafe{check((self.api.bind_text)(s.handle,1,key.as_ptr(),-1,None))?;if (self.api.step)(s.handle)!=101{return Err("cache key write failed".into());}}Ok(())
     }
-    pub fn load(&self,key:&str,scale:f64,keep_encoded:bool)->Result<Option<(packet::Scene,Vec<u8>)>,String>{
+    pub fn load(&self,key:&str,scale:f64,keep_encoded:bool,password:Option<&str>)->Result<Option<(packet::Scene,Vec<u8>)>,String>{
         if key.len()>256{return Ok(None);}
+        let max_blob = packet::LIMIT + 17000 + super::windows::ENC_CACHE_HEADER_LEN + 8;
         let blob={
             let key=CString::new(key).map_err(|_|"invalid cache key")?;
-            let s=self.prepare(&format!("SELECT data FROM scenes WHERE key=? AND length(data)<={}",packet::LIMIT+17000))?;
+            let s=self.prepare(&format!("SELECT data FROM scenes WHERE key=? AND length(data)<={max_blob}"))?;
             unsafe{
                 check((self.api.bind_text)(s.handle,1,key.as_ptr(),-1,None))?;
                 if (self.api.step)(s.handle)!=100{return Ok(None);}
                 let n=(self.api.column_bytes)(s.handle,0);let p=(self.api.column_blob)(s.handle,0);
-                if n<=0||n as usize>packet::LIMIT+17000||p.is_null(){return Ok(None);}
+                if n<=0||n as usize>max_blob||p.is_null(){return Ok(None);}
                 std::slice::from_raw_parts(p.cast::<u8>(),n as usize).to_vec()
             }
         };
-        // Release the SQLite reader before decoding large scene blocks.
-        let scene=match packet::decode(&blob){Ok(scene) if scene.scale==scale=>scene,_=>return Ok(None)};
+        // Release the SQLite reader before decrypting/decoding large scene blocks.
+        let is_enc = blob.len() >= super::windows::ENC_CACHE_MAGIC.len()
+            && &blob[..super::windows::ENC_CACHE_MAGIC.len()] == super::windows::ENC_CACHE_MAGIC;
+        let plain = if let Some(pw) = password.filter(|s| !s.is_empty()) {
+            if !is_enc { return Ok(None); }
+            match super::windows::decrypt_cache_blob(key, pw, &blob) {
+                Ok(dec) => dec,
+                Err(_) => return Ok(None),
+            }
+        } else {
+            if is_enc { return Ok(None); }
+            blob
+        };
+        let scene=match packet::decode(&plain){Ok(scene) if scene.scale==scale=>scene,_=>return Ok(None)};
         // Contention while recording an access must not invalidate a good hit.
         let _=self.key_exec("UPDATE scenes SET used=julianday('now') WHERE key=?",key);
-        Ok(Some((scene,if keep_encoded { blob } else { Vec::new() })))
+        Ok(Some((scene,if keep_encoded { plain } else { Vec::new() })))
     }
-    pub fn save(&self,key:&str,data:&[u8],rebuild_ms:u64)->Result<(),String>{
-        if key.len()>256||data.len()>self.budget||data.len()>packet::LIMIT+17000{return Ok(());}
+    pub fn save(&self,key:&str,data:&[u8],rebuild_ms:u64,doc_scope:&str,password:Option<&str>)->Result<(),String>{
+        let encrypted;
+        let stored: &[u8] = if let Some(pw) = password.filter(|s| !s.is_empty()) {
+            encrypted = super::windows::encrypt_cache_blob(doc_scope, key, pw, data)?;
+            &encrypted
+        } else {
+            data
+        };
+        let max_blob = packet::LIMIT + 17000 + super::windows::ENC_CACHE_HEADER_LEN + 8;
+        if key.len()>256||stored.len()>self.budget||stored.len()>max_blob{return Ok(());}
         self.exec("BEGIN IMMEDIATE")?;
         let result=(||{
             // Keep the old scenes table and packet format readable by earlier
@@ -105,7 +126,7 @@ impl Cache {
             self.exec("CREATE VIEW IF NOT EXISTS scene_eviction AS SELECT scenes.key, length(data) AS size, used + min(coalesce(ms,0)*65536.0/max(length(data),65536),600)/86400.0 AS priority FROM scenes LEFT JOIN scene_rebuild_cost USING(key)")?;
             self.key_exec("DELETE FROM scenes WHERE key=?",key)?;
             let mut total=self.scalar("SELECT coalesce(sum(length(data)),0) FROM scenes")? as usize;
-            while total+data.len()>self.budget{
+            while total+stored.len()>self.budget{
                 let victim=self.scalar("SELECT size FROM scene_eviction ORDER BY priority,key LIMIT 1")? as usize;
                 self.exec("DELETE FROM scenes WHERE key=(SELECT key FROM scene_eviction ORDER BY priority,key LIMIT 1)")?;
                 total-=victim;
@@ -114,7 +135,7 @@ impl Cache {
             let s=self.prepare("INSERT INTO scenes VALUES(?,?,julianday('now'))")?;
             unsafe{
                 check((self.api.bind_text)(s.handle,1,key.as_ptr(),-1,None))?;
-                check((self.api.bind_blob)(s.handle,2,data.as_ptr().cast(),data.len() as i32,None))?;
+                check((self.api.bind_blob)(s.handle,2,stored.as_ptr().cast(),stored.len() as i32,None))?;
                 if (self.api.step)(s.handle)!=101{return Err("cache insert failed".into());}
             }drop(s);
             let cost=self.prepare("INSERT OR REPLACE INTO scene_rebuild_cost VALUES(?,?)")?;

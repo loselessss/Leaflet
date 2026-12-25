@@ -80,6 +80,7 @@ PdfBridge::PdfBridge() {
     fnVersion_ = reinterpret_cast<VersionFn>(GetProcAddress(mod, "leaflet_path_version"));
     fnFree_ = reinterpret_cast<FreeFn>(GetProcAddress(mod, "leaflet_pdf_free"));
     fnInspect_ = reinterpret_cast<InspectFn>(GetProcAddress(mod, "leaflet_pdf_inspect"));
+    fnIsEncrypted_ = reinterpret_cast<IsEncryptedFn>(GetProcAddress(mod, "leaflet_pdf_is_encrypted"));
     fnAuth_ = reinterpret_cast<AuthFn>(GetProcAddress(mod, "leaflet_pdf_authenticate"));
     proof_ = reinterpret_cast<void(*)(int)>(GetProcAddress(mod, "leaflet_pdf_proof_cmyk"));
     fnRender_ = reinterpret_cast<RenderFn>(GetProcAddress(mod, "leaflet_pdf_render_bgra"));
@@ -153,6 +154,19 @@ PdfInfo PdfBridge::inspect(const QString& pdfPath) const {
                                      sizes[static_cast<size_t>(i) * 2 + 1]));
     }
     return info;
+}
+
+bool PdfBridge::isEncrypted(const QString& pdfPath) const {
+    if (pdfPath.isEmpty()) {
+        return false;
+    }
+    const QString nativePath = QDir::toNativeSeparators(pdfPath);
+    const QByteArray pathUtf8 = nativePath.toUtf8();
+    QMutexLocker locker(&mu_);
+    if (passwords_.contains(nativePath)) {
+        return true;
+    }
+    return fnIsEncrypted_ && fnIsEncrypted_(pathUtf8.constData()) != 0;
 }
 
 bool PdfBridge::authenticate(const QString& pdfPath, const QString& password) const {

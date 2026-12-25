@@ -68,6 +68,7 @@ public:
     QString mupdfVersion() const { return mupdfVersion_; }
 
     PdfInfo inspect(const QString& pdfPath) const;
+    bool isEncrypted(const QString& pdfPath) const;
     bool authenticate(const QString& pdfPath, const QString& password) const;
     QString passwordFor(const QString& pdfPath) const;
     QImage renderBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
@@ -90,6 +91,7 @@ private:
     using VersionFn = const char*(*)() noexcept;
     using FreeFn = void(*)(void*) noexcept;
     using InspectFn = int(*)(const char*, int*, double*, int, int*, int*) noexcept;
+    using IsEncryptedFn = int(*)(const char*) noexcept;
     using AuthFn = int(*)(const char*, const char*) noexcept;
     using RenderFn = int(*)(
         const char*, int, float, int, int*, int*, int*, unsigned char**) noexcept;
@@ -122,6 +124,7 @@ private:
     VersionFn fnVersion_ = nullptr;
     FreeFn fnFree_ = nullptr;
     InspectFn fnInspect_ = nullptr;
+    IsEncryptedFn fnIsEncrypted_ = nullptr;
     AuthFn fnAuth_ = nullptr;
     void (*proof_)(int) = nullptr;
     RenderFn fnRender_ = nullptr;

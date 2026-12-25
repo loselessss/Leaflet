@@ -85,3 +85,35 @@ if(MSVC)
     )
     target_compile_options(leaflet-qt PRIVATE /W4 /permissive- /utf-8)
 endif()
+
+# Headless native PDF editor / tool worker (replaces Python leaflet-editor.exe)
+if(DEFINED LEAFLET_MUPDF_SDK AND EXISTS "${LEAFLET_MUPDF_SDK}/include/mupdf/functions.h")
+    add_executable(leaflet-editor
+        src/editor_worker/editor_worker_main.cpp
+        src/editor_worker/editor_pdf_ops.h
+        src/editor_worker/editor_pdf_ops.cpp
+    )
+
+    target_include_directories(leaflet-editor PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${LEAFLET_MUPDF_SDK}/include"
+    )
+
+    target_link_libraries(leaflet-editor PRIVATE
+        Qt6::Core
+        Qt6::Gui
+        "${LEAFLET_MUPDF_SDK}/lib/mupdfcpp64.lib"
+        delayimp.lib
+        kernel32
+    )
+
+    if(MSVC)
+        target_compile_definitions(leaflet-editor PRIVATE
+            NOMINMAX WIN32_LEAN_AND_MEAN
+        )
+        target_compile_options(leaflet-editor PRIVATE /W4 /permissive- /utf-8)
+        target_link_options(leaflet-editor PRIVATE /DELAYLOAD:mupdfcpp64.dll)
+    endif()
+else()
+    message(WARNING "LEAFLET_MUPDF_SDK not set or missing mupdf/functions.h; skipping leaflet-editor target")
+endif()

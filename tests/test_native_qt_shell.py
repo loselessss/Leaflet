@@ -991,3 +991,151 @@ class NativeQtShellTests(unittest.TestCase):
         fav_end = main_cpp.index("QStringList paths = settings_.favorites();", fav_start)
         fav_body = main_cpp[fav_end:fav_end + 160]
         self.assertIn("std::reverse(paths.begin(), paths.end());", fav_body)
+
+    def test_encrypted_pdf_gpu_rendering_and_encrypted_cache(self):
+        import sqlite3
+        import struct
+        import tempfile
+
+        mupdf_scene = (ROOT / "native" / "mupdf_scene.h").read_text(encoding="utf-8")
+        mupdf_path = (ROOT / "native" / "mupdf_path.cpp").read_text(encoding="utf-8")
+        scene_service_cpp = (ROOT / "native" / "qt_shell" / "src" / "scene_service.cpp").read_text(encoding="utf-8")
+        main_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        home_cpp = (ROOT / "native" / "qt_shell" / "src" / "home_page.cpp").read_text(encoding="utf-8")
+        win_rs = (ROOT / "native" / "path_packer" / "src" / "bin" / "worker" / "windows.rs").read_text(encoding="utf-8")
+
+        self.assertIn("leaflet_scene_open_with_password", mupdf_scene)
+        self.assertIn("leaflet_pdf_is_encrypted", mupdf_path)
+        self.assertIn("--pipe-service", scene_service_cpp)
+        self.assertIn("LFEC\\x01\\0\\0\\0", win_rs)
+        self.assertNotIn("if (wasEncrypted) {\n        canvas_->setCpuMode(true);", main_cpp.replace("\r\n", "\n"))
+        self.assertIn("if (PdfBridge::instance().isEncrypted(renderPdfPath_))", main_cpp)
+        self.assertIn("const bool encrypted = PdfBridge::instance().isEncrypted(p);", home_cpp)
+
+        if not QT_SHELL_EXE.is_file():
+            self.skipTest("leaflet-qt.exe not built")
+
+        with tempfile.TemporaryDirectory(prefix="leaflet-enc-gpu-") as _td:
+            temp_dir = Path(_td)
+            secret_pw = "LeafletSecret#2026"
+            marker = "CONFIDENTIAL_MARKER_948271"
+            enc_pdf = temp_dir / "encrypted_gpu.pdf"
+            doc = pymupdf.open()
+            page = doc.new_page(width=400, height=400)
+            page.draw_rect(pymupdf.Rect(40, 40, 360, 200), color=(0.1, 0.3, 0.7), fill=(0.9, 0.94, 1.0), width=2)
+            page.insert_text((60, 120), marker, fontsize=16, color=(0, 0, 0))
+            doc.save(
+                str(enc_pdf),
+                encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                user_pw=secret_pw,
+                owner_pw="OwnerSecret#2026",
+                permissions=pymupdf.PDF_PERM_PRINT,
+            )
+            doc.close()
+
+            # 1. GPU direct rendering + zoom/pan smoke test with isolated TEMP/TMP.
+            iso_temp = temp_dir / "iso_temp_enc"
+            iso_temp.mkdir()
+            env = dict(
+                os.environ,
+                LEAFLET_NATIVE_BIN=str(NATIVE_BIN),
+                LEAFLET_MUPDF_DIR=str(Path(pymupdf.__file__).parent),
+                LEAFLET_SMOKE_PASSWORD=secret_pw,
+                TEMP=str(iso_temp),
+                TMP=str(iso_temp),
+            )
+            env.pop("QT_QPA_PLATFORM", None)
+            proc = subprocess.run(
+                [str(QT_SHELL_EXE), "--smoke-pan-zoom", str(enc_pdf)],
+                env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}\nstdout={proc.stdout}")
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(payload.get("ok"), payload)
+            self.assertTrue(payload.get("dx12"), payload)
+            self.assertTrue(payload.get("gpu_scene"), payload)
+            self.assertGreaterEqual(int(payload.get("sharp_request_hr", -1)), 0, payload)
+
+            forbidden_exts = {".req", ".lfsw", ".done", ".preview", ".resources", ".lanes"}
+            for path in iso_temp.rglob("*"):
+                if not path.is_file():
+                    continue
+                self.assertNotIn(path.suffix.lower(), forbidden_exts, f"Leaked IPC temp file: {path}")
+                raw = path.read_bytes()
+                self.assertNotIn(secret_pw.encode("utf-8"), raw, f"Password leaked in {path}")
+                self.assertNotIn(marker.encode("utf-8"), raw, f"Plaintext marker leaked in {path}")
+
+            # 2. Wrong password must fail cleanly without hanging.
+            bad_env = dict(env, LEAFLET_SMOKE_PASSWORD="WrongPassword")
+            bad_proc = subprocess.run(
+                [str(QT_SHELL_EXE), "--smoke", str(enc_pdf)],
+                env=bad_env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+            )
+            if bad_proc.returncode == 0:
+                bad_payload = json.loads(bad_proc.stdout.strip().splitlines()[-1])
+                self.assertFalse(bad_payload.get("ok"), bad_payload)
+
+            # 3. Verify AES-256-GCM encrypted SQLite disk cache via --pipe-service.
+            worker_exe = NATIVE_BIN / "leaflet-gpu-scene-worker.exe"
+            cache_db = temp_dir / "enc_scene_cache.sqlite"
+            cache_key = "a" * 64
+            mupdf_dll = Path(pymupdf.__file__).parent / "mupdfcpp64.dll"
+            bridge_dll = NATIVE_BIN / "leaflet_mupdf_path.dll"
+
+            def query_pipe(seq: int, password: str) -> tuple[int, bytes]:
+                argv = [
+                    str(enc_pdf), "-",
+                    "--bridge", str(bridge_dll),
+                    "--mupdf", str(mupdf_dll),
+                    "--expected-mupdf", pymupdf.mupdf_version,
+                    "--page", "0",
+                    "--scale", "1",
+                    "--timeout", "20",
+                    "--transfer-workers", "2",
+                    "--cache-db", str(cache_db),
+                    "--cache-limit", str(64 * 1024 * 1024),
+                    "--disk-cache-key", cache_key,
+                ]
+                argv_bytes = "\0".join(argv).encode("utf-8")
+                pw_bytes = password.encode("utf-8")
+                req = struct.pack("<IIQII", 0x5053464C, 1, seq, len(argv_bytes), len(pw_bytes)) + argv_bytes + pw_bytes
+                shutdown = struct.pack("<IIQII", 0x5053464C, 3, seq + 1, 0, 0)
+                p = subprocess.Popen(
+                    [str(worker_exe), "--pipe-service", str(os.getpid())],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                stdout_all, stderr_all = p.communicate(req + shutdown, timeout=20)
+                self.assertGreaterEqual(len(stdout_all), 24, f"rc={p.returncode} stderr={stderr_all!r}")
+                magic, status, rseq, plen = struct.unpack("<IIQQ", stdout_all[:24])
+                self.assertEqual(magic, 0x5253464C)
+                self.assertEqual(rseq, seq)
+                data = stdout_all[24:24 + plen]
+                self.assertEqual(len(data), plen)
+                return status, data
+
+            # First call populates encrypted SQLite cache.
+            status1, res1 = query_pipe(1, secret_pw)
+            self.assertEqual(status1, 0, res1[:256])
+            self.assertTrue(res1.startswith(b"LFSW\x01\0\0\0"))
+            self.assertTrue(cache_db.is_file(), "Encrypted SQLite cache DB should be created")
+            con = sqlite3.connect(str(cache_db))
+            try:
+                row = con.execute("SELECT data FROM scenes WHERE key=?", (cache_key,)).fetchone()
+            finally:
+                con.close()
+            self.assertIsNotNone(row, "Expected encrypted scene row in SQLite cache")
+            blob = row[0]
+            self.assertTrue(blob.startswith(b"LFEC\x01\0\0\0"), f"Expected LFEC header, got {blob[:16]!r}")
+            for forbidden in (b"LFDC", b"LFSC", marker.encode("utf-8"), secret_pw.encode("utf-8")):
+                self.assertNotIn(forbidden, blob)
+
+            # Second call with right password hits encrypted cache cleanly.
+            status2, res2 = query_pipe(2, secret_pw)
+            self.assertEqual(status2, 0, res2[:256])
+            self.assertEqual(res2, res1)
+
+            # Wrong password must fail cleanly (neither decrypting cache nor opening PDF).
+            status3, res3 = query_pipe(3, "WrongPassword")
+            self.assertNotEqual(status3, 0, "Wrong password must fail even when cache row exists")

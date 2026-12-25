@@ -874,28 +874,38 @@ void ReaderTab::applyViewState(const ReadingPosition& pos) {
 
 bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
     PdfInfo info = PdfBridge::instance().inspect(pdfPath);
-    bool wasEncrypted = false;
     if (!info.ok && info.needsPassword) {
-        wasEncrypted = true;
-        QString prompt = QStringLiteral("이 문서는 암호로 보호되어 있습니다.\n암호를 입력하세요:");
-        while (true) {
-            bool accepted = false;
-            const QString pw = QInputDialog::getText(
-                this,
-                QStringLiteral("PDF 암호 입력"),
-                prompt,
-                QLineEdit::Password,
-                QString(),
-                &accepted);
-            if (!accepted) {
-                if (errorOut) *errorOut = QStringLiteral("암호 입력이 취소되었습니다.");
+        const QStringList appArgs = QCoreApplication::arguments();
+        const bool isSmoke = appArgs.contains(QStringLiteral("--smoke")) ||
+                             appArgs.contains(QStringLiteral("--smoke-pan-zoom"));
+        if (isSmoke) {
+            const QString smokePw = qEnvironmentVariable("LEAFLET_SMOKE_PASSWORD");
+            if (!PdfBridge::instance().authenticate(pdfPath, smokePw)) {
+                if (errorOut) *errorOut = QStringLiteral("암호가 올바르지 않습니다.");
                 return false;
             }
-            if (PdfBridge::instance().authenticate(pdfPath, pw)) {
-                info = PdfBridge::instance().inspect(pdfPath);
-                break;
+            info = PdfBridge::instance().inspect(pdfPath);
+        } else {
+            QString prompt = QStringLiteral("이 문서는 암호로 보호되어 있습니다.\n암호를 입력하세요:");
+            while (true) {
+                bool accepted = false;
+                const QString pw = QInputDialog::getText(
+                    this,
+                    QStringLiteral("PDF 암호 입력"),
+                    prompt,
+                    QLineEdit::Password,
+                    QString(),
+                    &accepted);
+                if (!accepted) {
+                    if (errorOut) *errorOut = QStringLiteral("암호 입력이 취소되었습니다.");
+                    return false;
+                }
+                if (PdfBridge::instance().authenticate(pdfPath, pw)) {
+                    info = PdfBridge::instance().inspect(pdfPath);
+                    break;
+                }
+                prompt = QStringLiteral("암호가 올바르지 않습니다.\n다시 입력하세요:");
             }
-            prompt = QStringLiteral("암호가 올바르지 않습니다.\n다시 입력하세요:");
         }
     }
     if (!info.ok) {
@@ -906,9 +916,6 @@ bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
     renderPdfPath_ = pdfPath;
     navHistory_ = {0};
     navHistoryIdx_ = 0;
-    if (wasEncrypted) {
-        canvas_->setCpuMode(true);
-    }
     canvas_->setDocument(renderPdfPath_, info);
     populateThumbnails();
     startOutlineLoad();
@@ -1134,7 +1141,7 @@ bool ReaderTab::applyInPlaceEdit(
                                  QStringLiteral("한글 문서는 주석이나 책갈피를 직접 저장할 수 없습니다."));
         return false;
     }
-    if (!PdfBridge::instance().passwordFor(renderPdfPath_).isEmpty()) {
+    if (PdfBridge::instance().isEncrypted(renderPdfPath_)) {
         QMessageBox::information(this, QStringLiteral("Leaflet"),
                                  QStringLiteral("암호화된 문서는 현재 주석이나 책갈피를 직접 저장할 수 없습니다."));
         return false;
@@ -4449,7 +4456,7 @@ bool MainWindow::openDocument(const QString& path, const ReadingPosition* overri
     QString err;
     if (!tab->openPath(path, &err)) {
         delete tab;
-        if (!err.isEmpty() && err != QStringLiteral("암호 입력이 취소되었습니다.")) {
+        if (!smokeMode_ && !err.isEmpty() && err != QStringLiteral("암호 입력이 취소되었습니다.")) {
             QMessageBox::warning(this, QStringLiteral("문서 열기 실패"), err);
         }
         return false;

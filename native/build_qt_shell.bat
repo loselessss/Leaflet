@@ -50,6 +50,25 @@ call "%VS_ROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul || (
 )
 set "VSLANG=1033"
 
+set "MUPDF_SDK=%LEAFLET_MUPDF_SDK%"
+if not defined MUPDF_SDK (
+    set "MUPDF_TMP=%TEMP%\leaflet_mupdf_sdk.txt"
+    python -c "import pathlib, pymupdf; print(pathlib.Path(pymupdf.__file__).parent / 'mupdf-devel')" >"!MUPDF_TMP!" 2>nul
+    if errorlevel 1 if exist "%LOCALAPPDATA%\Python\bin\python.exe" (
+        "%LOCALAPPDATA%\Python\bin\python.exe" -c "import pathlib, pymupdf; print(pathlib.Path(pymupdf.__file__).parent / 'mupdf-devel')" >"!MUPDF_TMP!" 2>nul
+    )
+    if exist "!MUPDF_TMP!" (
+        set /p MUPDF_SDK=<"!MUPDF_TMP!"
+        del /F /Q "!MUPDF_TMP!" >nul 2>nul
+    )
+    if defined MUPDF_SDK if not exist "!MUPDF_SDK!\include\mupdf\functions.h" set "MUPDF_SDK="
+)
+if defined MUPDF_SDK (
+    echo Using MuPDF SDK: !MUPDF_SDK!
+) else (
+    echo Warning: MuPDF SDK not found; leaflet-editor target will be skipped.
+)
+
 set "CMAKE_EXE="
 set "NINJA_EXE="
 set "VS_CMAKE=%VS_ROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake"
@@ -65,16 +84,24 @@ if defined NINJA_EXE (
     "%CMAKE_EXE%" -S "%CD%\native\qt_shell" -B "%BUILD_DIR%" -G Ninja ^
         -DCMAKE_MAKE_PROGRAM="%NINJA_EXE%" ^
         -DCMAKE_BUILD_TYPE=Release ^
-        -DCMAKE_PREFIX_PATH="%QT_DIR%" || (popd & exit /b 1)
+        -DCMAKE_PREFIX_PATH="%QT_DIR%" ^
+        -DLEAFLET_MUPDF_SDK="!MUPDF_SDK!" || (popd & exit /b 1)
 ) else (
     "%CMAKE_EXE%" -S "%CD%\native\qt_shell" -B "%BUILD_DIR%" -G "NMake Makefiles" ^
         -DCMAKE_BUILD_TYPE=Release ^
-        -DCMAKE_PREFIX_PATH="%QT_DIR%" || (popd & exit /b 1)
+        -DCMAKE_PREFIX_PATH="%QT_DIR%" ^
+        -DLEAFLET_MUPDF_SDK="!MUPDF_SDK!" || (popd & exit /b 1)
 )
 
 "%CMAKE_EXE%" --build "%BUILD_DIR%" --config Release || (popd & exit /b 1)
 
 copy /Y "%BUILD_DIR%\leaflet-qt.exe" "%OUT_DIR%\leaflet-qt.exe" >nul || (popd & exit /b 1)
+if exist "%BUILD_DIR%\leaflet-editor.exe" (
+    copy /Y "%BUILD_DIR%\leaflet-editor.exe" "%OUT_DIR%\leaflet-editor.exe" >nul || (popd & exit /b 1)
+    if defined MUPDF_SDK if exist "!MUPDF_SDK!\..\mupdfcpp64.dll" (
+        copy /Y "!MUPDF_SDK!\..\mupdfcpp64.dll" "%OUT_DIR%\mupdfcpp64.dll" >nul || (popd & exit /b 1)
+    )
+)
 "%QT_DIR%\bin\windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --no-compiler-runtime "%OUT_DIR%\leaflet-qt.exe" || (popd & exit /b 1)
 if exist "%OUT_DIR%\dxcompiler.dll" del /F /Q "%OUT_DIR%\dxcompiler.dll"
 if exist "%OUT_DIR%\dxil.dll" del /F /Q "%OUT_DIR%\dxil.dll"

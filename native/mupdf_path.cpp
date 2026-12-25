@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <new>
 
@@ -177,6 +178,7 @@ extern "C" __declspec(dllexport) void leaflet_pdf_free(void* ptr) noexcept {
 namespace {
 std::mutex gPasswordMu;
 std::unordered_map<std::string, std::string> gPasswords;
+std::unordered_set<std::string> gEncrypted;
 
 std::string passwordFor(const char* filename) {
     if (!filename) return {};
@@ -191,6 +193,10 @@ std::unique_ptr<fz_document, DocDrop> openAndAuthDoc(const char* filename, bool*
     std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
     if (!doc) return nullptr;
     if (mupdf::ll_fz_needs_password(doc.get())) {
+        {
+            std::lock_guard<std::mutex> lock(gPasswordMu);
+            gEncrypted.insert(filename);
+        }
         const std::string pw = passwordFor(filename);
         if (!pw.empty() && mupdf::ll_fz_authenticate_password(doc.get(), pw.c_str())) {
             return doc;
@@ -205,6 +211,30 @@ std::unique_ptr<fz_document, DocDrop> openAndAuthDoc(const char* filename, bool*
 }
 } // namespace
 
+extern "C" __declspec(dllexport) int leaflet_pdf_is_encrypted(const char* filename) noexcept {
+    if (!filename) return 0;
+    try {
+        {
+            std::lock_guard<std::mutex> lock(gPasswordMu);
+            if (gPasswords.find(filename) != gPasswords.end() ||
+                gEncrypted.find(filename) != gEncrypted.end()) {
+                return 1;
+            }
+        }
+        mupdf::ll_fz_register_document_handlers();
+        std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
+        if (!doc) return 0;
+        if (mupdf::ll_fz_needs_password(doc.get())) {
+            std::lock_guard<std::mutex> lock(gPasswordMu);
+            gEncrypted.insert(filename);
+            return 1;
+        }
+        return 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
 extern "C" __declspec(dllexport) int leaflet_pdf_authenticate(
     const char* filename,
     const char* password
@@ -215,6 +245,10 @@ extern "C" __declspec(dllexport) int leaflet_pdf_authenticate(
         std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
         if (!doc) return 0;
         if (!mupdf::ll_fz_needs_password(doc.get())) return 1;
+        {
+            std::lock_guard<std::mutex> lock(gPasswordMu);
+            gEncrypted.insert(filename);
+        }
         const char* pw = password ? password : "";
         if (!mupdf::ll_fz_authenticate_password(doc.get(), pw)) {
             return 0;
