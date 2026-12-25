@@ -8,16 +8,20 @@
 #include <QString>
 
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <fcntl.h>
 #include <io.h>
 
 namespace {
 
-void writeReply(const QJsonObject& obj) {
+void writeReply(const QJsonObject& obj, bool newline = false) {
     const QByteArray out = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     if (!out.isEmpty()) {
         std::fwrite(out.constData(), 1, static_cast<size_t>(out.size()), stdout);
+    }
+    if (newline) {
+        std::fputc('\n', stdout);
     }
     std::fflush(stdout);
 }
@@ -33,6 +37,55 @@ QByteArray readAllStdin() {
     return data;
 }
 
+bool readLineStdin(QByteArray& lineOut) {
+    lineOut.clear();
+    char buf[8192];
+    bool gotAny = false;
+    while (std::fgets(buf, sizeof(buf), stdin) != nullptr) {
+        gotAny = true;
+        const size_t len = std::strlen(buf);
+        lineOut.append(buf, static_cast<int>(len));
+        if (len > 0 && buf[len - 1] == '\n') {
+            break;
+        }
+    }
+    return gotAny;
+}
+
+int runDaemonLoop() {
+    QByteArray line;
+    while (readLineStdin(line)) {
+        const QByteArray trimmed = line.trimmed();
+        if (trimmed.isEmpty()) {
+            continue;
+        }
+        QJsonParseError parseErr{};
+        const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &parseErr);
+        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+            writeReply(QJsonObject{{QStringLiteral("error"),
+                QStringLiteral("잘못된 JSON 요청입니다: %1").arg(parseErr.errorString())}}, true);
+            continue;
+        }
+        const QJsonObject req = doc.object();
+        if (req.value(QStringLiteral("cmd")).toString() == QStringLiteral("quit")) {
+            writeReply(QJsonObject{{QStringLiteral("ok"), true}}, true);
+            return 0;
+        }
+        try {
+            const QJsonObject reply = leaflet::editor::executeRequest(req);
+            writeReply(reply, true);
+        } catch (const std::exception& e) {
+            const QString msg = QString::fromUtf8(e.what());
+            writeReply(QJsonObject{{QStringLiteral("error"),
+                msg.isEmpty() ? QStringLiteral("작업에 실패했습니다.") : msg}}, true);
+        } catch (...) {
+            writeReply(QJsonObject{{QStringLiteral("error"),
+                QStringLiteral("알 수 없는 오류가 발생했습니다.")}}, true);
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -41,10 +94,22 @@ int main(int argc, char* argv[]) {
 
     QCoreApplication app(argc, argv);
 
+    bool daemonMode = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--daemon") == 0) {
+            daemonMode = true;
+            break;
+        }
+    }
+
     QString dllErr;
     if (!leaflet::editor::ensureMuPdfDllLoaded(&dllErr)) {
-        writeReply(QJsonObject{{QStringLiteral("error"), dllErr}});
+        writeReply(QJsonObject{{QStringLiteral("error"), dllErr}}, daemonMode);
         return 1;
+    }
+
+    if (daemonMode) {
+        return runDaemonLoop();
     }
 
     const QByteArray input = readAllStdin();

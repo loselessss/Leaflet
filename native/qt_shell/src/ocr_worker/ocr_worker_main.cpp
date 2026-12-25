@@ -203,6 +203,20 @@ int main(int argc, char* argv[]) {
     const bool preprocess = job.value(QStringLiteral("preprocess")).toBool(true);
     const bool pooledRaster = job.value(QStringLiteral("pooled_raster")).toBool(false);
     const double explicitZoom = job.value(QStringLiteral("zoom")).toDouble(0.0);
+    const int defaultBrightness = job.value(QStringLiteral("brightness")).toInt(0);
+    const int defaultContrast = job.value(QStringLiteral("contrast")).toInt(0);
+    const QJsonObject pageAdjustments = job.value(QStringLiteral("page_adjustments")).toObject();
+
+    auto resolveAdjustment = [&](int pageIdx, int& outBrightness, int& outContrast) {
+        outBrightness = defaultBrightness;
+        outContrast = defaultContrast;
+        const QString key = QString::number(pageIdx);
+        if (pageAdjustments.contains(key) && pageAdjustments.value(key).isObject()) {
+            const QJsonObject adj = pageAdjustments.value(key).toObject();
+            outBrightness = adj.value(QStringLiteral("brightness")).toInt(defaultBrightness);
+            outContrast = adj.value(QStringLiteral("contrast")).toInt(defaultContrast);
+        }
+    };
 
     try {
         leaflet::ocr::OnnxOcrEngine ocr;
@@ -237,6 +251,12 @@ int main(int argc, char* argv[]) {
                 if (!readExactStdin(img.data.data(), size)) {
                     throw std::runtime_error("Incomplete pooled OCR raster response");
                 }
+                int adjB = 0;
+                int adjC = 0;
+                resolveAdjustment(pno, adjB, adjC);
+                if (adjB != 0 || adjC != 0) {
+                    leaflet::ocr::applyBrightnessContrast(img, adjB, adjC);
+                }
                 const auto items = ocr.recognizePage(img, zoom, preprocess);
                 emitJsonLine(QJsonObject{
                     {QStringLiteral("type"), QStringLiteral("page")},
@@ -265,7 +285,13 @@ int main(int argc, char* argv[]) {
             for (int i = 0; i < pages.size(); ++i) {
                 const int pno = pages[i].toInt();
                 double zoom = 1.0;
-                const auto img = renderPdfPage(doc.ptr, pno, explicitZoom, &zoom);
+                auto img = renderPdfPage(doc.ptr, pno, explicitZoom, &zoom);
+                int adjB = 0;
+                int adjC = 0;
+                resolveAdjustment(pno, adjB, adjC);
+                if (adjB != 0 || adjC != 0) {
+                    leaflet::ocr::applyBrightnessContrast(img, adjB, adjC);
+                }
                 const auto items = ocr.recognizePage(img, zoom, preprocess);
                 emitJsonLine(QJsonObject{
                     {QStringLiteral("type"), QStringLiteral("page")},

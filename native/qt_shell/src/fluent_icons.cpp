@@ -460,6 +460,112 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         line(2.4, 12.0, 3.8, 13.8);
         line(20.2, 10.2, 21.6, 12.0);
         line(21.6, 12.0, 20.2, 13.8);
+    } else if (name == QLatin1String("save")) {
+        QPainterPath body(QPointF(4.0, 5.2));
+        body.quadTo(4.0, 4.0, 5.2, 4.0);
+        body.lineTo(16.6, 4.0);
+        body.lineTo(20.0, 7.4);
+        body.lineTo(20.0, 18.8);
+        body.quadTo(20.0, 20.0, 18.8, 20.0);
+        body.lineTo(5.2, 20.0);
+        body.quadTo(4.0, 20.0, 4.0, 18.8);
+        body.closeSubpath();
+        painter->fillPath(body, softFill);
+        painter->drawPath(body);
+        painter->setPen(thinPen);
+        painter->drawRoundedRect(QRectF(7.6, 4.0, 7.6, 4.6), 0.6, 0.6);
+        line(12.6, 5.5, 12.6, 7.3);
+        painter->drawRoundedRect(QRectF(7.0, 12.8, 10.0, 7.2), 1.0, 1.0);
+        line(9.2, 15.6, 14.8, 15.6);
+        line(9.2, 17.8, 13.2, 17.8);
+    } else if (name == QLatin1String("undo")) {
+        QPainterPath arc;
+        arc.moveTo(5.5, 9.2);
+        arc.lineTo(13.8, 9.2);
+        arc.cubicTo(18.0, 9.2, 19.6, 11.4, 19.6, 14.0);
+        arc.cubicTo(19.6, 16.8, 17.4, 18.8, 14.0, 18.8);
+        arc.lineTo(9.0, 18.8);
+        painter->drawPath(arc);
+        QPainterPath head(QPointF(9.0, 5.6));
+        head.lineTo(5.2, 9.2);
+        head.lineTo(9.0, 12.8);
+        painter->drawPath(head);
+    } else if (name == QLatin1String("redo")) {
+        QPainterPath arc;
+        arc.moveTo(18.5, 9.2);
+        arc.lineTo(10.2, 9.2);
+        arc.cubicTo(6.0, 9.2, 4.4, 11.4, 4.4, 14.0);
+        arc.cubicTo(4.4, 16.8, 6.6, 18.8, 10.0, 18.8);
+        arc.lineTo(15.0, 18.8);
+        painter->drawPath(arc);
+        QPainterPath head(QPointF(15.0, 5.6));
+        head.lineTo(18.8, 9.2);
+        head.lineTo(15.0, 12.8);
+        painter->drawPath(head);
+    } else if (name == QLatin1String("edit_text")) {
+        QPainterPath penBody(QPointF(5.5, 16.2));
+        penBody.lineTo(15.8, 5.9);
+        penBody.quadTo(16.9, 4.8, 18.0, 5.9);
+        penBody.lineTo(18.8, 6.7);
+        penBody.quadTo(19.9, 7.8, 18.8, 8.9);
+        penBody.lineTo(8.5, 19.2);
+        penBody.lineTo(4.6, 20.0);
+        penBody.closeSubpath();
+        painter->fillPath(penBody, softFill);
+        painter->drawPath(penBody);
+        painter->setPen(thinPen);
+        line(14.0, 7.7, 16.9, 10.6);
+        line(11.5, 19.8, 20.0, 19.8);
+    } else if (name == QLatin1String("add_text")) {
+        line(4.5, 6.2, 15.5, 6.2);
+        line(10.0, 6.2, 10.0, 19.2);
+        line(4.5, 6.2, 4.5, 8.5);
+        line(15.5, 6.2, 15.5, 8.5);
+        line(7.6, 19.2, 12.4, 19.2);
+        painter->setPen(thinPen);
+        line(18.5, 13.4, 18.5, 19.6);
+        line(15.4, 16.5, 21.6, 16.5);
+    } else if (name == QLatin1String("crop")) {
+        line(7.0, 3.5, 7.0, 17.0);
+        line(7.0, 17.0, 20.5, 17.0);
+        line(3.5, 7.0, 17.0, 7.0);
+        line(17.0, 7.0, 17.0, 20.5);
+    } else if (name == QLatin1String("tools")) {
+        line(4.0, 7.2, 20.0, 7.2);
+        line(4.0, 12.0, 20.0, 12.0);
+        line(4.0, 16.8, 20.0, 16.8);
+        painter->setBrush(QColor(255, 255, 255));
+        if (qApp && qApp->palette().color(QPalette::Window).lightness() < 128) {
+            painter->setBrush(QColor(40, 40, 40));
+        }
+        painter->drawEllipse(QPointF(9.0, 7.2), 2.2, 2.2);
+        painter->drawEllipse(QPointF(15.2, 12.0), 2.2, 2.2);
+        painter->drawEllipse(QPointF(8.2, 16.8), 2.2, 2.2);
+    } else if (name == QLatin1String("ocr")) {
+        QPainterPath tl(QPointF(4.0, 8.5));
+        tl.lineTo(4.0, 5.2);
+        tl.quadTo(4.0, 4.0, 5.2, 4.0);
+        tl.lineTo(8.5, 4.0);
+        painter->drawPath(tl);
+        QPainterPath tr(QPointF(15.5, 4.0));
+        tr.lineTo(18.8, 4.0);
+        tr.quadTo(20.0, 4.0, 20.0, 5.2);
+        tr.lineTo(20.0, 8.5);
+        painter->drawPath(tr);
+        QPainterPath bl(QPointF(4.0, 15.5));
+        bl.lineTo(4.0, 18.8);
+        bl.quadTo(4.0, 20.0, 5.2, 20.0);
+        bl.lineTo(8.5, 20.0);
+        painter->drawPath(bl);
+        QPainterPath br(QPointF(15.5, 20.0));
+        br.lineTo(18.8, 20.0);
+        br.quadTo(20.0, 20.0, 20.0, 18.8);
+        br.lineTo(20.0, 15.5);
+        painter->drawPath(br);
+        painter->setPen(thinPen);
+        line(7.4, 9.2, 16.6, 9.2);
+        line(7.4, 12.4, 16.6, 12.4);
+        line(7.4, 15.6, 13.4, 15.6);
     }
 
     painter->restore();

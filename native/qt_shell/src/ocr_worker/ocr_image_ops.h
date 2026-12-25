@@ -49,6 +49,7 @@ RgbImage cropSubImage(const RgbImage& src, int x0, int y0, int x1, int y1);
 RgbImage cropOrientedQuad(const RgbImage& src, const Quad& q);
 
 MinRect minAreaRect(const std::vector<Point2f>& pts);
+void applyBrightnessContrast(RgbImage& img, int brightness, int contrast);
 void preprocessScan(RgbImage& img);
 
 std::optional<int> findColumnGutter(const RgbImage& img, int minWidth = 1600);

@@ -804,7 +804,7 @@ class ReaderViewTests(unittest.TestCase):
         self.assertIs(self.view._vector_pages[0], scene)
 
     def test_gradient_diagnostics_separate_gpu_drawing_from_cpu_bitmaps(self):
-        from pdfeditor.app import _render_diagnostic_summary
+        from pdfeditor.legacy_app import _render_diagnostic_summary
         from pdfeditor.i18n import language, set_language
         previous = language()
         try:
@@ -837,7 +837,7 @@ class ReaderViewTests(unittest.TestCase):
             set_language(previous)
 
     def test_gpu_image_diagnostic_labels_match_in_both_languages(self):
-        from pdfeditor.app import _render_diagnostic_summary
+        from pdfeditor.legacy_app import _render_diagnostic_summary
         from pdfeditor.i18n import language, set_language
         previous = language()
         try:
@@ -860,7 +860,7 @@ class ReaderViewTests(unittest.TestCase):
             set_language(previous)
 
     def test_opengl_diagnostic_distinguishes_rendering_and_composition(self):
-        from pdfeditor.app import _render_diagnostic_summary
+        from pdfeditor.legacy_app import _render_diagnostic_summary
         text, tooltip = _render_diagnostic_summary({
             "mode": "composite", "reason": "OpenGL CPU tiles",
             "backend_failure": "native renderer is not built"})
@@ -1261,7 +1261,7 @@ class ReaderViewTests(unittest.TestCase):
         self.view._d2d_requested = False
 
     def test_diagnostic_lists_backends_from_the_displayed_frame(self):
-        from pdfeditor.app import _render_diagnostic_summary
+        from pdfeditor.legacy_app import _render_diagnostic_summary
         from pdfeditor.gpu_raster import VectorPage
 
         self.view._d2d_requested = True
@@ -1273,7 +1273,7 @@ class ReaderViewTests(unittest.TestCase):
             self.assertTrue(_render_diagnostic_summary(info)[0].endswith(" + ".join(backends)))
 
     def test_pending_diagnostic_reports_gpu_preparation(self):
-        from pdfeditor.app import _render_diagnostic_summary
+        from pdfeditor.legacy_app import _render_diagnostic_summary
 
         text, tooltip = _render_diagnostic_summary({
             "mode": "pending",
@@ -1288,13 +1288,13 @@ class ReaderViewTests(unittest.TestCase):
         from types import SimpleNamespace
         from PyQt5.QtWidgets import QLabel
         from pdfeditor import i18n
-        from pdfeditor.app import DocumentTab, _render_diagnostic_summary
+        from pdfeditor.legacy_app import DocumentTab, _render_diagnostic_summary
 
         label = QLabel()
         tab = SimpleNamespace(
             doc=self.doc, view=self.view, page_index=0, _render_diagnostic_label=label,
             is_editor_overview=lambda: False)
-        with patch("pdfeditor.app.settings.render_diagnostics", return_value=True):
+        with patch("pdfeditor.legacy_app.settings.render_diagnostics", return_value=True):
             previous_language = i18n.language()
             i18n.install(self.app, "en")
             try:

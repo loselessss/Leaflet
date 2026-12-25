@@ -214,6 +214,50 @@ QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
     height: 8px;
 }
 
+QToolBar#command_bar QToolButton[editorLabeled="true"],
+QToolBar#command_bar QToolButton#backToReaderButton {
+    min-width: 0;
+    max-width: 16777215px;
+    padding: 0 9px;
+}
+
+QToolBar#command_bar QToolButton[editorLabeled="true"]::menu-indicator {
+    subcontrol-position: right center;
+    subcontrol-origin: padding;
+    right: 6px;
+    width: 8px;
+    height: 8px;
+}
+
+QToolBar#command_bar QToolButton[editorLabeled="true"][hasMenu="true"] {
+    padding: 0 18px 0 9px;
+}
+
+QFrame#editorModeBanner {
+    background: #eff6ff;
+    border: 0;
+    border-bottom: 1px solid #bfdbfe;
+}
+
+QFrame#editorModeBanner QLabel {
+    color: #1e3a8a;
+    font-weight: 500;
+}
+
+QFrame#editorModeBanner QToolButton {
+    min-height: 22px;
+    max-height: 22px;
+    padding: 0 8px;
+    background: #ffffff;
+    border: 1px solid #bfdbfe;
+    border-radius: 5px;
+    color: #1e3a8a;
+}
+
+QFrame#editorModeBanner QToolButton:hover {
+    background: #dbeafe;
+}
+
 QToolBar#command_bar QToolButton:hover {
     background: #f0f3f7;
     border-color: transparent;
@@ -731,6 +775,50 @@ QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
     right: 4px;
     width: 8px;
     height: 8px;
+}
+
+QToolBar#command_bar QToolButton[editorLabeled="true"],
+QToolBar#command_bar QToolButton#backToReaderButton {
+    min-width: 0;
+    max-width: 16777215px;
+    padding: 0 9px;
+}
+
+QToolBar#command_bar QToolButton[editorLabeled="true"]::menu-indicator {
+    subcontrol-position: right center;
+    subcontrol-origin: padding;
+    right: 6px;
+    width: 8px;
+    height: 8px;
+}
+
+QToolBar#command_bar QToolButton[editorLabeled="true"][hasMenu="true"] {
+    padding: 0 18px 0 9px;
+}
+
+QFrame#editorModeBanner {
+    background: #1b2a3a;
+    border: 0;
+    border-bottom: 1px solid #2f4763;
+}
+
+QFrame#editorModeBanner QLabel {
+    color: #dbeafe;
+    font-weight: 500;
+}
+
+QFrame#editorModeBanner QToolButton {
+    min-height: 22px;
+    max-height: 22px;
+    padding: 0 8px;
+    background: #23384d;
+    border: 1px solid #3c5d80;
+    border-radius: 5px;
+    color: #dbeafe;
+}
+
+QFrame#editorModeBanner QToolButton:hover {
+    background: #2c4661;
 }
 
 QToolBar#command_bar QToolButton:checked {

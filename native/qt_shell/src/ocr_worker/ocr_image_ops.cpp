@@ -549,6 +549,25 @@ MinRect minAreaRect(const std::vector<Point2f>& pts) {
     return res;
 }
 
+void applyBrightnessContrast(RgbImage& img, int brightness, int contrast) {
+    brightness = std::clamp(brightness, -100, 100);
+    contrast = std::clamp(contrast, -100, 100);
+    if (img.empty() || (brightness == 0 && contrast == 0)) return;
+
+    const double factor = (contrast >= 0)
+                              ? (1.0 + (contrast / 100.0) * 1.5)
+                              : std::max(0.15, 1.0 + (contrast / 100.0) * 0.85);
+    const double offset = brightness * 1.28;
+    std::array<uint8_t, 256> lut{};
+    for (int v = 0; v < 256; ++v) {
+        const long mapped = std::lround((static_cast<double>(v) - 128.0) * factor + 128.0 + offset);
+        lut[static_cast<size_t>(v)] = static_cast<uint8_t>(std::clamp(mapped, 0L, 255L));
+    }
+    for (uint8_t& px : img.data) {
+        px = lut[px];
+    }
+}
+
 void preprocessScan(RgbImage& img) {
     if (img.empty() || img.w < 16 || img.h < 16) return;
 

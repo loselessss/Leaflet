@@ -923,6 +923,42 @@ bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
     return true;
 }
 
+bool ReaderTab::reloadEditedPdf(const QString& pdfPath, int editedPage, QString* errorOut) {
+    PdfInfo info = PdfBridge::instance().inspect(pdfPath);
+    if (!info.ok) {
+        if (errorOut) *errorOut = info.error;
+        return false;
+    }
+    const bool samePageCount = (canvas_->pageCount() == info.pageCount && thumbs_->count() == info.pageCount);
+    preparing_ = false;
+    renderPdfPath_ = pdfPath;
+    canvas_->setDocument(renderPdfPath_, info);
+    if (samePageCount && editedPage >= 0 && editedPage < info.pageCount) {
+        if (auto* item = thumbs_->item(editedPage)) {
+            const QSizeF sz = canvas_->pageSize(editedPage);
+            const double aspect = (sz.width() > 1.0) ? (sz.height() / sz.width()) : 1.414;
+            item->setData(Qt::UserRole + 1, aspect);
+        }
+        ++thumbGen_;
+        if (thumbGenToken_) {
+            thumbGenToken_->store(thumbGen_, std::memory_order_relaxed);
+        }
+        for (int i = 0; i < thumbs_->count(); ++i) {
+            auto* item = thumbs_->item(i);
+            const QImage existing = item ? item->data(Qt::UserRole).value<QImage>() : QImage();
+            if (i == editedPage || existing.isNull()) {
+                requestedThumbs_.remove(i);
+            }
+        }
+        requestVisibleThumbnails();
+    } else {
+        populateThumbnails();
+        startOutlineLoad();
+    }
+    emit tabUpdated();
+    return true;
+}
+
 bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) {
     const QString label = hancomLabel_.isEmpty() ? QStringLiteral("HWPX") : hancomLabel_;
     const QString nativeDir = resolveNativeBinDir();
@@ -1776,6 +1812,15 @@ void MainWindow::showEvent(QShowEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    for (int i = editorWindows_.size() - 1; i >= 0; --i) {
+        if (EditorWindow* ew = editorWindows_.at(i).data()) {
+            if (!ew->close()) {
+                event->ignore();
+                return;
+            }
+        }
+    }
+    editorWindows_.clear();
     sessionSaveTimer_.stop();
     if (!smokeMode_ && !embeddedMode_) {
         SessionState state = captureSessionState();
@@ -3026,6 +3071,13 @@ void MainWindow::applyAppearanceChoice(const QString& choice) {
             tab->applyTheme(dark, docNight);
         }
     }
+    for (int i = editorWindows_.size() - 1; i >= 0; --i) {
+        if (EditorWindow* ew = editorWindows_.at(i).data()) {
+            ew->applyTheme(dark, docNight);
+        } else {
+            editorWindows_.removeAt(i);
+        }
+    }
     syncAppearanceActions();
     syncToolbar();
 }
@@ -3797,14 +3849,58 @@ void MainWindow::openEditor(const QString& pdfPath) {
     QString path = pdfPath;
     if (!path.endsWith(".pdf", Qt::CaseInsensitive))
         path = QFileDialog::getOpenFileName(this, "PDF 편집", {}, "PDF (*.pdf)");
-    if (!path.isEmpty()) {
-        ReaderTab* active = currentTab();
-        editPdf(this, path, darkTheme_, [active, path]() {
-            if (active && QFileInfo(active->renderPdfPath()) == QFileInfo(path)) {
-                active->reloadFromDiskPreservingView();
-            }
-        });
+    if (path.isEmpty()) return;
+
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    const QString matchKey = canonical.isEmpty() ? QFileInfo(path).absoluteFilePath() : canonical;
+    for (int i = editorWindows_.size() - 1; i >= 0; --i) {
+        EditorWindow* existing = editorWindows_.at(i).data();
+        if (!existing) {
+            editorWindows_.removeAt(i);
+            continue;
+        }
+        const QString exCanon = QFileInfo(existing->sourcePath()).canonicalFilePath();
+        const QString exKey = exCanon.isEmpty() ? QFileInfo(existing->sourcePath()).absoluteFilePath() : exCanon;
+        if (QString::compare(exKey, matchKey, Qt::CaseInsensitive) == 0) {
+            existing->showNormal();
+            existing->raise();
+            existing->activateWindow();
+            return;
+        }
     }
+
+    ReaderTab* active = currentTab();
+    EditorLaunchOptions opts;
+    opts.pdfPath = path;
+    opts.sceneService = sceneService_;
+    opts.sidebarWidth = settings_.thumbnailWidth();
+    opts.cpuDefault = cpuDefault_;
+    opts.darkTheme = darkTheme_;
+    opts.docNight = settings_.documentNight();
+    if (active && QFileInfo(active->renderPdfPath()) == QFileInfo(path)) {
+        opts.initialView = active->captureViewState();
+    }
+    QPointer<MainWindow> self(this);
+    opts.onSavedInPlace = [self, matchKey]() {
+        if (!self) return;
+        for (int i = 0; i < self->tabs_->count(); ++i) {
+            auto* tab = qobject_cast<ReaderTab*>(self->tabs_->widget(i));
+            if (!tab) continue;
+            const QString tCanon = QFileInfo(tab->renderPdfPath()).canonicalFilePath();
+            const QString tKey = tCanon.isEmpty() ? QFileInfo(tab->renderPdfPath()).absoluteFilePath() : tCanon;
+            if (QString::compare(tKey, matchKey, Qt::CaseInsensitive) == 0) {
+                tab->reloadFromDiskPreservingView();
+            }
+        }
+    };
+
+    auto* editor = new EditorWindow(std::move(opts), nullptr);
+    const QSize targetSize = isMaximized() ? QSize(1280, 840) : size().expandedTo(QSize(1180, 780));
+    editor->resize(targetSize);
+    editorWindows_.append(editor);
+    editor->show();
+    editor->raise();
+    editor->activateWindow();
 }
 
 void MainWindow::showHelpDialog() {

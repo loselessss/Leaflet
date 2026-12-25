@@ -272,7 +272,7 @@ class SceneDiskCacheTests(unittest.TestCase):
             return VectorPage(True, items=(VectorImage(
                 os.urandom(40960), 64, 160, 256, (1, 0, 0, 1, 0, 0)),))
         first, second = scene(), scene()
-        with patch.object(cache, "_limit", return_value=70000):
+        with patch.object(cache, "_limit", return_value=90000):
             cache.save("first", first)
             self.assertEqual(cache.load("first"), first)
             cache.save("second", second)

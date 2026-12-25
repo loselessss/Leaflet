@@ -36,8 +36,11 @@ add_executable(leaflet-qt WIN32
     src/raster_pool.cpp
     src/annotation_dialog.h
     src/pdf_tools_dialogs.h
+    src/ocr_dialog.h
+    src/ocr_dialog.cpp
     src/page_organizer_dialog.h
     src/native_editor.h
+    src/native_editor.cpp
     src/d2d_api.h
     src/d2d_api.cpp
     src/pdf_bridge.h

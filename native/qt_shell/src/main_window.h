@@ -7,6 +7,7 @@
 #include <QByteArray>
 #include <QImage>
 #include <QMainWindow>
+#include <QPointer>
 #include <QProcess>
 #include <QSet>
 #include <QString>
@@ -22,6 +23,7 @@
 #include <memory>
 
 class DocumentTabs;
+class EditorWindow;
 class HomePage;
 class QAction;
 class QActionGroup;
@@ -94,6 +96,7 @@ public:
     void importBookmarksFromTxt();
     void exportHancomPdf();
     void reloadFromDiskPreservingView();
+    bool reloadEditedPdf(const QString& pdfPath, int editedPage = -1, QString* errorOut = nullptr);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -265,6 +268,7 @@ private:
     double presentationPrevScrollY_ = 0.0;
     QString presentationPrevSidebar_ = QStringLiteral("thumbnails");
     QVector<SessionTabState> closedTabs_;
+    QVector<QPointer<EditorWindow>> editorWindows_;
     bool tabDragActive_ = false;
     int tabDragIndex_ = -1;
     QPoint tabDragStartPos_;

@@ -170,3 +170,26 @@ class NativeOcrCppTests(unittest.TestCase):
                 for stream in (proc.stdin, proc.stdout, proc.stderr):
                     if stream:
                         stream.close()
+
+    def test_page_adjustments_brightness_contrast_improves_faint_scan(self):
+        with TemporaryDirectory() as tmp:
+            src = Path(tmp) / "faint_scan.pdf"
+
+            def draw_faint(page):
+                page.draw_rect(page.rect, color=None, fill=(0.94, 0.94, 0.94))
+                page.insert_text((40, 100), "FAINT 2026", fontsize=44, color=(0.76, 0.76, 0.76))
+
+            make_scan_pdf(src, draw_faint)
+            rc, events, _ = run_ocr({
+                "path": str(src),
+                "pages": [0],
+                "preprocess": False,
+                "page_adjustments": {
+                    "0": {"brightness": -100, "contrast": 100},
+                },
+            })
+            self.assertEqual(rc, 0)
+            items = next(e["items"] for e in events if e["type"] == "page")
+            joined = "".join(it[4].replace(" ", "") for it in items)
+            self.assertIn("FAINT", joined.upper(), f"OCR failed on adjusted faint scan: {items}")
+            self.assertIn("2026", joined, f"OCR failed on adjusted faint scan: {items}")

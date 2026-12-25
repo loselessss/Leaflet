@@ -313,3 +313,48 @@ class NativeEditorCppTests(unittest.TestCase):
             sample = pix.pixel(42, 65)
             for got, want in zip(sample, paper_rgb):
                 self.assertLess(abs(got - want), 25, f"Background tone mismatch: {sample} vs {paper_rgb}")
+
+    def test_daemon_mode_multiple_requests_and_quit(self):
+        out_pdf = self.root / "daemon_out.pdf"
+        proc = subprocess.Popen(
+            [str(EDITOR_EXE), "--daemon"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            def send(payload):
+                line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+                proc.stdin.write(line)
+                proc.stdin.flush()
+                raw = proc.stdout.readline()
+                if not raw:
+                    self.fail(f"daemon closed early; stderr={proc.stderr.read().decode(errors='replace')}")
+                return json.loads(raw.decode("utf-8"))
+
+            r1 = send(dict(tool="inspect_spans", source=str(self.source), page=0))
+            self.assertNotIn("error", r1)
+            self.assertEqual(r1["spans"][0]["text"], "one")
+
+            r2 = send(dict(
+                source=str(self.source),
+                output=str(out_pdf),
+                operations=[dict(action="text", page=0, x=72, y=140, text="DAEMON OK", size=14)],
+            ))
+            self.assertNotIn("error", r2)
+            self.assertTrue(out_pdf.is_file())
+
+            r3 = send(dict(tool="inspect_spans", source=str(out_pdf), operations=[], page=0))
+            self.assertNotIn("error", r3)
+            self.assertTrue(any("DAEMON OK" in s["text"] for s in r3["spans"]), r3)
+
+            r4 = send(dict(cmd="quit"))
+            self.assertTrue(r4.get("ok"))
+            self.assertEqual(proc.wait(timeout=10), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()

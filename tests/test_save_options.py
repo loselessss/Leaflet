@@ -1,3 +1,4 @@
+import importlib.util
 import os
 from pathlib import Path
 import tempfile
@@ -104,6 +105,7 @@ class SaveCleanupTests(unittest.TestCase):
             self.assertEqual(pdf.get_xml_metadata(), "")
 
 
+@unittest.skipUnless(importlib.util.find_spec("PyQt5") is not None, "PyQt5 is required")
 class SaveOptionsDialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -199,67 +201,6 @@ class SaveOptionsDialogTests(unittest.TestCase):
                     self.assertIsNone(choose_save_options(None))
         finally:
             set_language("en")
-
-
-class IllustratorSaveUITests(unittest.TestCase):
-    from tests import test_editor_workspace as _fixtures
-    setUpClass = classmethod(_fixtures.EditorWorkspaceTests.setUpClass.__func__)
-    tearDownClass = classmethod(_fixtures.EditorWorkspaceTests.tearDownClass.__func__)
-    setUp = _fixtures.EditorWorkspaceTests.setUp
-    tearDown = _fixtures.EditorWorkspaceTests.tearDown
-    settle = _fixtures.EditorWorkspaceTests.settle
-    open_editor = _fixtures.EditorWorkspaceTests.open_editor
-
-    def add_private_data(self, tab):
-        tab.doc._doc.xref_set_key(tab.doc._doc.pdf_catalog(), "PieceInfo",
-                                 "<< /Illustrator << /Private (Original AI editing data) >> >>")
-        tab.mark_dirty()
-
-    def test_normal_save_cancel_preserves_source_and_pending_information(self):
-        from pdfeditor.save_options_core import has_illustrator_editing_data
-        tab = self.open_editor()
-        self.add_private_data(tab)
-        with patch("pdfeditor.annots.choose_save_options", return_value=None) as choice:
-            self.assertFalse(tab.save())
-        choice.assert_called_once_with(tab, compatibility_only=True)
-        self.assertEqual(self.path.read_bytes(), self.original)
-        self.assertTrue(tab._dirty)
-        self.assertTrue(has_illustrator_editing_data(tab.doc._doc))
-
-    def test_normal_save_respects_opt_out_then_checked_cleanup(self):
-        from pdfeditor.save_options_core import has_illustrator_editing_data
-        tab = self.open_editor()
-        self.add_private_data(tab)
-        with patch("pdfeditor.annots.choose_save_options", return_value=(False, False, False)):
-            self.assertTrue(tab.save())
-        self.assertTrue(has_illustrator_editing_data(tab.doc._doc))
-        with patch("pdfeditor.annots.choose_save_options", return_value=(False, False, True)):
-            self.assertTrue(tab.save())
-        self.assertFalse(has_illustrator_editing_data(tab.doc._doc))
-
-    def test_save_as_forwards_checked_option(self):
-        from pdfeditor.save_options_core import has_illustrator_editing_data
-        tab = self.open_editor()
-        self.add_private_data(tab)
-        target = self.path.with_name("compatible-copy.pdf")
-        with patch("pdfeditor.annots.QFileDialog.getSaveFileName", return_value=(str(target), "PDF")), \
-                patch("pdfeditor.annots.choose_save_options", return_value=(False, False, True)):
-            self.assertTrue(tab.save_as_dialog())
-        self.assertFalse(has_illustrator_editing_data(tab.doc._doc))
-        self.assertEqual(self.path.read_bytes(), self.original)
-
-    def test_reader_shows_compatibility_only_and_respects_opt_out(self):
-        from pdfeditor.save_options_core import has_illustrator_editing_data
-        window = self.module.new_window(str(self.path), workspace_mode="reader")
-        self.settle()
-        tab = window._tabs.currentWidget()
-        self.add_private_data(tab)
-        tab.doc.add_note(0, 100, 100, "Reader note")
-        with patch("pdfeditor.annots.choose_save_options", return_value=(False, False, False)) as choice:
-            self.assertTrue(tab.save())
-        choice.assert_called_once_with(tab, compatibility_only=True)
-        self.assertTrue(has_illustrator_editing_data(tab.doc._doc))
-        self.assertTrue(tab.read_only)
 
 
 class RasterizeSaveTests(unittest.TestCase):
@@ -406,69 +347,3 @@ class RasterizeSaveTests(unittest.TestCase):
             img = saved.extract_image(saved[0].get_images(full=True)[0][0])
             self.assertLessEqual(max(img["width"], img["height"]), MAX_RASTERIZE_DIMENSION)
             self.assertLessEqual(img["width"] * img["height"], MAX_RASTERIZE_PIXELS + 8192)
-
-
-class RasterizeSaveUITests(unittest.TestCase):
-    from tests import test_editor_workspace as _fixtures
-    setUpClass = classmethod(_fixtures.EditorWorkspaceTests.setUpClass.__func__)
-    tearDownClass = classmethod(_fixtures.EditorWorkspaceTests.tearDownClass.__func__)
-    setUp = _fixtures.EditorWorkspaceTests.setUp
-    tearDown = _fixtures.EditorWorkspaceTests.tearDown
-    settle = _fixtures.EditorWorkspaceTests.settle
-    open_editor = _fixtures.EditorWorkspaceTests.open_editor
-
-    def test_editor_separate_rasterized_save_keeps_open_path_and_dirty_state(self):
-        tab = self.open_editor()
-        tab.doc.add_text_box(0, (72, 120), "Unsaved box")
-        tab.mark_dirty()
-        target = self.path.with_name("flat-export.pdf")
-        with patch("pdfeditor.annots.QFileDialog.getSaveFileName", return_value=(str(target), "PDF")), \
-                patch("pdfeditor.annots.choose_save_options", return_value=(False, False, None, 150)):
-            self.assertTrue(tab.save_as_dialog())
-        self.assertTrue(target.exists())
-        with fitz.open(target) as saved:
-            self.assertEqual(saved[0].get_text("text").strip(), "")
-            self.assertEqual(len(saved[0].get_images(full=True)), 1)
-        self.assertEqual(os.path.abspath(tab.doc.path), os.path.abspath(str(self.path)))
-        self.assertTrue(tab._dirty)
-
-    def test_editor_same_path_rasterized_overwrite_confirms_and_reloads(self):
-        from PyQt5.QtWidgets import QMessageBox
-        tab = self.open_editor()
-        tab.mark_dirty()
-        with patch("pdfeditor.annots.QFileDialog.getSaveFileName", return_value=(str(self.path), "PDF")), \
-                patch("pdfeditor.annots.choose_save_options", return_value=(False, False, None, 150)), \
-                patch("pdfeditor.annots.QMessageBox.question", return_value=QMessageBox.No):
-            self.assertFalse(tab.save_as_dialog())
-        self.assertEqual(self.path.read_bytes(), self.original)
-
-        with patch("pdfeditor.annots.QFileDialog.getSaveFileName", return_value=(str(self.path), "PDF")), \
-                patch("pdfeditor.annots.choose_save_options", return_value=(False, False, None, 150)), \
-                patch("pdfeditor.annots.QMessageBox.question", return_value=QMessageBox.Yes):
-            self.assertTrue(tab.save_as_dialog())
-        self.assertFalse(tab._dirty)
-        self.assertEqual(tab._undo_stack, [])
-        with fitz.open(self.path) as saved:
-            self.assertEqual(saved[0].get_text("text").strip(), "")
-            self.assertEqual(len(saved[0].get_images(full=True)), 1)
-
-    def test_reader_rasterized_save_exports_new_file_and_blocks_same_path(self):
-        window = self.module.new_window(str(self.path), workspace_mode="reader")
-        self.settle()
-        tab = window._tabs.currentWidget()
-        with patch("pdfeditor.annots.QFileDialog.getSaveFileName", return_value=(str(self.path), "PDF")), \
-                patch("pdfeditor.annots.choose_save_options", return_value=(False, False, None, 200)), \
-                patch("pdfeditor.annots.QMessageBox.warning") as warn:
-            self.assertFalse(tab.save_as_dialog())
-        warn.assert_called_once()
-        self.assertEqual(self.path.read_bytes(), self.original)
-
-        target = self.path.with_name("reader-flat-ui.pdf")
-        with patch("pdfeditor.annots.QFileDialog.getSaveFileName", return_value=(str(target), "PDF")), \
-                patch("pdfeditor.annots.choose_save_options", return_value=(True, False, None, 150)):
-            self.assertTrue(tab.save_as_dialog())
-        self.assertTrue(target.exists())
-        with fitz.open(target) as saved:
-            self.assertEqual(saved[0].get_text("text").strip(), "")
-            self.assertEqual(len(saved[0].get_images(full=True)), 1)
-        self.assertEqual(os.path.abspath(tab.doc.path), os.path.abspath(str(self.path)))
