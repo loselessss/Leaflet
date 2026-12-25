@@ -55,19 +55,21 @@
 
 ---
 
-## 2단계: OCR 백엔드 워커 네이티브 전환 (`leaflet-ocr.exe`)
+## 2단계: OCR 백엔드 워커 네이티브 전환 (`leaflet-ocr.exe` — 완료, ~120 KB)
 
 대상: `pdfeditor/ocr_subprocess.py` + `ocr_page_source.py` (`cv2`, `numpy`, `rapidocr`, `pyclipper`, `shapely` 제거)
 
-- [ ] `mupdfcpp64.dll` 직접 페이지 렌더 (긴 변 5100px, 1–6배율, 별도 `pdf_raster_worker` 제거)
-- [ ] C++ 이미지 전처리: Otsu 이진화, deskew(0.3°–5.0°), 저대비 보정(CLAHE), 언샤프 마스크
-- [ ] 2단 거터 감지 및 세로 타일 분할·IoU 중복 병합
-- [ ] ONNX Runtime C API(`onnxruntime.dll`) 추론 파이프라인:
-  - [ ] Det: `PP-OCRv6_det_small.onnx` + DBNet 후처리(컨투어·polygon unclip·원근 crop)
-  - [ ] Cls: `ch_ppocr_mobile_v2.0_cls_mobile.onnx` (180° 방향 보정)
-  - [ ] Rec: `korean_PP-OCRv5_rec_mobile.onnx` (모델 내장 `character` 메타데이터 + CTC 디코딩)
-- [ ] 기존 JSON 줄 단위 스트리밍 프로토콜(`page`/`progress`/`error`/`done`) 호환 및 회귀 테스트
-- [ ] *(2단계 착수 시 결정)* `PaddleOCR-VL` 옵션 엔진 유지 범위(외부 Python 설치 시만 호출 vs 오프라인 기본 엔진 단일화)
+구현 위치: `native/qt_shell/src/ocr_worker/` (ONNX Runtime C API v20 동적 로드 + `mupdfcpp64.dll` 지연 로드, 실행 파일 `0.12 MiB`, `ocr/` 전체 `70.50 MiB` — 부모 `mupdfcpp64.dll`/`Qt6Core.dll` 공유 시 순수 추가 **~39.6 MiB**)
+
+- [x] `mupdfcpp64.dll` 직접 페이지 렌더 (긴 변 5100px, 1–6배율, 암호화 PDF 인증 및 `pooled_raster` 모드 지원)
+- [x] C++ 이미지 전처리: Otsu 이진화, deskew(0.3°–5.0°), 저대비 보정(CLAHE), 언샤프 마스크
+- [x] 2단 거터 감지 및 세로 타일 분할·IoU 중복 병합
+- [x] ONNX Runtime C API(`onnxruntime.dll`) 추론 파이프라인:
+  - [x] Det: `PP-OCRv6_det_small.onnx` + DBNet 후처리(컨투어·사각형 unclip 확장·원근 crop)
+  - [x] Cls: `ch_ppocr_mobile_v2.0_cls_mobile.onnx` (180° 방향 보정)
+  - [x] Rec: `korean_PP-OCRv5_rec_mobile.onnx` (모델 내장 `character` 메타데이터 + CTC 디코딩)
+- [x] 기존 JSON 줄 단위 스트리밍 프로토콜(`page`/`progress`/`error`/`done`) 호환 및 회귀 테스트 (`tests/test_native_ocr_cpp.py`)
+- [x] `PaddleOCR-VL` 내장 UI·워커에서 제거 (오프라인 기본 ONNX C++ 엔진 단일화)
 
 ---
 

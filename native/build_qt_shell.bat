@@ -102,6 +102,58 @@ if exist "%BUILD_DIR%\leaflet-editor.exe" (
         copy /Y "!MUPDF_SDK!\..\mupdfcpp64.dll" "%OUT_DIR%\mupdfcpp64.dll" >nul || (popd & exit /b 1)
     )
 )
+if exist "%BUILD_DIR%\leaflet-ocr.exe" (
+    set "OCR_OUT=%OUT_DIR%\ocr"
+    if not exist "!OCR_OUT!" mkdir "!OCR_OUT!"
+    if not exist "!OCR_OUT!\models" mkdir "!OCR_OUT!\models"
+    copy /Y "%BUILD_DIR%\leaflet-ocr.exe" "!OCR_OUT!\leaflet-ocr.exe" >nul || (popd & exit /b 1)
+    if exist "%QT_DIR%\bin\Qt6Core.dll" copy /Y "%QT_DIR%\bin\Qt6Core.dll" "!OCR_OUT!\Qt6Core.dll" >nul || (popd & exit /b 1)
+    if defined MUPDF_SDK if exist "!MUPDF_SDK!\..\mupdfcpp64.dll" (
+        copy /Y "!MUPDF_SDK!\..\mupdfcpp64.dll" "!OCR_OUT!\mupdfcpp64.dll" >nul || (popd & exit /b 1)
+    )
+    set "ORT_CAPI_DIR=%LEAFLET_ORT_DIR%"
+    if not defined ORT_CAPI_DIR (
+        set "ORT_TMP=%TEMP%\leaflet_ort_dir.txt"
+        python -c "import pathlib, onnxruntime; print(pathlib.Path(onnxruntime.__file__).parent / 'capi')" >"!ORT_TMP!" 2>nul
+        if errorlevel 1 if exist "%LOCALAPPDATA%\Python\bin\python.exe" (
+            "%LOCALAPPDATA%\Python\bin\python.exe" -c "import pathlib, onnxruntime; print(pathlib.Path(onnxruntime.__file__).parent / 'capi')" >"!ORT_TMP!" 2>nul
+        )
+        if exist "!ORT_TMP!" (
+            set /p ORT_CAPI_DIR=<"!ORT_TMP!"
+            del /F /Q "!ORT_TMP!" >nul 2>nul
+        )
+        if defined ORT_CAPI_DIR if not exist "!ORT_CAPI_DIR!\onnxruntime.dll" set "ORT_CAPI_DIR="
+    )
+    if defined ORT_CAPI_DIR (
+        copy /Y "!ORT_CAPI_DIR!\onnxruntime.dll" "!OCR_OUT!\onnxruntime.dll" >nul || (popd & exit /b 1)
+        if exist "!ORT_CAPI_DIR!\onnxruntime_providers_shared.dll" (
+            copy /Y "!ORT_CAPI_DIR!\onnxruntime_providers_shared.dll" "!OCR_OUT!\onnxruntime_providers_shared.dll" >nul || (popd & exit /b 1)
+        )
+    ) else (
+        echo Warning: onnxruntime.dll not found; copy it into !OCR_OUT! manually.
+    )
+    set "OCR_MODEL_DIR=%RAPIDOCR_MODEL_DIR%"
+    if not defined OCR_MODEL_DIR (
+        set "MDL_TMP=%TEMP%\leaflet_ocr_models.txt"
+        python -c "import pathlib, rapidocr; print(pathlib.Path(rapidocr.__file__).parent / 'models')" >"!MDL_TMP!" 2>nul
+        if errorlevel 1 if exist "%LOCALAPPDATA%\Python\bin\python.exe" (
+            "%LOCALAPPDATA%\Python\bin\python.exe" -c "import pathlib, rapidocr; print(pathlib.Path(rapidocr.__file__).parent / 'models')" >"!MDL_TMP!" 2>nul
+        )
+        if exist "!MDL_TMP!" (
+            set /p OCR_MODEL_DIR=<"!MDL_TMP!"
+            del /F /Q "!MDL_TMP!" >nul 2>nul
+        )
+        if defined OCR_MODEL_DIR if not exist "!OCR_MODEL_DIR!\korean_PP-OCRv5_rec_mobile.onnx" set "OCR_MODEL_DIR="
+    )
+    if not defined OCR_MODEL_DIR if exist "%LOCALAPPDATA%\sPDF\models\korean_PP-OCRv5_rec_mobile.onnx" set "OCR_MODEL_DIR=%LOCALAPPDATA%\sPDF\models"
+    if defined OCR_MODEL_DIR (
+        for %%M in (PP-OCRv6_det_small.onnx ch_ppocr_mobile_v2.0_cls_mobile.onnx korean_PP-OCRv5_rec_mobile.onnx) do (
+            if exist "!OCR_MODEL_DIR!\%%M" copy /Y "!OCR_MODEL_DIR!\%%M" "!OCR_OUT!\models\%%M" >nul || (popd & exit /b 1)
+        )
+    ) else (
+        echo Warning: offline OCR models not found; copy them into !OCR_OUT!\models manually.
+    )
+)
 "%QT_DIR%\bin\windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --no-compiler-runtime "%OUT_DIR%\leaflet-qt.exe" || (popd & exit /b 1)
 if exist "%OUT_DIR%\dxcompiler.dll" del /F /Q "%OUT_DIR%\dxcompiler.dll"
 if exist "%OUT_DIR%\dxil.dll" del /F /Q "%OUT_DIR%\dxil.dll"

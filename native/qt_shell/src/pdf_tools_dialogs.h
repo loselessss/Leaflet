@@ -529,13 +529,6 @@ inline bool showFullOcrDialog(
     rangeRow->addWidget(rangeEdit, 1);
     layout->addLayout(rangeRow);
 
-    auto* engineCombo = new QComboBox(&dialog);
-    engineCombo->addItem(QStringLiteral("RapidOCR (오프라인 기본)"), QStringLiteral("rapidocr"));
-    engineCombo->addItem(QStringLiteral("PaddleOCR-VL (선택 엔진)"), QStringLiteral("vl"));
-    auto* form = new QFormLayout();
-    form->addRow(QStringLiteral("OCR 엔진"), engineCombo);
-    layout->addLayout(form);
-
     auto* progressBar = new QProgressBar(&dialog);
     progressBar->setRange(0, 100);
     progressBar->setValue(0);
@@ -585,7 +578,6 @@ inline bool showFullOcrDialog(
         allRadio->setEnabled(false);
         rangeRadio->setEnabled(false);
         rangeEdit->setEnabled(false);
-        engineCombo->setEnabled(false);
         progressBar->setVisible(true);
         progressBar->setRange(0, pages.size());
         progressBar->setValue(0);
@@ -681,7 +673,7 @@ inline bool showFullOcrDialog(
         const QJsonObject job{
             {QStringLiteral("path"), pdfPath},
             {QStringLiteral("pages"), jsonPages},
-            {QStringLiteral("engine"), engineCombo->currentData().toString()},
+            {QStringLiteral("engine"), QStringLiteral("rapidocr")},
         };
         proc->start(program, args);
         proc->write(QJsonDocument(job).toJson(QJsonDocument::Compact) + '\n');

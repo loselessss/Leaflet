@@ -114,6 +114,35 @@ if(DEFINED LEAFLET_MUPDF_SDK AND EXISTS "${LEAFLET_MUPDF_SDK}/include/mupdf/func
         target_compile_options(leaflet-editor PRIVATE /W4 /permissive- /utf-8)
         target_link_options(leaflet-editor PRIVATE /DELAYLOAD:mupdfcpp64.dll)
     endif()
+
+    # Headless native OCR worker (ONNX Runtime C API + MuPDF direct render)
+    add_executable(leaflet-ocr
+        src/ocr_worker/ocr_worker_main.cpp
+        src/ocr_worker/ocr_image_ops.h
+        src/ocr_worker/ocr_image_ops.cpp
+        src/ocr_worker/ocr_onnx_engine.h
+        src/ocr_worker/ocr_onnx_engine.cpp
+    )
+
+    target_include_directories(leaflet-ocr PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${LEAFLET_MUPDF_SDK}/include"
+    )
+
+    target_link_libraries(leaflet-ocr PRIVATE
+        Qt6::Core
+        "${LEAFLET_MUPDF_SDK}/lib/mupdfcpp64.lib"
+        delayimp.lib
+        kernel32
+    )
+
+    if(MSVC)
+        target_compile_definitions(leaflet-ocr PRIVATE
+            NOMINMAX WIN32_LEAN_AND_MEAN
+        )
+        target_compile_options(leaflet-ocr PRIVATE /W4 /permissive- /utf-8)
+        target_link_options(leaflet-ocr PRIVATE /DELAYLOAD:mupdfcpp64.dll)
+    endif()
 else()
-    message(WARNING "LEAFLET_MUPDF_SDK not set or missing mupdf/functions.h; skipping leaflet-editor target")
+    message(WARNING "LEAFLET_MUPDF_SDK not set or missing mupdf/functions.h; skipping leaflet-editor and leaflet-ocr targets")
 endif()
