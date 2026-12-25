@@ -1190,24 +1190,33 @@ struct EditorWindow::Impl {
         commandBar->setIconSize(QSize(20, 20));
         self->addToolBar(Qt::TopToolBarArea, commandBar);
 
+        auto sizeLabeledButton = [](QToolButton* btn, int extraPx) {
+            const int textW = btn->fontMetrics().horizontalAdvance(btn->text());
+            const int iconW = btn->iconSize().width();
+            btn->setFixedWidth(textW + iconW + extraPx);
+            btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        };
+
         auto* backBtn = new QToolButton(commandBar);
         backBtn->setObjectName(QStringLiteral("backToReaderButton"));
         backBtn->setDefaultAction(backToReaderAct);
         backBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         backBtn->setIconSize(QSize(18, 18));
+        sizeLabeledButton(backBtn, 32);
         commandBar->addWidget(backBtn);
         commandBar->addSeparator();
 
         auto* saveBtn = new QToolButton(commandBar);
-        saveBtn->setProperty("editorLabeled", true);
-        saveBtn->setProperty("hasMenu", true);
+        saveBtn->setProperty("splitMenu", true);
         saveBtn->setDefaultAction(saveAct);
         saveBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        saveBtn->setIconSize(QSize(20, 20));
         saveBtn->setPopupMode(QToolButton::MenuButtonPopup);
         auto* saveMenu = new QMenu(saveBtn);
         saveMenu->addAction(saveAsAct);
         saveMenu->addAction(saveOptionsAct);
         saveBtn->setMenu(saveMenu);
+        sizeLabeledButton(saveBtn, 44);
         commandBar->addWidget(saveBtn);
         commandBar->addSeparator();
 
@@ -1224,6 +1233,8 @@ struct EditorWindow::Impl {
             btn->setProperty("editorLabeled", true);
             btn->setDefaultAction(act);
             btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            btn->setIconSize(QSize(20, 20));
+            sizeLabeledButton(btn, 30);
             commandBar->addWidget(btn);
         };
         addLabeledAction(clickTextAct);
@@ -1239,8 +1250,10 @@ struct EditorWindow::Impl {
         toolsBtn->setIcon(fluentIcon(QStringLiteral("tools")));
         toolsBtn->setText(QStringLiteral("문서 도구"));
         toolsBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        toolsBtn->setIconSize(QSize(20, 20));
         toolsBtn->setPopupMode(QToolButton::InstantPopup);
         toolsBtn->setMenu(toolsMenu);
+        sizeLabeledButton(toolsBtn, 44);
         commandBar->addWidget(toolsBtn);
         commandBar->addSeparator();
 

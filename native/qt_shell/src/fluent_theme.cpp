@@ -218,19 +218,38 @@ QToolBar#command_bar QToolButton[editorLabeled="true"],
 QToolBar#command_bar QToolButton#backToReaderButton {
     min-width: 0;
     max-width: 16777215px;
-    padding: 0 9px;
+    padding: 0 8px;
 }
 
 QToolBar#command_bar QToolButton[editorLabeled="true"]::menu-indicator {
     subcontrol-position: right center;
     subcontrol-origin: padding;
-    right: 6px;
+    right: 7px;
     width: 8px;
     height: 8px;
 }
 
 QToolBar#command_bar QToolButton[editorLabeled="true"][hasMenu="true"] {
-    padding: 0 18px 0 9px;
+    padding: 0 20px 0 8px;
+}
+
+QToolBar#command_bar QToolButton[splitMenu="true"] {
+    min-width: 0;
+    max-width: 16777215px;
+    padding: 0 20px 0 8px;
+}
+
+QToolBar#command_bar QToolButton[splitMenu="true"]::menu-button {
+    width: 18px;
+    border: 0;
+    border-left: 1px solid #e2e6ec;
+    border-top-right-radius: 6px;
+    border-bottom-right-radius: 6px;
+    background: transparent;
+}
+
+QToolBar#command_bar QToolButton[splitMenu="true"]::menu-button:hover {
+    background: #e4e8ee;
 }
 
 QFrame#editorModeBanner {
@@ -781,19 +800,38 @@ QToolBar#command_bar QToolButton[editorLabeled="true"],
 QToolBar#command_bar QToolButton#backToReaderButton {
     min-width: 0;
     max-width: 16777215px;
-    padding: 0 9px;
+    padding: 0 8px;
 }
 
 QToolBar#command_bar QToolButton[editorLabeled="true"]::menu-indicator {
     subcontrol-position: right center;
     subcontrol-origin: padding;
-    right: 6px;
+    right: 7px;
     width: 8px;
     height: 8px;
 }
 
 QToolBar#command_bar QToolButton[editorLabeled="true"][hasMenu="true"] {
-    padding: 0 18px 0 9px;
+    padding: 0 20px 0 8px;
+}
+
+QToolBar#command_bar QToolButton[splitMenu="true"] {
+    min-width: 0;
+    max-width: 16777215px;
+    padding: 0 20px 0 8px;
+}
+
+QToolBar#command_bar QToolButton[splitMenu="true"]::menu-button {
+    width: 18px;
+    border: 0;
+    border-left: 1px solid #3e3e3e;
+    border-top-right-radius: 6px;
+    border-bottom-right-radius: 6px;
+    background: transparent;
+}
+
+QToolBar#command_bar QToolButton[splitMenu="true"]::menu-button:hover {
+    background: #424242;
 }
 
 QFrame#editorModeBanner {
