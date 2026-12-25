@@ -70,8 +70,6 @@ Name: "associate\defaultpdf"; Description: "설치 후 Leaflet을 기본 PDF 앱
 
 [Files]
 Source: "..\dist\Leaflet\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; OCR 워커는 Qt DLL과 격리하기 위해 별도 폴더에 (paths.ocr_command 참고)
-Source: "..\dist\Leaflet-ocr\*"; DestDir: "{app}\ocr"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\assets\spdf_doc.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\pdf_overlay.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\ai_overlay.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
@@ -97,6 +95,9 @@ Name: "{autodesktop}\{cm:EditorShortcut}"; Filename: "{app}\{#MyAppExeName}"; Pa
 
 [InstallDelete]
 Type: files; Name: "{app}\ocr\spdf-ocr.exe"
+Type: files; Name: "{app}\ocr\mupdfcpp64.dll"
+Type: filesandordirs; Name: "{app}\ocr\_internal"
+Type: filesandordirs; Name: "{app}\_internal\pymupdf"
 ; 업데이트 및 설치 언어 변경 시 이전 바로가기를 정리한 뒤 선택 항목만 다시 만든다.
 Type: files; Name: "{group}\Leaflet Reader.lnk"
 Type: files; Name: "{group}\Leaflet Editor.lnk"

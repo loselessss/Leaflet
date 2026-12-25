@@ -1,8 +1,7 @@
 @echo off
 pushd "%~dp0..\.." || exit /b 1
 chcp 65001 >nul
-REM Build dist\Leaflet\Leaflet.exe with PyInstaller.
-REM Prerequisite: install PyInstaller and all application dependencies.
+REM Build pure-native dist\Leaflet\Leaflet.exe without PyInstaller.
 
 echo === Creating icons ===
 python -m tools.build.make_icons || goto :err
@@ -25,11 +24,14 @@ python native\build_mupdf_path.py || goto :err
 echo === Preparing HWPX preview engine ===
 python -m tools.build.prepare_rhwp || goto :err
 
+echo === Preparing verified offline OCR models ===
+python -m tools.build.prepare_ocr_models || goto :err
+
+echo === Building native Qt 6 shell, editor worker, and OCR worker ===
 call native\build_qt_shell.bat || goto :err
 
-echo === PyInstaller ===
-REM Use python -m so the Scripts directory does not need to be on PATH.
-python -m PyInstaller --noconfirm --clean --workpath "build\package-%RANDOM%-%RANDOM%" packaging/spdf.spec || goto :err
+echo === Staging pure-native distribution ===
+python -m tools.build.stage_release || goto :err
 
 echo.
 python -m tools.build.verify_qt_package || goto :err

@@ -2,17 +2,10 @@
 # Upgrade deliberately after running the application and GPU/OCR checks.
 # This is not a lock file for transitive dependencies.
 PyMuPDF==2.1
-pymupdf_layout==2.1
-pymupdf4llm==2.1
 psutil==7.2.2
 Pillow==13.0.0
-PyInstaller==6.22.3
-rapidocr==3.10.0
 onnxruntime==1.31.1
-opencv-python-headless==5.0.0.93
 numpy==2.5.4
-
-# Native Qt binding and build hooks verified with the versions above.
-pyinstaller-hooks-contrib==2026.9
+pefile==2024.8.26
 certifi==2026.10.23
 setuptools==84.2.1

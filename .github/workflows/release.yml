@@ -24,12 +24,6 @@ jobs:
         run: |
           python -m pip install -r requirements-build.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Older environments may contain regular OpenCV. Both wheels own cv2;
-          # keep only the pinned headless wheel.
-          python -m pip uninstall --yes opencv-python
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install --force-reinstall --no-deps -c requirements-build.txt opencv-python-headless
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Prepare Qt 6 SDK and verified offline OCR models
         run: |

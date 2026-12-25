@@ -73,9 +73,13 @@
 
 ---
 
-## 3단계: PyInstaller 완전 제거 및 네이티브 패키징·CI 전환
+## 3단계: PyInstaller 완전 제거 및 네이티브 패키징·CI 전환 (완료)
 
-- [ ] `packaging/spdf.spec` 제거 → 순수 네이티브 스테이징 스크립트(`tools/build/stage_release.py`)로 전환
-- [ ] `tools/build/build_exe.bat`, `tools/build/verify_qt_package.py`(PyInstaller `CArchiveReader` 검사 제거), `packaging/installer.iss`, `tools/build/build_msix.py` 정리
-- [ ] `.github/workflows/release.yml`, `.github/workflows/msix.yml`에서 PyInstaller·`opencv-python-headless`·`rapidocr` 의존성 제거
+실측 결과: 기존 `dist/Leaflet` **251.4 MiB** + `dist/Leaflet-ocr` **212.9 MiB** = **464.3 MiB** → 순수 네이티브 `dist/Leaflet` **134.76 MiB** (**-329.5 MiB, 71% 감소**; `ocr/` **46.14 MiB**, `mupdfcpp64.dll` **25.07 MiB** 단일 공유)
+
+- [x] `packaging/spdf.spec` 제거 → 순수 네이티브 스테이징 스크립트(`tools/build/stage_release.py`)로 전환
+- [x] `tools/build/build_exe.bat`, `tools/build/verify_qt_package.py`(PyInstaller `CArchiveReader` 검사 제거 및 Python/cv2/PyQt5/중복 `ocr/mupdfcpp64.dll` 차단), `packaging/installer.iss`, `tools/build/build_msix.py` 정리
+- [x] `leaflet-editor.exe`·`leaflet-ocr.exe` 버전·아이콘 리소스(`.rc`) 추가 및 `mupdfcpp64.dll` 부모 폴더 공유
+- [x] `requirements-build.txt`, `.github/workflows/release.yml`, `.github/workflows/msix.yml`에서 PyInstaller·`opencv-python-headless`·`rapidocr` 의존성 제거
+- [x] 패키징·MSIX·라이선스 테스트(`test_build_payload`, `test_release_packaging`, `test_msix`, `test_licensing`) 갱신
 - [ ] *(후순위 UX 확장)* 편집기 캔버스 직접 클릭 텍스트 편집·드래그 자르기·스캔본 배경 정리

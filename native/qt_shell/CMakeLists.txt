@@ -88,7 +88,17 @@ endif()
 
 # Headless native PDF editor / tool worker (replaces Python leaflet-editor.exe)
 if(DEFINED LEAFLET_MUPDF_SDK AND EXISTS "${LEAFLET_MUPDF_SDK}/include/mupdf/functions.h")
+    set(LEAFLET_WORKER_DESC "Leaflet PDF Editor Worker")
+    set(LEAFLET_WORKER_INTERNAL "leaflet-editor")
+    set(LEAFLET_WORKER_FILENAME "leaflet-editor.exe")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/leaflet_worker.rc.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/leaflet_editor.rc"
+        @ONLY
+    )
+
     add_executable(leaflet-editor
+        "${CMAKE_CURRENT_BINARY_DIR}/leaflet_editor.rc"
         src/editor_worker/editor_worker_main.cpp
         src/editor_worker/editor_pdf_ops.h
         src/editor_worker/editor_pdf_ops.cpp
@@ -116,7 +126,17 @@ if(DEFINED LEAFLET_MUPDF_SDK AND EXISTS "${LEAFLET_MUPDF_SDK}/include/mupdf/func
     endif()
 
     # Headless native OCR worker (ONNX Runtime C API + MuPDF direct render)
+    set(LEAFLET_WORKER_DESC "Leaflet OCR Worker")
+    set(LEAFLET_WORKER_INTERNAL "leaflet-ocr")
+    set(LEAFLET_WORKER_FILENAME "leaflet-ocr.exe")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/leaflet_worker.rc.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/leaflet_ocr.rc"
+        @ONLY
+    )
+
     add_executable(leaflet-ocr
+        "${CMAKE_CURRENT_BINARY_DIR}/leaflet_ocr.rc"
         src/ocr_worker/ocr_worker_main.cpp
         src/ocr_worker/ocr_image_ops.h
         src/ocr_worker/ocr_image_ops.cpp

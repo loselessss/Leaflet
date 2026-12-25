@@ -59,7 +59,12 @@ def write_legal_bundle(target, root=None):
     target = Path(target)
     root = Path(root or Path(__file__).resolve().parents[2])
     target.mkdir(parents=True, exist_ok=False)
-    excluded = {"pyqt5", "pyqt5-qt5", "pyqt5-sip", "qt5-applications", "qt5-tools"}
+    excluded = {
+        "pyqt5", "pyqt5-qt5", "pyqt5-sip", "qt5-applications", "qt5-tools",
+        "pyinstaller", "pyinstaller-hooks-contrib",
+        "rapidocr", "opencv-python", "opencv-python-headless",
+        "pymupdf-layout", "pymupdf4llm",
+    }
     packages = collect_distributions(
         (dist for dist in metadata.distributions() if normalized(dist.metadata["Name"]) not in excluded),
         target)

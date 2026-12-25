@@ -107,34 +107,27 @@ def manifest(version, name, publisher, display_name):
 
 def stage_package(source, destination, *, version, name, publisher, display_name, icon):
     source, destination = Path(source).resolve(), Path(destination).resolve()
-    ocr_source = source.parent / 'Leaflet-ocr'
     if source == destination or source in destination.parents:
         raise ValueError('MSIX staging must be outside the application directory')
     manifest_bytes = manifest(version,name,publisher,display_name)
-    for file in ('Leaflet.exe','_internal/native/spdf_d2d_renderer.dll',
+    for file in ('Leaflet.exe','leaflet-editor.exe','mupdfcpp64.dll',
+                 'ocr/leaflet-ocr.exe','ocr/onnxruntime.dll',
+                 '_internal/native/spdf_d2d_renderer.dll',
                  '_internal/native/leaflet_pdf_thumbnail.dll',
                  '_internal/LICENSE','_internal/LICENSES.md','_internal/SOURCE_CODE.md',
                  '_internal/third-party/build-environment.json'):
         if not (source/file).is_file():
             raise FileNotFoundError('Rebuild with tools/build/build_exe.bat: missing '+file)
-    for file in ('leaflet-ocr.exe','_internal/third-party/build-environment.json'):
-        if not (ocr_source/file).is_file():
-            raise FileNotFoundError('Rebuild with tools/build/build_exe.bat: missing Leaflet-ocr/'+file)
     inventory=json.loads((source/'_internal/third-party/build-environment.json').read_text(encoding='utf-8'))
     if inventory['app_version'] != version:
         raise ValueError('Existing executable is a different version; rebuild first')
-    worker_inventory=json.loads((ocr_source/'_internal/third-party/build-environment.json').read_text(encoding='utf-8'))
-    if (worker_inventory.get('app_version') != version or
-            worker_inventory.get('commit') != inventory.get('commit')):
-        raise ValueError('OCR worker belongs to a different build; rebuild first')
     if inventory.get('architecture','').lower() not in ('amd64','x86_64'):
         raise ValueError('Only x64 builds are supported')
     if any(path.is_symlink() or (hasattr(path,'is_junction') and path.is_junction())
-           for root in (source, ocr_source) for path in root.rglob('*')):
+           for path in source.rglob('*')):
         raise ValueError('Links are not allowed in the package input')
     destination.mkdir(parents=True,exist_ok=False)
     shutil.copytree(source,destination/'app')
-    shutil.copytree(ocr_source,destination/'app/ocr')
     (destination/'AppxManifest.xml').write_bytes(manifest_bytes)
     from PIL import Image
     assets=destination/'Assets'

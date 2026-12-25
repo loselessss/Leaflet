@@ -89,10 +89,12 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertIn("contents: write", workflow)
 
     def test_both_executables_have_windows_version_resources(self):
-        spec = (ROOT / "packaging/spdf.spec").read_text(encoding="utf-8")
-        self.assertIn("version=gui_version_info", spec)
-        self.assertIn("version=ocr_version_info", spec)
-        self.assertGreaterEqual(spec.count('icon=str(spec_root / "assets/spdf.ico")'), 2)
+        cmake = (ROOT / "native/qt_shell/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("leaflet.rc.in", cmake)
+        self.assertIn("leaflet_worker.rc.in", cmake)
+        self.assertIn("leaflet_editor.rc", cmake)
+        self.assertIn("leaflet_ocr.rc", cmake)
+        self.assertIn("assets/spdf.ico", cmake)
 
     def test_installer_shortcuts_use_same_app_id_as_runtime(self):
         installer = (ROOT / "packaging/installer.iss").read_text(encoding="utf-8")
@@ -160,13 +162,12 @@ class ReleasePackagingTests(unittest.TestCase):
         setting = "dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false)"
         self.assertLess(editor.index(setting), editor.index("dialog.exec()"))
 
-    def test_spec_excludes_unused_layout_onnx_path_packer_and_editor_numpy(self):
-        spec = (ROOT / "packaging/spdf.spec").read_text(encoding="utf-8")
-        self.assertNotIn('includes=["layout/**"]', spec)
-        self.assertNotIn('hiddenimports=["pdfeditor._path_packer"]', spec)
-        self.assertIn('"numpy"', spec)
-        self.assertIn('"pdfeditor._path_packer"', spec)
-        self.assertIn('"pymupdf_layout"', spec)
+    def test_pyinstaller_spec_removed_and_native_verifier_guards_payload(self):
+        self.assertFalse((ROOT / "packaging/spdf.spec").exists())
+        verifier = (ROOT / "tools/build/verify_qt_package.py").read_text(encoding="utf-8")
+        self.assertNotIn("PyInstaller", verifier)
+        for token in ("pyqt", "cv2", "libscipy_openblas", "ocr/mupdfcpp64.dll"):
+            self.assertIn(token, verifier)
 
 
 if __name__ == "__main__":

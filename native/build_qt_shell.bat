@@ -108,9 +108,8 @@ if exist "%BUILD_DIR%\leaflet-ocr.exe" (
     if not exist "!OCR_OUT!\models" mkdir "!OCR_OUT!\models"
     copy /Y "%BUILD_DIR%\leaflet-ocr.exe" "!OCR_OUT!\leaflet-ocr.exe" >nul || (popd & exit /b 1)
     if exist "%QT_DIR%\bin\Qt6Core.dll" copy /Y "%QT_DIR%\bin\Qt6Core.dll" "!OCR_OUT!\Qt6Core.dll" >nul || (popd & exit /b 1)
-    if defined MUPDF_SDK if exist "!MUPDF_SDK!\..\mupdfcpp64.dll" (
-        copy /Y "!MUPDF_SDK!\..\mupdfcpp64.dll" "!OCR_OUT!\mupdfcpp64.dll" >nul || (popd & exit /b 1)
-    )
+    REM ocr\leaflet-ocr.exe shares ..\mupdfcpp64.dll from the parent directory.
+    if exist "!OCR_OUT!\mupdfcpp64.dll" del /F /Q "!OCR_OUT!\mupdfcpp64.dll" >nul 2>nul
     set "ORT_CAPI_DIR=%LEAFLET_ORT_DIR%"
     if not defined ORT_CAPI_DIR (
         set "ORT_TMP=%TEMP%\leaflet_ort_dir.txt"
@@ -133,6 +132,7 @@ if exist "%BUILD_DIR%\leaflet-ocr.exe" (
         echo Warning: onnxruntime.dll not found; copy it into !OCR_OUT! manually.
     )
     set "OCR_MODEL_DIR=%RAPIDOCR_MODEL_DIR%"
+    if not defined OCR_MODEL_DIR if exist "%CD%\build\ocr-models\korean_PP-OCRv5_rec_mobile.onnx" set "OCR_MODEL_DIR=%CD%\build\ocr-models"
     if not defined OCR_MODEL_DIR (
         set "MDL_TMP=%TEMP%\leaflet_ocr_models.txt"
         python -c "import pathlib, rapidocr; print(pathlib.Path(rapidocr.__file__).parent / 'models')" >"!MDL_TMP!" 2>nul

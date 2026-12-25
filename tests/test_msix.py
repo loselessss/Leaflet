@@ -62,7 +62,9 @@ class MsixTests(unittest.TestCase):
 
     def make_source(self, root):
         source=root/'dist'
-        for path in ('Leaflet.exe','_internal/native/spdf_d2d_renderer.dll',
+        for path in ('Leaflet.exe','leaflet-editor.exe','mupdfcpp64.dll',
+                     'ocr/leaflet-ocr.exe','ocr/onnxruntime.dll',
+                     '_internal/native/spdf_d2d_renderer.dll',
                      '_internal/native/leaflet_pdf_thumbnail.dll',
                      '_internal/LICENSE','_internal/LICENSES.md','_internal/SOURCE_CODE.md'):
             file=source/path
@@ -71,10 +73,6 @@ class MsixTests(unittest.TestCase):
         inventory=source/'_internal/third-party/build-environment.json'
         inventory.parent.mkdir(parents=True)
         inventory.write_text(json.dumps({'app_version':APP_VERSION,'architecture':'AMD64'}))
-        worker=root/'Leaflet-ocr/_internal/third-party/build-environment.json'
-        worker.parent.mkdir(parents=True)
-        worker.write_bytes(inventory.read_bytes())
-        (root/'Leaflet-ocr/leaflet-ocr.exe').write_bytes(b'fixture')
         return source
 
     def stage(self, source, target):
@@ -118,7 +116,7 @@ class MsixTests(unittest.TestCase):
             root=Path(tmp)
             source=self.make_source(root)
             shutil.copyfile(sys.executable,source/'Leaflet.exe')
-            shutil.copyfile(sys.executable,source.parent/'Leaflet-ocr/leaflet-ocr.exe')
+            shutil.copyfile(sys.executable,source/'ocr/leaflet-ocr.exe')
             target=self.stage(source,root/'package')
             from tools.build.build_msix import index_icons
             from PIL import Image
