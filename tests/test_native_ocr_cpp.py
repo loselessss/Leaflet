@@ -88,7 +88,7 @@ class NativeOcrCppTests(unittest.TestCase):
             print(f"[native-ocr] korean scan: {elapsed:.3f}s")
             items = next(e["items"] for e in events if e["type"] == "page")
             joined = " ".join(it[4] for it in items)
-            print(f"[native-ocr] korean recognized: {joined!r}")
+            print(f"[native-ocr] korean recognized: {ascii(joined)}")
             self.assertIn("리플릿", joined)
             self.assertIn("영수증", joined)
             self.assertIn("12345", joined)
