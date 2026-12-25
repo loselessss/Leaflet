@@ -259,3 +259,57 @@ class NativeEditorCppTests(unittest.TestCase):
             self.assertEqual(doc.page_count, 1)
             self.assertAlmostEqual(doc[0].rect.width, 32.0, delta=0.5)
             self.assertAlmostEqual(doc[0].rect.height, 24.0, delta=0.5)
+
+    def test_scanned_text_background_cleanup_and_opaque_text_box(self):
+        # Create a warm-tinted scanned PDF with dark baked-in text + invisible OCR layer.
+        paper_rgb = (245, 238, 220)
+        scan_pdf = self.root / "warm_scan.pdf"
+        with pymupdf.open() as tmp_doc, pymupdf.open() as scan:
+            p = tmp_doc.new_page(width=400, height=160)
+            p.draw_rect(p.rect, color=None, fill=tuple(c / 255.0 for c in paper_rgb))
+            p.insert_text((40, 90), "OLD SCAN", fontsize=28, color=(0.05, 0.05, 0.05))
+            pix = p.get_pixmap(matrix=pymupdf.Matrix(2.0, 2.0), alpha=False)
+            sp = scan.new_page(width=400, height=160)
+            sp.insert_image(p.rect, pixmap=pix)
+            sp.insert_text((40, 90), "OLD SCAN", fontsize=28, render_mode=3)
+            scan.save(scan_pdf)
+
+        _, span_res = run_editor(dict(tool="inspect_spans", source=str(scan_pdf), page=0))
+        self.assertTrue(span_res["spans"])
+        self.assertTrue(span_res["spans"][0].get("is_scanned"), f"Expected is_scanned=True: {span_res}")
+
+        cleaned = self.root / "warm_scan_replaced.pdf"
+        run_editor(dict(
+            source=str(scan_pdf),
+            output=str(cleaned),
+            operations=[
+                dict(
+                    action="replace",
+                    page=0,
+                    index=0,
+                    original=span_res["spans"][0]["text"],
+                    text="NEW TEXT",
+                    size=28,
+                    clean_background=True,
+                ),
+                dict(
+                    action="text",
+                    page=0,
+                    x=40,
+                    y=135,
+                    text="ADDED LABEL",
+                    size=14,
+                    bg=[1.0, 1.0, 1.0],
+                ),
+            ],
+        ))
+        with pymupdf.open(cleaned) as doc:
+            text = doc[0].get_text()
+            self.assertIn("NEW TEXT", text)
+            self.assertNotIn("OLD SCAN", text)
+            self.assertIn("ADDED LABEL", text)
+            # Sample a pixel inside the cleaned cover strip (top-left of bbox margin) to verify warm paper color.
+            pix = doc[0].get_pixmap(matrix=pymupdf.Matrix(1.0, 1.0), alpha=False)
+            sample = pix.pixel(42, 65)
+            for got, want in zip(sample, paper_rgb):
+                self.assertLess(abs(got - want), 25, f"Background tone mismatch: {sample} vs {paper_rgb}")

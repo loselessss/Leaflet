@@ -27,6 +27,13 @@ public:
         HandPan,
     };
 
+    enum class EditOverlayMode {
+        None,
+        ClickText,
+        AddText,
+        DragCrop,
+    };
+
     struct SearchHit {
         int pageIndex = 0;
         QRectF rect;
@@ -102,6 +109,8 @@ public:
     QVector<QRectF> selectionRects() const { return selectionRects_; }
     void setNotePlacementMode(bool enabled);
     bool isNotePlacementMode() const { return notePlacementMode_; }
+    void setEditOverlayMode(EditOverlayMode mode);
+    EditOverlayMode editOverlayMode() const { return editOverlayMode_; }
     void setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect);
     void clearActiveAnnotationHighlight();
     std::int32_t lastSharpRequestHr() const { return lastSharpRequestHr_; }
@@ -130,6 +139,10 @@ signals:
     void cpuPageRendered(int pageIndex, const QImage& image);
     void linkActivated(const PdfLink& link);
     void notePlaceRequested(int pageIndex, const QPointF& pagePt);
+    void editClickTextRequested(int pageIndex, const QPointF& pagePt);
+    void editAddTextRequested(int pageIndex, const QPointF& pagePt);
+    void editCropRectSelected(int pageIndex, const QRectF& normFractions);
+    void editOverlayModeChanged(EditOverlayMode mode);
     void highlightSelectionRequested();
     void navigateBackRequested();
     void navigateForwardRequested();
@@ -276,6 +289,11 @@ private:
 
     bool selecting_ = false;
     bool notePlacementMode_ = false;
+    EditOverlayMode editOverlayMode_ = EditOverlayMode::None;
+    bool cropDragging_ = false;
+    int cropDragPage_ = -1;
+    QPointF cropStartPagePt_;
+    QPointF cropCurrentPagePt_;
     int selectionPage_ = -1;
     QPointF selectAnchorPage_;
     QPointF selectEndPage_;

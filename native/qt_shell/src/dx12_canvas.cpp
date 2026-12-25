@@ -1091,6 +1091,22 @@ void Dx12Canvas::setNotePlacementMode(bool enabled) {
     }
 }
 
+void Dx12Canvas::setEditOverlayMode(EditOverlayMode mode) {
+    if (editOverlayMode_ == mode && !cropDragging_) return;
+    editOverlayMode_ = mode;
+    cropDragging_ = false;
+    cropDragPage_ = -1;
+    if (mode == EditOverlayMode::ClickText) {
+        setCursor(Qt::IBeamCursor);
+    } else if (mode == EditOverlayMode::AddText || mode == EditOverlayMode::DragCrop) {
+        setCursor(Qt::CrossCursor);
+    } else {
+        setCursor((toolMode_ == ToolMode::HandPan || spacePressed_) ? Qt::OpenHandCursor : Qt::IBeamCursor);
+    }
+    emit editOverlayModeChanged(mode);
+    update();
+}
+
 void Dx12Canvas::setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect) {
     activeAnnotPage_ = pageIndex;
     activeAnnotRect_ = pageRect;
@@ -1944,6 +1960,40 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
             }
         }
 
+        // Draw live drag-crop mask and border in editor DragCrop mode.
+        if (cropDragging_ && cropDragPage_ >= 0) {
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            const QRectF cropPageRect = QRectF(cropStartPagePt_, cropCurrentPagePt_).normalized();
+            for (const PageRect& r : visibleRects) {
+                if (r.index != cropDragPage_) continue;
+                const QRectF pvr(r.left, r.top, r.width, r.height);
+                const QRectF cvr = pageRectToViewport(r, cropPageRect).intersected(pvr);
+                const std::uint32_t dim = 0x59000000u;
+                if (cvr.top() > pvr.top()) {
+                    api.fill_rect(surface_, static_cast<float>(pvr.left()), static_cast<float>(pvr.top()),
+                                  static_cast<float>(pvr.right()), static_cast<float>(cvr.top()), dim);
+                }
+                if (cvr.bottom() < pvr.bottom()) {
+                    api.fill_rect(surface_, static_cast<float>(pvr.left()), static_cast<float>(cvr.bottom()),
+                                  static_cast<float>(pvr.right()), static_cast<float>(pvr.bottom()), dim);
+                }
+                if (cvr.left() > pvr.left()) {
+                    api.fill_rect(surface_, static_cast<float>(pvr.left()), static_cast<float>(cvr.top()),
+                                  static_cast<float>(cvr.left()), static_cast<float>(cvr.bottom()), dim);
+                }
+                if (cvr.right() < pvr.right()) {
+                    api.fill_rect(surface_, static_cast<float>(cvr.right()), static_cast<float>(cvr.top()),
+                                  static_cast<float>(pvr.right()), static_cast<float>(cvr.bottom()), dim);
+                }
+                if (api.stroke_rect && !cvr.isEmpty()) {
+                    api.stroke_rect(surface_, static_cast<float>(cvr.left()), static_cast<float>(cvr.top()),
+                                    static_cast<float>(cvr.right()), static_cast<float>(cvr.bottom()),
+                                    0xFF2563EBu, 2.0f);
+                }
+                break;
+            }
+        }
+
         // Prefetch immediate neighbor page in GPU mode (disabled in Battery Saver).
         if (!cpuMode_ && !powerSaver_ && primary + 1 < pageSizes_.size() && !sceneCache_.contains(primary + 1)) {
             requestGpuPage(primary + 1, desiredGpuScale, false);
@@ -2280,6 +2330,25 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
         event->accept();
         return;
     }
+    if (editOverlayMode_ != EditOverlayMode::None && event->button() == Qt::LeftButton) {
+        int pageIdx = -1;
+        QPointF pagePt;
+        if (viewportToPagePoint(event->position(), pageIdx, pagePt)) {
+            if (editOverlayMode_ == EditOverlayMode::ClickText) {
+                emit editClickTextRequested(pageIdx, pagePt);
+            } else if (editOverlayMode_ == EditOverlayMode::AddText) {
+                emit editAddTextRequested(pageIdx, pagePt);
+            } else if (editOverlayMode_ == EditOverlayMode::DragCrop) {
+                cropDragging_ = true;
+                cropDragPage_ = pageIdx;
+                cropStartPagePt_ = pagePt;
+                cropCurrentPagePt_ = pagePt;
+                update();
+            }
+        }
+        event->accept();
+        return;
+    }
     const bool linkActive = (event->button() == Qt::LeftButton) &&
                             ((toolMode_ == ToolMode::HandPan) || (event->modifiers() & Qt::ControlModifier));
     if (linkActive) {
@@ -2329,6 +2398,20 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
 }
 
 void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
+    if (cropDragging_ && cropDragPage_ >= 0) {
+        for (const PageRect& r : computeLayout()) {
+            if (r.index != cropDragPage_) continue;
+            const QPointF p = viewportToPage(r, event->position());
+            const QSizeF ps = pageSize(cropDragPage_);
+            cropCurrentPagePt_ = QPointF(
+                std::clamp(p.x(), 0.0, ps.width()),
+                std::clamp(p.y(), 0.0, ps.height()));
+            update();
+            break;
+        }
+        event->accept();
+        return;
+    }
     if (panning_) {
         const QPointF delta = event->position() - lastPanPos_;
         lastPanPos_ = event->position();
@@ -2378,6 +2461,27 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
+    if (cropDragging_ && event->button() == Qt::LeftButton) {
+        cropDragging_ = false;
+        const int page = cropDragPage_;
+        cropDragPage_ = -1;
+        if (page >= 0 && page < pageSizes_.size()) {
+            const QSizeF ps = pageSize(page);
+            const QRectF crop = QRectF(cropStartPagePt_, cropCurrentPagePt_).normalized();
+            if (ps.width() > 1.0 && ps.height() > 1.0) {
+                const double x0 = std::clamp(crop.left() / ps.width(), 0.0, 1.0);
+                const double y0 = std::clamp(crop.top() / ps.height(), 0.0, 1.0);
+                const double x1 = std::clamp(crop.right() / ps.width(), 0.0, 1.0);
+                const double y1 = std::clamp(crop.bottom() / ps.height(), 0.0, 1.0);
+                if ((x1 - x0) >= 0.03 && (y1 - y0) >= 0.03) {
+                    emit editCropRectSelected(page, QRectF(x0, y0, x1 - x0, y1 - y0));
+                }
+            }
+        }
+        update();
+        event->accept();
+        return;
+    }
     if (panning_ && (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton)) {
         panning_ = false;
         const bool shortClick = (event->button() == Qt::LeftButton) &&
@@ -2473,6 +2577,11 @@ void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
 }
 
 void Dx12Canvas::keyPressEvent(QKeyEvent* event) {
+    if (editOverlayMode_ != EditOverlayMode::None && event->key() == Qt::Key_Escape) {
+        setEditOverlayMode(EditOverlayMode::None);
+        event->accept();
+        return;
+    }
     if (notePlacementMode_ && event->key() == Qt::Key_Escape) {
         setNotePlacementMode(false);
         emit statusMessage(QStringLiteral("메모 추가를 취소했습니다."));

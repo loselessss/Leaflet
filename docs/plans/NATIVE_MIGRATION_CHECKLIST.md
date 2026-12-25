@@ -82,4 +82,4 @@
 - [x] `leaflet-editor.exe`·`leaflet-ocr.exe` 버전·아이콘 리소스(`.rc`) 추가 및 `mupdfcpp64.dll` 부모 폴더 공유
 - [x] `requirements-build.txt`, `.github/workflows/release.yml`, `.github/workflows/msix.yml`에서 PyInstaller·`opencv-python-headless`·`rapidocr` 의존성 제거
 - [x] 패키징·MSIX·라이선스 테스트(`test_build_payload`, `test_release_packaging`, `test_msix`, `test_licensing`) 갱신
-- [ ] *(후순위 UX 확장)* 편집기 캔버스 직접 클릭 텍스트 편집·드래그 자르기·스캔본 배경 정리
+- [x] 편집기 캔버스 직접 클릭 텍스트 수정·클릭 텍스트 추가·드래그 여백 자르기(실시간 어둡기 마스크)·스캔본 배경 정리(`is_scanned` 자동 감지 및 주변 배경/전경색 샘플링)

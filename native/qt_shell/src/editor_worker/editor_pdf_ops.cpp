@@ -648,14 +648,25 @@ struct SpanInfo {
     fz_point origin{};
     double size = 12.0;
     double r = 0.0, g = 0.0, b = 0.0;
+    bool isScanned = false;
 };
+
+bool rectsIntersect(fz_rect a, fz_rect b) noexcept {
+    return !(a.x1 <= b.x0 || a.x0 >= b.x1 || a.y1 <= b.y0 || a.y0 >= b.y1);
+}
 
 std::vector<SpanInfo> extractSpans(pdf_document* doc, int pageIndex) {
     validatePageIndex(doc, pageIndex);
     fz_stext_options opts{};
-    opts.flags = FZ_STEXT_PRESERVE_WHITESPACE;
+    opts.flags = FZ_STEXT_PRESERVE_WHITESPACE | FZ_STEXT_PRESERVE_IMAGES;
     StextGuard stext(mupdf::ll_fz_new_stext_page_from_page_number(
         reinterpret_cast<fz_document*>(doc), pageIndex, &opts));
+    std::vector<fz_rect> imageBoxes;
+    for (fz_stext_block* blk = stext.get()->first_block; blk; blk = blk->next) {
+        if (blk->type == FZ_STEXT_BLOCK_IMAGE) {
+            imageBoxes.push_back(blk->bbox);
+        }
+    }
     std::vector<SpanInfo> spans;
     for (fz_stext_block* blk = stext.get()->first_block; blk; blk = blk->next) {
         if (blk->type != FZ_STEXT_BLOCK_TEXT) continue;
@@ -668,6 +679,12 @@ std::vector<SpanInfo> extractSpans(pdf_document* doc, int pageIndex) {
 
             auto flush = [&]() {
                 if (hasCur && !cur.text.trimmed().isEmpty()) {
+                    for (const fz_rect& ib : imageBoxes) {
+                        if (rectsIntersect(cur.bbox, ib)) {
+                            cur.isScanned = true;
+                            break;
+                        }
+                    }
                     spans.push_back(cur);
                 }
                 hasCur = false;
@@ -699,6 +716,104 @@ std::vector<SpanInfo> extractSpans(pdf_document* doc, int pageIndex) {
         }
     }
     return spans;
+}
+
+void drawFilledRectOverlay(pdf_document* doc, int pageIndex, fz_rect dispRect, double r, double g, double b) {
+    validatePageIndex(doc, pageIndex);
+    PageGuard page(mupdf::ll_pdf_load_page(doc, pageIndex));
+    const fz_matrix inv = displayToPdfMatrix(page.get());
+    page.reset();
+
+    fz_rect pdfRect = xformRect(dispRect, inv);
+    if (pdfRect.x0 > pdfRect.x1) std::swap(pdfRect.x0, pdfRect.x1);
+    if (pdfRect.y0 > pdfRect.y1) std::swap(pdfRect.y0, pdfRect.y1);
+    const double w = static_cast<double>(pdfRect.x1 - pdfRect.x0);
+    const double h = static_cast<double>(pdfRect.y1 - pdfRect.y0);
+    if (w <= 0.0 || h <= 0.0) return;
+
+    const QByteArray stream = formatDouble(r) + " " + formatDouble(g) + " " + formatDouble(b) + " rg\n" +
+                              formatDouble(pdfRect.x0) + " " + formatDouble(pdfRect.y0) + " " +
+                              formatDouble(w) + " " + formatDouble(h) + " re f\n";
+    appendOverlayStream(doc, mupdf::ll_pdf_lookup_page_obj(doc, pageIndex), stream);
+}
+
+void sampleBgFg(pdf_document* doc, int pageIndex, fz_rect bbox, double bg[3], double fg[3]) {
+    bg[0] = bg[1] = bg[2] = 1.0;
+    fg[0] = fg[1] = fg[2] = 0.0;
+    PageGuard page(mupdf::ll_pdf_load_page(doc, pageIndex));
+    const fz_rect bounds = mupdf::ll_pdf_bound_page(page.get(), FZ_CROP_BOX);
+    const float pad = 4.0f;
+    const fz_rect padded{bbox.x0 - pad, bbox.y0 - pad, bbox.x1 + pad, bbox.y1 + pad};
+    const fz_rect outer = mupdf::ll_fz_intersect_rect(padded, bounds);
+    if (outer.x1 <= outer.x0 || outer.y1 <= outer.y0) return;
+
+    const fz_matrix ctm = mupdf::ll_fz_scale(2.0f, 2.0f);
+    const fz_irect ibox = mupdf::ll_fz_round_rect(mupdf::ll_fz_transform_rect(outer, ctm));
+    if (ibox.x1 <= ibox.x0 || ibox.y1 <= ibox.y0) return;
+    if (static_cast<int64_t>(ibox.x1 - ibox.x0) * static_cast<int64_t>(ibox.y1 - ibox.y0) > 4000000) return;
+
+    PixGuard pix(mupdf::ll_fz_new_pixmap_with_bbox(mupdf::ll_fz_device_rgb(), ibox, nullptr, 0));
+    mupdf::ll_fz_clear_pixmap_with_value(pix.get(), 0xFF);
+    fz_device* dev = mupdf::ll_fz_new_draw_device(ctm, pix.get());
+    try {
+        mupdf::ll_pdf_run_page(page.get(), dev, ctm, nullptr);
+        mupdf::ll_fz_close_device(dev);
+    } catch (...) {
+        try { mupdf::ll_fz_drop_device(dev); } catch (...) {}
+        return;
+    }
+    mupdf::ll_fz_drop_device(dev);
+
+    const int w = pix.get()->w;
+    const int h = pix.get()->h;
+    const int stride = pix.get()->stride;
+    const unsigned char* samples = pix.get()->samples;
+    if (!samples || w <= 0 || h <= 0) return;
+
+    float lo = 255.0f, hi = 0.0f;
+    for (int y = 0; y < h; ++y) {
+        const unsigned char* row = samples + static_cast<size_t>(y) * stride;
+        for (int x = 0; x < w; ++x) {
+            const float lum = (row[x * 3 + 0] + row[x * 3 + 1] + row[x * 3 + 2]) / 3.0f;
+            if (lum < lo) lo = lum;
+            if (lum > hi) hi = lum;
+        }
+    }
+    const float thresh = (lo + hi) * 0.5f;
+    std::vector<uint8_t> br, bgc, bb, fr, fgc, fb;
+    for (int y = 0; y < h; ++y) {
+        const unsigned char* row = samples + static_cast<size_t>(y) * stride;
+        for (int x = 0; x < w; ++x) {
+            const float lum = (row[x * 3 + 0] + row[x * 3 + 1] + row[x * 3 + 2]) / 3.0f;
+            if (lum >= thresh) {
+                br.push_back(row[x * 3 + 0]);
+                bgc.push_back(row[x * 3 + 1]);
+                bb.push_back(row[x * 3 + 2]);
+            } else {
+                fr.push_back(row[x * 3 + 0]);
+                fgc.push_back(row[x * 3 + 1]);
+                fb.push_back(row[x * 3 + 2]);
+            }
+        }
+    }
+    auto medianNorm = [](std::vector<uint8_t>& v, double fallback) -> double {
+        if (v.empty()) return fallback;
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        return static_cast<double>(v[v.size() / 2]) / 255.0;
+    };
+    if (!br.empty()) {
+        bg[0] = medianNorm(br, 1.0);
+        bg[1] = medianNorm(bgc, 1.0);
+        bg[2] = medianNorm(bb, 1.0);
+    }
+    if (!fr.empty()) {
+        fg[0] = medianNorm(fr, 0.0);
+        fg[1] = medianNorm(fgc, 0.0);
+        fg[2] = medianNorm(fb, 0.0);
+        if ((fg[0] + fg[1] + fg[2]) / 3.0 > 0.55) {
+            fg[0] = fg[1] = fg[2] = 0.0;
+        }
+    }
 }
 
 // --- Save option cleanup (matching save_options_core.py) --------------------
@@ -1427,6 +1542,21 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const float y = static_cast<float>(op.value(QStringLiteral("y")).toDouble());
         const QString text = op.value(QStringLiteral("text")).toString();
         const double size = op.value(QStringLiteral("size")).toDouble(11.0);
+        if (op.contains(QStringLiteral("bg")) && op.value(QStringLiteral("bg")).isArray()) {
+            const auto bgArr = op.value(QStringLiteral("bg")).toArray();
+            if (bgArr.size() >= 3) {
+                const bool useCjk = !isAsciiOnly(text);
+                const double textW = measureTextWidth(text, size, useCjk);
+                const fz_rect bgRect{
+                    x - 1.0f,
+                    static_cast<float>(y - size),
+                    static_cast<float>(x + textW + 2.0),
+                    static_cast<float>(y + size * 0.3),
+                };
+                drawFilledRectOverlay(doc, pageIdx, bgRect,
+                                      bgArr[0].toDouble(1.0), bgArr[1].toDouble(1.0), bgArr[2].toDouble(1.0));
+            }
+        }
         drawTextOverlay(doc, pageIdx, {x, y}, text, size, 0.0, 0.0, 0.0);
     } else if (action == QLatin1String("replace")) {
         const auto spans = extractSpans(doc, pageIdx);
@@ -1440,6 +1570,20 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         }
         const QString newText = op.value(QStringLiteral("text")).toString();
         double size = op.contains(QStringLiteral("size")) ? op.value(QStringLiteral("size")).toDouble(sp.size) : sp.size;
+        const bool cleanBg = op.value(QStringLiteral("clean_background")).toBool(false);
+        double bg[3] = {1.0, 1.0, 1.0};
+        double fg[3] = {sp.r, sp.g, sp.b};
+        if (cleanBg) {
+            sampleBgFg(doc, pageIdx, sp.bbox, bg, fg);
+            if (op.contains(QStringLiteral("bg")) && op.value(QStringLiteral("bg")).isArray()) {
+                const auto a = op.value(QStringLiteral("bg")).toArray();
+                if (a.size() >= 3) { bg[0] = a[0].toDouble(); bg[1] = a[1].toDouble(); bg[2] = a[2].toDouble(); }
+            }
+            if (op.contains(QStringLiteral("fg")) && op.value(QStringLiteral("fg")).isArray()) {
+                const auto a = op.value(QStringLiteral("fg")).toArray();
+                if (a.size() >= 3) { fg[0] = a[0].toDouble(); fg[1] = a[1].toDouble(); fg[2] = a[2].toDouble(); }
+            }
+        }
         {
             PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
             // pdf_set_annot_rect expects doc (display) coordinates directly.
@@ -1453,6 +1597,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
             opts.text = PDF_REDACT_TEXT_REMOVE;
             mupdf::ll_pdf_redact_page(doc, page.get(), &opts);
         }
+        if (cleanBg) {
+            const fz_rect cover{sp.bbox.x0 - 1.0f, sp.bbox.y0 - 1.0f, sp.bbox.x1 + 1.0f, sp.bbox.y1 + 1.0f};
+            drawFilledRectOverlay(doc, pageIdx, cover, bg[0], bg[1], bg[2]);
+        }
         if (!newText.isEmpty()) {
             const bool useCjk = !isAsciiOnly(newText);
             const double maxW = static_cast<double>(sp.bbox.x1 - sp.bbox.x0);
@@ -1460,7 +1608,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
             if (maxW > 0.0 && measured > maxW) {
                 size = std::max(4.0, size * maxW / measured);
             }
-            drawTextOverlay(doc, pageIdx, sp.origin, newText, size, sp.r, sp.g, sp.b);
+            drawTextOverlay(doc, pageIdx, sp.origin, newText, size, fg[0], fg[1], fg[2]);
         }
     } else if (action == QLatin1String("bookmark")) {
         const QString title = op.value(QStringLiteral("text")).toString().trimmed();
@@ -1699,6 +1847,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
                 {QStringLiteral("text"), s.text},
                 {QStringLiteral("bbox"), QJsonArray{s.bbox.x0, s.bbox.y0, s.bbox.x1, s.bbox.y1}},
                 {QStringLiteral("size"), s.size},
+                {QStringLiteral("is_scanned"), s.isScanned},
             });
         }
         return QJsonObject{{QStringLiteral("spans"), arr}};
