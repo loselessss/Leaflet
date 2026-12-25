@@ -9,8 +9,8 @@ if not exist dist\Leaflet\Leaflet.exe (
   popd
   exit /b 1
 )
-if not exist dist\Leaflet-ocr\leaflet-ocr.exe (
-  echo dist\Leaflet-ocr\leaflet-ocr.exe is missing. Run tools/build/build_exe.bat first.
+if not exist dist\Leaflet\ocr\leaflet-ocr.exe (
+  echo dist\Leaflet\ocr\leaflet-ocr.exe is missing. Run tools/build/build_exe.bat first.
   popd
   exit /b 1
 )

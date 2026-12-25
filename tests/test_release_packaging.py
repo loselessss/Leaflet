@@ -158,9 +158,16 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertIn('ValueName: ".eps"', installer)
 
     def test_editor_disables_dialog_context_help_before_display(self):
-        editor = (ROOT / "native/qt_shell/src/native_editor.h").read_text(encoding="utf-8")
-        setting = "dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false)"
-        self.assertLess(editor.index(setting), editor.index("dialog.exec()"))
+        editor = (ROOT / "native/qt_shell/src/native_editor.cpp").read_text(encoding="utf-8")
+        self.assertLess(
+            editor.index("d.setWindowFlag(Qt::WindowContextHelpButtonHint, false)"),
+            editor.index("d.exec()"),
+        )
+        ocr = (ROOT / "native/qt_shell/src/ocr_dialog.cpp").read_text(encoding="utf-8")
+        self.assertLess(
+            ocr.index("dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false)"),
+            ocr.index("dialog.exec()"),
+        )
 
     def test_pyinstaller_spec_removed_and_native_verifier_guards_payload(self):
         self.assertFalse((ROOT / "packaging/spdf.spec").exists())

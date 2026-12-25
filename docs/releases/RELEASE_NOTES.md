@@ -1,6 +1,12 @@
 # Leaflet Release Notes
 
-## Unreleased (1.42.0)
+## 1.42.0 - 2026-12-25
+
+- Added **direct GPU rendering for password-protected PDFs** using anonymous memory pipes (no plaintext temp files or Home preview PNG caches) and Windows CNG `AES-256-GCM` encrypted SQLite disk caching for faster reopening of user-password documents.
+- Redesigned the **PDF Editor** as an independent, non-modal Fluent workspace matching the reader (icon command bar with full labels and split save menu, left thumbnail/outline panel, status bar page jump and zoom box, live dark/light theme sync, mode info banner, and single-window reuse per document).
+- Redesigned **Document OCR** into a preview-based studio with real-time per-page CPU preview, original comparison toggle, and per-page brightness/contrast adjustments (with Faint Scan and Dark Scan presets and bulk apply).
+- Added direct-canvas click-to-edit text, click-to-add text, live drag-to-crop dimming mask, and automatic local background color cleanup when replacing text on scanned PDFs.
+- Replaced the legacy bundled editor and OCR backends with pure-native standalone executables, added a persistent editor worker daemon with incremental edits, instant snapshot undo/redo, cached text-span lookup, and single-page thumbnail refresh, and removed PyInstaller/Python/OpenCV from the distribution (shrinking the package by ~71%, from 464 MiB to 135 MiB).
 
 ## 1.41.8 - 2026-12-24
 
