@@ -33,6 +33,7 @@ class LicensingTests(unittest.TestCase):
     def test_source_requests_fail_fast_for_permanent_http_errors(self):
         from urllib.error import HTTPError
         error = HTTPError("https://example.org/source", 404, "not found", {}, None)
+        self.addCleanup(error.close)
         with patch("tools.release.create_source_bundle.urlopen", side_effect=error) as request, \
                 patch("tools.release.create_source_bundle.time.sleep") as pause:
             with self.assertRaises(HTTPError):

@@ -45,10 +45,9 @@
   - 외부 변환기나 웹 엔진 없이 내장 MuPDF 리플로우 문서 경로(`fz_layout_document`)로 `.epub`(EPUB 2/3)을 직접 열어 기존 리더 UI에서 표시합니다.
   - 글꼴 크기·페이지 여백·표시 테마 변경 시 동적 재페이지네이션과 읽기 위치 유지를 지원하고, 목차·내부 링크·텍스트 선택·검색·북마크·최근 파일·세션 복원·인쇄/PDF 변환을 통합합니다.
   - 검증: 한글·영문·이미지 포함 EPUB 2/3 열기, 글꼴·창 크기 변경 시 재페이지네이션과 위치 유지, 목차 이동·검색·복사, 대용량 EPUB 메모리 상한 확인.
-- [ ] **한국어 Windows MSVC 증분 빌드 헤더 의존성 추적 개선 (`native/build_qt_shell.bat`)**
-  - 영문 언어 팩이 없는 한국어 Windows 환경에서는 `VSLANG=1033`을 설정해도 `cl.exe /showIncludes`가 `참고: 포함 파일:`을 출력해 Ninja 헤더 의존성 추적이 누락될 수 있습니다.
-  - 실제 `cl.exe /showIncludes` 접두사를 감지해 CMake/Ninja `msvc_deps_prefix`와 일치시키거나 헤더 변경 안전 재빌드 경로를 적용합니다.
-  - 검증: `main_window.h` 수정 후 증분 빌드 시 의존 `.obj`(`main.cpp.obj` 등) 자동 재컴파일 및 `--smoke` 정상 종료 확인.
+- [x] **한국어 Windows MSVC 증분 빌드 헤더 의존성 추적 개선 (`native/build_qt_shell.bat`)**
+  - 이중 인코딩 깨짐으로 기록되던 `rules.ninja`의 `msvc_deps_prefix`를 `cl.exe /showIncludes` 원시 바이트 기준으로 자동 보정(`tools/build/fix_ninja_deps_prefix.py`)해 증분 헤더 추적과 빌드 출력 노이즈를 함께 해결했습니다.
+  - 또한 Windows DX12/D2D 빌드에서 불필요한 `WrapVulkanHeaders` 탐색 경고를 비활성화했습니다.
 - [ ] **조판·레이아웃 편집 확장** — [LAYOUT_EDITING_PLAN.md](LAYOUT_EDITING_PLAN.md)
   - mm 정밀 배치·여백/bleed/guide·SVG 배치, 연결 텍스트 프레임·스타일·마스터 페이지, ICC CMYK·PDF/X 내보내기, 모니터별 물리 PPI 보정(`Physical Size Calibration`, 후순위).
 - [ ] **PPT식 듀얼 모니터 발표자 모드**

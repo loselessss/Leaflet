@@ -98,6 +98,27 @@ class PureNativeStageTests(unittest.TestCase):
                     legal_writer=_fake_legal_writer,
                 )
 
+    def test_fix_ninja_deps_prefix_preserves_raw_bytes(self):
+        from tools.build.fix_ninja_deps_prefix import (
+            extract_showincludes_prefix, patch_rules_ninja,
+        )
+        for sample, expected in (
+            (b"Note: including file: C:\\Program Files\\stddef.h\r\n", b"Note: including file: "),
+            (b"\xc2\xfc\xb0\xed: \xc6\xf7\xc7\xd4 \xc6\xc4\xc0\xcf:  C:\\Include\\stddef.h\r\n",
+             b"\xc2\xfc\xb0\xed: \xc6\xf7\xc7\xd4 \xc6\xc4\xc0\xcf: "),
+            ("참고: 포함 파일: C:/SDK/stddef.h\n".encode("utf-8"),
+             "참고: 포함 파일: ".encode("utf-8")),
+        ):
+            self.assertEqual(extract_showincludes_prefix(sample), expected)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rules = Path(tmp) / "rules.ninja"
+            rules.write_bytes(b"# header\r\nmsvc_deps_prefix = broken\r\nrule CXX\r\n")
+            cp949_prefix = b"\xc2\xfc\xb0\xed: \xc6\xf7\xc7\xd4 \xc6\xc4\xc0\xcf: "
+            self.assertTrue(patch_rules_ninja(rules, cp949_prefix))
+            self.assertIn(b"msvc_deps_prefix = " + cp949_prefix + b"\r\n", rules.read_bytes())
+            self.assertFalse(patch_rules_ninja(rules, cp949_prefix))
+
 
 if __name__ == "__main__":
     unittest.main()

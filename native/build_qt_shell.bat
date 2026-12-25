@@ -84,11 +84,17 @@ if defined NINJA_EXE (
     "%CMAKE_EXE%" -S "%CD%\native\qt_shell" -B "%BUILD_DIR%" -G Ninja ^
         -DCMAKE_MAKE_PROGRAM="%NINJA_EXE%" ^
         -DCMAKE_BUILD_TYPE=Release ^
+        -DCMAKE_DISABLE_FIND_PACKAGE_WrapVulkanHeaders=ON ^
         -DCMAKE_PREFIX_PATH="%QT_DIR%" ^
         -DLEAFLET_MUPDF_SDK="!MUPDF_SDK!" || (popd & exit /b 1)
+    python -m tools.build.fix_ninja_deps_prefix "%BUILD_DIR%\CMakeFiles\rules.ninja" 2>nul
+    if errorlevel 1 if exist "%LOCALAPPDATA%\Python\bin\python.exe" (
+        "%LOCALAPPDATA%\Python\bin\python.exe" -m tools.build.fix_ninja_deps_prefix "%BUILD_DIR%\CMakeFiles\rules.ninja" || (popd & exit /b 1)
+    )
 ) else (
     "%CMAKE_EXE%" -S "%CD%\native\qt_shell" -B "%BUILD_DIR%" -G "NMake Makefiles" ^
         -DCMAKE_BUILD_TYPE=Release ^
+        -DCMAKE_DISABLE_FIND_PACKAGE_WrapVulkanHeaders=ON ^
         -DCMAKE_PREFIX_PATH="%QT_DIR%" ^
         -DLEAFLET_MUPDF_SDK="!MUPDF_SDK!" || (popd & exit /b 1)
 )
