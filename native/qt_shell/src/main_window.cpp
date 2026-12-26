@@ -16,6 +16,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -495,10 +496,31 @@ ReaderTab::ReaderTab(
     SceneService* service, int sidebarWidth, bool cpuDefault, bool darkTheme, bool docNight,
     QWidget* parent)
     : QWidget(parent)
-    , thumbGenToken_(std::make_shared<std::atomic<int>>(0)) {
-    auto* layout = new QHBoxLayout(this);
+    , thumbGenToken_(std::make_shared<std::atomic<int>>(0))
+    , formGenToken_(std::make_shared<std::atomic<int>>(0)) {
+    auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+
+    infoBanner_ = new QFrame(this);
+    infoBanner_->setObjectName(QStringLiteral("editorModeBanner"));
+    infoBanner_->setVisible(false);
+    auto* infoLayout = new QHBoxLayout(infoBanner_);
+    infoLayout->setContentsMargins(12, 5, 10, 5);
+    infoLayout->setSpacing(8);
+    infoBannerLabel_ = new QLabel(infoBanner_);
+    infoBannerToggleBtn_ = new QToolButton(infoBanner_);
+    infoBannerToggleBtn_->setText(QStringLiteral("양식 강조"));
+    infoBannerToggleBtn_->setCheckable(true);
+    infoBannerToggleBtn_->setChecked(true);
+    infoBannerToggleBtn_->setCursor(Qt::PointingHandCursor);
+    infoBannerCloseBtn_ = new QToolButton(infoBanner_);
+    infoBannerCloseBtn_->setText(QStringLiteral("닫기"));
+    infoBannerCloseBtn_->setCursor(Qt::PointingHandCursor);
+    infoLayout->addWidget(infoBannerLabel_, 1);
+    infoLayout->addWidget(infoBannerToggleBtn_);
+    infoLayout->addWidget(infoBannerCloseBtn_);
+    layout->addWidget(infoBanner_);
 
     splitter_ = new QSplitter(Qt::Horizontal, this);
 
@@ -741,6 +763,98 @@ ReaderTab::ReaderTab(
         applyInPlaceEdit(ops, QStringLiteral("메모를 추가했습니다."));
     });
     connect(canvas_, &Dx12Canvas::highlightSelectionRequested, this, &ReaderTab::highlightSelection);
+    connect(infoBannerToggleBtn_, &QToolButton::toggled, this, [this](bool on) {
+        if (canvas_) canvas_->setFormHighlightEnabled(on);
+    });
+    connect(infoBannerCloseBtn_, &QToolButton::clicked, this, [this]() {
+        if (canvas_ && canvas_->editOverlayMode() == Dx12Canvas::EditOverlayMode::PlaceStamp) {
+            hasPendingStamp_ = false;
+            canvas_->clearStampPreview();
+            canvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+        } else {
+            formBannerDismissed_ = true;
+        }
+        updateInfoBanner();
+    });
+    connect(canvas_, &Dx12Canvas::editOverlayModeChanged, this, [this](Dx12Canvas::EditOverlayMode mode) {
+        if (embeddedInEditor_) return;
+        if (mode != Dx12Canvas::EditOverlayMode::PlaceStamp && hasPendingStamp_) {
+            hasPendingStamp_ = false;
+            canvas_->clearStampPreview();
+        }
+        updateInfoBanner();
+    });
+    connect(canvas_, &Dx12Canvas::stampRectSelected, this, [this](int pageIndex, const QRectF& pageRect) {
+        if (embeddedInEditor_ || !hasPendingStamp_) return;
+        const SignatureResult stamp = pendingStamp_;
+        hasPendingStamp_ = false;
+        canvas_->clearStampPreview();
+        updateInfoBanner();
+        if (stamp.image.isNull()) return;
+        QByteArray pngBytes;
+        QBuffer buf(&pngBytes);
+        buf.open(QIODevice::WriteOnly);
+        if (!stamp.image.save(&buf, "PNG")) return;
+        QJsonArray ops;
+        ops.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("stamp_image")},
+            {QStringLiteral("page"), pageIndex},
+            {QStringLiteral("rect"), QJsonArray{pageRect.left(), pageRect.top(), pageRect.right(), pageRect.bottom()}},
+            {QStringLiteral("image_base64"), QString::fromLatin1(pngBytes.toBase64())},
+            {QStringLiteral("opacity"), stamp.opacity},
+        });
+        applyInPlaceEdit(ops, QStringLiteral("서명/도장을 삽입했습니다."));
+    });
+    connect(canvas_, &Dx12Canvas::formWidgetClicked, this, [this](const PdfFormWidget& widget, const QRect& globalRect) {
+        if (embeddedInEditor_ || widget.readonly || !formEditable_) return;
+        if (widget.type == QLatin1String("checkbox")) {
+            QJsonArray ops;
+            ops.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("set_form_field")},
+                {QStringLiteral("page"), widget.pageIndex},
+                {QStringLiteral("xref"), widget.xref},
+                {QStringLiteral("name"), widget.name},
+                {QStringLiteral("toggle"), true},
+            });
+            applyInPlaceEdit(ops, QStringLiteral("양식 항목을 저장했습니다."));
+        } else if (widget.type == QLatin1String("radio")) {
+            QJsonArray ops;
+            ops.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("set_form_field")},
+                {QStringLiteral("page"), widget.pageIndex},
+                {QStringLiteral("xref"), widget.xref},
+                {QStringLiteral("name"), widget.name},
+                {QStringLiteral("checked"), true},
+            });
+            applyInPlaceEdit(ops, QStringLiteral("양식 선택을 저장했습니다."));
+        } else if (widget.type == QLatin1String("signature")) {
+            SignatureResult res;
+            if (!showSignatureDialog(this, canvas_ && canvas_->isDarkTheme(), &res)) return;
+            QByteArray pngBytes;
+            QBuffer buf(&pngBytes);
+            buf.open(QIODevice::WriteOnly);
+            if (!res.image.save(&buf, "PNG")) return;
+            QJsonArray ops;
+            ops.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("stamp_image")},
+                {QStringLiteral("page"), widget.pageIndex},
+                {QStringLiteral("rect"), QJsonArray{widget.rect.left(), widget.rect.top(), widget.rect.right(), widget.rect.bottom()}},
+                {QStringLiteral("image_base64"), QString::fromLatin1(pngBytes.toBase64())},
+                {QStringLiteral("opacity"), res.opacity},
+            });
+            applyInPlaceEdit(ops, QStringLiteral("서명을 삽입했습니다."));
+        } else if (widget.type == QLatin1String("text") ||
+                   widget.type == QLatin1String("combobox") ||
+                   widget.type == QLatin1String("listbox")) {
+            showFormFieldPopup(
+                this, widget, globalRect, canvas_ && canvas_->isDarkTheme(),
+                [this](const QJsonObject& op) {
+                    QJsonArray ops;
+                    ops.append(op);
+                    applyInPlaceEdit(ops, QStringLiteral("양식 입력을 저장했습니다."));
+                });
+        }
+    });
 
     connect(canvas_, &Dx12Canvas::pageChanged, this, [this](int page) {
         if (page >= 0 && page < thumbs_->count() && thumbs_->currentRow() != page) {
@@ -919,6 +1033,7 @@ bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
     canvas_->setDocument(renderPdfPath_, info);
     populateThumbnails();
     startOutlineLoad();
+    startFormWidgetLoad();
     emit tabUpdated();
     return true;
 }
@@ -955,6 +1070,7 @@ bool ReaderTab::reloadEditedPdf(const QString& pdfPath, int editedPage, QString*
         populateThumbnails();
         startOutlineLoad();
     }
+    startFormWidgetLoad();
     emit tabUpdated();
     return true;
 }
@@ -1264,6 +1380,132 @@ void ReaderTab::highlightSelection() {
 void ReaderTab::startNotePlacement() {
     if (!canvas_ || !canvas_->hasDocument()) return;
     canvas_->setNotePlacementMode(!canvas_->isNotePlacementMode());
+}
+
+void ReaderTab::startSignaturePlacement() {
+    if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty()) return;
+    if (isHwpx_) {
+        QMessageBox::information(this, QStringLiteral("Leaflet"),
+                                 QStringLiteral("한글 문서는 서명이나 도장을 직접 삽입할 수 없습니다."));
+        return;
+    }
+    if (PdfBridge::instance().isEncrypted(renderPdfPath_)) {
+        QMessageBox::information(this, QStringLiteral("Leaflet"),
+                                 QStringLiteral("암호화된 문서는 현재 서명이나 도장을 직접 삽입할 수 없습니다."));
+        return;
+    }
+    SignatureResult res;
+    if (!showSignatureDialog(this, canvas_->isDarkTheme(), &res)) return;
+    pendingStamp_ = res;
+    hasPendingStamp_ = true;
+    canvas_->setStampPreview(res.image, res.opacity);
+    canvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::PlaceStamp);
+    updateInfoBanner();
+}
+
+void ReaderTab::setFormHighlightEnabled(bool enabled) {
+    if (canvas_) canvas_->setFormHighlightEnabled(enabled);
+    if (infoBannerToggleBtn_) {
+        infoBannerToggleBtn_->blockSignals(true);
+        infoBannerToggleBtn_->setChecked(enabled);
+        infoBannerToggleBtn_->blockSignals(false);
+    }
+}
+
+bool ReaderTab::isFormHighlightEnabled() const {
+    return canvas_ && canvas_->isFormHighlightEnabled();
+}
+
+void ReaderTab::updateInfoBanner() {
+    if (!infoBanner_ || !infoBannerLabel_ || !infoBannerToggleBtn_ || !infoBannerCloseBtn_) return;
+    if (embeddedInEditor_) {
+        infoBanner_->setVisible(false);
+        return;
+    }
+    if (canvas_ && canvas_->editOverlayMode() == Dx12Canvas::EditOverlayMode::PlaceStamp) {
+        infoBannerLabel_->setText(
+            QStringLiteral("서명/도장 배치 모드 · 원하는 위치를 클릭하거나 드래그해 크기를 정하세요 (ESC로 취소)"));
+        infoBannerToggleBtn_->setVisible(false);
+        infoBannerCloseBtn_->setText(QStringLiteral("취소"));
+        infoBanner_->setVisible(true);
+        return;
+    }
+    if (formWidgetCount_ > 0 && !formBannerDismissed_) {
+        if (formEditable_) {
+            infoBannerLabel_->setText(
+                QStringLiteral("입력 가능한 양식 필드 %1개 · 필드를 클릭해 바로 입력하고 저장할 수 있습니다")
+                    .arg(formWidgetCount_));
+        } else {
+            infoBannerLabel_->setText(
+                QStringLiteral("양식 필드 %1개 · 이 문서는 보안 또는 권한 제한으로 읽기 전용입니다")
+                    .arg(formWidgetCount_));
+        }
+        infoBannerToggleBtn_->setVisible(true);
+        infoBannerToggleBtn_->blockSignals(true);
+        infoBannerToggleBtn_->setChecked(canvas_ && canvas_->isFormHighlightEnabled());
+        infoBannerToggleBtn_->blockSignals(false);
+        infoBannerCloseBtn_->setText(QStringLiteral("닫기"));
+        infoBanner_->setVisible(true);
+        return;
+    }
+    infoBanner_->setVisible(false);
+}
+
+void ReaderTab::startFormWidgetLoad() {
+    if (!canvas_ || renderPdfPath_.isEmpty() || isHwpx_) {
+        formWidgetCount_ = 0;
+        formEditable_ = false;
+        if (canvas_) canvas_->clearFormWidgets();
+        updateInfoBanner();
+        return;
+    }
+    const QString path = renderPdfPath_;
+    const int gen = ++formGen_;
+    if (formGenToken_) formGenToken_->store(gen, std::memory_order_relaxed);
+    QPointer<ReaderTab> safeThis(this);
+    const auto token = formGenToken_;
+    QString program;
+    QStringList args;
+    QString workDir;
+    resolveEditorWorkerCommand(program, args, workDir);
+
+    QThreadPool::globalInstance()->start([safeThis, token, gen, path, program, args, workDir]() {
+        if (!token || token->load(std::memory_order_relaxed) != gen) return;
+        QProcess proc;
+        if (!workDir.isEmpty()) proc.setWorkingDirectory(workDir);
+        proc.start(program, args);
+        if (!proc.waitForStarted(5000)) return;
+        const QJsonObject req{
+            {QStringLiteral("tool"), QStringLiteral("inspect_widgets")},
+            {QStringLiteral("source"), path},
+            {QStringLiteral("page"), -1},
+        };
+        proc.write(QJsonDocument(req).toJson(QJsonDocument::Compact));
+        proc.closeWriteChannel();
+        if (!proc.waitForFinished(15000)) {
+            proc.kill();
+            return;
+        }
+        if (!token || token->load(std::memory_order_relaxed) != gen) return;
+        if (proc.exitCode() != 0 || proc.exitStatus() != QProcess::NormalExit) return;
+        const QJsonObject reply = QJsonDocument::fromJson(proc.readAllStandardOutput()).object();
+        const QVector<PdfFormWidget> widgets = parseFormWidgetsJson(reply.value(QStringLiteral("widgets")).toArray());
+        const bool editable = reply.value(QStringLiteral("editable")).toBool(false);
+        QMetaObject::invokeMethod(safeThis.data(), [safeThis, gen, widgets, editable]() {
+            if (safeThis) safeThis->applyFormWidgets(gen, widgets, editable);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void ReaderTab::applyFormWidgets(int gen, const QVector<PdfFormWidget>& widgets, bool editable) {
+    if (gen != formGen_) return;
+    formWidgetCount_ = static_cast<int>(widgets.size());
+    formEditable_ = editable;
+    if (canvas_) {
+        canvas_->setFormWidgets(widgets, editable);
+    }
+    updateInfoBanner();
+    emit tabUpdated();
 }
 
 void ReaderTab::openAnnotationManager() {
@@ -2142,6 +2384,24 @@ void MainWindow::setupUi() {
         }
     });
 
+    signStampAct_ = new QAction(fluentIcon(QStringLiteral("signature")), QStringLiteral("서명/도장 삽입..."), this);
+    signStampAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
+    signStampAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(signStampAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) {
+            tab->startSignaturePlacement();
+        }
+    });
+
+    formHighlightAct_ = new QAction(fluentIcon(QStringLiteral("form_field")), QStringLiteral("양식 필드 강조"), this);
+    formHighlightAct_->setCheckable(true);
+    formHighlightAct_->setChecked(true);
+    connect(formHighlightAct_, &QAction::toggled, this, [this](bool on) {
+        if (auto* tab = currentTab()) {
+            tab->setFormHighlightEnabled(on);
+        }
+    });
+
     annotManagerAct_ = new QAction(fluentIcon(QStringLiteral("notes")), QStringLiteral("주석 관리..."), this);
     annotManagerAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M));
     annotManagerAct_->setShortcutContext(Qt::WindowShortcut);
@@ -2700,6 +2960,8 @@ void MainWindow::buildMenus() {
     editMenu->addSeparator();
     editMenu->addAction(highlightAct_);
     editMenu->addAction(noteAct_);
+    editMenu->addAction(signStampAct_);
+    editMenu->addAction(formHighlightAct_);
     editMenu->addAction(annotManagerAct_);
     editMenu->addAction(addBookmarkAct_);
     editMenu->addSeparator();
@@ -4747,6 +5009,15 @@ void MainWindow::syncToolbar() {
     if (copyReadingOrderAct_) copyReadingOrderAct_->setEnabled(hasDoc);
     if (highlightAct_) highlightAct_->setEnabled(hasDoc);
     if (noteAct_) noteAct_->setEnabled(hasDoc);
+    if (signStampAct_) signStampAct_->setEnabled(editablePdf);
+    if (formHighlightAct_) {
+        formHighlightAct_->setEnabled(editablePdf);
+        if (tab) {
+            formHighlightAct_->blockSignals(true);
+            formHighlightAct_->setChecked(tab->isFormHighlightEnabled());
+            formHighlightAct_->blockSignals(false);
+        }
+    }
     if (annotManagerAct_) annotManagerAct_->setEnabled(hasDoc);
     if (addBookmarkAct_) addBookmarkAct_->setEnabled(hasDoc);
     selectAllAct_->setEnabled(hasDoc);

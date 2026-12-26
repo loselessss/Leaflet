@@ -2,6 +2,9 @@
 
 ## Unreleased (1.42.1)
 
+- Added **direct PDF form (AcroForm) filling and saving** in both Reader and Editor: click text fields (including Korean and multiline), checkboxes, radio buttons, combo boxes, and list boxes directly on the page to edit and save, with a compact form info banner and field highlight toggle.
+- Added **Signature / Stamp insertion** (`Ctrl+Shift+S` in Reader, **서명/도장** button in Editor) featuring pen drawing, image upload with automatic white-background transparency and margin trimming, a saved signature/stamp library, opacity control, live drag-to-place preview (hold `Shift` for free aspect), one-click signature-field signing, and full Undo/Redo integration in the Editor.
+
 ## 1.42.0 - 2026-12-25
 
 - Added **direct GPU rendering for password-protected PDFs** using anonymous memory pipes (no plaintext temp files or Home preview PNG caches) and Windows CNG `AES-256-GCM` encrypted SQLite disk caching for faster reopening of user-password documents.

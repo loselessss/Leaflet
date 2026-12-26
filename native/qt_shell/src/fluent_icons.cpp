@@ -566,6 +566,33 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         line(7.4, 9.2, 16.6, 9.2);
         line(7.4, 12.4, 16.6, 12.4);
         line(7.4, 15.6, 13.4, 15.6);
+    } else if (name == QLatin1String("signature")) {
+        // Signature baseline + flowing stroke + fountain pen nib
+        line(3.5, 19.2, 20.5, 19.2);
+        QPainterPath sig(QPointF(4.0, 15.5));
+        sig.cubicTo(QPointF(5.5, 10.5), QPointF(8.0, 10.8), QPointF(7.6, 15.8));
+        sig.cubicTo(QPointF(7.4, 17.5), QPointF(10.0, 13.2), QPointF(11.4, 13.8));
+        sig.cubicTo(QPointF(12.2, 14.2), QPointF(11.8, 16.2), QPointF(14.8, 15.5));
+        painter->drawPath(sig);
+
+        QPainterPath penBody(QPointF(13.2, 13.0));
+        penBody.lineTo(18.6, 5.0);
+        penBody.lineTo(20.6, 6.4);
+        penBody.lineTo(15.2, 14.4);
+        penBody.lineTo(12.5, 15.2);
+        penBody.closeSubpath();
+        painter->fillPath(penBody, softFill);
+        painter->drawPath(penBody);
+    } else if (name == QLatin1String("form_field")) {
+        QPainterPath box;
+        box.addRoundedRect(QRectF(2.8, 6.2, 18.4, 11.6), 2.5, 2.5);
+        painter->fillPath(box, softFill);
+        painter->drawPath(box);
+        painter->setPen(thinPen);
+        line(6.8, 9.2, 6.8, 14.8);
+        line(5.4, 9.2, 8.2, 9.2);
+        line(5.4, 14.8, 8.2, 14.8);
+        line(10.4, 12.0, 17.8, 12.0);
     }
 
     painter->restore();

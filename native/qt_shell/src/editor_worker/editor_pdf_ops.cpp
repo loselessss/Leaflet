@@ -1296,6 +1296,326 @@ void insertOcrText(pdf_document* doc, int pageIndex, const QJsonArray& items) {
     }
 }
 
+// --- AcroForm widget inspection & editing -----------------------------------
+
+QString widgetTypeToString(enum pdf_widget_type t) {
+    switch (t) {
+    case PDF_WIDGET_TYPE_TEXT: return QStringLiteral("text");
+    case PDF_WIDGET_TYPE_CHECKBOX: return QStringLiteral("checkbox");
+    case PDF_WIDGET_TYPE_RADIOBUTTON: return QStringLiteral("radio");
+    case PDF_WIDGET_TYPE_COMBOBOX: return QStringLiteral("combobox");
+    case PDF_WIDGET_TYPE_LISTBOX: return QStringLiteral("listbox");
+    case PDF_WIDGET_TYPE_BUTTON: return QStringLiteral("button");
+    case PDF_WIDGET_TYPE_SIGNATURE: return QStringLiteral("signature");
+    default: return QStringLiteral("unknown");
+    }
+}
+
+QString widgetOnStateName(pdf_obj* wObj) {
+    if (!wObj) return QStringLiteral("Yes");
+    try {
+        pdf_obj* onObj = mupdf::ll_pdf_button_field_on_state(wObj);
+        if (onObj) {
+            const char* n = mupdf::ll_pdf_to_name(onObj);
+            if (n && n[0] != '\0' && std::strcmp(n, "Off") != 0) {
+                return QString::fromUtf8(n);
+            }
+        }
+    } catch (...) {}
+    pdf_obj* ap = mupdf::ll_pdf_dict_gets(wObj, "AP");
+    pdf_obj* apN = ap ? mupdf::ll_pdf_dict_gets(ap, "N") : nullptr;
+    if (apN && mupdf::ll_pdf_is_dict(apN)) {
+        const int len = mupdf::ll_pdf_dict_len(apN);
+        for (int i = 0; i < len; ++i) {
+            pdf_obj* k = mupdf::ll_pdf_dict_get_key(apN, i);
+            const char* kn = k ? mupdf::ll_pdf_to_name(k) : nullptr;
+            if (kn && kn[0] != '\0' && std::strcmp(kn, "Off") != 0) {
+                return QString::fromUtf8(kn);
+            }
+        }
+    }
+    return QStringLiteral("Yes");
+}
+
+bool isButtonWidgetChecked(pdf_obj* wObj, const QString& onState, const QString& value) {
+    if (wObj) {
+        pdf_obj* asObj = mupdf::ll_pdf_dict_gets(wObj, "AS");
+        if (asObj) {
+            const char* asName = mupdf::ll_pdf_to_name(asObj);
+            if (asName && asName[0] != '\0') {
+                return std::strcmp(asName, "Off") != 0;
+            }
+        }
+    }
+    return !value.isEmpty() && value != QLatin1String("Off") && value == onState;
+}
+
+void ensureAcroFormCjkFont(pdf_document* doc, pdf_obj* wObj) {
+    pdf_obj* root = mupdf::ll_pdf_dict_gets(mupdf::ll_pdf_trailer(doc), "Root");
+    if (!root) return;
+    pdf_obj* acro = mupdf::ll_pdf_dict_gets(root, "AcroForm");
+    if (!acro || !mupdf::ll_pdf_is_dict(acro)) {
+        acro = mupdf::ll_pdf_dict_puts_dict(root, "AcroForm", 4);
+    }
+    pdf_obj* dr = mupdf::ll_pdf_dict_gets(acro, "DR");
+    if (!dr || !mupdf::ll_pdf_is_dict(dr)) {
+        dr = mupdf::ll_pdf_dict_puts_dict(acro, "DR", 2);
+    }
+    pdf_obj* fonts = mupdf::ll_pdf_dict_gets(dr, "Font");
+    if (!fonts || !mupdf::ll_pdf_is_dict(fonts)) {
+        fonts = mupdf::ll_pdf_dict_puts_dict(dr, "Font", 4);
+    }
+    if (!mupdf::ll_pdf_dict_gets(fonts, "LflKor")) {
+        FontGuard f(mupdf::ll_fz_new_cjk_font(FZ_ADOBE_KOREA));
+        ObjGuard fontObj(mupdf::ll_pdf_add_cjk_font(doc, f.get(), FZ_ADOBE_KOREA, 0, 0));
+        mupdf::ll_pdf_dict_puts(fonts, "LflKor", fontObj.get());
+    }
+
+    QString existingDa;
+    try {
+        ObjGuard daKey(mupdf::ll_pdf_new_name("DA"));
+        pdf_obj* daObj = mupdf::ll_pdf_dict_get_inheritable(wObj, daKey.get());
+        if (daObj && mupdf::ll_pdf_is_string(daObj)) {
+            const char* raw = mupdf::ll_pdf_to_str_buf(daObj);
+            if (raw) existingDa = QString::fromLatin1(raw);
+        }
+    } catch (...) {}
+
+    QString sizeStr = QStringLiteral("0");
+    QString colorStr = QStringLiteral("0 g");
+    if (!existingDa.isEmpty()) {
+        if (existingDa.contains(QStringLiteral("/LflKor"))) {
+            return;
+        }
+        const QRegularExpression tfRe(QStringLiteral(R"(/[^\s]+\s+([0-9]+(?:\.[0-9]+)?)\s+Tf\s*(.*))"));
+        const auto m = tfRe.match(existingDa);
+        if (m.hasMatch()) {
+            sizeStr = m.captured(1);
+            const QString tail = m.captured(2).trimmed();
+            if (!tail.isEmpty()) colorStr = tail;
+        }
+    }
+    const QByteArray newDa = QStringLiteral("/LflKor %1 Tf %2").arg(sizeStr, colorStr).toLatin1();
+    mupdf::ll_pdf_dict_puts_drop(wObj, "DA", mupdf::ll_pdf_new_string(newDa.constData(), static_cast<size_t>(newDa.size())));
+}
+
+void applyFormField(pdf_document* doc, const QJsonObject& op) {
+    const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
+    validatePageIndex(doc, pageIdx);
+    const int targetXref = op.value(QStringLiteral("xref")).toInt(0);
+    const QString targetName = op.value(QStringLiteral("name")).toString();
+
+    PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
+    pdf_annot* target = nullptr;
+    for (pdf_annot* w = mupdf::ll_pdf_first_widget(page.get()); w; w = mupdf::ll_pdf_next_widget(w)) {
+        pdf_obj* wObj = mupdf::ll_pdf_annot_obj(w);
+        const int xref = wObj ? mupdf::ll_pdf_to_num(wObj) : 0;
+        if (targetXref > 0 && xref == targetXref) {
+            target = w;
+            break;
+        }
+        if (targetXref <= 0 && !targetName.isEmpty() && wObj) {
+            const QString wName = QString::fromStdString(mupdf::ll_pdf_load_field_name2(wObj));
+            if (wName == targetName) {
+                target = w;
+                break;
+            }
+        }
+    }
+    if (!target) {
+        fail(QStringLiteral("양식 필드를 찾을 수 없습니다."));
+    }
+    const int flags = mupdf::ll_pdf_annot_field_flags(target);
+    if (mupdf::ll_pdf_widget_is_readonly(target) || (flags & PDF_FIELD_IS_READ_ONLY)) {
+        fail(QStringLiteral("읽기 전용 양식 필드는 수정할 수 없습니다."));
+    }
+
+    pdf_obj* wObj = mupdf::ll_pdf_annot_obj(target);
+    const enum pdf_widget_type wtype = mupdf::ll_pdf_widget_type(target);
+    if (wtype == PDF_WIDGET_TYPE_TEXT) {
+        const QString value = op.value(QStringLiteral("value")).toString();
+        if (!isAsciiOnly(value) && wObj) {
+            ensureAcroFormCjkFont(doc, wObj);
+        }
+        const std::string utf8 = toUtf8(value);
+        mupdf::ll_pdf_set_annot_field_value(doc, target, utf8.c_str(), 1);
+    } else if (wtype == PDF_WIDGET_TYPE_CHECKBOX) {
+        if (op.value(QStringLiteral("toggle")).toBool(false)) {
+            mupdf::ll_pdf_toggle_widget(target);
+        } else if (op.contains(QStringLiteral("checked"))) {
+            const bool checked = op.value(QStringLiteral("checked")).toBool(false);
+            const QString state = checked ? widgetOnStateName(wObj) : QStringLiteral("Off");
+            const std::string utf8 = toUtf8(state);
+            mupdf::ll_pdf_set_annot_field_value(doc, target, utf8.c_str(), 1);
+        } else {
+            const std::string utf8 = toUtf8(op.value(QStringLiteral("value")).toString());
+            mupdf::ll_pdf_set_annot_field_value(doc, target, utf8.c_str(), 1);
+        }
+    } else if (wtype == PDF_WIDGET_TYPE_RADIOBUTTON) {
+        const QString onState = widgetOnStateName(wObj);
+        const char* curValRaw = mupdf::ll_pdf_annot_field_value(target);
+        const QString curVal = curValRaw ? QString::fromUtf8(curValRaw) : QString();
+        const bool isChecked = isButtonWidgetChecked(wObj, onState, curVal);
+        if (op.value(QStringLiteral("toggle")).toBool(false) ||
+            (op.value(QStringLiteral("checked")).toBool(true) && !isChecked)) {
+            mupdf::ll_pdf_toggle_widget(target);
+        }
+    } else if (wtype == PDF_WIDGET_TYPE_COMBOBOX || wtype == PDF_WIDGET_TYPE_LISTBOX) {
+        const QString value = op.value(QStringLiteral("value")).toString();
+        if (!isAsciiOnly(value) && wObj) {
+            ensureAcroFormCjkFont(doc, wObj);
+        }
+        if (value.isEmpty()) {
+            mupdf::ll_pdf_set_annot_field_value(doc, target, "", 1);
+        } else {
+            const std::string utf8 = toUtf8(value);
+            const char* arr[1] = {utf8.c_str()};
+            mupdf::ll_pdf_choice_widget_set_value(target, 1, arr);
+        }
+    } else {
+        fail(QStringLiteral("이 양식 필드 유형은 직접 입력을 지원하지 않습니다."));
+    }
+
+    mupdf::ll_pdf_update_widget(target);
+    mupdf::ll_pdf_update_page(page.get());
+    try {
+        mupdf::ll_pdf_calculate_form(doc);
+    } catch (...) {}
+}
+
+// --- Signature / Stamp image overlay ----------------------------------------
+
+void removeWhiteBackgroundInPlace(QImage& img, int threshold) {
+    if (img.isNull()) return;
+    if (img.format() != QImage::Format_RGBA8888) {
+        img = img.convertToFormat(QImage::Format_RGBA8888);
+    }
+    const int thresh = qBound(150, threshold, 252);
+    const int feather = 28;
+    const int w = img.width();
+    const int h = img.height();
+    for (int y = 0; y < h; ++y) {
+        uchar* row = img.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            uchar* px = row + x * 4;
+            const int r = px[0];
+            const int g = px[1];
+            const int b = px[2];
+            const int a = px[3];
+            if (a == 0) continue;
+            const double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            const int sat = std::max({r, g, b}) - std::min({r, g, b});
+            if (lum >= thresh && sat <= 32) {
+                px[3] = 0;
+            } else if (lum >= thresh - feather && sat <= 42) {
+                const double t = qBound(0.0, (static_cast<double>(thresh) - lum) / static_cast<double>(feather), 1.0);
+                px[3] = static_cast<uchar>(std::lround(a * t));
+            }
+        }
+    }
+}
+
+QByteArray allocateUniqueXObjectName(pdf_obj* xobjDict, const char* prefix) {
+    for (int i = 0; i < 10000; ++i) {
+        const QByteArray name = QByteArray(prefix) + QByteArray::number(i);
+        if (!mupdf::ll_pdf_dict_gets(xobjDict, name.constData())) {
+            return name;
+        }
+    }
+    fail(QStringLiteral("이미지 리소스 이름을 할당할 수 없습니다."));
+}
+
+void stampImageOverlay(pdf_document* doc, const QJsonObject& op) {
+    const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
+    validatePageIndex(doc, pageIdx);
+    const QJsonArray rectArr = op.value(QStringLiteral("rect")).toArray();
+    if (rectArr.size() < 4) {
+        fail(QStringLiteral("서명/도장 배치 영역이 올바르지 않습니다."));
+    }
+    const double x0 = rectArr[0].toDouble();
+    const double y0 = rectArr[1].toDouble();
+    const double x1 = rectArr[2].toDouble();
+    const double y1 = rectArr[3].toDouble();
+    if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) ||
+        x1 <= x0 + 1.0 || y1 <= y0 + 1.0) {
+        fail(QStringLiteral("서명/도장 배치 영역이 너무 작거나 올바르지 않습니다."));
+    }
+    const double opacity = qBound(0.05, op.value(QStringLiteral("opacity")).toDouble(1.0), 1.0);
+
+    QImage img;
+    const QString b64 = op.value(QStringLiteral("image_base64")).toString();
+    if (!b64.isEmpty()) {
+        const QByteArray raw = QByteArray::fromBase64(b64.toLatin1());
+        if (!img.loadFromData(raw)) {
+            fail(QStringLiteral("서명/도장 이미지 데이터를 읽을 수 없습니다."));
+        }
+    } else {
+        const QString imgPath = op.value(QStringLiteral("image_path")).toString();
+        if (imgPath.isEmpty() || !img.load(imgPath)) {
+            fail(QStringLiteral("서명/도장 이미지 파일을 열 수 없습니다."));
+        }
+    }
+    if (img.isNull() || img.width() < 1 || img.height() < 1) {
+        fail(QStringLiteral("서명/도장 이미지가 비어 있습니다."));
+    }
+    img = img.convertToFormat(QImage::Format_RGBA8888);
+    if (op.value(QStringLiteral("remove_white_bg")).toBool(false)) {
+        removeWhiteBackgroundInPlace(img, op.value(QStringLiteral("bg_threshold")).toInt(232));
+    }
+
+    QByteArray pngBytes;
+    {
+        QBuffer qbuf(&pngBytes);
+        qbuf.open(QIODevice::WriteOnly);
+        if (!img.save(&qbuf, "PNG")) {
+            fail(QStringLiteral("서명/도장 이미지를 PNG로 변환할 수 없습니다."));
+        }
+    }
+
+    BufGuard buf(mupdf::ll_fz_new_buffer_from_copied_data(
+        reinterpret_cast<const unsigned char*>(pngBytes.constData()),
+        static_cast<size_t>(pngBytes.size())));
+    ImageGuard fzImg(mupdf::ll_fz_new_image_from_buffer(buf.get()));
+    ObjGuard imgRef(mupdf::ll_pdf_add_image(doc, fzImg.get()));
+
+    PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
+    const fz_matrix inv = displayToPdfMatrix(page.get());
+    page.reset();
+
+    pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIdx);
+    pdf_obj* res = mupdf::ll_pdf_dict_gets(pageObj, "Resources");
+    if (!res || !mupdf::ll_pdf_is_dict(res)) {
+        res = mupdf::ll_pdf_dict_puts_dict(pageObj, "Resources", 4);
+    }
+    pdf_obj* xobjDict = mupdf::ll_pdf_dict_gets(res, "XObject");
+    if (!xobjDict || !mupdf::ll_pdf_is_dict(xobjDict)) {
+        xobjDict = mupdf::ll_pdf_dict_puts_dict(res, "XObject", 4);
+    }
+    const QByteArray imRes = allocateUniqueXObjectName(xobjDict, "LflSig");
+    mupdf::ll_pdf_dict_puts(xobjDict, imRes.constData(), imgRef.get());
+
+    const fz_point pLL = xformPt({static_cast<float>(x0), static_cast<float>(y1)}, inv);
+    const fz_point pLR = xformPt({static_cast<float>(x1), static_cast<float>(y1)}, inv);
+    const fz_point pUL = xformPt({static_cast<float>(x0), static_cast<float>(y0)}, inv);
+    const double a = pLR.x - pLL.x;
+    const double b = pLR.y - pLL.y;
+    const double c = pUL.x - pLL.x;
+    const double d = pUL.y - pLL.y;
+    const double e = pLL.x;
+    const double f = pLL.y;
+
+    QByteArray stream;
+    if (opacity < 0.999) {
+        const QByteArray gsRes = ensureExtGStateOpacity(doc, pageObj, opacity);
+        stream += "/" + gsRes + " gs\n";
+    }
+    stream += formatDouble(a) + " " + formatDouble(b) + " " +
+              formatDouble(c) + " " + formatDouble(d) + " " +
+              formatDouble(e) + " " + formatDouble(f) + " cm\n";
+    stream += "/" + imRes + " Do\n";
+    appendOverlayStream(doc, pageObj, stream);
+}
+
 void applyOperation(pdf_document* doc, const QJsonObject& op) {
     const QString action = op.value(QStringLiteral("action")).toString();
     const int pageCount = mupdf::ll_pdf_count_pages(doc);
@@ -1448,6 +1768,20 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
                      op.value(QStringLiteral("fontsize")).toDouble(42.0),
                      op.value(QStringLiteral("opacity")).toDouble(0.2),
                      op.value(QStringLiteral("angle")).toDouble(-35.0));
+        return;
+    }
+    if (action == QLatin1String("set_form_field")) {
+        applyFormField(doc, op);
+        return;
+    }
+    if (action == QLatin1String("fill_form")) {
+        for (const auto& fv : op.value(QStringLiteral("fields")).toArray()) {
+            applyFormField(doc, fv.toObject());
+        }
+        return;
+    }
+    if (action == QLatin1String("stamp_image")) {
+        stampImageOverlay(doc, op);
         return;
     }
 
@@ -1828,6 +2162,92 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         if (count < 1) fail(QStringLiteral("이미지에서 PDF 페이지를 만들지 못했습니다."));
         savePdfAtomic(doc.get(), output, defaultWriteOpts(3, true));
         return QJsonObject{{QStringLiteral("output"), output}, {QStringLiteral("pages"), count}};
+    }
+
+    if (tool == QLatin1String("inspect_widgets")) {
+        const QString source = req.value(QStringLiteral("source")).toString();
+        const int targetPage = req.value(QStringLiteral("page")).toInt(-1);
+        const std::string utf8Src = toUtf8(source);
+        DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        if (isDocEncrypted(doc.get())) {
+            return QJsonObject{
+                {QStringLiteral("widgets"), QJsonArray{}},
+                {QStringLiteral("has_widgets"), false},
+                {QStringLiteral("editable"), false},
+                {QStringLiteral("encrypted"), true},
+            };
+        }
+        const bool editable = mupdf::ll_pdf_has_permission(doc.get(), FZ_PERMISSION_EDIT) != 0;
+        const QJsonArray ops = req.value(QStringLiteral("operations")).toArray();
+        if (!ops.isEmpty()) {
+            ensureEditable(doc.get());
+            for (const auto& opVal : ops) {
+                applyOperation(doc.get(), opVal.toObject());
+            }
+        }
+        const int pageCount = mupdf::ll_pdf_count_pages(doc.get());
+        const int startPage = (targetPage >= 0) ? targetPage : 0;
+        const int endPage = (targetPage >= 0) ? std::min(pageCount, targetPage + 1) : pageCount;
+        QJsonArray arr;
+        for (int p = startPage; p < endPage; ++p) {
+            PageGuard page(mupdf::ll_pdf_load_page(doc.get(), p));
+            for (pdf_annot* w = mupdf::ll_pdf_first_widget(page.get()); w; w = mupdf::ll_pdf_next_widget(w)) {
+                pdf_obj* wObj = mupdf::ll_pdf_annot_obj(w);
+                const int xref = wObj ? mupdf::ll_pdf_to_num(wObj) : 0;
+                const enum pdf_widget_type wtype = mupdf::ll_pdf_widget_type(w);
+                const QString typeStr = widgetTypeToString(wtype);
+                const fz_rect r = mupdf::ll_pdf_bound_widget(w);
+                const int flags = mupdf::ll_pdf_annot_field_flags(w);
+                const bool readonly = mupdf::ll_pdf_widget_is_readonly(w) != 0 ||
+                                      ((flags & PDF_FIELD_IS_READ_ONLY) != 0);
+                const QString name = wObj ? QString::fromStdString(mupdf::ll_pdf_load_field_name2(wObj)) : QString();
+                const char* labelRaw = mupdf::ll_pdf_annot_field_label(w);
+                const QString label = labelRaw ? QString::fromUtf8(labelRaw) : QString();
+                const char* valRaw = mupdf::ll_pdf_annot_field_value(w);
+                const QString value = valRaw ? QString::fromUtf8(valRaw) : QString();
+
+                QJsonObject obj{
+                    {QStringLiteral("page"), p},
+                    {QStringLiteral("xref"), xref},
+                    {QStringLiteral("name"), name},
+                    {QStringLiteral("label"), label},
+                    {QStringLiteral("type"), typeStr},
+                    {QStringLiteral("rect"), QJsonArray{r.x0, r.y0, r.x1, r.y1}},
+                    {QStringLiteral("flags"), flags},
+                    {QStringLiteral("readonly"), readonly},
+                    {QStringLiteral("required"), (flags & PDF_FIELD_IS_REQUIRED) != 0},
+                    {QStringLiteral("multiline"), wtype == PDF_WIDGET_TYPE_TEXT && ((flags & PDF_TX_FIELD_IS_MULTILINE) != 0)},
+                    {QStringLiteral("password"), wtype == PDF_WIDGET_TYPE_TEXT && ((flags & PDF_TX_FIELD_IS_PASSWORD) != 0)},
+                    {QStringLiteral("max_len"), wtype == PDF_WIDGET_TYPE_TEXT ? mupdf::ll_pdf_text_widget_max_len(w) : 0},
+                    {QStringLiteral("editable_combo"), wtype == PDF_WIDGET_TYPE_COMBOBOX && ((flags & PDF_CH_FIELD_IS_EDIT) != 0)},
+                    {QStringLiteral("multiselect"), wtype == PDF_WIDGET_TYPE_LISTBOX && (mupdf::ll_pdf_choice_widget_is_multiselect(w) != 0)},
+                    {QStringLiteral("value"), value},
+                };
+                if (wtype == PDF_WIDGET_TYPE_CHECKBOX || wtype == PDF_WIDGET_TYPE_RADIOBUTTON) {
+                    const QString onState = widgetOnStateName(wObj);
+                    obj.insert(QStringLiteral("on_state"), onState);
+                    obj.insert(QStringLiteral("checked"), isButtonWidgetChecked(wObj, onState, value));
+                } else if (wtype == PDF_WIDGET_TYPE_COMBOBOX || wtype == PDF_WIDGET_TYPE_LISTBOX) {
+                    QJsonArray opts;
+                    for (const auto& s : mupdf::ll_pdf_choice_widget_options2(w, 0)) {
+                        opts.append(QString::fromUtf8(s.c_str()));
+                    }
+                    QJsonArray expOpts;
+                    for (const auto& s : mupdf::ll_pdf_choice_widget_options2(w, 1)) {
+                        expOpts.append(QString::fromUtf8(s.c_str()));
+                    }
+                    obj.insert(QStringLiteral("options"), opts);
+                    obj.insert(QStringLiteral("export_options"), expOpts);
+                }
+                arr.append(obj);
+            }
+        }
+        return QJsonObject{
+            {QStringLiteral("widgets"), arr},
+            {QStringLiteral("has_widgets"), !arr.isEmpty()},
+            {QStringLiteral("editable"), editable},
+            {QStringLiteral("encrypted"), false},
+        };
     }
 
     if (tool == QLatin1String("inspect_spans")) {

@@ -2,15 +2,18 @@
 
 #include "fluent_icons.h"
 #include "fluent_theme.h"
+#include "form_popup.h"
 #include "main_window.h"
 #include "page_organizer_dialog.h"
 #include "pdf_tools_dialogs.h"
+#include "signature_dialog.h"
 #include "window_chrome.h"
 
 #include <QAbstractSpinBox>
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -317,6 +320,9 @@ struct EditorWindow::Impl {
     QAction* clickTextAct = nullptr;
     QAction* addTextAct = nullptr;
     QAction* dragCropAct = nullptr;
+    QAction* stampAct = nullptr;
+    bool hasPendingStamp = false;
+    SignatureResult pendingStamp;
     QAction* pageOrganizerAct = nullptr;
     QAction* cropDialogAct = nullptr;
     QAction* canvasBleedAct = nullptr;
@@ -420,6 +426,7 @@ struct EditorWindow::Impl {
         if (clickTextAct) clickTextAct->setChecked(mode == Dx12Canvas::EditOverlayMode::ClickText);
         if (addTextAct) addTextAct->setChecked(mode == Dx12Canvas::EditOverlayMode::AddText);
         if (dragCropAct) dragCropAct->setChecked(mode == Dx12Canvas::EditOverlayMode::DragCrop);
+        if (stampAct) stampAct->setChecked(mode == Dx12Canvas::EditOverlayMode::PlaceStamp);
         if (selectToolAct) {
             selectToolAct->setChecked(mode == Dx12Canvas::EditOverlayMode::None &&
                                       reader->canvas()->toolMode() == Dx12Canvas::ToolMode::TextSelect);
@@ -437,7 +444,14 @@ struct EditorWindow::Impl {
         } else if (mode == Dx12Canvas::EditOverlayMode::DragCrop) {
             modeBannerLabel->setText(QStringLiteral("드래그 자르기 모드 · 남길 영역을 마우스로 드래그하세요 (ESC로 해제)"));
             modeBanner->setVisible(true);
+        } else if (mode == Dx12Canvas::EditOverlayMode::PlaceStamp) {
+            modeBannerLabel->setText(QStringLiteral("서명/도장 배치 모드 · 클릭하거나 드래그해 배치하세요 (Shift 자유 비율 · ESC로 취소)"));
+            modeBanner->setVisible(true);
         } else {
+            if (hasPendingStamp) {
+                hasPendingStamp = false;
+                reader->canvas()->clearStampPreview();
+            }
             modeBanner->setVisible(false);
         }
     }
@@ -994,6 +1008,7 @@ struct EditorWindow::Impl {
         // 2. Shared ReaderTab canvas (reuses MainWindow's SceneService!)
         reader = new ReaderTab(opts.sceneService, opts.sidebarWidth, opts.cpuDefault,
                                darkTheme, docNight, central);
+        reader->setEmbeddedInEditor(true);
         layout->addWidget(reader, 1);
         self->setCentralWidget(central);
 
@@ -1062,6 +1077,23 @@ struct EditorWindow::Impl {
         QObject::connect(dragCropAct, &QAction::triggered, self, [this](bool on) {
             reader->canvas()->setEditOverlayMode(
                 on ? Dx12Canvas::EditOverlayMode::DragCrop : Dx12Canvas::EditOverlayMode::None);
+        });
+
+        stampAct = new QAction(fluentIcon(QStringLiteral("signature")), QStringLiteral("서명/도장"), self);
+        stampAct->setCheckable(true);
+        stampAct->setToolTip(QStringLiteral("서명 또는 도장을 그려서 배치하거나 이미지로 삽입"));
+        QObject::connect(stampAct, &QAction::triggered, self, [this](bool on) {
+            if (!on) {
+                reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+                return;
+            }
+            stampAct->setChecked(false);
+            SignatureResult res;
+            if (!showSignatureDialog(self, darkTheme, &res)) return;
+            pendingStamp = res;
+            hasPendingStamp = true;
+            reader->canvas()->setStampPreview(res.image, res.opacity);
+            reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::PlaceStamp);
         });
 
         pageOrganizerAct = new QAction(fluentIcon(QStringLiteral("pages")), QStringLiteral("페이지 구성"), self);
@@ -1157,6 +1189,7 @@ struct EditorWindow::Impl {
         editMenu->addAction(clickTextAct);
         editMenu->addAction(addTextAct);
         editMenu->addAction(dragCropAct);
+        editMenu->addAction(stampAct);
 
         auto* toolsMenu = self->menuBar()->addMenu(QStringLiteral("도구(&T)"));
         toolsMenu->addAction(pageOrganizerAct);
@@ -1240,6 +1273,7 @@ struct EditorWindow::Impl {
         addLabeledAction(clickTextAct);
         addLabeledAction(addTextAct);
         addLabeledAction(dragCropAct);
+        addLabeledAction(stampAct);
         commandBar->addSeparator();
 
         addLabeledAction(pageOrganizerAct);
@@ -1396,6 +1430,69 @@ struct EditorWindow::Impl {
                                             norm.top() * 100.0,
                                             (1.0 - norm.right()) * 100.0,
                                             (1.0 - norm.bottom()) * 100.0);
+                         });
+        QObject::connect(reader->canvas(), &Dx12Canvas::stampRectSelected, self,
+                         [this](int page, const QRectF& rect) {
+                             if (!hasPendingStamp) return;
+                             const SignatureResult stamp = pendingStamp;
+                             hasPendingStamp = false;
+                             reader->canvas()->clearStampPreview();
+                             syncModeBanner(Dx12Canvas::EditOverlayMode::None);
+                             if (stamp.image.isNull()) return;
+                             QByteArray pngBytes;
+                             QBuffer buf(&pngBytes);
+                             buf.open(QIODevice::WriteOnly);
+                             if (!stamp.image.save(&buf, "PNG")) return;
+                             applySingleOp(QJsonObject{
+                                 {QStringLiteral("action"), QStringLiteral("stamp_image")},
+                                 {QStringLiteral("page"), page},
+                                 {QStringLiteral("rect"), QJsonArray{rect.left(), rect.top(), rect.right(), rect.bottom()}},
+                                 {QStringLiteral("image_base64"), QString::fromLatin1(pngBytes.toBase64())},
+                                 {QStringLiteral("opacity"), stamp.opacity},
+                             }, page);
+                         });
+        QObject::connect(reader->canvas(), &Dx12Canvas::formWidgetClicked, self,
+                         [this](const PdfFormWidget& widget, const QRect& globalRect) {
+                             if (widget.readonly) return;
+                             if (widget.type == QLatin1String("checkbox")) {
+                                 applySingleOp(QJsonObject{
+                                     {QStringLiteral("action"), QStringLiteral("set_form_field")},
+                                     {QStringLiteral("page"), widget.pageIndex},
+                                     {QStringLiteral("xref"), widget.xref},
+                                     {QStringLiteral("name"), widget.name},
+                                     {QStringLiteral("toggle"), true},
+                                 }, widget.pageIndex);
+                             } else if (widget.type == QLatin1String("radio")) {
+                                 applySingleOp(QJsonObject{
+                                     {QStringLiteral("action"), QStringLiteral("set_form_field")},
+                                     {QStringLiteral("page"), widget.pageIndex},
+                                     {QStringLiteral("xref"), widget.xref},
+                                     {QStringLiteral("name"), widget.name},
+                                     {QStringLiteral("checked"), true},
+                                 }, widget.pageIndex);
+                             } else if (widget.type == QLatin1String("signature")) {
+                                 SignatureResult res;
+                                 if (!showSignatureDialog(self, darkTheme, &res)) return;
+                                 QByteArray pngBytes;
+                                 QBuffer buf(&pngBytes);
+                                 buf.open(QIODevice::WriteOnly);
+                                 if (!res.image.save(&buf, "PNG")) return;
+                                 applySingleOp(QJsonObject{
+                                     {QStringLiteral("action"), QStringLiteral("stamp_image")},
+                                     {QStringLiteral("page"), widget.pageIndex},
+                                     {QStringLiteral("rect"), QJsonArray{widget.rect.left(), widget.rect.top(), widget.rect.right(), widget.rect.bottom()}},
+                                     {QStringLiteral("image_base64"), QString::fromLatin1(pngBytes.toBase64())},
+                                     {QStringLiteral("opacity"), res.opacity},
+                                 }, widget.pageIndex);
+                             } else if (widget.type == QLatin1String("text") ||
+                                        widget.type == QLatin1String("combobox") ||
+                                        widget.type == QLatin1String("listbox")) {
+                                 showFormFieldPopup(
+                                     self, widget, globalRect, darkTheme,
+                                     [this, widget](const QJsonObject& op) {
+                                         applySingleOp(op, widget.pageIndex);
+                                     });
+                             }
                          });
         QObject::connect(reader->canvas(), &Dx12Canvas::pageChanged, self, [this](int) {
             updateTitleAndState();

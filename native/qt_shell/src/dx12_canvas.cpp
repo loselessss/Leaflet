@@ -114,6 +114,12 @@ void Dx12Canvas::setDocument(const QString& path, const PdfInfo& info) {
     activeAnnotPage_ = -1;
     activeAnnotRect_ = QRectF();
     notePlacementMode_ = false;
+    formWidgetsByPage_.clear();
+    formEditable_ = false;
+    hoveredWidgetPage_ = -1;
+    hoveredWidgetXref_ = -1;
+    pressedWidgetValid_ = false;
+    clearStampPreview();
     clearSelection();
     if (isVisible() && width() > 200) {
         pendingInitialFitWidth_ = false;
@@ -153,6 +159,12 @@ void Dx12Canvas::clearDocument() {
     activeAnnotPage_ = -1;
     activeAnnotRect_ = QRectF();
     notePlacementMode_ = false;
+    formWidgetsByPage_.clear();
+    formEditable_ = false;
+    hoveredWidgetPage_ = -1;
+    hoveredWidgetXref_ = -1;
+    pressedWidgetValid_ = false;
+    clearStampPreview();
     clearSelection();
     emitScrollMetrics();
     update();
@@ -192,7 +204,11 @@ void Dx12Canvas::releaseSurfaceResources() {
                 api.destroy_bitmap(n.bitmap);
             }
         }
+        if (stampPreviewBmp_ && api.destroy_bitmap) {
+            api.destroy_bitmap(stampPreviewBmp_);
+        }
     }
+    stampPreviewBmp_ = nullptr;
     sceneCache_.clear();
     baseSceneCache_.clear();
     overviewPage_ = -1;
@@ -1092,18 +1108,82 @@ void Dx12Canvas::setNotePlacementMode(bool enabled) {
 }
 
 void Dx12Canvas::setEditOverlayMode(EditOverlayMode mode) {
-    if (editOverlayMode_ == mode && !cropDragging_) return;
+    if (editOverlayMode_ == mode && !cropDragging_ && !stampDragging_) return;
     editOverlayMode_ = mode;
     cropDragging_ = false;
     cropDragPage_ = -1;
+    stampDragging_ = false;
+    stampDragPage_ = -1;
+    stampHoverPage_ = -1;
+    pressedWidgetValid_ = false;
     if (mode == EditOverlayMode::ClickText) {
         setCursor(Qt::IBeamCursor);
-    } else if (mode == EditOverlayMode::AddText || mode == EditOverlayMode::DragCrop) {
+    } else if (mode == EditOverlayMode::AddText || mode == EditOverlayMode::DragCrop ||
+               mode == EditOverlayMode::PlaceStamp) {
         setCursor(Qt::CrossCursor);
     } else {
         setCursor((toolMode_ == ToolMode::HandPan || spacePressed_) ? Qt::OpenHandCursor : Qt::IBeamCursor);
     }
     emit editOverlayModeChanged(mode);
+    update();
+}
+
+void Dx12Canvas::setFormWidgets(const QVector<PdfFormWidget>& widgets, bool editable) {
+    formWidgetsByPage_.clear();
+    for (const PdfFormWidget& w : widgets) {
+        if (w.rect.isValid() && !w.rect.isEmpty()) {
+            formWidgetsByPage_[w.pageIndex].append(w);
+        }
+    }
+    formEditable_ = editable;
+    hoveredWidgetPage_ = -1;
+    hoveredWidgetXref_ = -1;
+    pressedWidgetValid_ = false;
+    update();
+}
+
+void Dx12Canvas::clearFormWidgets() {
+    if (formWidgetsByPage_.isEmpty() && !formEditable_) return;
+    formWidgetsByPage_.clear();
+    formEditable_ = false;
+    hoveredWidgetPage_ = -1;
+    hoveredWidgetXref_ = -1;
+    pressedWidgetValid_ = false;
+    update();
+}
+
+void Dx12Canvas::setFormHighlightEnabled(bool enabled) {
+    if (formHighlightEnabled_ == enabled) return;
+    formHighlightEnabled_ = enabled;
+    update();
+}
+
+void Dx12Canvas::setStampPreview(const QImage& rgbaImage, double opacity) {
+    const auto& api = loadD2dApi();
+    if (stampPreviewBmp_ && api.isLoaded() && api.destroy_bitmap) {
+        api.destroy_bitmap(stampPreviewBmp_);
+    }
+    stampPreviewBmp_ = nullptr;
+    stampPreviewImg_ = rgbaImage.isNull()
+                           ? QImage()
+                           : rgbaImage.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    stampPreviewOpacity_ = std::clamp(opacity, 0.05, 1.0);
+    stampHoverPage_ = -1;
+    stampDragging_ = false;
+    stampDragPage_ = -1;
+    update();
+}
+
+void Dx12Canvas::clearStampPreview() {
+    const auto& api = loadD2dApi();
+    if (stampPreviewBmp_ && api.isLoaded() && api.destroy_bitmap) {
+        api.destroy_bitmap(stampPreviewBmp_);
+    }
+    stampPreviewBmp_ = nullptr;
+    stampPreviewImg_ = QImage();
+    stampHoverPage_ = -1;
+    stampDragging_ = false;
+    stampDragPage_ = -1;
     update();
 }
 
@@ -1960,6 +2040,35 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
             }
         }
 
+        // Draw AcroForm interactive field highlights.
+        if (formHighlightEnabled_ && !formWidgetsByPage_.isEmpty()) {
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            for (const PageRect& r : visibleRects) {
+                const auto it = formWidgetsByPage_.constFind(r.index);
+                if (it == formWidgetsByPage_.constEnd()) continue;
+                for (const PdfFormWidget& fw : it.value()) {
+                    const QRectF vr = pageRectToViewport(r, fw.rect);
+                    const float x0 = static_cast<float>(vr.left());
+                    const float y0 = static_cast<float>(vr.top());
+                    const float x1 = static_cast<float>(vr.right());
+                    const float y1 = static_cast<float>(vr.bottom());
+                    const bool isHover = (r.index == hoveredWidgetPage_ && fw.xref == hoveredWidgetXref_);
+                    if (fw.readonly || !formEditable_) {
+                        if (api.stroke_rect) {
+                            api.stroke_rect(surface_, x0, y0, x1, y1, 0x5564748Bu, 1.0f);
+                        }
+                    } else {
+                        api.fill_rect(surface_, x0, y0, x1, y1, isHover ? 0x382563EBu : 0x1E2563EBu);
+                        if (api.stroke_rect) {
+                            api.stroke_rect(surface_, x0, y0, x1, y1,
+                                            isHover ? 0xFF2563EBu : 0x882563EBu,
+                                            isHover ? 1.8f : 1.0f);
+                        }
+                    }
+                }
+            }
+        }
+
         // Draw live drag-crop mask and border in editor DragCrop mode.
         if (cropDragging_ && cropDragPage_ >= 0) {
             api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
@@ -1991,6 +2100,77 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                                     0xFF2563EBu, 2.0f);
                 }
                 break;
+            }
+        }
+
+        // Draw live signature / stamp preview under page transform.
+        if (editOverlayMode_ == EditOverlayMode::PlaceStamp && !stampPreviewImg_.isNull() &&
+            api.create_bitmap && api.draw_bitmap) {
+            if (!stampPreviewBmp_) {
+                void* bmp = nullptr;
+                if (api.create_bitmap(
+                        surface_,
+                        stampPreviewImg_.constBits(),
+                        static_cast<std::uint32_t>(stampPreviewImg_.width()),
+                        static_cast<std::uint32_t>(stampPreviewImg_.height()),
+                        static_cast<std::uint32_t>(stampPreviewImg_.bytesPerLine()),
+                        &bmp) >= 0 && bmp) {
+                    stampPreviewBmp_ = bmp;
+                }
+            }
+            const int targetPage = stampDragging_ ? stampDragPage_ : stampHoverPage_;
+            if (stampPreviewBmp_ && targetPage >= 0 && targetPage < pageSizes_.size()) {
+                const QSizeF ps = pageSize(targetPage);
+                const double aspect = (stampPreviewImg_.height() > 0)
+                                          ? (static_cast<double>(stampPreviewImg_.width()) / stampPreviewImg_.height())
+                                          : 1.0;
+                QRectF pr;
+                if (stampDragging_) {
+                    double dx = stampCurrentPagePt_.x() - stampStartPagePt_.x();
+                    double dy = stampCurrentPagePt_.y() - stampStartPagePt_.y();
+                    if (!stampDragFreeform_ && aspect > 0.05) {
+                        const double sx = (dx < 0.0) ? -1.0 : 1.0;
+                        const double sy = (dy < 0.0) ? -1.0 : 1.0;
+                        const double adx = std::fabs(dx);
+                        const double ady = std::fabs(dy);
+                        if (adx / aspect >= ady) {
+                            dy = sy * (adx / aspect);
+                        } else {
+                            dx = sx * (ady * aspect);
+                        }
+                    }
+                    pr = QRectF(stampStartPagePt_, QPointF(stampStartPagePt_.x() + dx, stampStartPagePt_.y() + dy)).normalized();
+                } else {
+                    const double defW = (aspect > 1.35) ? 130.0 : 72.0;
+                    const double defH = defW / std::max(0.05, aspect);
+                    const double x0 = std::clamp(stampHoverPagePt_.x() - defW * 0.5, 0.0, std::max(0.0, ps.width() - defW));
+                    const double y0 = std::clamp(stampHoverPagePt_.y() - defH * 0.5, 0.0, std::max(0.0, ps.height() - defH));
+                    pr = QRectF(x0, y0, std::min(defW, ps.width()), std::min(defH, ps.height()));
+                }
+                if (pr.width() >= 2.0 && pr.height() >= 2.0) {
+                    for (const PageRect& r : visibleRects) {
+                        if (r.index != targetPage) continue;
+                        const SpdfD2DTransform tx = pageTransform(r);
+                        api.set_transform(surface_, tx.m11, tx.m12, tx.m21, tx.m22, tx.dx, tx.dy);
+                        api.draw_bitmap(surface_, stampPreviewBmp_,
+                                        static_cast<float>(pr.left()),
+                                        static_cast<float>(pr.top()),
+                                        static_cast<float>(pr.right()),
+                                        static_cast<float>(pr.bottom()),
+                                        static_cast<float>(stampPreviewOpacity_), 1u);
+                        api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                        if (api.stroke_rect) {
+                            const QRectF vr = pageRectToViewport(r, pr);
+                            api.stroke_rect(surface_,
+                                            static_cast<float>(vr.left()),
+                                            static_cast<float>(vr.top()),
+                                            static_cast<float>(vr.right()),
+                                            static_cast<float>(vr.bottom()),
+                                            0xFF2563EBu, 1.5f);
+                        }
+                        break;
+                    }
+                }
             }
         }
 
@@ -2344,10 +2524,39 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
                 cropStartPagePt_ = pagePt;
                 cropCurrentPagePt_ = pagePt;
                 update();
+            } else if (editOverlayMode_ == EditOverlayMode::PlaceStamp) {
+                stampDragging_ = true;
+                stampDragFreeform_ = (event->modifiers() & Qt::ShiftModifier) != 0;
+                stampDragPage_ = pageIdx;
+                stampStartPagePt_ = pagePt;
+                stampCurrentPagePt_ = pagePt;
+                stampHoverPage_ = pageIdx;
+                stampHoverPagePt_ = pagePt;
+                update();
             }
         }
         event->accept();
         return;
+    }
+    if (event->button() == Qt::LeftButton && editOverlayMode_ == EditOverlayMode::None &&
+        !notePlacementMode_ && formEditable_ && !spacePressed_ && toolMode_ != ToolMode::HandPan &&
+        !(event->modifiers() & Qt::ControlModifier)) {
+        int pageIdx = -1;
+        QPointF pagePt;
+        if (viewportToPagePoint(event->position(), pageIdx, pagePt)) {
+            const auto it = formWidgetsByPage_.constFind(pageIdx);
+            if (it != formWidgetsByPage_.constEnd()) {
+                for (const PdfFormWidget& fw : it.value()) {
+                    if (!fw.readonly && fw.rect.adjusted(-1.5, -1.5, 1.5, 1.5).contains(pagePt)) {
+                        pressedWidgetValid_ = true;
+                        pressedWidget_ = fw;
+                        pressedWidgetVp_ = event->position();
+                        event->accept();
+                        return;
+                    }
+                }
+            }
+        }
     }
     const bool linkActive = (event->button() == Qt::LeftButton) &&
                             ((toolMode_ == ToolMode::HandPan) || (event->modifiers() & Qt::ControlModifier));
@@ -2398,6 +2607,33 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
 }
 
 void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
+    if (editOverlayMode_ == EditOverlayMode::PlaceStamp) {
+        if (stampDragging_ && stampDragPage_ >= 0) {
+            stampDragFreeform_ = (event->modifiers() & Qt::ShiftModifier) != 0;
+            for (const PageRect& r : computeLayout()) {
+                if (r.index != stampDragPage_) continue;
+                const QPointF p = viewportToPage(r, event->position());
+                const QSizeF ps = pageSize(stampDragPage_);
+                stampCurrentPagePt_ = QPointF(
+                    std::clamp(p.x(), 0.0, ps.width()),
+                    std::clamp(p.y(), 0.0, ps.height()));
+                update();
+                break;
+            }
+        } else {
+            int pageIdx = -1;
+            QPointF pagePt;
+            if (viewportToPagePoint(event->position(), pageIdx, pagePt)) {
+                stampHoverPage_ = pageIdx;
+                stampHoverPagePt_ = pagePt;
+            } else {
+                stampHoverPage_ = -1;
+            }
+            update();
+        }
+        event->accept();
+        return;
+    }
     if (cropDragging_ && cropDragPage_ >= 0) {
         for (const PageRect& r : computeLayout()) {
             if (r.index != cropDragPage_) continue;
@@ -2432,6 +2668,37 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
         event->accept();
         return;
     }
+    if (!notePlacementMode_ && editOverlayMode_ == EditOverlayMode::None && formEditable_ &&
+        !formWidgetsByPage_.isEmpty() && !panning_ && !selecting_) {
+        int pageIdx = -1;
+        QPointF pagePt;
+        int hitPage = -1;
+        int hitXref = -1;
+        QString hitType;
+        if (viewportToPagePoint(event->position(), pageIdx, pagePt)) {
+            const auto it = formWidgetsByPage_.constFind(pageIdx);
+            if (it != formWidgetsByPage_.constEnd()) {
+                for (const PdfFormWidget& fw : it.value()) {
+                    if (!fw.readonly && fw.rect.adjusted(-1.5, -1.5, 1.5, 1.5).contains(pagePt)) {
+                        hitPage = pageIdx;
+                        hitXref = fw.xref;
+                        hitType = fw.type;
+                        break;
+                    }
+                }
+            }
+        }
+        if (hitPage != hoveredWidgetPage_ || hitXref != hoveredWidgetXref_) {
+            hoveredWidgetPage_ = hitPage;
+            hoveredWidgetXref_ = hitXref;
+            if (hitPage >= 0) {
+                setCursor(hitType == QLatin1String("text") ? Qt::IBeamCursor : Qt::PointingHandCursor);
+            } else {
+                setCursor((spacePressed_ || toolMode_ == ToolMode::HandPan) ? Qt::OpenHandCursor : Qt::IBeamCursor);
+            }
+            update();
+        }
+    }
     if (!notePlacementMode_ && hasDocument()) {
         const bool canFollow = (toolMode_ == ToolMode::HandPan) ||
                                (event->modifiers() & Qt::ControlModifier);
@@ -2461,6 +2728,71 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
+    if (stampDragging_ && event->button() == Qt::LeftButton) {
+        stampDragging_ = false;
+        const int page = stampDragPage_;
+        stampDragPage_ = -1;
+        if (page >= 0 && page < pageSizes_.size() && !stampPreviewImg_.isNull()) {
+            const QSizeF ps = pageSize(page);
+            const double aspect = (stampPreviewImg_.height() > 0)
+                                      ? (static_cast<double>(stampPreviewImg_.width()) / stampPreviewImg_.height())
+                                      : 1.0;
+            double dx = stampCurrentPagePt_.x() - stampStartPagePt_.x();
+            double dy = stampCurrentPagePt_.y() - stampStartPagePt_.y();
+            if (!stampDragFreeform_ && aspect > 0.05) {
+                const double sx = (dx < 0.0) ? -1.0 : 1.0;
+                const double sy = (dy < 0.0) ? -1.0 : 1.0;
+                const double adx = std::fabs(dx);
+                const double ady = std::fabs(dy);
+                if (adx / aspect >= ady) {
+                    dy = sy * (adx / aspect);
+                } else {
+                    dx = sx * (ady * aspect);
+                }
+            }
+            QRectF pr = QRectF(stampStartPagePt_, QPointF(stampStartPagePt_.x() + dx, stampStartPagePt_.y() + dy)).normalized();
+            if (pr.width() < 8.0 || pr.height() < 8.0) {
+                const double defW = (aspect > 1.35) ? 130.0 : 72.0;
+                const double defH = defW / std::max(0.05, aspect);
+                const double x0 = std::clamp(stampStartPagePt_.x() - defW * 0.5, 0.0, std::max(0.0, ps.width() - defW));
+                const double y0 = std::clamp(stampStartPagePt_.y() - defH * 0.5, 0.0, std::max(0.0, ps.height() - defH));
+                pr = QRectF(x0, y0, std::min(defW, ps.width()), std::min(defH, ps.height()));
+            } else {
+                const double x0 = std::clamp(pr.left(), 0.0, ps.width());
+                const double y0 = std::clamp(pr.top(), 0.0, ps.height());
+                const double x1 = std::clamp(pr.right(), 0.0, ps.width());
+                const double y1 = std::clamp(pr.bottom(), 0.0, ps.height());
+                pr = QRectF(QPointF(x0, y0), QPointF(x1, y1)).normalized();
+            }
+            setEditOverlayMode(EditOverlayMode::None);
+            if (pr.width() >= 2.0 && pr.height() >= 2.0) {
+                emit stampRectSelected(page, pr);
+            }
+        } else {
+            setEditOverlayMode(EditOverlayMode::None);
+        }
+        event->accept();
+        return;
+    }
+    if (pressedWidgetValid_ && event->button() == Qt::LeftButton) {
+        const PdfFormWidget fw = pressedWidget_;
+        const bool shortClick = (event->position() - pressedWidgetVp_).manhattanLength() < 4.0;
+        pressedWidgetValid_ = false;
+        if (shortClick) {
+            QRect globalRect(mapToGlobal(event->position().toPoint()), QSize(180, 28));
+            for (const PageRect& r : computeLayout()) {
+                if (r.index != fw.pageIndex) continue;
+                const QRectF vr = pageRectToViewport(r, fw.rect);
+                globalRect = QRect(mapToGlobal(vr.topLeft().toPoint()),
+                                   QSize(std::max(24, static_cast<int>(std::lround(vr.width()))),
+                                         std::max(20, static_cast<int>(std::lround(vr.height())))));
+                break;
+            }
+            emit formWidgetClicked(fw, globalRect);
+        }
+        event->accept();
+        return;
+    }
     if (cropDragging_ && event->button() == Qt::LeftButton) {
         cropDragging_ = false;
         const int page = cropDragPage_;

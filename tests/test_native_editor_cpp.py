@@ -1,4 +1,5 @@
 """Parity tests for the native C++/Qt 6 leaflet-editor.exe worker."""
+import base64
 import json
 from pathlib import Path
 import subprocess
@@ -358,3 +359,204 @@ class NativeEditorCppTests(unittest.TestCase):
             for stream in (proc.stdin, proc.stdout, proc.stderr):
                 if stream is not None:
                     stream.close()
+
+    def test_acroform_inspect_and_fill_all_widget_types(self):
+        form_pdf = self.root / "form.pdf"
+        filled_pdf = self.root / "form_filled.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=595, height=842)
+
+            w_text = pymupdf.Widget()
+            w_text.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+            w_text.field_name = "name_ko"
+            w_text.rect = pymupdf.Rect(50, 50, 260, 82)
+            w_text.field_value = ""
+            page.add_widget(w_text)
+
+            w_multi = pymupdf.Widget()
+            w_multi.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+            w_multi.field_name = "notes"
+            w_multi.field_flags = pymupdf.PDF_TX_FIELD_IS_MULTILINE
+            w_multi.rect = pymupdf.Rect(50, 95, 260, 155)
+            w_multi.field_value = ""
+            page.add_widget(w_multi)
+
+            w_chk = pymupdf.Widget()
+            w_chk.field_type = pymupdf.PDF_WIDGET_TYPE_CHECKBOX
+            w_chk.field_name = "agree"
+            w_chk.rect = pymupdf.Rect(50, 175, 72, 197)
+            w_chk.field_value = False
+            page.add_widget(w_chk)
+
+            w_combo = pymupdf.Widget()
+            w_combo.field_type = pymupdf.PDF_WIDGET_TYPE_COMBOBOX
+            w_combo.field_name = "dept"
+            w_combo.rect = pymupdf.Rect(50, 220, 240, 248)
+            w_combo.choice_values = ["연구팀", "개발팀", "기획팀"]
+            w_combo.field_value = "연구팀"
+            page.add_widget(w_combo)
+
+            w_list = pymupdf.Widget()
+            w_list.field_type = pymupdf.PDF_WIDGET_TYPE_LISTBOX
+            w_list.field_name = "role"
+            w_list.rect = pymupdf.Rect(50, 265, 240, 325)
+            w_list.choice_values = ["Leader", "Member", "Reviewer"]
+            w_list.field_value = "Leader"
+            page.add_widget(w_list)
+
+            w_ro = pymupdf.Widget()
+            w_ro.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+            w_ro.field_name = "locked"
+            w_ro.field_flags = pymupdf.PDF_FIELD_IS_READ_ONLY
+            w_ro.rect = pymupdf.Rect(50, 345, 240, 372)
+            w_ro.field_value = "fixed"
+            page.add_widget(w_ro)
+
+            w_rad = pymupdf.Widget()
+            w_rad.field_type = pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON
+            w_rad.field_name = "choice"
+            w_rad.rect = pymupdf.Rect(50, 390, 72, 412)
+            w_rad.button_caption = "A"
+            w_rad.field_value = False
+            page.add_widget(w_rad)
+
+            doc.save(form_pdf)
+
+        _, insp = run_editor(dict(tool="inspect_widgets", source=str(form_pdf), page=-1))
+        self.assertTrue(insp["has_widgets"])
+        self.assertTrue(insp["editable"])
+        self.assertFalse(insp["encrypted"])
+        by_name = {w["name"]: w for w in insp["widgets"]}
+        self.assertEqual(by_name["name_ko"]["type"], "text")
+        self.assertTrue(by_name["notes"]["multiline"])
+        self.assertEqual(by_name["agree"]["type"], "checkbox")
+        self.assertFalse(by_name["agree"]["checked"])
+        self.assertEqual(by_name["dept"]["type"], "combobox")
+        self.assertEqual(by_name["dept"]["options"], ["연구팀", "개발팀", "기획팀"])
+        self.assertEqual(by_name["role"]["type"], "listbox")
+        self.assertTrue(by_name["locked"]["readonly"])
+        self.assertEqual(by_name["choice"]["type"], "radio")
+
+        # Readonly update must fail cleanly.
+        rc, err = run_editor(dict(
+            source=str(form_pdf),
+            output=str(filled_pdf),
+            operations=[dict(action="set_form_field", page=0, xref=by_name["locked"]["xref"], value="hacked")],
+        ), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", err)
+
+        # Fill all editable widgets including Korean text.
+        run_editor(dict(
+            source=str(form_pdf),
+            output=str(filled_pdf),
+            operations=[dict(action="fill_form", fields=[
+                dict(action="set_form_field", page=0, xref=by_name["name_ko"]["xref"], value="홍길동 123"),
+                dict(action="set_form_field", page=0, xref=by_name["notes"]["xref"], value="첫 줄\n둘째 줄"),
+                dict(action="set_form_field", page=0, xref=by_name["agree"]["xref"], toggle=True),
+                dict(action="set_form_field", page=0, xref=by_name["dept"]["xref"], value="개발팀"),
+                dict(action="set_form_field", page=0, xref=by_name["role"]["xref"], value="Reviewer"),
+                dict(action="set_form_field", page=0, xref=by_name["choice"]["xref"], checked=True),
+            ])],
+        ))
+
+        _, after = run_editor(dict(tool="inspect_widgets", source=str(filled_pdf), page=0))
+        after_by_name = {w["name"]: w for w in after["widgets"]}
+        self.assertEqual(after_by_name["name_ko"]["value"], "홍길동 123")
+        self.assertEqual(after_by_name["notes"]["value"], "첫 줄\n둘째 줄")
+        self.assertTrue(after_by_name["agree"]["checked"])
+        self.assertEqual(after_by_name["dept"]["value"], "개발팀")
+        self.assertEqual(after_by_name["role"]["value"], "Reviewer")
+        self.assertTrue(after_by_name["choice"]["checked"])
+
+        # Verify Korean text and checkbox appearance actually render ink pixels.
+        with pymupdf.open(filled_pdf) as doc:
+            page = doc[0]
+            text_clip = pymupdf.Rect(52, 52, 258, 80)
+            pix_t = page.get_pixmap(clip=text_clip, matrix=pymupdf.Matrix(2, 2), alpha=False)
+            dark_t = sum(
+                1 for i in range(0, len(pix_t.samples), 3)
+                if pix_t.samples[i] < 120 and pix_t.samples[i + 1] < 120 and pix_t.samples[i + 2] < 120
+            )
+            self.assertGreater(dark_t, 50, f"Expected rendered Korean glyphs in text field, got {dark_t} dark px")
+
+            chk_clip = pymupdf.Rect(50, 175, 72, 197)
+            pix_c = page.get_pixmap(clip=chk_clip, matrix=pymupdf.Matrix(2, 2), alpha=False)
+            dark_c = sum(
+                1 for i in range(0, len(pix_c.samples), 3)
+                if pix_c.samples[i] < 120 and pix_c.samples[i + 1] < 120 and pix_c.samples[i + 2] < 120
+            )
+            self.assertGreater(dark_c, 20, f"Expected rendered checkmark in checkbox, got {dark_c} dark px")
+
+        # Encrypted PDF inspect must report encrypted=True without error.
+        enc_pdf = self.root / "enc_form.pdf"
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((72, 72), "secret")
+            doc.save(enc_pdf, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pw", owner_pw="own")
+        _, enc_insp = run_editor(dict(tool="inspect_widgets", source=str(enc_pdf), page=-1))
+        self.assertTrue(enc_insp["encrypted"])
+        self.assertFalse(enc_insp["editable"])
+        self.assertFalse(enc_insp["has_widgets"])
+
+    def test_stamp_image_transparency_rotation_and_undo(self):
+        src_pdf = self.root / "stamp_src.pdf"
+        out_pdf = self.root / "stamp_out.pdf"
+        undo_pdf = self.root / "stamp_undo.pdf"
+        with pymupdf.open() as doc:
+            p0 = doc.new_page(width=400, height=300)
+            # Bright green stripe behind the first stamp rect
+            p0.draw_rect(pymupdf.Rect(40, 40, 180, 180), color=(0.0, 0.85, 0.2), fill=(0.0, 0.85, 0.2))
+            p1 = doc.new_page(width=400, height=300)
+            p1.set_rotation(90)
+            doc.save(src_pdf)
+
+        # Synthetic 60x60 RGB PNG: white background + solid red circle in center
+        size = 60
+        samples = bytearray(size * size * 3)
+        for y in range(size):
+            for x in range(size):
+                dx, dy = x - size / 2.0, y - size / 2.0
+                off = (y * size + x) * 3
+                if dx * dx + dy * dy <= (size * 0.28) ** 2:
+                    samples[off:off + 3] = bytes((220, 20, 20))
+                else:
+                    samples[off:off + 3] = bytes((255, 255, 255))
+        stamp_png = pymupdf.Pixmap(pymupdf.csRGB, size, size, bytes(samples), False).tobytes("png")
+        b64 = base64.b64encode(stamp_png).decode("ascii")
+
+        ops = [
+            dict(action="stamp_image", page=0, rect=[60, 60, 160, 160],
+                 image_base64=b64, opacity=1.0, remove_white_bg=True, bg_threshold=232),
+            dict(action="stamp_image", page=0, rect=[220, 60, 320, 160],
+                 image_base64=b64, opacity=0.9, remove_white_bg=True, bg_threshold=232),
+            dict(action="stamp_image", page=1, rect=[40, 40, 120, 120],
+                 image_base64=b64, opacity=1.0, remove_white_bg=True, bg_threshold=232),
+        ]
+        run_editor(dict(source=str(src_pdf), output=str(out_pdf), operations=ops))
+
+        with pymupdf.open(out_pdf) as doc:
+            pix0 = doc[0].get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+            # Corner inside first stamp box must show green background through transparent white area.
+            corner = pix0.pixel(64, 64)
+            self.assertGreater(corner[1], 170, f"Expected transparent background over green stripe, got {corner}")
+            self.assertLess(corner[0], 60, f"Expected transparent background over green stripe, got {corner}")
+            # Center of both stamps must be red (no XObject name collision).
+            c1 = pix0.pixel(110, 110)
+            c2 = pix0.pixel(270, 110)
+            self.assertGreater(c1[0], 170, f"Expected red stamp 1 center, got {c1}")
+            self.assertGreater(c2[0], 170, f"Expected red stamp 2 center, got {c2}")
+
+            # Rotated page (90°): display center (80, 80) must be red; opposite corner must remain white.
+            pix1 = doc[1].get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+            r_center = pix1.pixel(80, 80)
+            r_far = pix1.pixel(220, 320)
+            self.assertGreater(r_center[0], 170, f"Expected red stamp on rotated page at (80,80), got {r_center}")
+            self.assertGreater(r_far[1], 240, f"Expected untouched white area on rotated page, got {r_far}")
+
+        # Undo replay (0 ops) leaves page 0 stripe clean with no red pixels.
+        run_editor(dict(source=str(src_pdf), output=str(undo_pdf), operations=[]))
+        with pymupdf.open(undo_pdf) as doc:
+            pix_u = doc[0].get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+            center_u = pix_u.pixel(110, 110)
+            self.assertGreater(center_u[1], 170, f"Expected clean green stripe after undo, got {center_u}")
+            self.assertLess(center_u[0], 60, f"Expected no red stamp after undo, got {center_u}")

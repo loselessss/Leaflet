@@ -35,6 +35,10 @@ add_executable(leaflet-qt WIN32
     src/raster_pool.h
     src/raster_pool.cpp
     src/annotation_dialog.h
+    src/form_popup.h
+    src/form_popup.cpp
+    src/signature_dialog.h
+    src/signature_dialog.cpp
     src/pdf_tools_dialogs.h
     src/ocr_dialog.h
     src/ocr_dialog.cpp

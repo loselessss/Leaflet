@@ -1,8 +1,10 @@
 #pragma once
 
 #include "dx12_canvas.h"
+#include "form_popup.h"
 #include "pdf_bridge.h"
 #include "settings_store.h"
+#include "signature_dialog.h"
 
 #include <QByteArray>
 #include <QImage>
@@ -28,6 +30,7 @@ class HomePage;
 class QAction;
 class QActionGroup;
 class QFileSystemWatcher;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -87,10 +90,15 @@ public:
 
     void applyThumbnail(int gen, int page, const QImage& image);
     void applyOutline(int gen, const QVector<PdfOutlineItem>& items);
+    void applyFormWidgets(int gen, const QVector<PdfFormWidget>& widgets, bool editable);
     void applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>& hits);
     bool applyInPlaceEdit(const QJsonArray& ops, const QString& successStatus, bool reloadDocument = true);
     void highlightSelection();
     void startNotePlacement();
+    void startSignaturePlacement();
+    void setFormHighlightEnabled(bool enabled);
+    bool isFormHighlightEnabled() const;
+    void setEmbeddedInEditor(bool embedded) { embeddedInEditor_ = embedded; }
     void openAnnotationManager();
     void addBookmarkAtCurrentPage();
     void importBookmarksFromTxt();
@@ -114,6 +122,8 @@ private:
     void populateThumbnails();
     void requestVisibleThumbnails();
     void startOutlineLoad();
+    void startFormWidgetLoad();
+    void updateInfoBanner();
     void runSearch();
     void updateSearchCountLabel();
     void recordHistory(int pageIndex);
@@ -121,6 +131,10 @@ private:
     void syncScrollbars(int maxX, int valX, int pageX, int maxY, int valY, int pageY);
 
     QSplitter* splitter_ = nullptr;
+    QFrame* infoBanner_ = nullptr;
+    QLabel* infoBannerLabel_ = nullptr;
+    QToolButton* infoBannerToggleBtn_ = nullptr;
+    QToolButton* infoBannerCloseBtn_ = nullptr;
     QWidget* sidebarContainer_ = nullptr;
     QWidget* sidebarHeader_ = nullptr;
     QToolButton* sidebarTitleBtn_ = nullptr;
@@ -147,6 +161,14 @@ private:
     QString sidebarMode_ = QStringLiteral("thumbnails");
     QString preSearchSidebarMode_ = QStringLiteral("thumbnails");
     bool presentationHidden_ = false;
+    bool embeddedInEditor_ = false;
+    bool formBannerDismissed_ = false;
+    bool formEditable_ = false;
+    int formWidgetCount_ = 0;
+    int formGen_ = 0;
+    std::shared_ptr<std::atomic<int>> formGenToken_;
+    bool hasPendingStamp_ = false;
+    SignatureResult pendingStamp_;
     bool isHwpx_ = false;
     bool preparing_ = false;
     std::unique_ptr<QTemporaryDir> hwpxTempDir_;
@@ -310,6 +332,8 @@ private:
     QAction* selectAllAct_ = nullptr;
     QAction* highlightAct_ = nullptr;
     QAction* noteAct_ = nullptr;
+    QAction* signStampAct_ = nullptr;
+    QAction* formHighlightAct_ = nullptr;
     QAction* annotManagerAct_ = nullptr;
     QAction* addBookmarkAct_ = nullptr;
     QAction* searchAct_ = nullptr;

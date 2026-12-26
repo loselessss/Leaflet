@@ -1,6 +1,6 @@
 # Leaflet 설계 계획 및 로드맵
 
-최종 정리: 2026-12-25 · 기준 버전: `1.42.0` (개발 중: `1.42.1`)
+최종 정리: 2026-12-26 · 기준 버전: `1.42.0` (개발 중: `1.42.1`)
 
 이 문서는 Leaflet의 **불변 설계 원칙**, **버전별 주요 마일스톤 완료 이력**, **향후 개발 로드맵**을 관리합니다.
 현재 제공 기능 안내는 [README.md](../../README.md), 버전별 상세 변경 내역은 [CHANGELOG.md](../releases/CHANGELOG.md)를 기준으로 합니다.
@@ -38,24 +38,51 @@
 
 ## 3. 향후 개발 로드맵 (미완료 과제)
 
-- [x] **암호화 PDF GPU 직접 렌더링**
-  - 익명 메모리 파이프(`--pipe-service`) 기반 암호 인증·장면 전송으로 `%TEMP%` 평문 임시 파일과 홈 미리보기 PNG 디스크 캐시 기록을 차단했습니다.
-  - 열람 암호가 설정된 PDF는 Windows CNG(`PBKDF2-HMAC-SHA256` + `AES-256-GCM`, 랜덤 salt/nonce, `LFEC` 헤더)로 SQLite 장면 디스크 캐시를 암호화해 재열람 속도를 유지하고, 소유자 암호만 걸린 문서는 디스크 캐시를 건너뜁니다.
-  - 검증: AES-256 암호화 PDF GPU 열기·확대·이동, `%TEMP%` 평문/암호 미기록, SQLite 캐시 암호문 저장·복호화·위변조/오암호 거부, 잘못된 암호 및 편집 제한 플래그 처리 유지.
+### 우선 과제 — 실사용 핵심 리더·문서 기능
+
+- [x] **PDF 양식(AcroForm) 입력 · 저장 및 서명/도장 삽입** (`1.42.1`)
+  - MuPDF 위젯 API로 입력란(단일·여러 줄·한글 CJK 자동 글꼴)·체크박스·라디오·드롭다운·목록 상자 직접 입력 및 저장, 펜 서명 그리기·이미지 도장(배경 자동 투명화·여백 자르기·보관함·실시간 배치 미리보기) 삽입과 리더·편집기 통합을 완료했습니다.
+  - 검증: 관공서·계약서 AcroForm 입력/재열람 보존, 서명·도장 투명 배경·회전 페이지 정합성·실행 취소, 암호·수정 제한 문서 차단 유지.
+- [ ] **분할 보기 및 문서 비교 (Split View / Visual Diff)**
+  - 같은 문서의 두 위치(본문 + 그림/참고문헌)를 한 창에서 보는 좌우/상하 분할 뷰와 두 PDF 버전의 동기 스크롤·시각적 차이 강조 오버레이를 제공합니다.
+  - 검증: 고배율 확대·스크롤 동기화 응답성, GPU 메모리 상한 유지.
+- [ ] **주석 고도화 및 주석 요약 내보내기**
+  - 기존 형광펜·메모 외에 밑줄·취소선·도형(화살표/사각형)·자유 필기(Ink)를 추가하고, 주석 목록 사이드바 및 문서 전체 주석·발췌본 Markdown/텍스트 일괄 내보내기를 지원합니다.
+  - 검증: PDF 표준 주석 외부 뷰어 상호 호환, 실행 취소/다시 실행 연동.
+- [ ] **PDF 암호 설정/해제 및 제출 전 개인정보 정리(Sanitize)**
+  - 열람·편집 암호 및 권한 플래그 설정/해제 GUI와 메타데이터·숨은 편집 데이터·주석 일괄 제거(임시 파일 원자적 저장 준수)를 제공합니다.
+  - 검증: AES-256 암호 설정 후 자체 GPU 열람·외부 뷰어 호환, Sanitize 후 메타데이터 미잔존 확인.
+
+### 리더·편집기·OCR 확장
+
 - [ ] **EPUB 문서 직접 열기 및 리플로우 읽기**
   - 외부 변환기나 웹 엔진 없이 내장 MuPDF 리플로우 문서 경로(`fz_layout_document`)로 `.epub`(EPUB 2/3)을 직접 열어 기존 리더 UI에서 표시합니다.
   - 글꼴 크기·페이지 여백·표시 테마 변경 시 동적 재페이지네이션과 읽기 위치 유지를 지원하고, 목차·내부 링크·텍스트 선택·검색·북마크·최근 파일·세션 복원·인쇄/PDF 변환을 통합합니다.
   - 검증: 한글·영문·이미지 포함 EPUB 2/3 열기, 글꼴·창 크기 변경 시 재페이지네이션과 위치 유지, 목차 이동·검색·복사, 대용량 EPUB 메모리 상한 확인.
-- [x] **한국어 Windows MSVC 증분 빌드 헤더 의존성 추적 개선 (`native/build_qt_shell.bat`)**
-  - 이중 인코딩 깨짐으로 기록되던 `rules.ninja`의 `msvc_deps_prefix`를 `cl.exe /showIncludes` 원시 바이트 기준으로 자동 보정(`tools/build/fix_ninja_deps_prefix.py`)해 증분 헤더 추적과 빌드 출력 노이즈를 함께 해결했습니다.
-  - 또한 Windows DX12/D2D 빌드에서 불필요한 `WrapVulkanHeaders` 탐색 경고를 비활성화했습니다.
-- [ ] **조판·레이아웃 편집 확장** — [LAYOUT_EDITING_PLAN.md](LAYOUT_EDITING_PLAN.md)
-  - mm 정밀 배치·여백/bleed/guide·SVG 배치, 연결 텍스트 프레임·스타일·마스터 페이지, ICC CMYK·PDF/X 내보내기, 모니터별 물리 PPI 보정(`Physical Size Calibration`, 후순위).
+- [ ] **편집기 직접 조작 확장 (인라인 입력 · 이미지 삽입/교체 · 영구 리댁션)**
+  - 텍스트 클릭 수정 시 팝업 대신 캔버스 인라인 입력, 이미지 삽입·교체·크기 조절, 민감 정보의 텍스트 레이어와 픽셀을 완전히 지우는 영구 먹칠 리댁션을 지원합니다.
+  - 검증: 리댁션 후 텍스트 검색·복사 불가 확인, 실행 취소 및 안전 저장 호환.
+- [ ] **OCR 실전 확장 (일괄 폴더 OCR · DirectML GPU 가속 선택)**
+  - 여러 스캔 PDF의 검색 가능 PDF 일괄 변환과 기존 `onnxruntime.dll` 경로의 선택적 Windows DirectML 가속 옵션을 추가합니다(오프라인 CPU 기본 경로 및 경량화 유지).
+  - 검증: CPU/DirectML 인식 결과 일치, 메모리 상한 및 취소 안전성.
+- [ ] **HWPX 네이티브 GPU 직접 렌더링 및 `rhwp` 갱신** — [HWPX_NATIVE_GPU_PLAN.md](HWPX_NATIVE_GPU_PLAN.md)
+  - 임시 PDF 변환 경로를 제거(`rhwp` 라이브러리 직결)하고 최신 `rhwp`를 반영합니다.
 - [ ] **PPT식 듀얼 모니터 발표자 모드**
   - 발표 화면과 발표자 화면을 별도 창으로 분리해 현재/다음 페이지 미리보기, 페이지 번호, 경과 시간, 모니터 선택·교체를 지원합니다(기존 `F5` 단일 화면 모드는 유지).
+- [ ] **조판·레이아웃 편집 확장** — [LAYOUT_EDITING_PLAN.md](LAYOUT_EDITING_PLAN.md)
+  - mm 정밀 배치·여백/bleed/guide·SVG 배치, 연결 텍스트 프레임·스타일·마스터 페이지, ICC CMYK·PDF/X 내보내기, 모니터별 물리 PPI 보정(`Physical Size Calibration`, 후순위).
+
+### 시스템·보안·유지보수 트랙
+
+- [ ] **핵심 네이티브 의존성 보안·LTS 업그레이드**
+  - Qt(`6.8.3` → `6.12 LTS`), MuPDF, ONNX Runtime, `rhwp`의 정기 보안·성능 업그레이드 및 ABI·패키징·용량 회귀 검증을 수행합니다.
+- [ ] **GitHub판 자동 업데이트 무음 설치 개선**
+  - Inno Setup `/SILENT` 기반 앱 종료 시 자동 적용 또는 1클릭 재시작 업데이트 흐름을 개선합니다(내장 모드 및 Store판 제외 원칙 유지).
+- [ ] **레거시 Python/PyQt5 GUI 코드 단계적 은퇴**
+  - 외부 내장 API(`pdfeditor.app`)와 빌드/CI 도구는 유지하되 미사용 `legacy_app.py` 및 `LEGACY_PYQT5` 테스트·구 GUI 모듈을 정리합니다.
 
 ## 4. 관련 문서
 
 - 현재 기능 안내: [README.md](../../README.md)
-- 세부 계획: [LAYOUT_EDITING_PLAN.md](LAYOUT_EDITING_PLAN.md) · [EDITOR_UPDATE_PLAN.md](EDITOR_UPDATE_PLAN.md)
+- 세부 계획: [HWPX_NATIVE_GPU_PLAN.md](HWPX_NATIVE_GPU_PLAN.md) · [LAYOUT_EDITING_PLAN.md](LAYOUT_EDITING_PLAN.md) · [EDITOR_UPDATE_PLAN.md](EDITOR_UPDATE_PLAN.md)
 - 아키텍처·성능: [아키텍처 개요](../architecture/README.md) · [프로세스 격리](../architecture/PROCESS_ISOLATION.md) · [Windows 렌더링 백엔드](../architecture/WINDOWS_RENDERING_BACKEND.md)

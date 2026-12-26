@@ -1,6 +1,7 @@
 #pragma once
 
 #include "d2d_api.h"
+#include "form_popup.h"
 #include "pdf_bridge.h"
 
 #include <QElapsedTimer>
@@ -32,6 +33,7 @@ public:
         ClickText,
         AddText,
         DragCrop,
+        PlaceStamp,
     };
 
     struct SearchHit {
@@ -111,6 +113,12 @@ public:
     bool isNotePlacementMode() const { return notePlacementMode_; }
     void setEditOverlayMode(EditOverlayMode mode);
     EditOverlayMode editOverlayMode() const { return editOverlayMode_; }
+    void setFormWidgets(const QVector<PdfFormWidget>& widgets, bool editable);
+    void clearFormWidgets();
+    void setFormHighlightEnabled(bool enabled);
+    bool isFormHighlightEnabled() const { return formHighlightEnabled_; }
+    void setStampPreview(const QImage& rgbaImage, double opacity);
+    void clearStampPreview();
     void setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect);
     void clearActiveAnnotationHighlight();
     std::int32_t lastSharpRequestHr() const { return lastSharpRequestHr_; }
@@ -143,6 +151,8 @@ signals:
     void editAddTextRequested(int pageIndex, const QPointF& pagePt);
     void editCropRectSelected(int pageIndex, const QRectF& normFractions);
     void editOverlayModeChanged(EditOverlayMode mode);
+    void formWidgetClicked(const PdfFormWidget& widget, const QRect& globalRect);
+    void stampRectSelected(int pageIndex, const QRectF& pageRect);
     void highlightSelectionRequested();
     void navigateBackRequested();
     void navigateForwardRequested();
@@ -294,6 +304,27 @@ private:
     int cropDragPage_ = -1;
     QPointF cropStartPagePt_;
     QPointF cropCurrentPagePt_;
+
+    QHash<int, QVector<PdfFormWidget>> formWidgetsByPage_;
+    bool formEditable_ = false;
+    bool formHighlightEnabled_ = true;
+    int hoveredWidgetPage_ = -1;
+    int hoveredWidgetXref_ = -1;
+    bool pressedWidgetValid_ = false;
+    PdfFormWidget pressedWidget_;
+    QPointF pressedWidgetVp_;
+
+    QImage stampPreviewImg_;
+    void* stampPreviewBmp_ = nullptr;
+    double stampPreviewOpacity_ = 1.0;
+    int stampHoverPage_ = -1;
+    QPointF stampHoverPagePt_;
+    bool stampDragging_ = false;
+    bool stampDragFreeform_ = false;
+    int stampDragPage_ = -1;
+    QPointF stampStartPagePt_;
+    QPointF stampCurrentPagePt_;
+
     int selectionPage_ = -1;
     QPointF selectAnchorPage_;
     QPointF selectEndPage_;
