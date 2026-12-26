@@ -5,7 +5,7 @@ English | [한국어](README.ko.md)
 A Windows PDF reader and editor with GPU-accelerated zooming and panning,
 annotations, page organization, text editing, and offline Korean/English OCR.
 
-**Development: 1.42.0** · **Latest release: 1.42.0** · Windows · English and Korean
+**Development: 1.42.1** · **Latest release: 1.42.0** · Windows · English and Korean
 
 ## Download
 

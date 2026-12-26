@@ -55,6 +55,7 @@ jobs:
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
         run: python -m tools.ci.run_tests
       - name: Build application and unsigned MSIX
         env:

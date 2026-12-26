@@ -42,6 +42,8 @@ def _requires_d2d(module, method):
 
 def _run(test_name, failure_report):
     env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
     # Backend selection is process-wide. Keep immediate D2D operations separate
     # from native DX12 tests, including when a failed method is rerun alone.
     module = test_name.split(".", 1)[0]

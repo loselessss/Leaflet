@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.42.1)
+
 ## 1.42.0 - 2026-12-25
 
 - Added **direct GPU rendering for password-protected PDFs** using anonymous memory pipes (no plaintext temp files or Home preview PNG caches) and Windows CNG `AES-256-GCM` encrypted SQLite disk caching for faster reopening of user-password documents.
