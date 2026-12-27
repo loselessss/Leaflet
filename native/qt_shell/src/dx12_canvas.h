@@ -124,6 +124,7 @@ public:
     bool isNotePlacementMode() const { return notePlacementMode_; }
     void setEditOverlayMode(EditOverlayMode mode);
     EditOverlayMode editOverlayMode() const { return editOverlayMode_; }
+    void setEditorDoubleClickTextEnabled(bool enabled) { editorDoubleClickText_ = enabled; }
     void setFormWidgets(const QVector<PdfFormWidget>& widgets, bool editable);
     void clearFormWidgets();
     void setFormHighlightEnabled(bool enabled);
@@ -134,6 +135,7 @@ public:
     void setSelectedObjectId(const QString& id);
     void setObjectSnapping(bool enabled);
     QRect pageRectToGlobalRect(int pageIndex, const QRectF& pageRect) const;
+    QRect pageRectToCanvasRect(int pageIndex, const QRectF& pageRect) const;
     void setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect);
     void clearActiveAnnotationHighlight();
     std::int32_t lastSharpRequestHr() const { return lastSharpRequestHr_; }
@@ -163,6 +165,7 @@ signals:
     void linkActivated(const PdfLink& link);
     void notePlaceRequested(int pageIndex, const QPointF& pagePt);
     void editClickTextRequested(int pageIndex, const QPointF& pagePt);
+    void editDoubleClickTextRequested(int pageIndex, const QPointF& pagePt);
     void editAddTextRequested(int pageIndex, const QPointF& pagePt);
     void editCropRectSelected(int pageIndex, const QRectF& normFractions);
     void editOverlayModeChanged(EditOverlayMode mode);
@@ -318,6 +321,7 @@ private:
 
     bool selecting_ = false;
     bool notePlacementMode_ = false;
+    bool editorDoubleClickText_ = false;
     EditOverlayMode editOverlayMode_ = EditOverlayMode::None;
     bool cropDragging_ = false;
     int cropDragPage_ = -1;

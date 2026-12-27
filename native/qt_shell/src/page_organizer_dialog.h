@@ -23,6 +23,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
+#include <QStyledItemDelegate>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -31,29 +32,82 @@
 #include <functional>
 #include <memory>
 
+class OrganizerCardDelegate : public QStyledItemDelegate {
+public:
+    OrganizerCardDelegate(bool darkTheme, QObject* parent = nullptr)
+        : QStyledItemDelegate(parent), darkTheme_(darkTheme) {}
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+        const QRectF card = QRectF(option.rect).adjusted(5.0, 5.0, -5.0, -5.0);
+        const bool selected = (option.state & QStyle::State_Selected) != 0;
+        const bool hovered = (option.state & QStyle::State_MouseOver) != 0;
+
+        const QColor bg = selected
+                              ? (darkTheme_ ? QColor("#1e3348") : QColor("#e6f1fb"))
+                              : (hovered ? (darkTheme_ ? QColor("#2e353d") : QColor("#f5f9fd"))
+                                         : (darkTheme_ ? QColor("#262626") : QColor("#ffffff")));
+        const QColor border = selected
+                                  ? (darkTheme_ ? QColor("#4cc2ff") : QColor("#0f6cbd"))
+                                  : (hovered ? (darkTheme_ ? QColor("#4d7ea8") : QColor("#9ac3e8"))
+                                             : (darkTheme_ ? QColor("#383838") : QColor("#e2e2e2")));
+        painter->setBrush(bg);
+        painter->setPen(QPen(border, selected ? 2.0 : 1.0));
+        painter->drawRoundedRect(card, 10.0, 10.0);
+
+        const QRectF imgSlot(card.left() + 8.0, card.top() + 8.0, card.width() - 16.0, 176.0);
+        const QPixmap pm = index.data(Qt::UserRole + 2).value<QPixmap>();
+        if (!pm.isNull()) {
+            const double px = imgSlot.left() + (imgSlot.width() - pm.width()) * 0.5;
+            const double py = imgSlot.top() + (imgSlot.height() - pm.height()) * 0.5;
+            painter->drawPixmap(QPointF(px, py), pm);
+        }
+
+        const QRectF labelRect(card.left() + 4.0, card.top() + 190.0, card.width() - 8.0, 24.0);
+        QFont f = option.font;
+        f.setPointSizeF(9.5);
+        f.setBold(selected);
+        painter->setFont(f);
+        painter->setPen(darkTheme_ ? QColor("#f2f2f2") : QColor("#1f1f1f"));
+        painter->drawText(labelRect, Qt::AlignHCenter | Qt::AlignVCenter,
+                          index.data(Qt::DisplayRole).toString());
+
+        painter->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override {
+        return QSize(164, 226);
+    }
+
+private:
+    bool darkTheme_ = false;
+};
+
 inline QPixmap frameOrganizerThumbnail(const QImage& raw, bool darkTheme) {
     if (raw.isNull()) return {};
     constexpr int kBoxW = 136;
-    constexpr int kBoxH = 184;
-    constexpr int kPad = 6;
+    constexpr int kBoxH = 172;
+    constexpr int kPad = 4;
     const QImage scaled = raw.scaled(
         kBoxW - kPad * 2, kBoxH - kPad * 2,
         Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    QPixmap canvas(kBoxW, kBoxH);
+    QPixmap canvas(scaled.width() + 4, scaled.height() + 5);
     canvas.fill(Qt::transparent);
     QPainter p(&canvas);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    const int x = (kBoxW - scaled.width()) / 2;
-    const int y = (kBoxH - scaled.height()) / 2;
     p.setPen(Qt::NoPen);
     p.setBrush(darkTheme ? QColor(0, 0, 0, 110) : QColor(0, 0, 0, 28));
-    p.drawRoundedRect(QRect(x + 1, y + 2, scaled.width(), scaled.height()), 3, 3);
-    p.fillRect(QRect(x, y, scaled.width(), scaled.height()), Qt::white);
-    p.drawImage(x, y, scaled);
+    p.drawRoundedRect(QRect(2, 3, scaled.width(), scaled.height()), 3, 3);
+    p.fillRect(QRect(1, 1, scaled.width(), scaled.height()), Qt::white);
+    p.drawImage(1, 1, scaled);
     p.setPen(QPen(darkTheme ? QColor(255, 255, 255, 36) : QColor(0, 0, 0, 32), 1));
     p.setBrush(Qt::NoBrush);
-    p.drawRect(QRect(x, y, scaled.width() - 1, scaled.height() - 1));
+    p.drawRect(QRect(1, 1, scaled.width() - 1, scaled.height() - 1));
     return canvas;
 }
 
@@ -62,8 +116,11 @@ inline bool showPageOrganizerDialog(
     const QString& pdfPath,
     int initialPageCount,
     bool darkTheme = false,
-    const std::function<void()>& onSavedInPlace = nullptr) {
+    const std::function<void()>& onSavedInPlace = nullptr,
+    const QString& displayFileName = QString()) {
     if (pdfPath.isEmpty() || initialPageCount <= 0) return false;
+
+    const QString docFileName = displayFileName.isEmpty() ? QFileInfo(pdfPath).fileName() : displayFileName;
 
     QTemporaryDir tmp;
     if (!tmp.isValid()) {
@@ -78,7 +135,7 @@ inline bool showPageOrganizerDialog(
 
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dialog.setWindowTitle(QStringLiteral("페이지 구성기 · ") + QFileInfo(pdfPath).fileName());
+    dialog.setWindowTitle(QStringLiteral("페이지 구성기 · ") + docFileName);
     dialog.resize(1040, 720);
     dialog.setObjectName(QStringLiteral("pageOrganizerDialog"));
     applyWindowDarkTitleBar(&dialog, darkTheme);
@@ -123,10 +180,12 @@ inline bool showPageOrganizerDialog(
             background: transparent;
             border: 1px solid transparent;
             border-radius: 6px;
-            padding: 4px 10px;
+            min-width: 32px;
+            max-width: 32px;
             min-height: 28px;
+            max-height: 28px;
+            padding: 0;
             color: %7;
-            font-size: 12px;
         }
         QToolButton#organizerBtn:hover {
             background: %9;
@@ -144,23 +203,10 @@ inline bool showPageOrganizerDialog(
             outline: 0;
         }
         QListWidget#organizerGrid::item {
-            background: %2;
-            border: 1px solid %3;
-            border-radius: 10px;
-            padding: 8px 6px 6px 6px;
-            margin: 4px;
-            color: %7;
-            font-size: 12px;
-        }
-        QListWidget#organizerGrid::item:hover {
-            background: %4;
-            border-color: %5;
-        }
-        QListWidget#organizerGrid::item:selected {
-            background: %6;
-            border: 2px solid %11;
-            color: %7;
-            font-weight: 600;
+            background: transparent;
+            border: 0;
+            padding: 0;
+            margin: 0;
         }
     )").arg(bgCanvas, bgSurface, borderCol, hoverBg, hoverBorder, selBg,
             textMain, textSub, btnHover, btnPress, selBorder));
@@ -197,11 +243,11 @@ inline bool showPageOrganizerDialog(
     auto makeBtn = [&](const QString& iconName, const QString& label, const QString& tip) {
         auto* btn = new QToolButton(bar);
         btn->setObjectName(QStringLiteral("organizerBtn"));
-        btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        btn->setIcon(fluentIcon(iconName, iconColor, 16));
-        btn->setIconSize(QSize(16, 16));
-        btn->setText(label);
-        btn->setToolTip(tip);
+        btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        btn->setIcon(fluentIcon(iconName, iconColor, 18));
+        btn->setIconSize(QSize(18, 18));
+        btn->setAccessibleName(label);
+        btn->setToolTip(label + QStringLiteral(" — ") + tip);
         barLayout->addWidget(btn);
         return btn;
     };
@@ -215,29 +261,30 @@ inline bool showPageOrganizerDialog(
     auto* rotLeftBtn = makeBtn(QStringLiteral("rotate_ccw"), QStringLiteral("왼쪽 회전"), QStringLiteral("선택한 페이지를 반시계 방향으로 90° 회전"));
     auto* rotRightBtn = makeBtn(QStringLiteral("rotate_cw"), QStringLiteral("오른쪽 회전"), QStringLiteral("선택한 페이지를 시계 방향으로 90° 회전"));
     addSep();
-    auto* blankBtn = makeBtn(QStringLiteral("pages"), QStringLiteral("빈 페이지"), QStringLiteral("선택한 페이지 뒤에 빈 페이지 추가"));
+    auto* blankBtn = makeBtn(QStringLiteral("plus"), QStringLiteral("빈 페이지"), QStringLiteral("선택한 페이지 뒤에 빈 페이지 추가"));
     auto* insertBtn = makeBtn(QStringLiteral("open"), QStringLiteral("PDF 삽입(병합)..."), QStringLiteral("다른 PDF 파일 하나 또는 여러 개를 순서대로 삽입하여 병합"));
-    auto* extractBtn = makeBtn(QStringLiteral("external"), QStringLiteral("선택 추출..."), QStringLiteral("선택한 페이지들을 새 PDF 파일로 저장"));
+    auto* extractBtn = makeBtn(QStringLiteral("download"), QStringLiteral("선택 추출..."), QStringLiteral("선택한 페이지들을 새 PDF 파일로 저장"));
     auto* splitBtn = makeBtn(QStringLiteral("copy"), QStringLiteral("범위 분할..."), QStringLiteral("페이지 범위를 지정해 여러 PDF 파일로 분할"));
     auto* deleteBtn = makeBtn(QStringLiteral("delete"), QStringLiteral("삭제"), QStringLiteral("선택한 페이지 삭제"));
     barLayout->addStretch(1);
-    auto* undoBtn = makeBtn(QStringLiteral("back"), trKo("실행 취소"), QStringLiteral("이전 작업 취소"));
-    auto* redoBtn = makeBtn(QStringLiteral("external"), trKo("다시 실행"), QStringLiteral("취소한 작업 다시 실행"));
+    auto* undoBtn = makeBtn(QStringLiteral("undo"), trKo("실행 취소"), QStringLiteral("이전 작업 취소"));
+    auto* redoBtn = makeBtn(QStringLiteral("redo"), trKo("다시 실행"), QStringLiteral("취소한 작업 다시 실행"));
     rootLayout->addWidget(bar);
 
     // 3. Thumbnail grid
     auto* list = new QListWidget(&dialog);
     list->setObjectName(QStringLiteral("organizerGrid"));
     list->setViewMode(QListView::IconMode);
-    list->setIconSize(QSize(136, 184));
-    list->setGridSize(QSize(168, 224));
+    list->setGridSize(QSize(172, 234));
     list->setResizeMode(QListView::Adjust);
     list->setMovement(QListView::Snap);
     list->setDragDropMode(QAbstractItemView::InternalMove);
     list->setSelectionMode(QAbstractItemView::ExtendedSelection);
     list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    list->setSpacing(8);
+    list->setMouseTracking(true);
+    list->setSpacing(6);
     list->setUniformItemSizes(true);
+    list->setItemDelegate(new OrganizerCardDelegate(darkTheme, list));
     rootLayout->addWidget(list, 1);
 
     // 4. Footer
@@ -267,7 +314,6 @@ inline bool showPageOrganizerDialog(
     QString currentPdf = sourceCopy;
     bool modifiedSaved = false;
     auto thumbToken = std::make_shared<std::atomic<int>>(1);
-    const QString docFileName = QFileInfo(pdfPath).fileName();
 
     auto selectedPages = [&]() {
         QList<int> pages;
@@ -311,8 +357,7 @@ inline bool showPageOrganizerDialog(
         for (int p = 0; p < currentPageCount; ++p) {
             auto* item = new QListWidgetItem(QString::number(p + 1), list);
             item->setData(Qt::UserRole, p);
-            item->setSizeHint(QSize(158, 214));
-            item->setTextAlignment(Qt::AlignHCenter | Qt::AlignBottom);
+            item->setSizeHint(QSize(164, 226));
         }
         list->blockSignals(false);
         syncStatus();
@@ -336,7 +381,8 @@ inline bool showPageOrganizerDialog(
                         [targetList, thumbToken, gen, p, darkTheme, img = std::move(img)]() {
                             if (!targetList || thumbToken->load(std::memory_order_relaxed) != gen) return;
                             if (p >= 0 && p < targetList->count()) {
-                                targetList->item(p)->setIcon(QIcon(frameOrganizerThumbnail(img, darkTheme)));
+                                targetList->item(p)->setData(Qt::UserRole + 2, frameOrganizerThumbnail(img, darkTheme));
+                                targetList->viewport()->update();
                             }
                         },
                         Qt::QueuedConnection);

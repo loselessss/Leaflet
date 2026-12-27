@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets PrintSupport Network)
 
-set(LEAFLET_VERSION_STR "1.42.1")
+set(LEAFLET_VERSION_STR "1.43.0")
 set(LEAFLET_META_PY "${CMAKE_CURRENT_SOURCE_DIR}/../../pdfeditor/meta.py")
 if(EXISTS "${LEAFLET_META_PY}")
     file(READ "${LEAFLET_META_PY}" LEAFLET_META_TEXT)
@@ -68,6 +68,10 @@ add_executable(leaflet-qt WIN32
     src/home_page.cpp
     src/dx12_canvas.h
     src/dx12_canvas.cpp
+    src/reader_tab.h
+    src/reader_tab.cpp
+    src/print_dialog.cpp
+    src/app_dialogs.cpp
     src/main_window.h
     src/main_window.cpp
 )

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dx12_canvas.h"
+#include "reader_tab.h"
 #include "form_popup.h"
 #include "pdf_bridge.h"
 #include "settings_store.h"
@@ -51,185 +52,6 @@ class QTreeWidget;
 class SceneService;
 class ThumbnailList;
 class WindowChrome;
-
-class ReaderTab : public QWidget {
-    Q_OBJECT
-public:
-    explicit ReaderTab(
-        SceneService* service, int sidebarWidth, bool cpuDefault, bool darkTheme, bool docNight,
-        QWidget* parent = nullptr);
-    ~ReaderTab() override;
-
-    bool openPath(const QString& path, QString* errorOut = nullptr);
-    void setInitialPage0Preview(const QImage& preview) { seededPage0Thumb_ = preview; }
-    ReadingPosition captureViewState() const;
-    void applyViewState(const ReadingPosition& pos);
-    Dx12Canvas* canvas() const { return canvas_; }
-    QString displayPath() const { return displayPath_; }
-    QString renderPdfPath() const { return renderPdfPath_; }
-    bool isHwpx() const { return isHwpx_; }
-    QString hancomLabel() const { return hancomLabel_; }
-    bool isPreparing() const { return preparing_; }
-    QString tabTitle(const QString& badgeMode = QStringLiteral("color_device")) const;
-
-    void setSidebarVisible(bool visible);
-    bool isSidebarVisible() const;
-    QString sidebarMode() const { return sidebarMode_; }
-    void setSidebarMode(const QString& mode);
-    void setPresentationChromeHidden(bool hidden);
-    void applyTheme(bool dark, bool docNight);
-
-    void goToPageWithHistory(int pageIndex);
-    void navigateHistory(bool back);
-    bool canNavigateBack() const { return navHistoryIdx_ > 0; }
-    bool canNavigateForward() const { return navHistoryIdx_ + 1 < navHistory_.size(); }
-
-    void openSearch();
-    void closeSearch();
-    bool isSearchOpen() const { return sidebarMode_ == QStringLiteral("search"); }
-    void nextSearchHit();
-    void prevSearchHit();
-
-    void applyThumbnail(int gen, int page, const QImage& image);
-    void applyOutline(int gen, const QVector<PdfOutlineItem>& items);
-    void applyFormWidgets(int gen, const QVector<PdfFormWidget>& widgets, bool editable);
-    void applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>& hits, bool likelyScanned = false);
-    bool applyInPlaceEdit(const QJsonArray& ops, const QString& successStatus, bool reloadDocument = true);
-    void highlightSelection();
-    void startNotePlacement();
-    void startSignaturePlacement();
-    void setFormHighlightEnabled(bool enabled);
-    bool isFormHighlightEnabled() const;
-    void setEmbeddedInEditor(bool embedded) { embeddedInEditor_ = embedded; }
-    void openAnnotationManager();
-    void setAnnotationSidecarMode(bool enabled) { annotSidecarMode_ = enabled; }
-    bool annotationSidecarMode() const { return annotSidecarMode_; }
-    QString annotationSidecarPath() const;
-    static QString sha256FileHex(const QString& path);
-    bool saveAnnotationSidecar(QString* errorOut = nullptr);
-    bool tryLoadAnnotationSidecar();
-    bool discardReaderAnnotations();
-    int annotationHistoryCount() const { return static_cast<int>(annotHistory_.size()); }
-    bool applyReaderAnnotationOp(const QJsonObject& op, const QString& successStatus);
-    bool undoReaderAnnotation();
-    bool redoReaderAnnotation();
-    bool canUndoReaderAnnotation() const { return annotCursor_ > 0; }
-    bool canRedoReaderAnnotation() const { return annotCursor_ < annotHistory_.size(); }
-    bool hasUnsavedAnnotations() const { return annotCursor_ != annotSavedCursor_; }
-    bool saveReaderAnnotations();
-    bool saveReaderAnnotationsAs();
-    void addBookmarkAtCurrentPage();
-    void importBookmarksFromTxt();
-    void exportHancomPdf();
-    void reloadFromDiskPreservingView();
-    bool reloadEditedPdf(const QString& pdfPath, int editedPage = -1, QString* errorOut = nullptr);
-    void runSearchForSmoke(const QString& query);
-    void setSearchThumbnailFilter(bool enabled);
-    void syncSearchHitRotation();
-    bool isSearchOcrOfferVisible() const;
-    int searchHitCount() const { return searchHits_.size(); }
-    int visibleThumbnailCount() const;
-
-protected:
-    void showEvent(QShowEvent* event) override;
-    void hideEvent(QHideEvent* event) override;
-
-signals:
-    void tabUpdated();
-    void openFailed(const QString& message);
-    void sidebarModeChanged(const QString& mode);
-    void sidebarWidthChanged(int width);
-    void requestOcr();
-
-private:
-    bool openPdfInternal(const QString& pdfPath, QString* errorOut);
-    bool startHwpxConversion(const QString& hwpxPath, QString* errorOut);
-    void populateThumbnails();
-    void requestVisibleThumbnails();
-    void startOutlineLoad();
-    void startFormWidgetLoad();
-    void updateInfoBanner();
-    void runSearch();
-    void updateSearchCountLabel();
-    void updateSearchThumbnailOverlay();
-    void applySearchThumbnailFilter();
-    void recordHistory(int pageIndex);
-    void onOutlineContextMenu(const QPoint& pos);
-    void syncScrollbars(int maxX, int valX, int pageX, int maxY, int valY, int pageY);
-
-    QSplitter* splitter_ = nullptr;
-    QFrame* infoBanner_ = nullptr;
-    QLabel* infoBannerLabel_ = nullptr;
-    QToolButton* infoBannerToggleBtn_ = nullptr;
-    QToolButton* infoBannerCloseBtn_ = nullptr;
-    QWidget* sidebarContainer_ = nullptr;
-    QWidget* sidebarHeader_ = nullptr;
-    QToolButton* sidebarTitleBtn_ = nullptr;
-    QToolButton* sidebarCloseBtn_ = nullptr;
-    QStackedWidget* sidebarStack_ = nullptr;
-    ThumbnailList* thumbs_ = nullptr;
-    QListWidget* pageList_ = nullptr;
-    QTreeWidget* outlineTree_ = nullptr;
-    QListWidget* searchResultList_ = nullptr;
-    Dx12Canvas* canvas_ = nullptr;
-    QScrollBar* vScroll_ = nullptr;
-    QScrollBar* hScroll_ = nullptr;
-
-    QWidget* searchBar_ = nullptr;
-    QLineEdit* searchEdit_ = nullptr;
-    QLabel* searchCountLabel_ = nullptr;
-    QToolButton* searchThumbFilterBtn_ = nullptr;
-    QToolButton* searchPrevBtn_ = nullptr;
-    QToolButton* searchNextBtn_ = nullptr;
-    QFrame* searchOcrBanner_ = nullptr;
-    QLabel* searchOcrLabel_ = nullptr;
-    QPushButton* searchOcrBtn_ = nullptr;
-    QTimer searchDebounce_;
-
-    QString displayPath_;
-    QString renderPdfPath_;
-    QString hancomLabel_;
-    QString sidebarMode_ = QStringLiteral("thumbnails");
-    QString preSearchSidebarMode_ = QStringLiteral("thumbnails");
-    bool presentationHidden_ = false;
-    bool embeddedInEditor_ = false;
-    bool formBannerDismissed_ = false;
-    bool formEditable_ = false;
-    int formWidgetCount_ = 0;
-    int formGen_ = 0;
-    std::shared_ptr<std::atomic<int>> formGenToken_;
-    bool hasPendingStamp_ = false;
-    SignatureResult pendingStamp_;
-    std::unique_ptr<QTemporaryDir> annotTmpDir_;
-    QString annotSourceCopy_;
-    QString annotWorkingPdf_;
-    QJsonArray annotHistory_;
-    int annotCursor_ = 0;
-    int annotSavedCursor_ = 0;
-    int annotRev_ = 0;
-    bool annotSidecarMode_ = false;
-    bool annotSidecarLoaded_ = false;
-    bool isHwpx_ = false;
-    bool preparing_ = false;
-    std::unique_ptr<QTemporaryDir> hwpxTempDir_;
-    QProcess* rhwpProcess_ = nullptr;
-    QFileSystemWatcher* hwpxWatcher_ = nullptr;
-    QTimer hwpxReloadTimer_;
-    ReadingPosition hwpxSavedView_;
-
-    QVector<int> navHistory_;
-    int navHistoryIdx_ = -1;
-    bool navigatingHistory_ = false;
-
-    int thumbGen_ = 0;
-    std::shared_ptr<std::atomic<int>> thumbGenToken_;
-    QSet<int> requestedThumbs_;
-    QImage seededPage0Thumb_;
-    int outlineGen_ = 0;
-    int searchGen_ = 0;
-    QVector<Dx12Canvas::SearchHit> searchHits_;
-    int currentHitIndex_ = -1;
-};
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -297,6 +119,7 @@ private:
     void revealInExplorer(const QString& path);
     void printCurrentDocument();
     void openEditor(const QString& pdfPath = QString());
+    void closeTabEditor(ReaderTab* tab);
     void showPreferencesDialog();
     void showDefaultAppDialog();
     void showHelpDialog();
@@ -369,6 +192,7 @@ private:
     QAction* newWindowAct_ = nullptr;
     QAction* printAct_ = nullptr;
     QAction* openEditorAct_ = nullptr;
+    QAction* savePdfAAct_ = nullptr;
     QAction* exportPdfAct_ = nullptr;
     QAction* homeAct_ = nullptr;
     QAction* openLocationAct_ = nullptr;

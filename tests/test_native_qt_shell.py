@@ -917,7 +917,11 @@ class NativeQtShellTests(unittest.TestCase):
 
     def test_navigation_touchpad_tab_and_power_ui_polish(self):
         dx12_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
-        main_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        main_cpp = (
+            (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+            + "\n"
+            + (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        )
         for token in (
             "QNativeGestureEvent",
             "Qt::ZoomNativeGesture",
@@ -1004,7 +1008,11 @@ class NativeQtShellTests(unittest.TestCase):
         mupdf_scene = (ROOT / "native" / "mupdf_scene.h").read_text(encoding="utf-8")
         mupdf_path = (ROOT / "native" / "mupdf_path.cpp").read_text(encoding="utf-8")
         scene_service_cpp = (ROOT / "native" / "qt_shell" / "src" / "scene_service.cpp").read_text(encoding="utf-8")
-        main_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        main_cpp = (
+            (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+            + "\n"
+            + (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        )
         home_cpp = (ROOT / "native" / "qt_shell" / "src" / "home_page.cpp").read_text(encoding="utf-8")
         win_rs = (ROOT / "native" / "path_packer" / "src" / "bin" / "worker" / "windows.rs").read_text(encoding="utf-8")
 

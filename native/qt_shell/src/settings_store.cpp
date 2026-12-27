@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLocale>
 #include <QSaveFile>
 #include <QSet>
 #include <QSettings>
@@ -401,8 +402,19 @@ void SettingsStore::setStartupWorkspace(const QString& mode) {
 }
 
 QString SettingsStore::uiLanguage() const {
-    const QString v = load().value(QStringLiteral("ui_language")).toString(QStringLiteral("en")).toLower();
-    return (v == QStringLiteral("ko")) ? QStringLiteral("ko") : QStringLiteral("en");
+    const QJsonObject obj = load();
+    if (obj.contains(QStringLiteral("ui_language"))) {
+        const QString v = obj.value(QStringLiteral("ui_language")).toString().toLower();
+        return (v == QStringLiteral("ko")) ? QStringLiteral("ko") : QStringLiteral("en");
+    }
+    QSettings reg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Leaflet"), QSettings::NativeFormat);
+    const QString regLang = reg.value(QStringLiteral("UILanguage")).toString().trimmed().toLower();
+    if (regLang == QStringLiteral("ko") || regLang == QStringLiteral("en")) {
+        return regLang;
+    }
+    return (QLocale::system().language() == QLocale::Korean)
+               ? QStringLiteral("ko")
+               : QStringLiteral("en");
 }
 
 void SettingsStore::setUiLanguage(const QString& lang) {

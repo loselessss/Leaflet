@@ -11,4 +11,5 @@ bool showFullOcrDialog(
     const QString& pdfPath,
     int pageCount,
     int currentPage,
-    const std::function<void(const QJsonArray& ocrOps)>& onApplyOcrOps = nullptr);
+    const std::function<void(const QJsonArray& ocrOps)>& onApplyOcrOps = nullptr,
+    const QString& displayFileName = QString());

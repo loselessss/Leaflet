@@ -1,0 +1,541 @@
+#include "main_window.h"
+#include "annotation_dialog.h"
+#include "hwpx_editor_dialog.h"
+#include "i18n.h"
+#include "page_organizer_dialog.h"
+#include "pdf_tools_dialogs.h"
+#include "native_editor.h"
+#include "main_window.h"
+
+#include "d2d_api.h"
+#include "fluent_icons.h"
+#include "fluent_theme.h"
+#include "home_page.h"
+#include "power_mode.h"
+#include "raster_pool.h"
+#include "scene_service.h"
+#include "window_chrome.h"
+
+#include <QAction>
+#include <QActionGroup>
+#include <QApplication>
+#include <QBuffer>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFileSystemWatcher>
+#include <QFormLayout>
+#include <QFrame>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QHideEvent>
+#include <QIcon>
+#include <QInputDialog>
+#include <QIntValidator>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QKeySequence>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QNetworkAccessManager>
+#include <QNetworkInformation>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPageLayout>
+#include <QPainter>
+#include <QPalette>
+#include <QPen>
+#include <QPixmap>
+#include <QPointer>
+#include <QPrintDialog>
+#include <QPrintPreviewWidget>
+#include <QPrinter>
+#include <QPrinterInfo>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QTextStream>
+#include <QUrl>
+#include <QProcessEnvironment>
+#include <QProgressBar>
+#include <QProgressDialog>
+#include <QPushButton>
+#include <QRectF>
+#include <QResizeEvent>
+#include <QRunnable>
+#include <QSaveFile>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSettings>
+#include <QShortcut>
+#include <QShowEvent>
+#include <QSpinBox>
+#include <QSplitter>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QStyle>
+#include <QStyleOptionViewItem>
+#include <QStyledItemDelegate>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTextBrowser>
+#include <QThread>
+#include <QThreadPool>
+#include <QToolBar>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <QVersionNumber>
+#include <algorithm>
+#include <functional>
+#include <stack>
+#include <windows.h>
+
+#ifndef LEAFLET_APP_VERSION
+#define LEAFLET_APP_VERSION "1.42.1"
+#endif
+namespace {
+
+QString readTextAsset(const QString& relativePath) {
+    const QString path = findAssetPath(relativePath);
+    if (path.isEmpty()) return {};
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    return QString::fromUtf8(f.readAll());
+}
+
+} // namespace
+
+void MainWindow::showPreferencesDialog() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Leaflet 환경설정"));
+    dlg.resize(560, 560);
+
+    auto* outer = new QVBoxLayout(&dlg);
+    outer->setContentsMargins(16, 16, 16, 14);
+    outer->setSpacing(12);
+
+    auto* scroll = new QScrollArea(&dlg);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+
+    auto* body = new QWidget(scroll);
+    auto* bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(0, 0, 8, 0);
+    bodyLayout->setSpacing(12);
+
+    // 1. 보기 및 읽기
+    auto* viewGroup = new QGroupBox(QStringLiteral("보기 및 읽기"), body);
+    auto* viewForm = new QFormLayout(viewGroup);
+    viewForm->setSpacing(10);
+
+    auto* themeCombo = new QComboBox(viewGroup);
+    themeCombo->addItem(QStringLiteral("Windows 설정 따름"), QStringLiteral("system"));
+    themeCombo->addItem(QStringLiteral("라이트 모드"), QStringLiteral("light"));
+    themeCombo->addItem(QStringLiteral("다크 모드 (문서 포함)"), QStringLiteral("dark"));
+    themeCombo->addItem(QStringLiteral("다크 모드 (문서 제외)"), QStringLiteral("dark_ui"));
+    const QString curTheme = settings_.themeMode();
+    const QString curThemeChoice = (curTheme == QStringLiteral("dark") && !settings_.documentNight())
+                                       ? QStringLiteral("dark_ui")
+                                       : curTheme;
+    const int themeIdx = themeCombo->findData(curThemeChoice);
+    themeCombo->setCurrentIndex(themeIdx >= 0 ? themeIdx : 0);
+    viewForm->addRow(QStringLiteral("테마"), themeCombo);
+
+    auto* scrollCombo = new QComboBox(viewGroup);
+    scrollCombo->addItem(QStringLiteral("연속 스크롤 (부드럽게 연결)"), QStringLiteral("continuous"));
+    scrollCombo->addItem(QStringLiteral("페이지별 보기 (한 페이지씩)"), QStringLiteral("single"));
+    scrollCombo->setCurrentIndex(settings_.pageScrollMode() == QStringLiteral("single") ? 1 : 0);
+    viewForm->addRow(QStringLiteral("페이지 넘김 방식"), scrollCombo);
+
+    auto* sidebarCombo = new QComboBox(viewGroup);
+    sidebarCombo->addItem(trKo("페이지 미리보기"), QStringLiteral("thumbnails"));
+    sidebarCombo->addItem(trKo("책갈피"), QStringLiteral("bookmarks"));
+    sidebarCombo->addItem(QStringLiteral("표시 안 함"), QStringLiteral("none"));
+    const int sbIdx = sidebarCombo->findData(settings_.sidebarMode());
+    sidebarCombo->setCurrentIndex(sbIdx >= 0 ? sbIdx : 0);
+    viewForm->addRow(QStringLiteral("왼쪽 패널 기본값"), sidebarCombo);
+
+    auto* badgeCombo = new QComboBox(viewGroup);
+    badgeCombo->addItem(QStringLiteral("색 공간 / 렌더러 (RGB/GPU, CMYK/GPU)"), QStringLiteral("color_device"));
+    badgeCombo->addItem(QStringLiteral("색 공간만 (RGB, CMYK)"), QStringLiteral("color"));
+    badgeCombo->addItem(QStringLiteral("렌더러만 (GPU, CPU)"), QStringLiteral("device"));
+    badgeCombo->addItem(QStringLiteral("모드 / 렌더러 (읽기/GPU)"), QStringLiteral("mode_device"));
+    badgeCombo->addItem(QStringLiteral("끄기"), QStringLiteral("none"));
+    const int badgeIdx = badgeCombo->findData(settings_.tabBadgeMode());
+    badgeCombo->setCurrentIndex(badgeIdx >= 0 ? badgeIdx : 0);
+    viewForm->addRow(QStringLiteral("탭 상태 표시"), badgeCombo);
+    bodyLayout->addWidget(viewGroup);
+
+    // 2. 화면 렌더러 및 성능
+    auto* perfGroup = new QGroupBox(QStringLiteral("화면 렌더러 및 성능"), body);
+    auto* perfForm = new QFormLayout(perfGroup);
+    perfForm->setSpacing(10);
+
+    auto* backendCombo = new QComboBox(perfGroup);
+    backendCombo->addItem(trKo("자동 (권장)"), QStringLiteral("auto"));
+    backendCombo->addItem(QStringLiteral("GPU"), QStringLiteral("gpu"));
+    backendCombo->addItem(QStringLiteral("CPU"), QStringLiteral("cpu"));
+    const int beIdx = backendCombo->findData(settings_.renderBackend());
+    backendCombo->setCurrentIndex(beIdx >= 0 ? beIdx : 0);
+    perfForm->addRow(trKo("화면 렌더러"), backendCombo);
+
+    auto* diagCheck = new QCheckBox(QStringLiteral("상태 표시줄에 렌더링 경로 및 폴백 사유 표시"), perfGroup);
+    diagCheck->setChecked(settings_.renderDiagnostics());
+    perfForm->addRow(QStringLiteral("렌더링 진단"), diagCheck);
+
+    auto* renderCacheCombo = new QComboBox(perfGroup);
+    renderCacheCombo->addItem(QStringLiteral("자동 (기본값)"), 0);
+    renderCacheCombo->addItem(QStringLiteral("256 MB"), 256);
+    renderCacheCombo->addItem(QStringLiteral("512 MB"), 512);
+    renderCacheCombo->addItem(QStringLiteral("1024 MB"), 1024);
+    renderCacheCombo->addItem(QStringLiteral("2048 MB"), 2048);
+    const int rcIdx = renderCacheCombo->findData(settings_.renderCacheMb());
+    renderCacheCombo->setCurrentIndex(rcIdx >= 0 ? rcIdx : 0);
+    perfForm->addRow(QStringLiteral("렌더 메모리 캐시"), renderCacheCombo);
+
+    auto* diskCacheCombo = new QComboBox(perfGroup);
+    diskCacheCombo->addItem(QStringLiteral("사용 안 함"), 0);
+    diskCacheCombo->addItem(QStringLiteral("50 MB"), 50);
+    diskCacheCombo->addItem(QStringLiteral("100 MB"), 100);
+    diskCacheCombo->addItem(QStringLiteral("250 MB"), 250);
+    diskCacheCombo->addItem(QStringLiteral("500 MB"), 500);
+    diskCacheCombo->addItem(QStringLiteral("1024 MB (기본값)"), 1024);
+    diskCacheCombo->addItem(QStringLiteral("2048 MB"), 2048);
+    const int dcIdx = diskCacheCombo->findData(settings_.diskCacheMb());
+    diskCacheCombo->setCurrentIndex(dcIdx >= 0 ? dcIdx : 5);
+    perfForm->addRow(QStringLiteral("홈 미리보기 캐시"), diskCacheCombo);
+    bodyLayout->addWidget(perfGroup);
+
+    // 3. 시작 및 언어
+    auto* startupGroup = new QGroupBox(QStringLiteral("시작 및 언어"), body);
+    auto* startupForm = new QFormLayout(startupGroup);
+    startupForm->setSpacing(10);
+
+    auto* workspaceCombo = new QComboBox(startupGroup);
+    workspaceCombo->addItem(QStringLiteral("리더 모드 (문서 열람)"), QStringLiteral("reader"));
+    workspaceCombo->addItem(QStringLiteral("편집기 모드 (PDF 편집)"), QStringLiteral("editor"));
+    const int wsIdx = workspaceCombo->findData(settings_.startupWorkspace());
+    workspaceCombo->setCurrentIndex(wsIdx >= 0 ? wsIdx : 0);
+    startupForm->addRow(QStringLiteral("기본 시작 작업 공간"), workspaceCombo);
+
+    auto* langCombo = new QComboBox(startupGroup);
+    langCombo->addItem(trKo("한국어"), QStringLiteral("ko"));
+    langCombo->addItem(QStringLiteral("English"), QStringLiteral("en"));
+    const int langIdx = langCombo->findData(settings_.uiLanguage());
+    langCombo->setCurrentIndex(langIdx >= 0 ? langIdx : 0);
+    startupForm->addRow(QStringLiteral("언어 (편집기/재시작 후 반영)"), langCombo);
+    bodyLayout->addWidget(startupGroup);
+
+    // 4. 업데이트
+    auto* updateGroup = new QGroupBox(QStringLiteral("업데이트 및 시스템"), body);
+    auto* updateForm = new QFormLayout(updateGroup);
+    updateForm->setSpacing(10);
+    auto* silentCheck = new QCheckBox(QStringLiteral("업데이트 설치 시 추가 확인 없이 진행"), updateGroup);
+    silentCheck->setChecked(settings_.silentInstallEnabled());
+    updateForm->addRow(QStringLiteral("자동 업데이트"), silentCheck);
+    auto* sidecarCheck = new QCheckBox(
+        trKo("원본 PDF를 수정하지 않고 별도 사이드카 파일에 주석 자동 저장"), updateGroup);
+    sidecarCheck->setChecked(settings_.annotationSidecarAutosave());
+    updateForm->addRow(trKo("주석 보관"), sidecarCheck);
+    auto* defaultAppBtn = new QPushButton(QStringLiteral("PDF 기본 앱 / 브라우저 설정..."), updateGroup);
+    connect(defaultAppBtn, &QPushButton::clicked, this, &MainWindow::showDefaultAppDialog);
+    updateForm->addRow(QStringLiteral("기본 앱"), defaultAppBtn);
+    bodyLayout->addWidget(updateGroup);
+    updateGroup->setVisible(!embeddedMode_);
+
+    bodyLayout->addStretch(1);
+    scroll->setWidget(body);
+    outer->addWidget(scroll, 1);
+
+    auto* btnRow = new QHBoxLayout();
+    auto* resetBtn = new QPushButton(QStringLiteral("기본값 복원"), &dlg);
+    connect(resetBtn, &QPushButton::clicked, &dlg, [&]() {
+        themeCombo->setCurrentIndex(0);
+        scrollCombo->setCurrentIndex(0);
+        sidebarCombo->setCurrentIndex(0);
+        badgeCombo->setCurrentIndex(0);
+        backendCombo->setCurrentIndex(0);
+        diagCheck->setChecked(false);
+        renderCacheCombo->setCurrentIndex(0);
+        diskCacheCombo->setCurrentIndex(5);
+        workspaceCombo->setCurrentIndex(0);
+        silentCheck->setChecked(false);
+    });
+
+    auto* okBtn = new QPushButton(QStringLiteral("확인"), &dlg);
+    okBtn->setProperty("accent", true);
+    okBtn->setDefault(true);
+    auto* cancelBtn = new QPushButton(trKo("취소"), &dlg);
+    connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+    btnRow->addWidget(resetBtn);
+    btnRow->addStretch(1);
+    btnRow->addWidget(cancelBtn);
+    btnRow->addWidget(okBtn);
+    outer->addLayout(btnRow);
+
+    applyWindowDarkTitleBar(&dlg, darkTheme_);
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    if (!smokeMode_) {
+        settings_.setRenderDiagnostics(diagCheck->isChecked());
+        settings_.setDiskCacheMb(diskCacheCombo->currentData().toInt());
+        applySceneDiskCacheSetting();
+        settings_.setStartupWorkspace(workspaceCombo->currentData().toString());
+        settings_.setUiLanguage(langCombo->currentData().toString());
+        settings_.setAnnotationSidecarAutosave(sidecarCheck->isChecked());
+        if (!embeddedMode_) settings_.setSilentInstallEnabled(silentCheck->isChecked());
+    }
+    applyRenderCacheSetting(renderCacheCombo->currentData().toInt());
+    if (annotSidecarAct_) {
+        annotSidecarAct_->blockSignals(true);
+        annotSidecarAct_->setChecked(sidecarCheck->isChecked());
+        annotSidecarAct_->blockSignals(false);
+    }
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
+            tab->setAnnotationSidecarMode(sidecarCheck->isChecked());
+        }
+    }
+    applyAppearanceChoice(themeCombo->currentData().toString());
+    selectPageScrollMode(scrollCombo->currentData().toString());
+    selectSidebarMode(sidebarCombo->currentData().toString(), !smokeMode_);
+    selectTabBadgeMode(badgeCombo->currentData().toString());
+    selectRenderBackend(backendCombo->currentData().toString());
+    if (renderDiagAct_) {
+        renderDiagAct_->blockSignals(true);
+        renderDiagAct_->setChecked(diagCheck->isChecked());
+        renderDiagAct_->blockSignals(false);
+    }
+    syncToolbar();
+    statusBar()->showMessage(QStringLiteral("환경설정을 저장했습니다."), 3000);
+}
+
+
+void MainWindow::showHelpDialog() {
+    const bool korean = (resolveEffectiveUpdateLanguage(settings_) == QLatin1String("ko"));
+    QDialog dlg(this);
+    dlg.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    dlg.setWindowTitle(korean ? QStringLiteral("Leaflet 사용법") : QStringLiteral("Leaflet User Guide"));
+    dlg.resize(680, 620);
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* browser = new QTextBrowser(&dlg);
+    browser->setOpenExternalLinks(true);
+    if (korean) {
+        browser->setHtml(QStringLiteral(
+            "<h2>Leaflet v%1 사용법</h2>"
+            "<p style='color:#666'>가벼운 PDF·AI·EPS·HWP/HWPX 보기 · 양식 입력 · 서명 · 주석 · OCR · 편집 도구</p>"
+            "<h3>파일 · 탭 · 업데이트</h3>"
+            "<ul>"
+            "<li><b>Ctrl+O / Ctrl+T / Ctrl+W</b>: 열기(다중 선택) / 새 탭 / 탭 닫기</li>"
+            "<li><b>Ctrl+Shift+T / Ctrl+Shift+N</b>: 닫은 탭 다시 열기 / 새 창 (탭 드래그로 분리)</li>"
+            "<li><b>Ctrl+S</b>: 리더의 미저장 주석 또는 편집기 변경 사항을 안전하게 저장</li>"
+            "<li><b>Ctrl+P</b>: 통합 인쇄 미리보기 (프린터·범위·방향·역순·매수·양면·오버프린트 확인)</li>"
+            "<li><b>Ctrl+E</b>: PDF 편집 창 열기 / HWPX 본문·표 셀·메모 직접 편집</li>"
+            "<li>GitHub판은 24시간마다 업데이트를 확인하며(종량제·테더링 제외), SHA-256 검증 후 설치합니다.</li>"
+            "</ul>"
+            "<h3>보기 · 이동 · 검색</h3>"
+            "<ul>"
+            "<li><b>Ctrl+= / Ctrl+- / Ctrl+휠</b>: 확대·축소 &nbsp;|&nbsp; <b>Alt+= / Alt+- / Alt+휠</b>: 1%% 미세 조절</li>"
+            "<li><b>Ctrl+0 / Ctrl+9 / Ctrl+1</b>: 폭 맞춤 / 쪽 맞춤 / 100%% (최대 3200%%)</li>"
+            "<li><b>Ctrl+Shift+2</b>: 두 장 보기 &nbsp;|&nbsp; <b>Ctrl+[ / Ctrl+]</b>: 보기 회전</li>"
+            "<li><b>Ctrl+G</b>: 페이지 이동 &nbsp;|&nbsp; <b>Alt+← / Alt+→</b> (마우스 뒤로/앞으로): 보기 기록</li>"
+            "<li><b>Ctrl+F / F3 / Shift+F3</b>: 문서 찾기 &nbsp;|&nbsp; <b>Ctrl+Shift+C</b>: 읽기 순서 복사</li>"
+            "<li><b>Ctrl+Shift+B</b>: 왼쪽 패널 전환 &nbsp;|&nbsp; <b>F5 / F11</b>: 프레젠테이션 / 전체화면</li>"
+            "</ul>"
+            "<h3>양식(AcroForm) · 서명/도장 · 주석</h3>"
+            "<ul>"
+            "<li><b>양식 입력</b>: 입력 가능한 PDF 양식 필드를 클릭해 바로 입력(한글·여러 줄·체크박스·라디오·드롭다운·목록)하고 저장</li>"
+            "<li><b>Ctrl+Shift+S</b>: 서명/도장 삽입 (펜 그리기, 이미지 배경 자동 투명화, 보관함, 실시간 미리보기 배치)</li>"
+            "<li><b>Ctrl+H / Ctrl+M / Ctrl+Shift+M</b>: 하이라이트 / 메모 추가 / 주석 관리</li>"
+            "<li><b>Ctrl+Z / Ctrl+Y</b>: 리더 주석 및 편집기 작업 실행 취소 / 다시 실행 (저장 전 원본 미변경)</li>"
+            "</ul>"
+            "<h3>편집기 · 개체 배치 · OCR</h3>"
+            "<ul>"
+            "<li><b>인라인 텍스트 수정/추가</b>: 글자 위 클릭 시 페이지 위에서 바로 입력(글꼴·TTF/OTF·크기·색상·스캔 배경 정리)</li>"
+            "<li><b>개체 배치</b>: 사각형·이미지 추가 및 기존 PDF 이미지 선택·이동·크기 조절·삭제, <b>자석 정렬</b> 안내선(Ctrl: 안내선만, Shift: 축 고정)</li>"
+            "<li><b>Ctrl+Shift+P</b>: 페이지 구성기 &nbsp;|&nbsp; <b>Ctrl+Shift+R</b>: 문서 OCR (장별 미리보기·밝기/대비 보정)</li>"
+            "<li>상태 표시줄에 실시간 전원 상태(전원·배터리 / 성능·절전)와 절전 원인을 표시합니다.</li>"
+            "</ul>"
+        ).arg(QStringLiteral(LEAFLET_APP_VERSION)));
+    } else {
+        browser->setHtml(QStringLiteral(
+            "<h2>Leaflet v%1 User Guide</h2>"
+            "<p style='color:#666'>Lightweight PDF, AI, EPS, HWP/HWPX reader, forms, signatures, annotations, OCR, and editor</p>"
+            "<h3>Files, Tabs, and Updates</h3>"
+            "<ul>"
+            "<li><b>Ctrl+O / Ctrl+T / Ctrl+W</b>: Open (multi-select) / New tab / Close tab</li>"
+            "<li><b>Ctrl+Shift+T / Ctrl+Shift+N</b>: Reopen closed tab / New window (drag tab to detach)</li>"
+            "<li><b>Ctrl+S</b>: Safely save unsaved reader annotations or editor changes</li>"
+            "<li><b>Ctrl+P</b>: Integrated print preview with range, duplex, orientation, and overprint check</li>"
+            "<li><b>Ctrl+E</b>: Open PDF Editor / edit HWPX body, table-cell text, and memos</li>"
+            "<li>GitHub builds verify updates with SHA-256 and skip auto-checks on metered connections.</li>"
+            "</ul>"
+            "<h3>View, Navigation, and Search</h3>"
+            "<ul>"
+            "<li><b>Ctrl+= / Ctrl+- / Ctrl+Wheel</b>: Zoom &nbsp;|&nbsp; <b>Alt+= / Alt+- / Alt+Wheel</b>: 1%% step</li>"
+            "<li><b>Ctrl+0 / Ctrl+9 / Ctrl+1</b>: Fit width / Fit page / 100%% (up to 3200%%)</li>"
+            "<li><b>Ctrl+Shift+2</b>: Two-page view &nbsp;|&nbsp; <b>Ctrl+[ / Ctrl+]</b>: Rotate view</li>"
+            "<li><b>Ctrl+G</b>: Go to page &nbsp;|&nbsp; <b>Alt+Left / Alt+Right</b>: History navigation</li>"
+            "<li><b>Ctrl+F / F3 / Shift+F3</b>: Find &nbsp;|&nbsp; <b>Ctrl+Shift+C</b>: Copy in reading order</li>"
+            "<li><b>Ctrl+Shift+B</b>: Cycle sidebar &nbsp;|&nbsp; <b>F5 / F11</b>: Presentation / Full screen</li>"
+            "</ul>"
+            "<h3>Forms (AcroForm), Signatures, and Annotations</h3>"
+            "<ul>"
+            "<li>Click form fields directly to fill Korean/multiline text, checkboxes, radios, combo and list boxes.</li>"
+            "<li><b>Ctrl+Shift+S</b>: Insert signature/stamp (pen pad, white-bg removal, saved library, live preview)</li>"
+            "<li><b>Ctrl+H / Ctrl+M / Ctrl+Shift+M</b>: Highlight / Add note / Annotation Manager</li>"
+            "<li><b>Ctrl+Z / Ctrl+Y</b>: Undo / Redo reader annotations (non-destructive until saved)</li>"
+            "</ul>"
+            "<h3>Editor, Object Arrange, and OCR</h3>"
+            "<ul>"
+            "<li><b>Inline text edit/add</b>: Edit directly on the page with font/TTF/size/color/scan cleanup controls</li>"
+            "<li><b>Arrange objects</b>: Add rectangles/images, move/resize/delete existing PDF images with magnetic alignment guides</li>"
+            "<li><b>Ctrl+Shift+P</b>: Page Organizer &nbsp;|&nbsp; <b>Ctrl+Shift+R</b>: Document OCR Studio</li>"
+            "</ul>"
+        ).arg(QStringLiteral(LEAFLET_APP_VERSION)));
+    }
+    layout->addWidget(browser, 1);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
+    layout->addWidget(buttons);
+    applyWindowDarkTitleBar(&dlg, darkTheme_);
+    dlg.exec();
+}
+
+void MainWindow::showLicensesDialog() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(trKo("오픈소스 라이선스"));
+    dlg.resize(740, 560);
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* tabs = new QTabWidget(&dlg);
+    const QString sourceUrl = QStringLiteral("https://github.com/loselessss/Leaflet/releases/tag/v%1")
+                                  .arg(QStringLiteral(LEAFLET_APP_VERSION));
+    auto addTextTab = [tabs](const QString& title, const QString& content, bool html = false) {
+        auto* view = new QTextBrowser(tabs);
+        view->setOpenExternalLinks(true);
+        if (html) {
+            view->setHtml(content);
+        } else {
+            view->setPlainText(content.isEmpty() ? QStringLiteral("(라이선스 파일을 찾을 수 없습니다.)") : content);
+        }
+        tabs->addTab(view, title);
+    };
+    const QString summaryHtml = QStringLiteral(
+        "<h3>Leaflet v%1</h3>"
+        "<p>Copyright (c) 2026 loselessss and contributors · MIT License</p>"
+        "<p>이 소프트웨어는 PDF 문서 처리 및 렌더링을 위해 오픈소스 라이브러리를 사용합니다. "
+        "해당 버전의 소스 코드 및 의존성 안내는 아래에서 확인할 수 있습니다.</p>"
+        "<p><a href='%2'>%2</a></p>"
+    ).arg(QStringLiteral(LEAFLET_APP_VERSION), sourceUrl);
+    addTextTab(QStringLiteral("요약"), summaryHtml, true);
+    addTextTab(QStringLiteral("MIT (Leaflet)"), readTextAsset(QStringLiteral("LICENSE")));
+    addTextTab(QStringLiteral("라이선스 목록"), readTextAsset(QStringLiteral("LICENSES.md")));
+    addTextTab(QStringLiteral("AGPL-3.0"), readTextAsset(QStringLiteral("licenses/AGPL-3.0.txt")));
+    addTextTab(QStringLiteral("GPL-3.0"), readTextAsset(QStringLiteral("licenses/GPL-3.0.txt")));
+    addTextTab(QStringLiteral("LGPL-3.0"), readTextAsset(QStringLiteral("licenses/LGPL-3.0.txt")));
+    addTextTab(QStringLiteral("Apache-2.0"), readTextAsset(QStringLiteral("licenses/Apache-2.0.txt")));
+    addTextTab(QStringLiteral("소스 안내"), readTextAsset(QStringLiteral("SOURCE_CODE.md")));
+    layout->addWidget(tabs, 1);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
+    layout->addWidget(buttons);
+    applyWindowDarkTitleBar(&dlg, darkTheme_);
+    dlg.exec();
+}
+
+void MainWindow::showDefaultAppDialog() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("PDF 기본 앱 / 브라우저 설정"));
+    dlg.resize(480, 290);
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* desc = new QLabel(
+        QStringLiteral("Windows 기본 앱에서 PDF 연결 프로그램을 선택하거나, 브라우저에서 PDF를 외부 앱(Leaflet)으로 열도록 사용자별 정책(HKCU)을 전환합니다."),
+        &dlg);
+    desc->setWordWrap(true);
+    layout->addWidget(desc);
+
+    auto* winBtn = new QPushButton(trKo("Windows 기본 앱 설정 열기"), &dlg);
+    winBtn->setProperty("accent", true);
+    connect(winBtn, &QPushButton::clicked, &dlg, []() {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:defaultapps")));
+    });
+    layout->addWidget(winBtn);
+
+    auto* edgeCheck = new QCheckBox(QStringLiteral("Microsoft Edge에서 PDF를 항상 외부 앱으로 열기"), &dlg);
+    auto* chromeCheck = new QCheckBox(QStringLiteral("Google Chrome에서 PDF를 항상 외부 앱으로 열기"), &dlg);
+    auto* firefoxCheck = new QCheckBox(QStringLiteral("Mozilla Firefox에서 내장 PDF 뷰어 끄기"), &dlg);
+    QSettings edgeReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Microsoft\\Edge"), QSettings::NativeFormat);
+    QSettings chromeReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Google\\Chrome"), QSettings::NativeFormat);
+    QSettings firefoxReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Mozilla\\Firefox"), QSettings::NativeFormat);
+    edgeCheck->setChecked(edgeReg.value(QStringLiteral("AlwaysOpenPdfExternally"), 0).toInt() == 1);
+    chromeCheck->setChecked(chromeReg.value(QStringLiteral("AlwaysOpenPdfExternally"), 0).toInt() == 1);
+    firefoxCheck->setChecked(firefoxReg.value(QStringLiteral("DisableBuiltinPDFViewer"), 0).toInt() == 1);
+    layout->addSpacing(8);
+    layout->addWidget(edgeCheck);
+    layout->addWidget(chromeCheck);
+    layout->addWidget(firefoxCheck);
+    auto* note = new QLabel(QStringLiteral("※ 브라우저 정책 변경은 브라우저를 다시 시작하면 반영됩니다."), &dlg);
+    note->setObjectName(QStringLiteral("subtitle"));
+    layout->addWidget(note);
+    layout->addStretch(1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    layout->addWidget(buttons);
+    applyWindowDarkTitleBar(&dlg, darkTheme_);
+    if (dlg.exec() == QDialog::Accepted) {
+        if (edgeCheck->isChecked()) {
+            edgeReg.setValue(QStringLiteral("AlwaysOpenPdfExternally"), 1);
+        } else {
+            edgeReg.remove(QStringLiteral("AlwaysOpenPdfExternally"));
+        }
+        if (chromeCheck->isChecked()) {
+            chromeReg.setValue(QStringLiteral("AlwaysOpenPdfExternally"), 1);
+        } else {
+            chromeReg.remove(QStringLiteral("AlwaysOpenPdfExternally"));
+        }
+        if (firefoxCheck->isChecked()) {
+            firefoxReg.setValue(QStringLiteral("DisableBuiltinPDFViewer"), 1);
+        } else {
+            firefoxReg.remove(QStringLiteral("DisableBuiltinPDFViewer"));
+        }
+        edgeReg.sync();
+        chromeReg.sync();
+        firefoxReg.sync();
+        statusBar()->showMessage(QStringLiteral("브라우저 PDF 설정을 저장했습니다."), 3000);
+    }
+}
+

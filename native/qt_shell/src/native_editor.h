@@ -17,8 +17,11 @@ struct EditorLaunchOptions {
     bool cpuDefault = false;
     bool darkTheme = false;
     bool docNight = false;
+    bool embeddedInHost = false;
     ReadingPosition initialView;
     std::function<void()> onSavedInPlace;
+    std::function<void()> onCloseRequested;
+    std::function<void(const QString& title)> onTitleChanged;
 };
 
 class EditorWindow : public QMainWindow {
@@ -28,8 +31,10 @@ public:
     ~EditorWindow() override;
 
     QString sourcePath() const { return sourcePath_; }
+    bool isDirty() const;
     void applyTheme(bool dark, bool docNight);
     void setCpuMode(bool cpu);
+    bool requestClose();
 
 protected:
     void showEvent(QShowEvent* event) override;

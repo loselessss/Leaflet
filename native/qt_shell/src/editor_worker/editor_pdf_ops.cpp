@@ -289,13 +289,90 @@ bool isDocEncrypted(pdf_document* doc) {
     return encrypt != nullptr;
 }
 
-void ensureEditable(pdf_document* doc) {
-    if (isDocEncrypted(doc)) {
-        fail(QStringLiteral("암호화된 문서는 현재 편집할 수 없습니다."));
+void authenticateIfProvided(pdf_document* doc, const QJsonObject& req) {
+    if (!doc || !mupdf::ll_pdf_needs_password(doc)) return;
+    const QString pw = req.value(QStringLiteral("password")).toString();
+    if (pw.isEmpty()) return;
+    const std::string utf8Pw = toUtf8(pw);
+    mupdf::ll_pdf_authenticate_password(doc, utf8Pw.c_str());
+}
+
+QString describeEncryptionMethod(pdf_document* doc) {
+    if (!doc) return QStringLiteral("표준 암호화");
+    pdf_obj* trailer = mupdf::ll_pdf_trailer(doc);
+    pdf_obj* enc = trailer ? mupdf::ll_pdf_dict_gets(trailer, "Encrypt") : nullptr;
+    if (!enc || !mupdf::ll_pdf_is_dict(enc)) return QStringLiteral("표준 암호화");
+
+    pdf_obj* vObj = mupdf::ll_pdf_dict_gets(enc, "V");
+    const int v = vObj ? mupdf::ll_pdf_to_int(vObj) : 0;
+    pdf_obj* lenObj = mupdf::ll_pdf_dict_gets(enc, "Length");
+    int bits = lenObj ? mupdf::ll_pdf_to_int(lenObj) : 0;
+    if (bits <= 0) {
+        if (v == 1) bits = 40;
+        else if (v >= 5) bits = 256;
+        else bits = 128;
+    }
+
+    QString algo;
+    if (pdf_obj* cf = mupdf::ll_pdf_dict_gets(enc, "CF"); cf && mupdf::ll_pdf_is_dict(cf)) {
+        if (pdf_obj* stdCf = mupdf::ll_pdf_dict_gets(cf, "StdCF"); stdCf && mupdf::ll_pdf_is_dict(stdCf)) {
+            if (pdf_obj* cfm = mupdf::ll_pdf_dict_gets(stdCf, "CFM"); cfm && mupdf::ll_pdf_is_name(cfm)) {
+                const QString n = QString::fromUtf8(mupdf::ll_pdf_to_name(cfm));
+                if (n.startsWith(QLatin1String("AES"), Qt::CaseInsensitive)) algo = QStringLiteral("AES");
+                else if (n == QLatin1String("V2")) algo = QStringLiteral("RC4");
+            }
+        }
+    }
+    if (algo.isEmpty()) {
+        if (v >= 5) algo = QStringLiteral("AES");
+        else if (v >= 1 && v <= 3) algo = QStringLiteral("RC4");
+    }
+    if (!algo.isEmpty()) {
+        return QStringLiteral("%1-bit %2").arg(bits).arg(algo);
+    }
+    return QStringLiteral("%1-bit 표준 암호화").arg(bits);
+}
+
+QString describeEditRestriction(pdf_document* doc) {
+    if (!doc) return QStringLiteral("유효하지 않은 PDF 문서입니다.");
+    if (mupdf::ll_pdf_needs_password(doc)) {
+        return QStringLiteral(
+            "열람 암호가 설정된 문서는 편집할 수 없습니다.\n\n"
+            "원인: 열람 암호 인증이 완료되지 않았습니다.");
     }
     if (!mupdf::ll_pdf_has_permission(doc, FZ_PERMISSION_EDIT)) {
-        fail(QStringLiteral("This PDF does not permit document changes."));
+        struct PermItem { fz_permission flag; const char* label; };
+        static constexpr PermItem kPerms[] = {
+            {FZ_PERMISSION_PRINT, "인쇄"},
+            {FZ_PERMISSION_EDIT, "문서 수정"},
+            {FZ_PERMISSION_ANNOTATE, "주석"},
+            {FZ_PERMISSION_COPY, "복사"},
+            {FZ_PERMISSION_FORM, "양식 입력"},
+        };
+        QStringList allowed;
+        QStringList denied;
+        for (const auto& item : kPerms) {
+            if (mupdf::ll_pdf_has_permission(doc, item.flag)) {
+                allowed.append(QString::fromUtf8(item.label));
+            } else {
+                denied.append(QString::fromUtf8(item.label));
+            }
+        }
+        return QStringLiteral(
+                   "이 PDF는 문서 수정 권한이 제한되어 편집할 수 없습니다.\n\n"
+                   "원인: 소유자 암호(권한 제한)가 설정된 문서입니다 (%1).\n"
+                   "• 허용된 권한: %2\n"
+                   "• 제한된 권한: %3")
+            .arg(describeEncryptionMethod(doc),
+                 allowed.isEmpty() ? QStringLiteral("없음") : allowed.join(QStringLiteral(", ")),
+                 denied.isEmpty() ? QStringLiteral("문서 수정") : denied.join(QStringLiteral(", ")));
     }
+    return {};
+}
+
+void ensureEditable(pdf_document* doc) {
+    const QString reason = describeEditRestriction(doc);
+    if (!reason.isEmpty()) fail(reason);
 }
 
 bool isAsciiOnly(const QString& text) {
@@ -873,6 +950,236 @@ void stripSaveInformation(pdf_document* doc, bool removeMetadata, bool removeEdi
     }
 }
 
+// --- PDF/A detection & PDF/A-2b export --------------------------------------
+
+QString detectPdfAConformance(pdf_document* doc) {
+    if (!doc) return {};
+    pdf_obj* trailer = mupdf::ll_pdf_trailer(doc);
+    pdf_obj* root = trailer ? mupdf::ll_pdf_dict_gets(trailer, "Root") : nullptr;
+    if (!root) return {};
+
+    // 1. Check XMP /Metadata stream for pdfaid:part and pdfaid:conformance.
+    pdf_obj* meta = mupdf::ll_pdf_dict_gets(root, "Metadata");
+    if (meta && mupdf::ll_pdf_is_stream(meta)) {
+        try {
+            BufGuard buf(mupdf::ll_pdf_load_stream(meta));
+            unsigned char* raw = nullptr;
+            const size_t len = mupdf::ll_fz_buffer_storage(buf.get(), &raw);
+            if (raw && len > 0) {
+                const QString xmp = QString::fromUtf8(
+                    reinterpret_cast<const char*>(raw),
+                    static_cast<int>(std::min<size_t>(len, 4 * 1024 * 1024)));
+                static const QRegularExpression partTagRe(
+                    QStringLiteral(R"(<(?:[A-Za-z0-9_.-]+:)?part[^>]*>\s*([1-4])\s*</(?:[A-Za-z0-9_.-]+:)?part>)"),
+                    QRegularExpression::CaseInsensitiveOption);
+                static const QRegularExpression partAttrRe(
+                    QStringLiteral(R"(\b(?:[A-Za-z0-9_.-]+:)?part\s*=\s*["']\s*([1-4])\s*["'])"),
+                    QRegularExpression::CaseInsensitiveOption);
+                static const QRegularExpression confTagRe(
+                    QStringLiteral(R"(<(?:[A-Za-z0-9_.-]+:)?conformance[^>]*>\s*([ABUEF])\s*</(?:[A-Za-z0-9_.-]+:)?conformance>)"),
+                    QRegularExpression::CaseInsensitiveOption);
+                static const QRegularExpression confAttrRe(
+                    QStringLiteral(R"(\b(?:[A-Za-z0-9_.-]+:)?conformance\s*=\s*["']\s*([ABUEF])\s*["'])"),
+                    QRegularExpression::CaseInsensitiveOption);
+                if (xmp.contains(QStringLiteral("pdfa/ns/id"), Qt::CaseInsensitive) ||
+                    xmp.contains(QStringLiteral("pdfaid:"), Qt::CaseInsensitive)) {
+                    QString part;
+                    if (auto m = partTagRe.match(xmp); m.hasMatch()) part = m.captured(1);
+                    else if (auto m2 = partAttrRe.match(xmp); m2.hasMatch()) part = m2.captured(1);
+                    if (!part.isEmpty()) {
+                        QString conf;
+                        if (auto cm = confTagRe.match(xmp); cm.hasMatch()) conf = cm.captured(1).toLower();
+                        else if (auto cm2 = confAttrRe.match(xmp); cm2.hasMatch()) conf = cm2.captured(1).toLower();
+                        return QStringLiteral("PDF/A-%1%2").arg(part, conf);
+                    }
+                }
+            }
+        } catch (...) {
+            // Fall through to OutputIntents check if metadata stream is malformed.
+        }
+    }
+
+    // 2. Fallback: check Catalog /OutputIntents for /S /GTS_PDFA1.
+    pdf_obj* intents = mupdf::ll_pdf_dict_gets(root, "OutputIntents");
+    if (intents && mupdf::ll_pdf_is_array(intents)) {
+        const int n = mupdf::ll_pdf_array_len(intents);
+        for (int i = 0; i < n; ++i) {
+            pdf_obj* entry = mupdf::ll_pdf_array_get(intents, i);
+            if (!entry || !mupdf::ll_pdf_is_dict(entry)) continue;
+            pdf_obj* sub = mupdf::ll_pdf_dict_gets(entry, "S");
+            if (sub && mupdf::ll_pdf_is_name(sub)) {
+                const char* subName = mupdf::ll_pdf_to_name(sub);
+                if (subName && std::strcmp(subName, "GTS_PDFA1") == 0) {
+                    return QStringLiteral("PDF/A");
+                }
+            }
+        }
+    }
+
+    return {};
+}
+
+QByteArray loadSystemSrgbIccProfile() {
+    wchar_t sysDir[MAX_PATH]{};
+    const UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
+    QString path;
+    if (n > 0 && n < MAX_PATH) {
+        path = QString::fromWCharArray(sysDir, static_cast<int>(n))
+               + QStringLiteral("\\spool\\drivers\\color\\sRGB Color Space Profile.icm");
+    } else {
+        path = QStringLiteral("C:\\Windows\\System32\\spool\\drivers\\color\\sRGB Color Space Profile.icm");
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        fail(QStringLiteral("시스템 sRGB ICC 프로파일을 읽을 수 없어 PDF/A-2b로 저장할 수 없습니다: %1").arg(path));
+    }
+    const QByteArray bytes = f.readAll();
+    if (bytes.size() < 128 || bytes.mid(36, 4) != QByteArray("acsp")) {
+        fail(QStringLiteral("시스템 sRGB ICC 프로파일 형식이 올바르지 않습니다: %1").arg(path));
+    }
+    return bytes;
+}
+
+QByteArray xmlEscapeUtf8(const QString& s) {
+    QString out;
+    out.reserve(s.size() + 16);
+    for (const QChar ch : s) {
+        switch (ch.unicode()) {
+        case '&': out += QStringLiteral("&amp;"); break;
+        case '<': out += QStringLiteral("&lt;"); break;
+        case '>': out += QStringLiteral("&gt;"); break;
+        case '"': out += QStringLiteral("&quot;"); break;
+        case '\'': out += QStringLiteral("&apos;"); break;
+        default:
+            if (ch.unicode() >= 0x20 || ch == QLatin1Char('\t') ||
+                ch == QLatin1Char('\n') || ch == QLatin1Char('\r')) {
+                out += ch;
+            }
+            break;
+        }
+    }
+    return out.toUtf8();
+}
+
+void applyPdfA2bCompliance(pdf_document* doc, const QString& titleHint) {
+    if (!doc) fail(QStringLiteral("유효하지 않은 PDF 문서입니다."));
+    if (isDocEncrypted(doc)) {
+        fail(QStringLiteral("암호로 보호된 PDF는 PDF/A 규격상 암호화가 금지되어 저장할 수 없습니다."));
+    }
+
+    const QByteArray iccBytes = loadSystemSrgbIccProfile();
+
+    pdf_obj* trailer = mupdf::ll_pdf_trailer(doc);
+    mupdf::ll_pdf_dict_dels(trailer, "Encrypt");
+
+    pdf_obj* root = mupdf::ll_pdf_dict_gets(trailer, "Root");
+    if (!root || !mupdf::ll_pdf_is_dict(root)) {
+        fail(QStringLiteral("PDF 카탈로그(Root)를 찾을 수 없습니다."));
+    }
+
+    // Strip forbidden/non-archival entries.
+    mupdf::ll_pdf_dict_dels(root, "JavaScript");
+    mupdf::ll_pdf_dict_dels(root, "AA");
+    mupdf::ll_pdf_dict_dels(root, "Collection");
+    mupdf::ll_pdf_dict_dels(root, "NeedsRendering");
+    pdf_obj* names = mupdf::ll_pdf_dict_gets(root, "Names");
+    if (names && mupdf::ll_pdf_is_dict(names)) {
+        mupdf::ll_pdf_dict_dels(names, "JavaScript");
+        mupdf::ll_pdf_dict_dels(names, "EmbeddedFiles");
+    }
+    stripSaveInformation(doc, false, true, true);
+
+    // Attach sRGB ICC OutputIntent required for PDF/A-2b.
+    BufGuard iccBuf(mupdf::ll_fz_new_buffer_from_copied_data(
+        reinterpret_cast<const unsigned char*>(iccBytes.constData()),
+        static_cast<size_t>(iccBytes.size())));
+    ObjGuard iccDict(mupdf::ll_pdf_new_dict(doc, 3));
+    mupdf::ll_pdf_dict_puts_drop(iccDict.get(), "N", mupdf::ll_pdf_new_int(3));
+    mupdf::ll_pdf_dict_puts_drop(iccDict.get(), "Alternate", mupdf::ll_pdf_new_name("DeviceRGB"));
+    ObjGuard iccRef(mupdf::ll_pdf_add_stream(doc, iccBuf.get(), iccDict.get(), 0));
+
+    ObjGuard oiDict(mupdf::ll_pdf_new_dict(doc, 6));
+    mupdf::ll_pdf_dict_puts_drop(oiDict.get(), "Type", mupdf::ll_pdf_new_name("OutputIntent"));
+    mupdf::ll_pdf_dict_puts_drop(oiDict.get(), "S", mupdf::ll_pdf_new_name("GTS_PDFA1"));
+    mupdf::ll_pdf_dict_puts_drop(oiDict.get(), "OutputConditionIdentifier", mupdf::ll_pdf_new_text_string("sRGB IEC61966-2.1"));
+    mupdf::ll_pdf_dict_puts_drop(oiDict.get(), "RegistryName", mupdf::ll_pdf_new_text_string("http://www.color.org"));
+    mupdf::ll_pdf_dict_puts_drop(oiDict.get(), "Info", mupdf::ll_pdf_new_text_string("sRGB IEC61966-2.1"));
+    mupdf::ll_pdf_dict_puts(oiDict.get(), "DestOutputProfile", iccRef.get());
+    ObjGuard oiRef(mupdf::ll_pdf_add_object(doc, oiDict.get()));
+
+    ObjGuard intentsArr(mupdf::ll_pdf_new_array(doc, 1));
+    mupdf::ll_pdf_array_push(intentsArr.get(), oiRef.get());
+    mupdf::ll_pdf_dict_puts(root, "OutputIntents", intentsArr.get());
+
+    // Sync /Info dictionary & embed uncompressed XMP /Metadata stream.
+    QString title;
+    pdf_obj* info = mupdf::ll_pdf_dict_gets(trailer, "Info");
+    if (info && mupdf::ll_pdf_is_dict(info)) {
+        pdf_obj* titleObj = mupdf::ll_pdf_dict_gets(info, "Title");
+        if (titleObj) {
+            const char* tStr = mupdf::ll_pdf_to_text_string(titleObj);
+            if (tStr) title = QString::fromUtf8(tStr).trimmed();
+        }
+    }
+    if (title.isEmpty()) title = titleHint.trimmed();
+
+    const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
+    const QString isoNow = nowUtc.toString(QStringLiteral("yyyy-MM-ddTHH:mm:ssZ"));
+    const QString pdfNow = QStringLiteral("D:") + nowUtc.toString(QStringLiteral("yyyyMMddHHmmss")) + QStringLiteral("Z");
+
+    ObjGuard newInfo(mupdf::ll_pdf_new_dict(doc, 6));
+    if (!title.isEmpty()) {
+        const std::string tUtf8 = toUtf8(title);
+        mupdf::ll_pdf_dict_puts_drop(newInfo.get(), "Title", mupdf::ll_pdf_new_text_string(tUtf8.c_str()));
+    }
+    mupdf::ll_pdf_dict_puts_drop(newInfo.get(), "Creator", mupdf::ll_pdf_new_text_string("Leaflet"));
+    mupdf::ll_pdf_dict_puts_drop(newInfo.get(), "Producer", mupdf::ll_pdf_new_text_string("Leaflet"));
+    const std::string pdfNowUtf8 = toUtf8(pdfNow);
+    mupdf::ll_pdf_dict_puts_drop(newInfo.get(), "CreationDate", mupdf::ll_pdf_new_text_string(pdfNowUtf8.c_str()));
+    mupdf::ll_pdf_dict_puts_drop(newInfo.get(), "ModDate", mupdf::ll_pdf_new_text_string(pdfNowUtf8.c_str()));
+    ObjGuard infoRef(mupdf::ll_pdf_add_object(doc, newInfo.get()));
+    mupdf::ll_pdf_dict_puts(trailer, "Info", infoRef.get());
+
+    const QByteArray escapedTitle = xmlEscapeUtf8(title);
+    const QByteArray escapedIso = xmlEscapeUtf8(isoNow);
+    QByteArray xmp;
+    xmp.append("<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+    xmp.append("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
+    xmp.append("  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
+    xmp.append("    <rdf:Description rdf:about=\"\"\n");
+    xmp.append("      xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\"\n");
+    xmp.append("      xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n");
+    xmp.append("      xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\"\n");
+    xmp.append("      xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n");
+    xmp.append("      <pdfaid:part>2</pdfaid:part>\n");
+    xmp.append("      <pdfaid:conformance>B</pdfaid:conformance>\n");
+    xmp.append("      <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">");
+    xmp.append(escapedTitle);
+    xmp.append("</rdf:li></rdf:Alt></dc:title>\n");
+    xmp.append("      <pdf:Producer>Leaflet</pdf:Producer>\n");
+    xmp.append("      <xmp:CreatorTool>Leaflet</xmp:CreatorTool>\n");
+    xmp.append("      <xmp:CreateDate>");
+    xmp.append(escapedIso);
+    xmp.append("</xmp:CreateDate>\n");
+    xmp.append("      <xmp:ModifyDate>");
+    xmp.append(escapedIso);
+    xmp.append("</xmp:ModifyDate>\n");
+    xmp.append("    </rdf:Description>\n");
+    xmp.append("  </rdf:RDF>\n");
+    xmp.append("</x:xmpmeta>\n");
+    xmp.append("<?xpacket end=\"w\"?>\n");
+
+    BufGuard xmpBuf(mupdf::ll_fz_new_buffer_from_copied_data(
+        reinterpret_cast<const unsigned char*>(xmp.constData()),
+        static_cast<size_t>(xmp.size())));
+    ObjGuard metaDict(mupdf::ll_pdf_new_dict(doc, 3));
+    mupdf::ll_pdf_dict_puts_drop(metaDict.get(), "Type", mupdf::ll_pdf_new_name("Metadata"));
+    mupdf::ll_pdf_dict_puts_drop(metaDict.get(), "Subtype", mupdf::ll_pdf_new_name("XML"));
+    // Per ISO 19005-2 §6.6.2.1, XMP Metadata stream must be uncompressed.
+    ObjGuard metaRef(mupdf::ll_pdf_add_stream(doc, xmpBuf.get(), metaDict.get(), 0));
+    mupdf::ll_pdf_dict_puts(root, "Metadata", metaRef.get());
+}
+
 // --- Helper: add image page to a pdf_document -------------------------------
 
 void addImagePage(pdf_document* dst, fz_image* image, double pageW, double pageH) {
@@ -891,7 +1198,8 @@ void addImagePage(pdf_document* dst, fz_image* image, double pageW, double pageH
     mupdf::ll_pdf_insert_page(dst, -1, pageObj.get());
 }
 
-void exportRasterizedPdf(pdf_document* src, const QString& destPath, int dpi, bool removeMetadata) {
+void exportRasterizedPdf(pdf_document* src, const QString& destPath, int dpi, bool removeMetadata,
+                         bool savePdfA = false, const QString& titleHint = QString()) {
     if (isDocEncrypted(src)) {
         fail(QStringLiteral("Password-protected PDFs cannot be saved as images because their security settings must be preserved."));
     }
@@ -956,7 +1264,15 @@ void exportRasterizedPdf(pdf_document* src, const QString& destPath, int dpi, bo
         }
     }
 
-    savePdfAtomic(out.get(), destPath, defaultWriteOpts(3, true));
+    if (savePdfA) {
+        applyPdfA2bCompliance(out.get(), removeMetadata ? QString() : titleHint);
+    }
+
+    pdf_write_options wopts = defaultWriteOpts(3, true);
+    if (savePdfA) {
+        wopts.do_encrypt = PDF_ENCRYPT_NONE;
+    }
+    savePdfAtomic(out.get(), destPath, wopts);
 }
 
 // --- Page range parsing (exact port of pdfeditor/page_ranges.py) ------------
@@ -2667,7 +2983,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const QString filePath = op.value(QStringLiteral("file")).toString();
         const std::string utf8 = toUtf8(filePath);
         DocGuard other(mupdf::ll_pdf_open_document(utf8.c_str()));
-        if (isDocEncrypted(other.get())) fail(QStringLiteral("암호화된 문서는 삽입할 수 없습니다."));
+        if (mupdf::ll_pdf_needs_password(other.get())) fail(QStringLiteral("암호화된 문서는 삽입할 수 없습니다."));
         const int otherCount = mupdf::ll_pdf_count_pages(other.get());
         GraftMapGuard gmap(mupdf::ll_pdf_new_graft_map(doc));
         for (int i = 0; i < otherCount; ++i) {
@@ -2858,6 +3174,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         const qint64 beforeBytes = QFileInfo(source).size();
         const std::string utf8Src = toUtf8(source);
         DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        authenticateIfProvided(doc.get(), req);
         if (dpiThreshold > 0) {
             pdf_image_rewriter_options iopts{};
             iopts.color_lossless_image_subsample_method = FZ_SUBSAMPLE_AVERAGE;
@@ -2926,6 +3243,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         QDir().mkpath(outDir);
         const std::string utf8Src = toUtf8(source);
         DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        authenticateIfProvided(doc.get(), req);
         const auto groups = parsePageGroups(req.value(QStringLiteral("ranges")).toString(),
                                             mupdf::ll_pdf_count_pages(doc.get()));
         const QString stem = QFileInfo(source).completeBaseName();
@@ -2944,6 +3262,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         const QString output = req.value(QStringLiteral("output")).toString();
         const std::string utf8Src = toUtf8(source);
         DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        authenticateIfProvided(doc.get(), req);
         const auto pages = parsePageArray(req.value(QStringLiteral("pages")), mupdf::ll_pdf_count_pages(doc.get()));
         if (pages.empty()) fail(QStringLiteral("추출할 페이지를 선택하세요."));
         extractPagesAtomic(doc.get(), pages, output);
@@ -3038,20 +3357,45 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         return QJsonObject{{QStringLiteral("output"), output}, {QStringLiteral("pages"), count}};
     }
 
+    if (tool == QLatin1String("inspect_pdfa")) {
+        const QString source = req.value(QStringLiteral("source")).toString();
+        const std::string utf8Src = toUtf8(source);
+        DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        authenticateIfProvided(doc.get(), req);
+        if (mupdf::ll_pdf_needs_password(doc.get())) {
+            return QJsonObject{
+                {QStringLiteral("pdfa"), QString()},
+                {QStringLiteral("is_pdfa"), false},
+                {QStringLiteral("encrypted"), true},
+            };
+        }
+        const QString pdfa = detectPdfAConformance(doc.get());
+        return QJsonObject{
+            {QStringLiteral("pdfa"), pdfa},
+            {QStringLiteral("is_pdfa"), !pdfa.isEmpty()},
+            {QStringLiteral("encrypted"), false},
+        };
+    }
+
     if (tool == QLatin1String("inspect_widgets")) {
         const QString source = req.value(QStringLiteral("source")).toString();
         const int targetPage = req.value(QStringLiteral("page")).toInt(-1);
         const std::string utf8Src = toUtf8(source);
         DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
-        if (isDocEncrypted(doc.get())) {
+        authenticateIfProvided(doc.get(), req);
+        if (mupdf::ll_pdf_needs_password(doc.get())) {
             return QJsonObject{
                 {QStringLiteral("widgets"), QJsonArray{}},
                 {QStringLiteral("has_widgets"), false},
                 {QStringLiteral("editable"), false},
                 {QStringLiteral("encrypted"), true},
+                {QStringLiteral("pdfa"), QString()},
+                {QStringLiteral("edit_restriction_reason"), describeEditRestriction(doc.get())},
             };
         }
         const bool editable = mupdf::ll_pdf_has_permission(doc.get(), FZ_PERMISSION_EDIT) != 0;
+        const QString pdfa = detectPdfAConformance(doc.get());
+        const QString editRestriction = describeEditRestriction(doc.get());
         const QJsonArray ops = req.value(QStringLiteral("operations")).toArray();
         if (!ops.isEmpty()) {
             ensureEditable(doc.get());
@@ -3121,6 +3465,8 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
             {QStringLiteral("has_widgets"), !arr.isEmpty()},
             {QStringLiteral("editable"), editable},
             {QStringLiteral("encrypted"), false},
+            {QStringLiteral("pdfa"), pdfa},
+            {QStringLiteral("edit_restriction_reason"), editRestriction},
         };
     }
 
@@ -3129,7 +3475,8 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         const int pageIdx = req.value(QStringLiteral("page")).toInt(0);
         const std::string utf8Src = toUtf8(source);
         DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
-        if (isDocEncrypted(doc.get())) {
+        authenticateIfProvided(doc.get(), req);
+        if (mupdf::ll_pdf_needs_password(doc.get())) {
             return QJsonObject{{QStringLiteral("objects"), QJsonArray{}}, {QStringLiteral("encrypted"), true}};
         }
         const QJsonArray ops = req.value(QStringLiteral("operations")).toArray();
@@ -3322,6 +3669,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         const int pageIdx = req.value(QStringLiteral("page")).toInt(-1);
         const std::string utf8Src = toUtf8(source);
         DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        authenticateIfProvided(doc.get(), req);
         for (const auto& opVal : req.value(QStringLiteral("operations")).toArray()) {
             applyOperation(doc.get(), opVal.toObject());
         }
@@ -3389,6 +3737,11 @@ QJsonObject executeRequest(const QJsonObject& req) {
     if (source.isEmpty()) fail(QStringLiteral("원본 파일 경로가 없습니다."));
     const std::string utf8Src = toUtf8(source);
     DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+    authenticateIfProvided(doc.get(), req);
+    const bool savePdfA = req.value(QStringLiteral("save_pdfa")).toBool(false);
+    if (savePdfA && isDocEncrypted(doc.get())) {
+        fail(QStringLiteral("암호로 보호된 PDF는 PDF/A 규격상 암호화가 금지되어 저장할 수 없습니다."));
+    }
     ensureEditable(doc.get());
 
     const QJsonArray ops = req.value(QStringLiteral("operations")).toArray();
@@ -3406,10 +3759,15 @@ QJsonObject executeRequest(const QJsonObject& req) {
     const bool inPlace = req.value(QStringLiteral("in_place")).toBool(false);
     const bool removeMetadata = req.value(QStringLiteral("remove_metadata")).toBool(false);
     const bool removeEditingData = req.value(QStringLiteral("remove_editing_data")).toBool(false);
+    const QString titleHint = req.value(QStringLiteral("title_hint")).toString(QFileInfo(source).completeBaseName());
     const bool hasAiOpt = req.contains(QStringLiteral("illustrator_compatible")) &&
                           !req.value(QStringLiteral("illustrator_compatible")).isNull();
     const bool aiCompat = hasAiOpt && req.value(QStringLiteral("illustrator_compatible")).toBool();
     const bool removeIllustrator = (hasAiOpt ? aiCompat : !ops.isEmpty()) && hasIllustratorData(doc.get());
+
+    if (savePdfA && inPlace) {
+        fail(QStringLiteral("PDF/A 저장은 원본을 덮어쓸 수 없습니다. 다른 파일을 지정하세요."));
+    }
 
     if (req.contains(QStringLiteral("rasterize_dpi")) && !req.value(QStringLiteral("rasterize_dpi")).isNull()) {
         if (inPlace) {
@@ -3420,12 +3778,14 @@ QJsonObject executeRequest(const QJsonObject& req) {
             fail(QStringLiteral("새 PDF 파일을 지정하세요."));
         }
         exportRasterizedPdf(doc.get(), output, req.value(QStringLiteral("rasterize_dpi")).toInt(kDefaultRasterizeDpi),
-                            removeMetadata);
-        return QJsonObject{
+                            removeMetadata, savePdfA, titleHint);
+        QJsonObject res{
             {QStringLiteral("pages"), mupdf::ll_pdf_count_pages(doc.get())},
             {QStringLiteral("output"), output},
             {QStringLiteral("rasterized"), true},
         };
+        if (savePdfA) res.insert(QStringLiteral("pdfa"), QStringLiteral("PDF/A-2b"));
+        return res;
     }
 
     const QString dest = inPlace ? source : req.value(QStringLiteral("output")).toString();
@@ -3435,11 +3795,17 @@ QJsonObject executeRequest(const QJsonObject& req) {
 
     const int pageCount = mupdf::ll_pdf_count_pages(doc.get());
     stripSaveInformation(doc.get(), removeMetadata, removeEditingData, removeIllustrator);
+    if (savePdfA) {
+        applyPdfA2bCompliance(doc.get(), removeMetadata ? QString() : titleHint);
+    }
 
     const QString tmp = makeTempSibling(dest, QStringLiteral("tmp"));
     TempFileGuard guard(tmp);
     const std::string utf8Tmp = toUtf8(tmp);
-    const pdf_write_options wopts = defaultWriteOpts(3, true);
+    pdf_write_options wopts = defaultWriteOpts(3, true);
+    if (savePdfA) {
+        wopts.do_encrypt = PDF_ENCRYPT_NONE;
+    }
     mupdf::ll_pdf_save_document(doc.get(), utf8Tmp.c_str(), &wopts);
     // Close source document before replacing destination on Windows.
     doc.reset();
@@ -3449,7 +3815,9 @@ QJsonObject executeRequest(const QJsonObject& req) {
     if (inPlace) {
         return QJsonObject{{QStringLiteral("pages"), pageCount}, {QStringLiteral("saved"), source}};
     }
-    return QJsonObject{{QStringLiteral("pages"), pageCount}, {QStringLiteral("output"), dest}};
+    QJsonObject res{{QStringLiteral("pages"), pageCount}, {QStringLiteral("output"), dest}};
+    if (savePdfA) res.insert(QStringLiteral("pdfa"), QStringLiteral("PDF/A-2b"));
+    return res;
 }
 
 } // namespace leaflet::editor

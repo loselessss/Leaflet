@@ -409,19 +409,68 @@ inline QString showImagesToPdfDialog(QWidget* parent) {
     return dest;
 }
 
+inline QString showSavePdfADialog(
+    QWidget* parent,
+    const QString& sourcePdfPath,
+    const QString& suggestedBasePath = QString(),
+    const QJsonArray& ops = QJsonArray(),
+    const QString& password = QString()) {
+    const QString basePath = suggestedBasePath.isEmpty() ? sourcePdfPath : suggestedBasePath;
+    const QFileInfo fi(basePath);
+    QString dest = QFileDialog::getSaveFileName(
+        parent,
+        QStringLiteral("PDF/A-2b로 저장"),
+        fi.dir().filePath(fi.completeBaseName() + QStringLiteral("_pdfa.pdf")),
+        trKo("PDF 파일 (*.pdf)"));
+    if (dest.isEmpty()) return {};
+    if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
+
+    const QString srcCanon = QFileInfo(sourcePdfPath).canonicalFilePath();
+    const QString srcKey = srcCanon.isEmpty() ? QFileInfo(sourcePdfPath).absoluteFilePath() : srcCanon;
+    const QString dstCanon = QFileInfo(dest).canonicalFilePath();
+    const QString dstKey = dstCanon.isEmpty() ? QFileInfo(dest).absoluteFilePath() : dstCanon;
+    if (QString::compare(srcKey, dstKey, Qt::CaseInsensitive) == 0) {
+        QMessageBox::warning(parent, QStringLiteral("PDF/A 저장"),
+                             QStringLiteral("PDF/A 저장은 원본과 다른 파일을 지정하세요."));
+        return {};
+    }
+
+    QJsonObject req{
+        {QStringLiteral("source"), sourcePdfPath},
+        {QStringLiteral("output"), dest},
+        {QStringLiteral("operations"), ops},
+        {QStringLiteral("save_pdfa"), true},
+        {QStringLiteral("title_hint"), fi.completeBaseName()},
+    };
+    if (!password.isEmpty()) {
+        req.insert(QStringLiteral("password"), password);
+    }
+    QJsonObject reply;
+    QString err;
+    if (!runEditorWorkerSync(parent, req, &reply, &err, 180000)) {
+        QMessageBox::warning(parent, QStringLiteral("PDF/A 저장"), err);
+        return {};
+    }
+    QMessageBox::information(parent, QStringLiteral("PDF/A 저장"),
+                             QStringLiteral("PDF/A-2b 표준으로 저장했습니다."));
+    return dest;
+}
+
 inline QString showSaveOptionsDialog(
     QWidget* parent,
     const QString& sourcePdfPath,
-    const QJsonArray& ops = QJsonArray()) {
+    const QJsonArray& ops = QJsonArray(),
+    const QString& suggestedBasePath = QString()) {
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
     dialog.setWindowTitle(QStringLiteral("옵션 저장 / 이미지 PDF"));
-    dialog.resize(440, 260);
+    dialog.resize(440, 290);
     auto* layout = new QVBoxLayout(&dialog);
 
     auto* rmMeta = new QCheckBox(QStringLiteral("문서 메타데이터 제거 (작성자·제목·날짜 등)"), &dialog);
     auto* rmEdit = new QCheckBox(QStringLiteral("편집 데이터 정리 (보조 편집 정보 제거)"), &dialog);
     auto* rmAi = new QCheckBox(QStringLiteral("Illustrator 편집 사본 분리 (수정한 PDF 내용 기준)"), &dialog);
+    auto* pdfaCheck = new QCheckBox(QStringLiteral("PDF/A-2b 보존 표준으로 저장 (장기 보관용)"), &dialog);
     auto* rasterCheck = new QCheckBox(QStringLiteral("이미지 PDF로 저장 (텍스트·객체 수정 불가)"), &dialog);
     auto* dpiCombo = new QComboBox(&dialog);
     dpiCombo->addItem(QStringLiteral("150 DPI"), 150);
@@ -435,6 +484,7 @@ inline QString showSaveOptionsDialog(
     layout->addWidget(rmEdit);
     layout->addWidget(rmAi);
     layout->addSpacing(6);
+    layout->addWidget(pdfaCheck);
     layout->addWidget(rasterCheck);
     auto* dpiRow = new QFormLayout();
     dpiRow->addRow(QStringLiteral("이미지 해상도"), dpiCombo);
@@ -448,8 +498,11 @@ inline QString showSaveOptionsDialog(
     layout->addWidget(buttons);
     if (dialog.exec() != QDialog::Accepted) return {};
 
-    const QFileInfo fi(sourcePdfPath);
-    const QString suffix = rasterCheck->isChecked() ? QStringLiteral("_image.pdf") : QStringLiteral("_clean.pdf");
+    const QString basePath = suggestedBasePath.isEmpty() ? sourcePdfPath : suggestedBasePath;
+    const QFileInfo fi(basePath);
+    const QString suffix = pdfaCheck->isChecked()
+                               ? QStringLiteral("_pdfa.pdf")
+                               : (rasterCheck->isChecked() ? QStringLiteral("_image.pdf") : QStringLiteral("_clean.pdf"));
     QString dest = QFileDialog::getSaveFileName(
         parent, QStringLiteral("옵션 저장"), fi.dir().filePath(fi.completeBaseName() + suffix),
         trKo("PDF 파일 (*.pdf)"));
@@ -465,6 +518,10 @@ inline QString showSaveOptionsDialog(
     };
     if (rmAi->isChecked()) {
         req.insert(QStringLiteral("illustrator_compatible"), false);
+    }
+    if (pdfaCheck->isChecked()) {
+        req.insert(QStringLiteral("save_pdfa"), true);
+        req.insert(QStringLiteral("title_hint"), fi.completeBaseName());
     }
     if (rasterCheck->isChecked()) {
         req.insert(QStringLiteral("rasterize_dpi"), dpiCombo->currentData().toInt());

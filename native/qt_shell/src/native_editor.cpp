@@ -144,10 +144,16 @@ public:
 
     bool request(
         QWidget* parent,
-        const QJsonObject& req,
+        const QJsonObject& rawReq,
         QJsonObject* replyOut,
         QString* errorOut,
         int timeoutMs = 120000) {
+        QJsonObject req = rawReq;
+        if (!req.contains(QStringLiteral("password"))) {
+            const QString src = req.value(QStringLiteral("source")).toString();
+            const QString pw = PdfBridge::instance().passwordFor(src);
+            if (!pw.isEmpty()) req.insert(QStringLiteral("password"), pw);
+        }
         const QString bundled = QCoreApplication::applicationDirPath() + QStringLiteral("/leaflet-editor.exe");
         if (!QFile::exists(bundled)) {
             return runEditorWorkerSync(parent, req, replyOut, errorOut, timeoutMs);
@@ -291,6 +297,21 @@ struct EditorWindow::Impl {
     bool organizerBaselineDirty = false;
     bool initialShown = false;
 
+    bool inlineActive = false;
+    bool inlineIsReplace = false;
+    int inlinePage = -1;
+    int inlineSpanIdx = -1;
+    QPointF inlineOrigin;
+    QString inlineInitialText;
+    QString inlineCustomFontFile;
+    QColor inlineColor{0, 0, 0};
+    QPointer<QLineEdit> inlineEdit;
+    QPointer<QFrame> inlineBar;
+    QPointer<QComboBox> inlineFontCombo;
+    QPointer<QDoubleSpinBox> inlineSizeSpin;
+    QPointer<QToolButton> inlineColorBtn;
+    QPointer<QCheckBox> inlineCleanBgChk;
+
     QHash<int, QString> snapshots;
     QHash<QPair<int, int>, QJsonArray> spanCache;
 
@@ -300,6 +321,8 @@ struct EditorWindow::Impl {
     QToolButton* modeBannerClose = nullptr;
     ReaderTab* reader = nullptr;
 
+    QToolButton* toolsBtn = nullptr;
+    QToolButton* saveMoreBtn = nullptr;
     QLabel* dirtyStatusLabel = nullptr;
     QLabel* renderDiagLabel = nullptr;
     QWidget* pageJumpBox = nullptr;
@@ -314,6 +337,7 @@ struct EditorWindow::Impl {
     QAction* backToReaderAct = nullptr;
     QAction* saveAct = nullptr;
     QAction* saveAsAct = nullptr;
+    QAction* savePdfAAct = nullptr;
     QAction* saveOptionsAct = nullptr;
     QAction* undoAct = nullptr;
     QAction* redoAct = nullptr;
@@ -403,8 +427,12 @@ struct EditorWindow::Impl {
 
     void updateTitleAndState() {
         const QString fileName = QFileInfo(opts.pdfPath).fileName();
-        self->setWindowTitle((dirty ? QStringLiteral("* ") : QString()) +
-                             QStringLiteral("PDF 편집 · ") + fileName);
+        const QString title = (dirty ? QStringLiteral("* ") : QString()) +
+                              QStringLiteral("PDF 편집 · ") + fileName;
+        self->setWindowTitle(title);
+        if (opts.onTitleChanged) {
+            opts.onTitleChanged(title);
+        }
         if (undoAct) undoAct->setEnabled(!busy && cursor > 0);
         if (redoAct) redoAct->setEnabled(!busy && cursor < history.size());
         if (saveAct) saveAct->setEnabled(!busy);
@@ -622,8 +650,9 @@ struct EditorWindow::Impl {
         return spans;
     }
 
-    void saveInPlace() {
-        if (busy) return;
+    bool saveInPlace() {
+        if (busy) return false;
+        if (inlineActive) commitInlineTextSession();
         busy = true;
         updateTitleAndState();
 
@@ -665,7 +694,7 @@ struct EditorWindow::Impl {
         if (!savedOk) {
             updateTitleAndState();
             warn(err.isEmpty() ? QStringLiteral("문서를 저장할 수 없습니다.") : err);
-            return;
+            return false;
         }
         savedOps = prefix(cursor);
         organizerBaselineDirty = false;
@@ -674,6 +703,7 @@ struct EditorWindow::Impl {
         updateTitleAndState();
         if (opts.onSavedInPlace) opts.onSavedInPlace();
         self->statusBar()->showMessage(QStringLiteral("문서를 저장했습니다."), 3000);
+        return true;
     }
 
     void saveAs() {
@@ -809,91 +839,67 @@ struct EditorWindow::Impl {
         syncObjectPanel(matchSel);
     }
 
-    void openInlineTextSession(int page, const QPointF& originPt, const QRectF& bbox, int spanIdx,
-                               const QString& initialText, double initialSize, bool isScanned) {
-        const bool isReplace = (spanIdx >= 0);
-        const QRect globalRect = reader->canvas()->pageRectToGlobalRect(page, bbox);
+    void cancelInlineTextSession() {
+        if (inlineEdit) {
+            inlineEdit->removeEventFilter(self);
+            inlineEdit->hide();
+            inlineEdit->deleteLater();
+            inlineEdit = nullptr;
+        }
+        if (inlineBar) {
+            inlineBar->hide();
+            inlineBar->deleteLater();
+            inlineBar = nullptr;
+        }
+        inlineFontCombo = nullptr;
+        inlineSizeSpin = nullptr;
+        inlineColorBtn = nullptr;
+        inlineCleanBgChk = nullptr;
+        inlineActive = false;
+        inlineIsReplace = false;
+        inlinePage = -1;
+        inlineSpanIdx = -1;
+        inlineCustomFontFile.clear();
+        if (reader && reader->canvas()) {
+            reader->canvas()->setFocus(Qt::OtherFocusReason);
+        }
+    }
 
-        QDialog palette(self, Qt::Tool);
-        palette.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-        palette.setWindowTitle(isReplace ? QStringLiteral("인라인 텍스트 수정") : QStringLiteral("인라인 텍스트 추가"));
-        palette.setMinimumWidth(310);
-        applyWindowDarkTitleBar(&palette, darkTheme);
+    void commitInlineTextSession() {
+        if (!inlineActive || !inlineEdit) return;
+        const bool isReplace = inlineIsReplace;
+        const int page = inlinePage;
+        const int spanIdx = inlineSpanIdx;
+        const QPointF originPt = inlineOrigin;
+        const QString initialText = inlineInitialText;
+        const QString text = inlineEdit->text();
+        const double size = inlineSizeSpin ? inlineSizeSpin->value() : 12.0;
+        const QString fontKey = inlineFontCombo ? inlineFontCombo->currentData().toString() : QStringLiteral("korea");
+        const QString customFont = inlineCustomFontFile;
+        const QColor color = inlineColor;
+        const bool cleanBg = inlineCleanBgChk && inlineCleanBgChk->isChecked();
+        cancelInlineTextSession();
 
-        auto* pLayout = new QVBoxLayout(&palette);
-        pLayout->setContentsMargins(12, 10, 12, 10);
-        pLayout->setSpacing(8);
+        if (!isReplace && text.isEmpty()) return;
+        if (isReplace && text == initialText && customFont.isEmpty() &&
+            color == QColor(0, 0, 0) && !cleanBg) {
+            return;
+        }
 
-        auto* textEdit = new QLineEdit(initialText, &palette);
-        textEdit->setPlaceholderText(QStringLiteral("내용 입력 (Enter: 적용, Esc: 취소)"));
-        textEdit->selectAll();
-        pLayout->addWidget(textEdit);
-
-        auto* form = new QFormLayout();
-        form->setSpacing(6);
-        auto* fontCombo = new QComboBox(&palette);
-        fontCombo->addItem(QStringLiteral("기본 (한국어)"), QStringLiteral("korea"));
-        fontCombo->addItem(QStringLiteral("Helvetica"), QStringLiteral("helv"));
-        fontCombo->addItem(QStringLiteral("Times"), QStringLiteral("tiro"));
-        fontCombo->addItem(QStringLiteral("Courier"), QStringLiteral("cour"));
-        QString customFontFile;
-        auto* fontFileBtn = new QPushButton(QStringLiteral("글꼴 파일 선택 (.ttf/.otf)…"), &palette);
-        QObject::connect(fontFileBtn, &QPushButton::clicked, &palette, [&]() {
-            const QString fp = QFileDialog::getOpenFileName(
-                &palette, QStringLiteral("글꼴 파일 선택"), QString(), QStringLiteral("Fonts (*.ttf *.otf)"));
-            if (!fp.isEmpty()) {
-                customFontFile = fp;
-                fontFileBtn->setText(QFileInfo(fp).fileName());
-            }
-        });
-        auto* sizeSpin = new QDoubleSpinBox(&palette);
-        sizeSpin->setRange(4.0, 200.0);
-        sizeSpin->setDecimals(1);
-        sizeSpin->setSuffix(QStringLiteral(" pt"));
-        sizeSpin->setValue(std::clamp(initialSize, 4.0, 200.0));
-
-        QColor chosenColor(0, 0, 0);
-        auto* colorBtn = new QPushButton(chosenColor.name(), &palette);
-        QObject::connect(colorBtn, &QPushButton::clicked, &palette, [&]() {
-            const QColor c = QColorDialog::getColor(chosenColor, &palette, QStringLiteral("글자 색상 선택"));
-            if (c.isValid()) {
-                chosenColor = c;
-                colorBtn->setText(c.name());
-            }
-        });
-        auto* cleanBgChk = new QCheckBox(
-            isReplace ? QStringLiteral("스캔본 배경 정리") : QStringLiteral("흰색 배경 덮기"),
-            &palette);
-        cleanBgChk->setChecked(isScanned);
-
-        form->addRow(QStringLiteral("글꼴"), fontCombo);
-        form->addRow(QString(), fontFileBtn);
-        form->addRow(QStringLiteral("크기"), sizeSpin);
-        form->addRow(QStringLiteral("색상"), colorBtn);
-        form->addRow(cleanBgChk);
-        pLayout->addLayout(form);
-        pLayout->addWidget(makeAccentButtons(palette, isReplace ? trKo("적용") : QStringLiteral("추가")));
-
-        QObject::connect(textEdit, &QLineEdit::returnPressed, &palette, &QDialog::accept);
-        palette.move(globalRect.left(), globalRect.bottom() + 6);
-        textEdit->setFocus();
-        if (palette.exec() != QDialog::Accepted) return;
-        if (!isReplace && textEdit->text().isEmpty()) return;
-
-        const QJsonArray colorArr{chosenColor.redF(), chosenColor.greenF(), chosenColor.blueF()};
+        const QJsonArray colorArr{color.redF(), color.greenF(), color.blueF()};
         if (isReplace) {
             QJsonObject op{
                 {QStringLiteral("action"), QStringLiteral("replace")},
                 {QStringLiteral("page"), page},
                 {QStringLiteral("index"), spanIdx},
                 {QStringLiteral("original"), initialText},
-                {QStringLiteral("text"), textEdit->text()},
-                {QStringLiteral("size"), sizeSpin->value()},
+                {QStringLiteral("text"), text},
+                {QStringLiteral("size"), size},
                 {QStringLiteral("color"), colorArr},
-                {QStringLiteral("clean_background"), cleanBgChk->isChecked()},
+                {QStringLiteral("clean_background"), cleanBg},
             };
-            if (!customFontFile.isEmpty()) op.insert(QStringLiteral("fontfile"), customFontFile);
-            else op.insert(QStringLiteral("font"), fontCombo->currentData().toString());
+            if (!customFont.isEmpty()) op.insert(QStringLiteral("fontfile"), customFont);
+            else if (fontKey != QLatin1String("custom")) op.insert(QStringLiteral("font"), fontKey);
             applySingleOp(op, page);
         } else {
             QJsonObject op{
@@ -901,15 +907,196 @@ struct EditorWindow::Impl {
                 {QStringLiteral("page"), page},
                 {QStringLiteral("x"), originPt.x()},
                 {QStringLiteral("y"), originPt.y()},
-                {QStringLiteral("text"), textEdit->text()},
-                {QStringLiteral("size"), sizeSpin->value()},
+                {QStringLiteral("text"), text},
+                {QStringLiteral("size"), size},
                 {QStringLiteral("color"), colorArr},
             };
-            if (cleanBgChk->isChecked()) op.insert(QStringLiteral("bg"), QJsonArray{1.0, 1.0, 1.0});
-            if (!customFontFile.isEmpty()) op.insert(QStringLiteral("fontfile"), customFontFile);
-            else op.insert(QStringLiteral("font"), fontCombo->currentData().toString());
+            if (cleanBg) op.insert(QStringLiteral("bg"), QJsonArray{1.0, 1.0, 1.0});
+            if (!customFont.isEmpty()) op.insert(QStringLiteral("fontfile"), customFont);
+            else if (fontKey != QLatin1String("custom")) op.insert(QStringLiteral("font"), fontKey);
             applySingleOp(op, page);
         }
+    }
+
+    void openInlineTextSession(int page, const QPointF& originPt, const QRectF& bbox, int spanIdx,
+                               const QString& initialText, double initialSize, bool isScanned) {
+        cancelInlineTextSession();
+        if (!reader || !reader->canvas()) return;
+        Dx12Canvas* canvas = reader->canvas();
+        const QRect cr = canvas->pageRectToCanvasRect(page, bbox);
+
+        inlineActive = true;
+        inlineIsReplace = (spanIdx >= 0);
+        inlinePage = page;
+        inlineSpanIdx = spanIdx;
+        inlineOrigin = originPt;
+        inlineInitialText = initialText;
+        inlineCustomFontFile.clear();
+        inlineColor = QColor(0, 0, 0);
+
+        const QString bgHex = darkTheme ? QStringLiteral("#23262b") : QStringLiteral("#ffffff");
+        const QString fgHex = darkTheme ? QStringLiteral("#f3f4f6") : QStringLiteral("#111827");
+        const QString barBg = darkTheme ? QStringLiteral("#2b2f36") : QStringLiteral("#f8fafc");
+        const QString barBorder = darkTheme ? QStringLiteral("#3f4550") : QStringLiteral("#cbd5e1");
+
+        auto* edit = new QLineEdit(initialText, canvas);
+        inlineEdit = edit;
+        edit->setObjectName(QStringLiteral("inlineCanvasTextEdit"));
+        edit->setPlaceholderText(QStringLiteral("내용 입력 (Enter: 적용, Esc: 취소)"));
+        edit->setStyleSheet(
+            QStringLiteral("QLineEdit { background: %1; color: %2; border: 1.5px solid #0f6cbd; "
+                           "border-radius: 3px; padding: 1px 4px; }")
+                .arg(bgHex, fgHex));
+        QFont f = edit->font();
+        f.setPixelSize(std::clamp(qRound(initialSize * canvas->zoom()), 11, 44));
+        edit->setFont(f);
+        const int editW = std::clamp(std::max(cr.width() + 36, 160), 120, std::max(160, canvas->width() - 16));
+        const int editH = std::max(cr.height() + 6, 26);
+        const int editX = std::clamp(cr.left() - 2, 6, std::max(6, canvas->width() - editW - 6));
+        const int editY = std::clamp(cr.top() - 2, 6, std::max(6, canvas->height() - editH - 6));
+        edit->setGeometry(editX, editY, editW, editH);
+        edit->installEventFilter(self);
+        QObject::connect(edit, &QLineEdit::returnPressed, self, [this]() { commitInlineTextSession(); });
+
+        auto* bar = new QFrame(canvas);
+        inlineBar = bar;
+        bar->setObjectName(QStringLiteral("inlineCanvasFormatBar"));
+        bar->setStyleSheet(
+            QStringLiteral("QFrame#inlineCanvasFormatBar { background: %1; border: 1px solid %2; border-radius: 6px; } "
+                           "QFrame#inlineCanvasFormatBar QCheckBox { color: %3; } "
+                           "QFrame#inlineCanvasFormatBar QToolButton { padding: 2px 6px; border-radius: 4px; color: %3; } "
+                           "QFrame#inlineCanvasFormatBar QToolButton[accent=\"true\"] { background: #0f6cbd; color: #ffffff; border: 0; }")
+                .arg(barBg, barBorder, fgHex));
+        auto* bl = new QHBoxLayout(bar);
+        bl->setContentsMargins(6, 3, 6, 3);
+        bl->setSpacing(4);
+
+        auto* fontCombo = new QComboBox(bar);
+        inlineFontCombo = fontCombo;
+        fontCombo->addItem(QStringLiteral("기본(한글)"), QStringLiteral("korea"));
+        fontCombo->addItem(QStringLiteral("Helvetica"), QStringLiteral("helv"));
+        fontCombo->addItem(QStringLiteral("Times"), QStringLiteral("tiro"));
+        fontCombo->addItem(QStringLiteral("Courier"), QStringLiteral("cour"));
+        fontCombo->addItem(QStringLiteral("파일 선택…"), QStringLiteral("custom"));
+        fontCombo->setFixedWidth(104);
+        QObject::connect(fontCombo, qOverload<int>(&QComboBox::activated), self, [this, fontCombo]() {
+            if (fontCombo->currentData().toString() != QLatin1String("custom")) {
+                inlineCustomFontFile.clear();
+                if (inlineEdit) inlineEdit->setFocus();
+                return;
+            }
+            const QString fp = QFileDialog::getOpenFileName(
+                self, QStringLiteral("글꼴 파일 선택"), QString(), QStringLiteral("Fonts (*.ttf *.otf)"));
+            if (!fp.isEmpty()) {
+                inlineCustomFontFile = fp;
+                fontCombo->setItemText(fontCombo->currentIndex(), QFileInfo(fp).fileName());
+            } else {
+                fontCombo->setCurrentIndex(0);
+            }
+            if (inlineEdit) inlineEdit->setFocus();
+        });
+
+        auto* sizeSpin = new QDoubleSpinBox(bar);
+        inlineSizeSpin = sizeSpin;
+        sizeSpin->setRange(4.0, 200.0);
+        sizeSpin->setDecimals(1);
+        sizeSpin->setSuffix(QStringLiteral(" pt"));
+        sizeSpin->setValue(std::clamp(initialSize, 4.0, 200.0));
+        sizeSpin->setFixedWidth(68);
+
+        auto* colorBtn = new QToolButton(bar);
+        inlineColorBtn = colorBtn;
+        colorBtn->setFixedSize(22, 22);
+        colorBtn->setToolTip(QStringLiteral("글자 색상 선택"));
+        colorBtn->setStyleSheet(QStringLiteral("QToolButton { background: %1; border: 1px solid %2; border-radius: 3px; }")
+                                    .arg(inlineColor.name(), barBorder));
+        QObject::connect(colorBtn, &QToolButton::clicked, self, [this, colorBtn, barBorder]() {
+            const QColor c = QColorDialog::getColor(inlineColor, self, QStringLiteral("글자 색상 선택"));
+            if (c.isValid()) {
+                inlineColor = c;
+                colorBtn->setStyleSheet(
+                    QStringLiteral("QToolButton { background: %1; border: 1px solid %2; border-radius: 3px; }")
+                        .arg(c.name(), barBorder));
+            }
+            if (inlineEdit) inlineEdit->setFocus();
+        });
+
+        auto* cleanBgChk = new QCheckBox(
+            inlineIsReplace ? QStringLiteral("배경 정리") : QStringLiteral("흰 배경"), bar);
+        inlineCleanBgChk = cleanBgChk;
+        cleanBgChk->setChecked(isScanned);
+
+        auto* applyBtn = new QToolButton(bar);
+        applyBtn->setText(trKo("적용"));
+        applyBtn->setProperty("accent", true);
+        applyBtn->setCursor(Qt::PointingHandCursor);
+        QObject::connect(applyBtn, &QToolButton::clicked, self, [this]() { commitInlineTextSession(); });
+
+        auto* cancelBtn = new QToolButton(bar);
+        cancelBtn->setText(trKo("취소"));
+        cancelBtn->setCursor(Qt::PointingHandCursor);
+        QObject::connect(cancelBtn, &QToolButton::clicked, self, [this]() { cancelInlineTextSession(); });
+
+        bl->addWidget(fontCombo);
+        bl->addWidget(sizeSpin);
+        bl->addWidget(colorBtn);
+        bl->addWidget(cleanBgChk);
+        bl->addWidget(applyBtn);
+        bl->addWidget(cancelBtn);
+        bar->adjustSize();
+
+        const int bx = std::clamp(editX, 6, std::max(6, canvas->width() - bar->width() - 6));
+        int by = editY - bar->height() - 6;
+        if (by < 6) by = std::min(std::max(6, canvas->height() - bar->height() - 6), editY + editH + 6);
+        bar->move(bx, by);
+
+        edit->show();
+        bar->show();
+        edit->raise();
+        bar->raise();
+        edit->selectAll();
+        edit->setFocus(Qt::MouseFocusReason);
+    }
+
+    void hitTestAndEditTextAt(int page, const QPointF& pt, bool showMissBanner) {
+        QString err;
+        const QJsonArray spans = fetchSpansCached(page, &err);
+        if (!err.isEmpty()) {
+            warn(err);
+            return;
+        }
+        int bestIdx = -1;
+        double bestDist = std::numeric_limits<double>::max();
+        for (int i = 0; i < spans.size(); ++i) {
+            const auto b = spans.at(i).toObject().value(QStringLiteral("bbox")).toArray();
+            if (b.size() < 4) continue;
+            const QRectF r(QPointF(b[0].toDouble(), b[1].toDouble()),
+                           QPointF(b[2].toDouble(), b[3].toDouble()));
+            if (!r.adjusted(-4.0, -4.0, 4.0, 4.0).contains(pt)) continue;
+            const double d = QPointF(r.center() - pt).manhattanLength();
+            if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx < 0) {
+            if (showMissBanner && modeBannerLabel && modeBanner) {
+                modeBannerLabel->setText(
+                    QStringLiteral("클릭한 위치에 편집할 텍스트가 없습니다. 글자 위를 클릭해 주세요 (ESC로 해제)"));
+                modeBanner->setVisible(true);
+            }
+            return;
+        }
+        const QJsonObject sp = spans.at(bestIdx).toObject();
+        const auto ba = sp.value(QStringLiteral("bbox")).toArray();
+        const QRectF sRect = (ba.size() >= 4)
+                                 ? QRectF(QPointF(ba[0].toDouble(), ba[1].toDouble()),
+                                          QPointF(ba[2].toDouble(), ba[3].toDouble())).normalized()
+                                 : QRectF(pt.x(), pt.y() - 12.0, 140.0, 18.0);
+        openInlineTextSession(page, sRect.bottomLeft(), sRect, bestIdx,
+                              sp.value(QStringLiteral("text")).toString(),
+                              sp.value(QStringLiteral("size")).toDouble(12.0),
+                              sp.value(QStringLiteral("is_scanned")).toBool(false));
     }
 
     void openReplaceDialog(int page, int idx, const QJsonObject& obj) {
@@ -1167,7 +1354,7 @@ struct EditorWindow::Impl {
             reader->reloadEditedPdf(currentPdf, -1, &err);
             updateTitleAndState();
             self->statusBar()->showMessage(QStringLiteral("페이지 구성이 반영되었습니다. Ctrl+S로 저장하세요."), 4000);
-        });
+        }, QFileInfo(opts.pdfPath).fileName());
     }
 
     void buildUi() {
@@ -1176,12 +1363,14 @@ struct EditorWindow::Impl {
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
 
-        // 1. Fluent Mode InfoBar
+        // 1. Fluent Mode InfoBar (always slim)
         modeBanner = new QFrame(central);
         modeBanner->setObjectName(QStringLiteral("editorModeBanner"));
+        modeBanner->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        modeBanner->setMaximumHeight(36);
         modeBanner->setVisible(false);
         auto* bannerLayout = new QHBoxLayout(modeBanner);
-        bannerLayout->setContentsMargins(12, 5, 10, 5);
+        bannerLayout->setContentsMargins(12, 4, 10, 4);
         bannerLayout->setSpacing(8);
         modeBannerLabel = new QLabel(modeBanner);
         modeBannerClose = new QToolButton(modeBanner);
@@ -1192,7 +1381,7 @@ struct EditorWindow::Impl {
         });
         bannerLayout->addWidget(modeBannerLabel, 1);
         bannerLayout->addWidget(modeBannerClose);
-        layout->addWidget(modeBanner);
+        layout->addWidget(modeBanner, 0);
 
         // 2. Shared ReaderTab canvas + collapsible right object properties panel
         auto* workspaceRow = new QHBoxLayout();
@@ -1201,6 +1390,8 @@ struct EditorWindow::Impl {
         reader = new ReaderTab(opts.sceneService, opts.sidebarWidth, opts.cpuDefault,
                                darkTheme, docNight, central);
         reader->setEmbeddedInEditor(true);
+        reader->canvas()->setEditorDoubleClickTextEnabled(true);
+        reader->canvas()->installEventFilter(self);
         workspaceRow->addWidget(reader, 1);
 
         objectPanel = new QFrame(central);
@@ -1284,7 +1475,16 @@ struct EditorWindow::Impl {
         // 3. Actions
         backToReaderAct = new QAction(fluentIcon(QStringLiteral("back")), QStringLiteral("리더로 돌아가기"), self);
         backToReaderAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_W));
-        QObject::connect(backToReaderAct, &QAction::triggered, self, [this]() { self->close(); });
+        backToReaderAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        QObject::connect(backToReaderAct, &QAction::triggered, self, [this]() {
+            if (opts.embeddedInHost) {
+                if (self->requestClose() && opts.onCloseRequested) {
+                    opts.onCloseRequested();
+                }
+            } else {
+                self->close();
+            }
+        });
 
         saveAct = new QAction(fluentIcon(QStringLiteral("save")), trKo("저장"), self);
         saveAct->setShortcut(QKeySequence::Save);
@@ -1295,9 +1495,17 @@ struct EditorWindow::Impl {
         saveAsAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
         QObject::connect(saveAsAct, &QAction::triggered, self, [this]() { saveAs(); });
 
+        savePdfAAct = new QAction(QStringLiteral("PDF/A로 저장..."), self);
+        QObject::connect(savePdfAAct, &QAction::triggered, self, [this]() {
+            const QString out = showSavePdfADialog(self, currentPdf, opts.pdfPath);
+            if (!out.isEmpty()) {
+                self->statusBar()->showMessage(QStringLiteral("PDF/A-2b로 저장했습니다."), 3000);
+            }
+        });
+
         saveOptionsAct = new QAction(QStringLiteral("옵션 저장 (메타데이터/이미지화)..."), self);
         QObject::connect(saveOptionsAct, &QAction::triggered, self, [this]() {
-            showSaveOptionsDialog(self, sourceCopy, prefix(cursor));
+            showSaveOptionsDialog(self, currentPdf, QJsonArray{}, opts.pdfPath);
         });
 
         undoAct = new QAction(fluentIcon(QStringLiteral("undo")), trKo("실행 취소"), self);
@@ -1460,7 +1668,8 @@ struct EditorWindow::Impl {
                                   for (const auto& v : ocrOps) {
                                       applySingleOp(v.toObject(), reader->canvas()->currentPage());
                                   }
-                              });
+                              },
+                              QFileInfo(opts.pdfPath).fileName());
         });
 
         replaceListAct = new QAction(QStringLiteral("목록에서 텍스트 수정..."), self);
@@ -1515,6 +1724,7 @@ struct EditorWindow::Impl {
         auto* fileMenu = self->menuBar()->addMenu(trKo("파일(&F)"));
         fileMenu->addAction(saveAct);
         fileMenu->addAction(saveAsAct);
+        fileMenu->addAction(savePdfAAct);
         fileMenu->addAction(saveOptionsAct);
         fileMenu->addSeparator();
         fileMenu->addAction(backToReaderAct);
@@ -1559,42 +1769,47 @@ struct EditorWindow::Impl {
         viewMenu->addAction(rotateCcwAct);
         viewMenu->addAction(rotateCwAct);
 
-        // 5. Fluent CommandBar (reuses exact #command_bar QSS from reader!)
+        // 5. Fluent CommandBar (icon-only consistency matching reader; unified crisp chevron arrows)
         commandBar = new QToolBar(QStringLiteral("편집 도구"), self);
         commandBar->setObjectName(QStringLiteral("command_bar"));
         commandBar->setMovable(false);
         commandBar->setFloatable(false);
         commandBar->setIconSize(QSize(20, 20));
+        commandBar->setToolButtonStyle(Qt::ToolButtonIconOnly);
         self->addToolBar(Qt::TopToolBarArea, commandBar);
 
-        auto sizeLabeledButton = [](QToolButton* btn, int extraPx) {
-            const int textW = btn->fontMetrics().horizontalAdvance(btn->text());
-            const int iconW = btn->iconSize().width();
-            btn->setFixedWidth(textW + iconW + extraPx);
-            btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        auto makeIconWithChevron = [](const QString& iconName, const QColor& color) {
+            QPixmap pm(34, 20);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            fluentIcon(iconName, color, 18).paint(&p, 0, 1, 18, 18);
+            fluentIcon(QStringLiteral("chevron_down"), color, 10).paint(&p, 22, 5, 10, 10);
+            return QIcon(pm);
         };
 
         auto* backBtn = new QToolButton(commandBar);
         backBtn->setObjectName(QStringLiteral("backToReaderButton"));
         backBtn->setDefaultAction(backToReaderAct);
         backBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        backBtn->setIconSize(QSize(18, 18));
-        sizeLabeledButton(backBtn, 32);
+        backBtn->setIconSize(QSize(16, 16));
+        backBtn->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         commandBar->addWidget(backBtn);
         commandBar->addSeparator();
 
-        auto* saveBtn = new QToolButton(commandBar);
-        saveBtn->setProperty("splitMenu", true);
-        saveBtn->setDefaultAction(saveAct);
-        saveBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        saveBtn->setIconSize(QSize(20, 20));
-        saveBtn->setPopupMode(QToolButton::MenuButtonPopup);
-        auto* saveMenu = new QMenu(saveBtn);
+        commandBar->addAction(saveAct);
+        saveMoreBtn = new QToolButton(commandBar);
+        saveMoreBtn->setProperty("chevronOnly", true);
+        saveMoreBtn->setIcon(fluentIcon(QStringLiteral("chevron_down"),
+                                        darkTheme ? QColor("#ececec") : QColor("#2b2b2b"), 10));
+        saveMoreBtn->setIconSize(QSize(10, 10));
+        saveMoreBtn->setToolTip(QStringLiteral("다른 이름으로 저장 / 옵션 저장"));
+        saveMoreBtn->setPopupMode(QToolButton::InstantPopup);
+        auto* saveMenu = new QMenu(saveMoreBtn);
         saveMenu->addAction(saveAsAct);
+        saveMenu->addAction(savePdfAAct);
         saveMenu->addAction(saveOptionsAct);
-        saveBtn->setMenu(saveMenu);
-        sizeLabeledButton(saveBtn, 44);
-        commandBar->addWidget(saveBtn);
+        saveMoreBtn->setMenu(saveMenu);
+        commandBar->addWidget(saveMoreBtn);
         commandBar->addSeparator();
 
         commandBar->addAction(undoAct);
@@ -1605,34 +1820,24 @@ struct EditorWindow::Impl {
         commandBar->addAction(handToolAct);
         commandBar->addSeparator();
 
-        auto addLabeledAction = [&](QAction* act) {
-            auto* btn = new QToolButton(commandBar);
-            btn->setProperty("editorLabeled", true);
-            btn->setDefaultAction(act);
-            btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-            btn->setIconSize(QSize(20, 20));
-            sizeLabeledButton(btn, 30);
-            commandBar->addWidget(btn);
-        };
-        addLabeledAction(clickTextAct);
-        addLabeledAction(addTextAct);
-        addLabeledAction(dragCropAct);
-        addLabeledAction(arrangeObjAct);
-        addLabeledAction(stampAct);
+        commandBar->addAction(clickTextAct);
+        commandBar->addAction(addTextAct);
+        commandBar->addAction(dragCropAct);
+        commandBar->addAction(arrangeObjAct);
+        commandBar->addAction(stampAct);
         commandBar->addSeparator();
 
-        addLabeledAction(pageOrganizerAct);
+        commandBar->addAction(pageOrganizerAct);
 
-        auto* toolsBtn = new QToolButton(commandBar);
-        toolsBtn->setProperty("editorLabeled", true);
-        toolsBtn->setProperty("hasMenu", true);
-        toolsBtn->setIcon(fluentIcon(QStringLiteral("tools")));
-        toolsBtn->setText(QStringLiteral("문서 도구"));
-        toolsBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        toolsBtn->setIconSize(QSize(20, 20));
+        toolsBtn = new QToolButton(commandBar);
+        toolsBtn->setProperty("iconChevron", true);
+        toolsBtn->setIcon(makeIconWithChevron(QStringLiteral("tools"),
+                                              darkTheme ? QColor("#ececec") : QColor("#2b2b2b")));
+        toolsBtn->setIconSize(QSize(34, 20));
+        toolsBtn->setToolTip(QStringLiteral("문서 도구"));
+        toolsBtn->setAccessibleName(QStringLiteral("문서 도구"));
         toolsBtn->setPopupMode(QToolButton::InstantPopup);
         toolsBtn->setMenu(toolsMenu);
-        sizeLabeledButton(toolsBtn, 44);
         commandBar->addWidget(toolsBtn);
         commandBar->addSeparator();
 
@@ -1732,45 +1937,17 @@ struct EditorWindow::Impl {
 
         // 7. Canvas signals
         QObject::connect(reader->canvas(), &Dx12Canvas::editOverlayModeChanged, self,
-                         [this](Dx12Canvas::EditOverlayMode mode) { syncModeBanner(mode); });
+                         [this](Dx12Canvas::EditOverlayMode mode) {
+                             if (inlineActive) cancelInlineTextSession();
+                             syncModeBanner(mode);
+                         });
         QObject::connect(reader->canvas(), &Dx12Canvas::editClickTextRequested, self,
                          [this](int page, const QPointF& pt) {
-                             QString err;
-                             const QJsonArray spans = fetchSpansCached(page, &err);
-                             if (!err.isEmpty()) {
-                                 warn(err);
-                                 return;
-                             }
-                             int bestIdx = -1;
-                             double bestDist = std::numeric_limits<double>::max();
-                             for (int i = 0; i < spans.size(); ++i) {
-                                 const auto b = spans.at(i).toObject().value(QStringLiteral("bbox")).toArray();
-                                 if (b.size() < 4) continue;
-                                 const QRectF r(QPointF(b[0].toDouble(), b[1].toDouble()),
-                                                QPointF(b[2].toDouble(), b[3].toDouble()));
-                                 if (!r.adjusted(-4.0, -4.0, 4.0, 4.0).contains(pt)) continue;
-                                 const double d = QPointF(r.center() - pt).manhattanLength();
-                                 if (d < bestDist) {
-                                     bestDist = d;
-                                     bestIdx = i;
-                                 }
-                             }
-                             if (bestIdx < 0) {
-                                 modeBannerLabel->setText(
-                                     QStringLiteral("클릭한 위치에 편집할 텍스트가 없습니다. 글자 위를 클릭해 주세요 (ESC로 해제)"));
-                                 modeBanner->setVisible(true);
-                                 return;
-                             }
-                             const QJsonObject sp = spans.at(bestIdx).toObject();
-                             const auto ba = sp.value(QStringLiteral("bbox")).toArray();
-                             const QRectF sRect = (ba.size() >= 4)
-                                                      ? QRectF(QPointF(ba[0].toDouble(), ba[1].toDouble()),
-                                                               QPointF(ba[2].toDouble(), ba[3].toDouble())).normalized()
-                                                      : QRectF(pt.x(), pt.y() - 12.0, 140.0, 18.0);
-                             openInlineTextSession(page, sRect.bottomLeft(), sRect, bestIdx,
-                                                   sp.value(QStringLiteral("text")).toString(),
-                                                   sp.value(QStringLiteral("size")).toDouble(12.0),
-                                                   sp.value(QStringLiteral("is_scanned")).toBool(false));
+                             hitTestAndEditTextAt(page, pt, true);
+                         });
+        QObject::connect(reader->canvas(), &Dx12Canvas::editDoubleClickTextRequested, self,
+                         [this](int page, const QPointF& pt) {
+                             hitTestAndEditTextAt(page, pt, false);
                          });
         QObject::connect(reader->canvas(), &Dx12Canvas::editAddTextRequested, self,
                          [this](int page, const QPointF& pt) {
@@ -1872,11 +2049,13 @@ struct EditorWindow::Impl {
                          });
         QObject::connect(reader->canvas(), &Dx12Canvas::pageChanged, self, [this](int) {
             updateTitleAndState();
+            if (inlineActive) cancelInlineTextSession();
             if (reader->canvas()->editOverlayMode() == Dx12Canvas::EditOverlayMode::ArrangeObjects) {
                 refreshEditorObjects();
             }
         });
         QObject::connect(reader->canvas(), &Dx12Canvas::zoomChanged, self, [this](double) {
+            if (inlineActive) cancelInlineTextSession();
             updateTitleAndState();
         });
         QObject::connect(reader->canvas(), &Dx12Canvas::statusMessage, self, [this](const QString& msg) {
@@ -1887,8 +2066,12 @@ struct EditorWindow::Impl {
         });
 
         auto* escShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), self);
-        escShortcut->setContext(Qt::WindowShortcut);
+        escShortcut->setContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(escShortcut, &QShortcut::activated, self, [this]() {
+            if (inlineActive) {
+                cancelInlineTextSession();
+                return;
+            }
             if (pageJumpEdit && pageJumpEdit->hasFocus()) {
                 updateTitleAndState();
                 reader->canvas()->setFocus(Qt::OtherFocusReason);
@@ -1907,7 +2090,11 @@ EditorWindow::EditorWindow(EditorLaunchOptions options, QWidget* parent)
     : QMainWindow(parent)
     , d_(std::make_unique<Impl>())
     , sourcePath_(options.pdfPath) {
-    setAttribute(Qt::WA_DeleteOnClose, true);
+    if (options.embeddedInHost) {
+        setWindowFlags(Qt::Widget);
+    } else {
+        setAttribute(Qt::WA_DeleteOnClose, true);
+    }
     d_->self = this;
     d_->opts = std::move(options);
     d_->darkTheme = d_->opts.darkTheme;
@@ -1943,10 +2130,28 @@ EditorWindow::EditorWindow(EditorLaunchOptions options, QWidget* parent)
 
 EditorWindow::~EditorWindow() = default;
 
+bool EditorWindow::isDirty() const {
+    return d_ && d_->dirty;
+}
+
 void EditorWindow::applyTheme(bool dark, bool docNight) {
     d_->darkTheme = dark;
     d_->docNight = docNight;
-    applyWindowDarkTitleBar(this, dark);
+    if (!d_->opts.embeddedInHost) {
+        applyWindowDarkTitleBar(this, dark);
+    }
+    const QColor ic = dark ? QColor("#ececec") : QColor("#2b2b2b");
+    if (d_->saveMoreBtn) {
+        d_->saveMoreBtn->setIcon(fluentIcon(QStringLiteral("chevron_down"), ic, 10));
+    }
+    if (d_->toolsBtn) {
+        QPixmap pm(34, 20);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        fluentIcon(QStringLiteral("tools"), ic, 18).paint(&p, 0, 1, 18, 18);
+        fluentIcon(QStringLiteral("chevron_down"), ic, 10).paint(&p, 22, 5, 10, 10);
+        d_->toolsBtn->setIcon(QIcon(pm));
+    }
     if (d_->reader) {
         d_->reader->applyTheme(dark, docNight);
     }
@@ -1960,8 +2165,10 @@ void EditorWindow::setCpuMode(bool cpu) {
 
 void EditorWindow::showEvent(QShowEvent* event) {
     QMainWindow::showEvent(event);
-    applyWindows11RoundedCorners(this);
-    applyWindowDarkTitleBar(this, d_->darkTheme);
+    if (!d_->opts.embeddedInHost) {
+        applyWindows11RoundedCorners(this);
+        applyWindowDarkTitleBar(this, d_->darkTheme);
+    }
 
     if (!d_->initialShown) {
         d_->initialShown = true;
@@ -1972,10 +2179,15 @@ void EditorWindow::showEvent(QShowEvent* event) {
             const QJsonObject rec = QJsonDocument::fromJson(rf.readAll()).object();
             const QJsonArray recOps = rec.value(QStringLiteral("operations")).toArray();
             if (recOps.isEmpty()) return;
-            const auto ans = QMessageBox::question(
-                this, QStringLiteral("편집본 복구"),
-                QStringLiteral("이 문서의 저장되지 않은 이전 편집 기록(%1건)을 복구할까요?").arg(recOps.size()));
-            if (ans == QMessageBox::Yes) {
+            QMessageBox box(this);
+            box.setIcon(QMessageBox::Question);
+            box.setWindowTitle(QStringLiteral("편집본 복구"));
+            box.setText(QStringLiteral("이 문서의 저장되지 않은 이전 편집 기록(%1건)을 복구할까요?").arg(recOps.size()));
+            QPushButton* restoreBtn = box.addButton(QStringLiteral("복구"), QMessageBox::AcceptRole);
+            box.addButton(QStringLiteral("건너뛰기"), QMessageBox::RejectRole);
+            box.setDefaultButton(restoreBtn);
+            box.exec();
+            if (box.clickedButton() == restoreBtn) {
                 d_->applyBatchFromSource(recOps, 0, true);
             } else {
                 QFile::remove(d_->recoveryPath);
@@ -1984,28 +2196,65 @@ void EditorWindow::showEvent(QShowEvent* event) {
     }
 }
 
-void EditorWindow::closeEvent(QCloseEvent* event) {
-    if (d_->busy) {
-        event->ignore();
-        return;
-    }
+bool EditorWindow::requestClose() {
+    if (!d_) return true;
+    if (d_->busy) return false;
+    if (d_->inlineActive) d_->commitInlineTextSession();
     if (d_->dirty) {
-        const auto btn = QMessageBox::question(
-            this, QStringLiteral("PDF 편집"),
-            QStringLiteral("저장하지 않은 변경 사항을 버릴까요?"));
-        if (btn != QMessageBox::Yes) {
-            event->ignore();
-            return;
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Question);
+        box.setWindowTitle(QStringLiteral("PDF 편집"));
+        box.setText(QStringLiteral("저장하지 않은 변경 사항이 있습니다.\n문서에 적용하고 편집을 닫을까요?"));
+        QPushButton* applyBtn = box.addButton(QStringLiteral("적용"), QMessageBox::AcceptRole);
+        QPushButton* discardBtn = box.addButton(QStringLiteral("미적용"), QMessageBox::DestructiveRole);
+        QPushButton* cancelBtn = box.addButton(QStringLiteral("취소"), QMessageBox::RejectRole);
+        box.setDefaultButton(applyBtn);
+        box.setEscapeButton(cancelBtn);
+        box.exec();
+        if (box.clickedButton() == applyBtn) {
+            if (!d_->saveInPlace()) return false;
+        } else if (box.clickedButton() != discardBtn) {
+            return false;
         }
     }
     if (!d_->recoveryPath.isEmpty()) {
         QFile::remove(d_->recoveryPath);
     }
     d_->worker.stop();
+    return true;
+}
+
+void EditorWindow::closeEvent(QCloseEvent* event) {
+    if (!requestClose()) {
+        event->ignore();
+        return;
+    }
     QMainWindow::closeEvent(event);
 }
 
 bool EditorWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (d_ && d_->inlineActive) {
+        if (watched == d_->inlineEdit && event->type() == QEvent::KeyPress) {
+            auto* ke = static_cast<QKeyEvent*>(event);
+            if (ke->key() == Qt::Key_Escape) {
+                d_->cancelInlineTextSession();
+                return true;
+            }
+        }
+        if (watched == d_->reader->canvas() && event->type() == QEvent::MouseButtonPress) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            const QPoint pt = me->position().toPoint();
+            const bool insideEdit = d_->inlineEdit && d_->inlineEdit->geometry().contains(pt);
+            const bool insideBar = d_->inlineBar && d_->inlineBar->geometry().contains(pt);
+            if (!insideEdit && !insideBar) {
+                if (d_->inlineEdit && d_->inlineEdit->text() != d_->inlineInitialText) {
+                    d_->commitInlineTextSession();
+                } else {
+                    d_->cancelInlineTextSession();
+                }
+            }
+        }
+    }
     if (watched == d_->pageJumpEdit && event->type() == QEvent::KeyPress) {
         auto* ke = static_cast<QKeyEvent*>(event);
         if (ke->key() == Qt::Key_Escape) {

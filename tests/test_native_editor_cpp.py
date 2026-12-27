@@ -838,3 +838,131 @@ class NativeEditorCppTests(unittest.TestCase):
         self.assertIn("error", reply)
         self.assertEqual(enc_src.read_bytes(), enc_bytes)
         self.assertFalse(enc_out.exists())
+
+    def test_empty_user_password_pdf_permissions(self):
+        editable_enc = self.root / "empty_pw_editable.pdf"
+        editable_out = self.root / "empty_pw_editable_out.pdf"
+        locked_enc = self.root / "empty_pw_locked.pdf"
+        locked_out = self.root / "empty_pw_locked_out.pdf"
+
+        perms_allow = pymupdf.PDF_PERM_MODIFY | pymupdf.PDF_PERM_PRINT | pymupdf.PDF_PERM_COPY
+        with pymupdf.open() as doc:
+            doc.new_page(width=300, height=400).insert_text((30, 60), "Open Edit Allowed")
+            doc.save(editable_enc, encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                     user_pw="", owner_pw="owner", permissions=perms_allow)
+        run_editor(dict(
+            source=str(editable_enc),
+            output=str(editable_out),
+            operations=[{"action": "rotate", "page": 0, "degrees": 90}],
+        ))
+        with pymupdf.open(editable_out) as doc:
+            self.assertEqual(doc[0].rotation, 90)
+
+        with pymupdf.open() as doc:
+            doc.new_page(width=300, height=400).insert_text((30, 60), "Locked Edit")
+            doc.save(locked_enc, encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                     user_pw="", owner_pw="owner", permissions=pymupdf.PDF_PERM_PRINT)
+        locked_bytes = locked_enc.read_bytes()
+        rc, reply = run_editor(dict(
+            source=str(locked_enc),
+            output=str(locked_out),
+            operations=[{"action": "rotate", "page": 0, "degrees": 90}],
+        ), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("권한", reply.get("error", ""))
+        self.assertIn("소유자 암호", reply.get("error", ""))
+        self.assertIn("제한된 권한", reply.get("error", ""))
+        self.assertIn("인쇄", reply.get("error", ""))
+        self.assertEqual(locked_enc.read_bytes(), locked_bytes)
+        self.assertFalse(locked_out.exists())
+
+    def test_pdfa_save_and_detection(self):
+        src = self.root / "pdfa_src.pdf"
+        out_vec = self.root / "pdfa_vec.pdf"
+        out_rast = self.root / "pdfa_rast.pdf"
+        enc_src = self.root / "pdfa_enc.pdf"
+        enc_out = self.root / "pdfa_enc_out.pdf"
+
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=500)
+            page.draw_rect(pymupdf.Rect(30, 30, 370, 150), color=(0.1, 0.3, 0.7), fill=(0.9, 0.94, 1.0))
+            page.insert_text((45, 90), "Archival Document Sample", fontsize=14)
+            doc.set_metadata({"title": "Sample Archive", "author": "Leaflet QA"})
+            doc.save(src)
+        orig_bytes = src.read_bytes()
+
+        # Non-PDF/A source must report false.
+        _, pre = run_editor(dict(tool="inspect_pdfa", source=str(src)))
+        self.assertFalse(pre["is_pdfa"])
+        self.assertEqual(pre["pdfa"], "")
+
+        # Vector PDF/A-2b export.
+        _, res = run_editor(dict(
+            source=str(src),
+            output=str(out_vec),
+            operations=[],
+            save_pdfa=True,
+            title_hint="Sample Archive",
+        ))
+        self.assertEqual(res.get("pdfa"), "PDF/A-2b")
+        self.assertTrue(out_vec.is_file())
+        self.assertEqual(src.read_bytes(), orig_bytes)
+
+        # Detection via both inspect_pdfa and inspect_widgets.
+        _, post = run_editor(dict(tool="inspect_pdfa", source=str(out_vec)))
+        self.assertTrue(post["is_pdfa"])
+        self.assertEqual(post["pdfa"], "PDF/A-2b")
+        _, widgets = run_editor(dict(tool="inspect_widgets", source=str(out_vec), page=-1))
+        self.assertEqual(widgets.get("pdfa"), "PDF/A-2b")
+
+        # Validate XMP Metadata & OutputIntents sRGB ICC profile via PyMuPDF.
+        with pymupdf.open(out_vec) as doc:
+            xmp = doc.get_xml_metadata()
+            self.assertIn("pdfaid:part>2<", xmp)
+            self.assertIn("pdfaid:conformance>B<", xmp)
+            self.assertIn("http://www.aiim.org/pdfa/ns/id/", xmp)
+            cat_xref = doc.pdf_catalog()
+            oi_kind, oi_val = doc.xref_get_key(cat_xref, "OutputIntents")
+            self.assertEqual(oi_kind, "array", (oi_kind, oi_val))
+            import re
+            m = re.search(r"(\d+)\s+0\s+R", oi_val)
+            self.assertIsNotNone(m, oi_val)
+            oi_xref = int(m.group(1))
+            s_kind, s_val = doc.xref_get_key(oi_xref, "S")
+            self.assertEqual((s_kind, s_val), ("name", "/GTS_PDFA1"))
+            dp_kind, dp_val = doc.xref_get_key(oi_xref, "DestOutputProfile")
+            self.assertEqual(dp_kind, "xref", (dp_kind, dp_val))
+            icc_xref = int(re.search(r"(\d+)\s+0\s+R", dp_val).group(1))
+            self.assertEqual(doc.xref_get_key(icc_xref, "N"), ("int", "3"))
+            icc_bytes = doc.xref_stream(icc_xref)
+            self.assertGreaterEqual(len(icc_bytes), 128)
+            self.assertEqual(icc_bytes[36:40], b"acsp")
+
+        # Combined save_pdfa + rasterize_dpi.
+        _, rast_res = run_editor(dict(
+            source=str(src),
+            output=str(out_rast),
+            operations=[],
+            save_pdfa=True,
+            rasterize_dpi=150,
+        ))
+        self.assertTrue(rast_res.get("rasterized"))
+        self.assertEqual(rast_res.get("pdfa"), "PDF/A-2b")
+        _, rast_chk = run_editor(dict(tool="inspect_pdfa", source=str(out_rast)))
+        self.assertEqual(rast_chk["pdfa"], "PDF/A-2b")
+
+        # Reject in_place PDF/A save.
+        rc, err = run_editor(dict(source=str(src), in_place=True, operations=[], save_pdfa=True), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", err)
+
+        # Reject encrypted PDF/A save.
+        with pymupdf.open(src) as doc:
+            doc.save(enc_src, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pw", owner_pw="own")
+        rc, err = run_editor(
+            dict(source=str(enc_src), output=str(enc_out), password="pw", operations=[], save_pdfa=True),
+            check=False,
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertIn("PDF/A", err.get("error", ""))
+        self.assertFalse(enc_out.exists())

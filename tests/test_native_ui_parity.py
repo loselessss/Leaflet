@@ -142,6 +142,40 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertFalse(data["updaterEnabled"])
         self.assertTrue(data["editorBlocked"])
 
+    def test_pdfa_banner_and_save_wiring_present(self):
+        reader_h = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.h").read_text(encoding="utf-8")
+        reader_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        main_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        editor_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+        tools_h = (ROOT / "native" / "qt_shell" / "src" / "pdf_tools_dialogs.h").read_text(encoding="utf-8")
+
+        self.assertIn("isPdfAProtected()", reader_h)
+        self.assertIn("unlockPdfAEditing()", reader_h)
+        self.assertIn("infoBannerActionBtn_", reader_cpp)
+        self.assertIn("unlockPdfAEditing", reader_cpp)
+        self.assertIn("savePdfAAct_", main_cpp)
+        self.assertIn("showSavePdfADialog", main_cpp)
+        self.assertIn("showSavePdfADialog", editor_cpp)
+        self.assertIn("save_pdfa", tools_h)
+        self.assertIn("PDF/A-2b", tools_h)
+
+        # Slim PDF/A & mode banner + per-tab editor management + on-canvas double-click inline edit + 3-button close
+        self.assertIn("setMaximumHeight(36)", reader_cpp)
+        self.assertIn("QSizePolicy::Fixed", reader_cpp)
+        self.assertIn("attachEditor", reader_cpp)
+        self.assertIn("detachEditor", reader_cpp)
+        self.assertIn("isEditing()", reader_h)
+        self.assertIn("captionTabBar_->setVisible(!presentationActive_)", main_cpp)
+        self.assertNotIn("activeEditor_", main_cpp)
+        self.assertIn("editDoubleClickTextRequested", editor_cpp)
+        self.assertIn("pageRectToCanvasRect", editor_cpp)
+        self.assertIn("inlineCanvasTextEdit", editor_cpp)
+        self.assertIn("inlineCanvasFormatBar", editor_cpp)
+        self.assertNotIn("QDialog palette(", editor_cpp)
+        self.assertIn("적용", editor_cpp)
+        self.assertIn("미적용", editor_cpp)
+        self.assertIn("취소", editor_cpp)
+
 
 if __name__ == "__main__":
     unittest.main()

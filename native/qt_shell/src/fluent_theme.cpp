@@ -214,19 +214,30 @@ QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
     height: 8px;
 }
 
-QToolBar#command_bar QToolButton[editorLabeled="true"],
 QToolBar#command_bar QToolButton#backToReaderButton {
     min-width: 0;
     max-width: 16777215px;
-    padding: 0 8px;
+    padding: 0 10px;
 }
 
-QToolBar#command_bar QToolButton[editorLabeled="true"]::menu-indicator {
-    subcontrol-position: right center;
-    subcontrol-origin: padding;
-    right: 7px;
-    width: 8px;
-    height: 8px;
+QToolBar#command_bar QToolButton[chevronOnly="true"] {
+    min-width: 18px;
+    max-width: 18px;
+    padding: 0;
+    margin-left: -2px;
+}
+
+QToolBar#command_bar QToolButton[iconChevron="true"] {
+    min-width: 44px;
+    max-width: 44px;
+    padding: 0 4px;
+}
+
+QToolBar#command_bar QToolButton[chevronOnly="true"]::menu-indicator,
+QToolBar#command_bar QToolButton[iconChevron="true"]::menu-indicator {
+    image: none;
+    width: 0;
+    height: 0;
 }
 
 QToolBar#command_bar QToolButton[editorLabeled="true"][hasMenu="true"] {
@@ -796,19 +807,30 @@ QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
     height: 8px;
 }
 
-QToolBar#command_bar QToolButton[editorLabeled="true"],
 QToolBar#command_bar QToolButton#backToReaderButton {
     min-width: 0;
     max-width: 16777215px;
-    padding: 0 8px;
+    padding: 0 10px;
 }
 
-QToolBar#command_bar QToolButton[editorLabeled="true"]::menu-indicator {
-    subcontrol-position: right center;
-    subcontrol-origin: padding;
-    right: 7px;
-    width: 8px;
-    height: 8px;
+QToolBar#command_bar QToolButton[chevronOnly="true"] {
+    min-width: 18px;
+    max-width: 18px;
+    padding: 0;
+    margin-left: -2px;
+}
+
+QToolBar#command_bar QToolButton[iconChevron="true"] {
+    min-width: 44px;
+    max-width: 44px;
+    padding: 0 4px;
+}
+
+QToolBar#command_bar QToolButton[chevronOnly="true"]::menu-indicator,
+QToolBar#command_bar QToolButton[iconChevron="true"]::menu-indicator {
+    image: none;
+    width: 0;
+    height: 0;
 }
 
 QToolBar#command_bar QToolButton[editorLabeled="true"][hasMenu="true"] {

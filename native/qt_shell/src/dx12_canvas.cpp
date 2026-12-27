@@ -1241,6 +1241,11 @@ QRect Dx12Canvas::pageRectToGlobalRect(int pageIndex, const QRectF& pageRect) co
     return QRect(mapToGlobal(rect().center()), QSize(180, 28));
 }
 
+QRect Dx12Canvas::pageRectToCanvasRect(int pageIndex, const QRectF& pageRect) const {
+    const QRect g = pageRectToGlobalRect(pageIndex, pageRect);
+    return QRect(mapFromGlobal(g.topLeft()), g.size());
+}
+
 void Dx12Canvas::setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect) {
     activeAnnotPage_ = pageIndex;
     activeAnnotRect_ = pageRect;
@@ -3075,6 +3080,12 @@ void Dx12Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
         int pageIdx = -1;
         QPointF pagePt;
         if (viewportToPagePoint(event->position(), pageIdx, pagePt)) {
+            if (editorDoubleClickText_ &&
+                (editOverlayMode_ == EditOverlayMode::None || editOverlayMode_ == EditOverlayMode::ClickText)) {
+                emit editDoubleClickTextRequested(pageIdx, pagePt);
+                event->accept();
+                return;
+            }
             const PdfWordHit hit = PdfBridge::instance().wordAt(pdfPath_, pageIdx, pagePt);
             if (!hit.text.isEmpty() && hit.rect.isValid()) {
                 selectionPage_ = pageIdx;

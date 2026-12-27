@@ -220,16 +220,18 @@ bool showFullOcrDialog(
     const QString& pdfPath,
     int pageCount,
     int currentPage,
-    const std::function<void(const QJsonArray& ocrOps)>& onApplyOcrOps) {
+    const std::function<void(const QJsonArray& ocrOps)>& onApplyOcrOps,
+    const QString& displayFileName) {
     if (pdfPath.isEmpty() || pageCount <= 0) return false;
 
     const bool darkTheme = qApp && qApp->palette().color(QPalette::Window).lightness() < 128;
+    const QString docFileName = displayFileName.isEmpty() ? QFileInfo(pdfPath).fileName() : displayFileName;
     int previewPage = std::clamp(currentPage, 0, pageCount - 1);
 
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
     dialog.setWindowFlag(Qt::WindowMaximizeButtonHint, true);
-    dialog.setWindowTitle(QStringLiteral("문서 OCR · 미리보기 및 보정"));
+    dialog.setWindowTitle(QStringLiteral("문서 OCR · ") + docFileName);
     dialog.resize(980, 680);
     dialog.setMinimumSize(820, 560);
     applyWindows11RoundedCorners(&dialog);
