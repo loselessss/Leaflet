@@ -48,6 +48,7 @@ class NativeUiParityTests(unittest.TestCase):
 
     def _run_shell(self, args: list[str], *, ui_lang: str) -> dict:
         env = os.environ.copy()
+        env.pop("QT_QPA_PLATFORM", None)
         env["LEAFLET_SMOKE_SETTINGS"] = str(self.settings_path)
         env["SPDF_UI_LANGUAGE"] = ui_lang
         env["PYTHONUTF8"] = "1"

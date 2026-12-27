@@ -1,4 +1,5 @@
 #include "editor_pdf_ops.h"
+#include "../i18n.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -243,7 +244,7 @@ void atomicReplaceFile(const QString& tmpPath, const QString& destPath) {
     const std::wstring wDest = QDir::toNativeSeparators(destPath).toStdWString();
     if (!MoveFileExW(wTmp.c_str(), wDest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         const DWORD err = GetLastError();
-        fail(QStringLiteral("파일 교체에 실패했습니다 (Win32 error %1).").arg(err));
+        fail(trKo("파일 교체에 실패했습니다 (Win32 error %1).").arg(err));
     }
 }
 
@@ -252,10 +253,10 @@ void writeBytesAtomic(const QByteArray& bytes, const QString& destPath) {
     TempFileGuard guard(tmp);
     QFile f(tmp);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        fail(QStringLiteral("임시 파일을 열 수 없습니다: %1").arg(f.errorString()));
+        fail(trKo("임시 파일을 열 수 없습니다: %1").arg(f.errorString()));
     }
     if (f.write(bytes) != bytes.size() || !f.flush()) {
-        fail(QStringLiteral("파일 쓰기에 실패했습니다: %1").arg(f.errorString()));
+        fail(trKo("파일 쓰기에 실패했습니다: %1").arg(f.errorString()));
     }
     f.close();
     atomicReplaceFile(tmp, destPath);
@@ -298,10 +299,10 @@ void authenticateIfProvided(pdf_document* doc, const QJsonObject& req) {
 }
 
 QString describeEncryptionMethod(pdf_document* doc) {
-    if (!doc) return QStringLiteral("표준 암호화");
+    if (!doc) return trKo("표준 암호화");
     pdf_obj* trailer = mupdf::ll_pdf_trailer(doc);
     pdf_obj* enc = trailer ? mupdf::ll_pdf_dict_gets(trailer, "Encrypt") : nullptr;
-    if (!enc || !mupdf::ll_pdf_is_dict(enc)) return QStringLiteral("표준 암호화");
+    if (!enc || !mupdf::ll_pdf_is_dict(enc)) return trKo("표준 암호화");
 
     pdf_obj* vObj = mupdf::ll_pdf_dict_gets(enc, "V");
     const int v = vObj ? mupdf::ll_pdf_to_int(vObj) : 0;
@@ -330,42 +331,40 @@ QString describeEncryptionMethod(pdf_document* doc) {
     if (!algo.isEmpty()) {
         return QStringLiteral("%1-bit %2").arg(bits).arg(algo);
     }
-    return QStringLiteral("%1-bit 표준 암호화").arg(bits);
+    return trKo("%1-bit 표준 암호화").arg(bits);
 }
 
 QString describeEditRestriction(pdf_document* doc) {
-    if (!doc) return QStringLiteral("유효하지 않은 PDF 문서입니다.");
+    if (!doc) return trKo("유효하지 않은 PDF 문서입니다.");
     if (mupdf::ll_pdf_needs_password(doc)) {
-        return QStringLiteral(
-            "열람 암호가 설정된 문서는 편집할 수 없습니다.\n\n"
+        return trKo("열람 암호가 설정된 문서는 편집할 수 없습니다.\n\n"
             "원인: 열람 암호 인증이 완료되지 않았습니다.");
     }
     if (!mupdf::ll_pdf_has_permission(doc, FZ_PERMISSION_EDIT)) {
         struct PermItem { fz_permission flag; const char* label; };
         static constexpr PermItem kPerms[] = {
-            {FZ_PERMISSION_PRINT, "인쇄"},
-            {FZ_PERMISSION_EDIT, "문서 수정"},
-            {FZ_PERMISSION_ANNOTATE, "주석"},
-            {FZ_PERMISSION_COPY, "복사"},
-            {FZ_PERMISSION_FORM, "양식 입력"},
+            {FZ_PERMISSION_PRINT, QT_TRANSLATE_NOOP("LeafletKorean", "인쇄")},
+            {FZ_PERMISSION_EDIT, QT_TRANSLATE_NOOP("LeafletKorean", "문서 수정")},
+            {FZ_PERMISSION_ANNOTATE, QT_TRANSLATE_NOOP("LeafletKorean", "주석")},
+            {FZ_PERMISSION_COPY, QT_TRANSLATE_NOOP("LeafletKorean", "복사")},
+            {FZ_PERMISSION_FORM, QT_TRANSLATE_NOOP("LeafletKorean", "양식 입력")},
         };
         QStringList allowed;
         QStringList denied;
         for (const auto& item : kPerms) {
             if (mupdf::ll_pdf_has_permission(doc, item.flag)) {
-                allowed.append(QString::fromUtf8(item.label));
+                allowed.append(trKo(item.label));
             } else {
-                denied.append(QString::fromUtf8(item.label));
+                denied.append(trKo(item.label));
             }
         }
-        return QStringLiteral(
-                   "이 PDF는 문서 수정 권한이 제한되어 편집할 수 없습니다.\n\n"
+        return trKo("이 PDF는 문서 수정 권한이 제한되어 편집할 수 없습니다.\n\n"
                    "원인: 소유자 암호(권한 제한)가 설정된 문서입니다 (%1).\n"
                    "• 허용된 권한: %2\n"
                    "• 제한된 권한: %3")
             .arg(describeEncryptionMethod(doc),
-                 allowed.isEmpty() ? QStringLiteral("없음") : allowed.join(QStringLiteral(", ")),
-                 denied.isEmpty() ? QStringLiteral("문서 수정") : denied.join(QStringLiteral(", ")));
+                 allowed.isEmpty() ? trKo("없음") : allowed.join(QStringLiteral(", ")),
+                 denied.isEmpty() ? trKo("문서 수정") : denied.join(QStringLiteral(", ")));
     }
     return {};
 }
@@ -577,7 +576,7 @@ fz_rect xformRect(fz_rect r, fz_matrix m) {
 void validatePageIndex(pdf_document* doc, int page) {
     const int n = mupdf::ll_pdf_count_pages(doc);
     if (page < 0 || page >= n) {
-        fail(QStringLiteral("페이지 범위를 확인하세요."));
+        fail(trKo("페이지 범위를 확인하세요."));
     }
 }
 
@@ -586,7 +585,7 @@ std::vector<int> parsePageArray(const QJsonValue& val, int pageCount) {
     for (const auto& item : val.toArray()) {
         const int p = item.toInt(-1);
         if (p < 0 || p >= pageCount) {
-            fail(QStringLiteral("페이지 범위를 확인하세요."));
+            fail(trKo("페이지 범위를 확인하세요."));
         }
         pages.push_back(p);
     }
@@ -627,7 +626,7 @@ std::vector<TocEntry> loadToc(pdf_document* doc) {
 
 void saveToc(pdf_document* doc, const std::vector<TocEntry>& toc) {
     pdf_obj* root = mupdf::ll_pdf_dict_gets(mupdf::ll_pdf_trailer(doc), "Root");
-    if (!root) fail(QStringLiteral("PDF Catalog를 찾을 수 없습니다."));
+    if (!root) fail(trKo("PDF 카탈로그(Root)를 찾을 수 없습니다."));
 
     if (toc.empty()) {
         mupdf::ll_pdf_dict_dels(root, "Outlines");
@@ -1031,11 +1030,11 @@ QByteArray loadSystemSrgbIccProfile() {
     }
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) {
-        fail(QStringLiteral("시스템 sRGB ICC 프로파일을 읽을 수 없어 PDF/A-2b로 저장할 수 없습니다: %1").arg(path));
+        fail(trKo("시스템 sRGB ICC 프로파일을 읽을 수 없어 PDF/A-2b로 저장할 수 없습니다: %1").arg(path));
     }
     const QByteArray bytes = f.readAll();
     if (bytes.size() < 128 || bytes.mid(36, 4) != QByteArray("acsp")) {
-        fail(QStringLiteral("시스템 sRGB ICC 프로파일 형식이 올바르지 않습니다: %1").arg(path));
+        fail(trKo("시스템 sRGB ICC 프로파일 형식이 올바르지 않습니다: %1").arg(path));
     }
     return bytes;
 }
@@ -1062,9 +1061,9 @@ QByteArray xmlEscapeUtf8(const QString& s) {
 }
 
 void applyPdfA2bCompliance(pdf_document* doc, const QString& titleHint) {
-    if (!doc) fail(QStringLiteral("유효하지 않은 PDF 문서입니다."));
+    if (!doc) fail(trKo("유효하지 않은 PDF 문서입니다."));
     if (isDocEncrypted(doc)) {
-        fail(QStringLiteral("암호로 보호된 PDF는 PDF/A 규격상 암호화가 금지되어 저장할 수 없습니다."));
+        fail(trKo("암호로 보호된 PDF는 PDF/A 규격상 암호화가 금지되어 저장할 수 없습니다."));
     }
 
     const QByteArray iccBytes = loadSystemSrgbIccProfile();
@@ -1074,7 +1073,7 @@ void applyPdfA2bCompliance(pdf_document* doc, const QString& titleHint) {
 
     pdf_obj* root = mupdf::ll_pdf_dict_gets(trailer, "Root");
     if (!root || !mupdf::ll_pdf_is_dict(root)) {
-        fail(QStringLiteral("PDF 카탈로그(Root)를 찾을 수 없습니다."));
+        fail(trKo("PDF 카탈로그(Root)를 찾을 수 없습니다."));
     }
 
     // Strip forbidden/non-archival entries.
@@ -1201,14 +1200,14 @@ void addImagePage(pdf_document* dst, fz_image* image, double pageW, double pageH
 void exportRasterizedPdf(pdf_document* src, const QString& destPath, int dpi, bool removeMetadata,
                          bool savePdfA = false, const QString& titleHint = QString()) {
     if (isDocEncrypted(src)) {
-        fail(QStringLiteral("Password-protected PDFs cannot be saved as images because their security settings must be preserved."));
+        fail(trKo("암호로 보호된 PDF는 보안 설정을 유지해야 하므로 이미지 PDF로 저장할 수 없습니다."));
     }
     if (dpi < 72 || dpi > 600) {
-        fail(QStringLiteral("Image resolution must be between 72 and 600 DPI."));
+        fail(trKo("이미지 해상도는 72~600 DPI 사이여야 합니다."));
     }
     const int pageCount = mupdf::ll_pdf_count_pages(src);
     if (pageCount < 1) {
-        fail(QStringLiteral("Cannot save an empty PDF as images."));
+        fail(trKo("빈 PDF는 이미지 PDF로 저장할 수 없습니다."));
     }
 
     DocGuard out(mupdf::ll_pdf_create_document());
@@ -1278,7 +1277,7 @@ void exportRasterizedPdf(pdf_document* src, const QString& destPath, int dpi, bo
 // --- Page range parsing (exact port of pdfeditor/page_ranges.py) ------------
 
 std::vector<std::vector<int>> parsePageGroups(const QString& text, int pageCount) {
-    if (pageCount < 1) fail(QStringLiteral("분리할 페이지가 없습니다."));
+    if (pageCount < 1) fail(trKo("분리할 페이지가 없습니다."));
     const QString value = text.trimmed();
     if (value == QStringLiteral("*")) {
         std::vector<std::vector<int>> all;
@@ -1286,7 +1285,7 @@ std::vector<std::vector<int>> parsePageGroups(const QString& text, int pageCount
         for (int i = 0; i < pageCount; ++i) all.push_back({i});
         return all;
     }
-    if (value.isEmpty()) fail(QStringLiteral("페이지 범위를 입력하세요."));
+    if (value.isEmpty()) fail(trKo("페이지 범위를 입력하세요."));
 
     const QRegularExpression re(QStringLiteral(R"(^(\d+)(?:\s*-\s*(\d+))?$)"));
     const QStringList groupTexts = value.split(QLatin1Char(';'));
@@ -1294,7 +1293,7 @@ std::vector<std::vector<int>> parsePageGroups(const QString& text, int pageCount
     for (int g = 0; g < groupTexts.size(); ++g) {
         const QString gt = groupTexts[g].trimmed();
         if (gt.isEmpty()) {
-            fail(QStringLiteral("%1번째 출력 범위가 비어 있습니다.").arg(g + 1));
+            fail(trKo("%1번째 출력 범위가 비어 있습니다.").arg(g + 1));
         }
         std::vector<int> pages;
         QSet<int> seen;
@@ -1302,15 +1301,15 @@ std::vector<std::vector<int>> parsePageGroups(const QString& text, int pageCount
             const QString tok = rawTok.trimmed();
             const auto m = re.match(tok);
             if (!m.hasMatch()) {
-                fail(QStringLiteral("올바르지 않은 페이지 범위: %1").arg(tok.isEmpty() ? QStringLiteral("(빈 값)") : tok));
+                fail(trKo("올바르지 않은 페이지 범위: %1").arg(tok.isEmpty() ? trKo("(빈 값)") : tok));
             }
             const int start = m.captured(1).toInt();
             const int end = m.captured(2).isEmpty() ? start : m.captured(2).toInt();
             if (start > end) {
-                fail(QStringLiteral("페이지 범위의 시작이 끝보다 큽니다: %1").arg(tok));
+                fail(trKo("페이지 범위의 시작이 끝보다 큽니다: %1").arg(tok));
             }
             if (start < 1 || end > pageCount) {
-                fail(QStringLiteral("페이지 범위는 1-%1 사이여야 합니다: %2").arg(pageCount).arg(tok));
+                fail(trKo("페이지 범위는 1-%1 사이여야 합니다: %2").arg(pageCount).arg(tok));
             }
             for (int pno = start; pno <= end; ++pno) {
                 const int idx = pno - 1;
@@ -1326,7 +1325,7 @@ std::vector<std::vector<int>> parsePageGroups(const QString& text, int pageCount
 }
 
 QString pageGroupLabel(const std::vector<int>& indices) {
-    if (indices.empty()) fail(QStringLiteral("페이지 그룹이 비어 있습니다."));
+    if (indices.empty()) fail(trKo("페이지 그룹이 비어 있습니다."));
     QStringList parts;
     int runStart = indices[0] + 1;
     int runEnd = runStart;
@@ -1347,12 +1346,12 @@ QString pageGroupLabel(const std::vector<int>& indices) {
 }
 
 void extractPagesAtomic(pdf_document* src, const std::vector<int>& pages, const QString& destPath) {
-    if (pages.empty()) fail(QStringLiteral("추출할 페이지가 없습니다."));
+    if (pages.empty()) fail(trKo("추출할 페이지가 없습니다."));
     const int total = mupdf::ll_pdf_count_pages(src);
     DocGuard out(mupdf::ll_pdf_create_document());
     GraftMapGuard gmap(mupdf::ll_pdf_new_graft_map(out.get()));
     for (const int idx : pages) {
-        if (idx < 0 || idx >= total) fail(QStringLiteral("페이지 범위를 확인하세요."));
+        if (idx < 0 || idx >= total) fail(trKo("페이지 범위를 확인하세요."));
         mupdf::ll_pdf_graft_mapped_page(gmap.get(), -1, src, idx);
     }
     savePdfAtomic(out.get(), destPath, defaultWriteOpts(3, true));
@@ -1367,7 +1366,7 @@ void reorderPages(pdf_document* doc, const std::vector<int>& order) {
     std::vector<int> expected(static_cast<size_t>(n));
     std::iota(expected.begin(), expected.end(), 0);
     if (sorted != expected) {
-        fail(QStringLiteral("페이지 순서는 모든 페이지를 정확히 한 번 포함해야 합니다."));
+        fail(trKo("페이지 순서는 모든 페이지를 정확히 한 번 포함해야 합니다."));
     }
     mupdf::ll_pdf_rearrange_pages(doc, n, order.data(), PDF_CLEAN_STRUCTURE_KEEP);
 }
@@ -1378,10 +1377,10 @@ void deletePages(pdf_document* doc, std::vector<int> pages) {
     std::reverse(pages.begin(), pages.end());
     const int n = mupdf::ll_pdf_count_pages(doc);
     if (n - static_cast<int>(pages.size()) < 1) {
-        fail(QStringLiteral("문서에는 최소 한 페이지가 남아 있어야 합니다."));
+        fail(trKo("문서에는 최소 한 페이지가 남아 있어야 합니다."));
     }
     for (const int p : pages) {
-        if (p < 0 || p >= n) fail(QStringLiteral("페이지 범위를 확인하세요."));
+        if (p < 0 || p >= n) fail(trKo("페이지 범위를 확인하세요."));
         mupdf::ll_pdf_delete_page(doc, p);
     }
 }
@@ -1397,12 +1396,12 @@ void rotatePage(pdf_document* doc, int pageIndex, int degrees) {
 
 void cropPages(pdf_document* doc, const std::vector<int>& pages, double f0, double f1, double f2, double f3) {
     if (!(0.0 <= f0 && f0 < f2 && f2 <= 1.0 && 0.0 <= f1 && f1 < f3 && f3 <= 1.0)) {
-        fail(QStringLiteral("Invalid crop rectangle."));
+        fail(trKo("올바르지 않은 자르기 영역입니다."));
     }
     const int n = mupdf::ll_pdf_count_pages(doc);
     std::set<int> uniq(pages.begin(), pages.end());
     if (uniq.empty() || *uniq.begin() < 0 || *uniq.rbegin() >= n) {
-        fail(QStringLiteral("Invalid page selection."));
+        fail(trKo("올바르지 않은 페이지 선택입니다."));
     }
     for (const int idx : uniq) {
         pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, idx);
@@ -1416,7 +1415,7 @@ void cropPages(pdf_document* doc, const std::vector<int>& pages, double f0, doub
         if (unrot.x0 > unrot.x1) std::swap(unrot.x0, unrot.x1);
         if (unrot.y0 > unrot.y1) std::swap(unrot.y0, unrot.y1);
         if ((unrot.x1 - unrot.x0) < 1.0f || (unrot.y1 - unrot.y0) < 1.0f) {
-            fail(QStringLiteral("Invalid page rectangle."));
+            fail(trKo("올바르지 않은 페이지 영역입니다."));
         }
         const int rot = ((mupdf::ll_pdf_dict_get_inheritable_int(pageObj, kRot.get()) % 360) + 360) % 360;
         double u0 = f0, u1 = f1, u2 = f2, u3 = f3;
@@ -1436,7 +1435,7 @@ void cropPages(pdf_document* doc, const std::vector<int>& pages, double f0, doub
             unrot.y0 + static_cast<float>(1.0 - u1) * uh,
         };
         if ((cropPdf.x1 - cropPdf.x0) < 1.0f || (cropPdf.y1 - cropPdf.y0) < 1.0f) {
-            fail(QStringLiteral("The crop area is too small."));
+            fail(trKo("자를 영역이 너무 작습니다."));
         }
         setPageBox(pageObj, "CropBox", cropPdf);
     }
@@ -1444,13 +1443,13 @@ void cropPages(pdf_document* doc, const std::vector<int>& pages, double f0, doub
 
 void setPageBleed(pdf_document* doc, int pageIndex, double left, double top, double right, double bottom) {
     validatePageIndex(doc, pageIndex);
-    if (left < 0 || top < 0 || right < 0 || bottom < 0) fail(QStringLiteral("Invalid bleed margins."));
-    if (left > 720 || top > 720 || right > 720 || bottom > 720) fail(QStringLiteral("Bleed margins are too large."));
+    if (left < 0 || top < 0 || right < 0 || bottom < 0) fail(trKo("도련 여백 값이 올바르지 않습니다."));
+    if (left > 720 || top > 720 || right > 720 || bottom > 720) fail(trKo("도련 여백이 너무 큽니다."));
     PageGuard page(mupdf::ll_pdf_load_page(doc, pageIndex));
     const fz_rect r = mupdf::ll_pdf_bound_page(page.get(), FZ_CROP_BOX);
     const double w = r.x1 - r.x0;
     const double h = r.y1 - r.y0;
-    if (w < 1.0 || h < 1.0) fail(QStringLiteral("Invalid page size."));
+    if (w < 1.0 || h < 1.0) fail(trKo("올바르지 않은 페이지 크기입니다."));
     page.reset();
 
     pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIndex);
@@ -1472,7 +1471,7 @@ void addBindingGuides(pdf_document* doc, const QJsonObject& op) {
     std::vector<int> pages = parsePageArray(op.value(QStringLiteral("pages")), n);
     std::sort(pages.begin(), pages.end());
     pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
-    if (pages.empty()) fail(QStringLiteral("Invalid page range"));
+    if (pages.empty()) fail(trKo("올바르지 않은 페이지 범위입니다."));
 
     QString edgeBase = op.value(QStringLiteral("edge")).toString(QStringLiteral("left"));
     const double offset = op.value(QStringLiteral("offset")).toDouble(42.52);
@@ -1485,14 +1484,14 @@ void addBindingGuides(pdf_document* doc, const QJsonObject& op) {
     if (edgeBase != QLatin1String("left") && edgeBase != QLatin1String("right") &&
         edgeBase != QLatin1String("top") && edgeBase != QLatin1String("bottom") &&
         edgeBase != QLatin1String("vertical-center") && edgeBase != QLatin1String("horizontal-center")) {
-        fail(QStringLiteral("Unknown guide position"));
+        fail(trKo("알 수 없는 안내선 위치입니다."));
     }
     if (!std::isfinite(offset) || offset < 0 || !std::isfinite(inset) || inset < 0) {
-        fail(QStringLiteral("Invalid guide distance"));
+        fail(trKo("올바르지 않은 안내선 거리입니다."));
     }
     if (!std::isfinite(lineWidth) || lineWidth < 0.1 || lineWidth > 10.0 ||
         !std::isfinite(gray) || gray < 0.0 || gray > 1.0) {
-        fail(QStringLiteral("Invalid guide style"));
+        fail(trKo("올바르지 않은 안내선 스타일입니다."));
     }
 
     for (const int idx : pages) {
@@ -1521,7 +1520,7 @@ void addBindingGuides(pdf_document* doc, const QJsonObject& op) {
             valid = (y > 0.0 && y < h && inset * 2.0 < w);
         }
         if (!valid) {
-            fail(QStringLiteral("안내선이 페이지 안에 들어오도록 위치와 끝 여백을 조절하세요. / Guide must fit inside the page."));
+            fail(trKo("안내선이 페이지 안에 들어오도록 위치와 끝 여백을 조절하세요."));
         }
         const fz_point p0 = xformPt(d0, inv);
         const fz_point p1 = xformPt(d1, inv);
@@ -1536,9 +1535,9 @@ void addBindingGuides(pdf_document* doc, const QJsonObject& op) {
 void addWatermark(pdf_document* doc, const std::vector<int>& pages, const QString& rawText,
                   double fontSize, double opacity, double angleDeg) {
     const QString text = rawText.trimmed();
-    if (text.isEmpty() || pages.empty()) fail(QStringLiteral("Invalid watermark selection."));
+    if (text.isEmpty() || pages.empty()) fail(trKo("워터마크 설정이 올바르지 않습니다."));
     if (fontSize < 4.0 || fontSize > 240.0 || opacity < 0.01 || opacity > 1.0) {
-        fail(QStringLiteral("Invalid watermark appearance."));
+        fail(trKo("워터마크 모양 설정이 올바르지 않습니다."));
     }
     const bool useCjk = !isAsciiOnly(text);
     const double textW = measureTextWidth(text, fontSize, useCjk);
@@ -1810,11 +1809,11 @@ void applyFormField(pdf_document* doc, const QJsonObject& op) {
         }
     }
     if (!target) {
-        fail(QStringLiteral("양식 필드를 찾을 수 없습니다."));
+        fail(trKo("양식 필드를 찾을 수 없습니다."));
     }
     const int flags = mupdf::ll_pdf_annot_field_flags(target);
     if (mupdf::ll_pdf_widget_is_readonly(target) || (flags & PDF_FIELD_IS_READ_ONLY)) {
-        fail(QStringLiteral("읽기 전용 양식 필드는 수정할 수 없습니다."));
+        fail(trKo("읽기 전용 양식 필드는 수정할 수 없습니다."));
     }
 
     pdf_obj* wObj = mupdf::ll_pdf_annot_obj(target);
@@ -1860,7 +1859,7 @@ void applyFormField(pdf_document* doc, const QJsonObject& op) {
             mupdf::ll_pdf_choice_widget_set_value(target, 1, arr);
         }
     } else {
-        fail(QStringLiteral("이 양식 필드 유형은 직접 입력을 지원하지 않습니다."));
+        fail(trKo("이 양식 필드 유형은 직접 입력을 지원하지 않습니다."));
     }
 
     mupdf::ll_pdf_update_widget(target);
@@ -1909,7 +1908,7 @@ QByteArray allocateUniqueXObjectName(pdf_obj* xobjDict, const char* prefix) {
             return name;
         }
     }
-    fail(QStringLiteral("이미지 리소스 이름을 할당할 수 없습니다."));
+    fail(trKo("이미지 리소스 이름을 할당할 수 없습니다."));
 }
 
 void stampImageOverlay(pdf_document* doc, const QJsonObject& op) {
@@ -1917,7 +1916,7 @@ void stampImageOverlay(pdf_document* doc, const QJsonObject& op) {
     validatePageIndex(doc, pageIdx);
     const QJsonArray rectArr = op.value(QStringLiteral("rect")).toArray();
     if (rectArr.size() < 4) {
-        fail(QStringLiteral("서명/도장 배치 영역이 올바르지 않습니다."));
+        fail(trKo("서명/도장 배치 영역이 올바르지 않습니다."));
     }
     const double x0 = rectArr[0].toDouble();
     const double y0 = rectArr[1].toDouble();
@@ -1925,7 +1924,7 @@ void stampImageOverlay(pdf_document* doc, const QJsonObject& op) {
     const double y1 = rectArr[3].toDouble();
     if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) ||
         x1 <= x0 + 1.0 || y1 <= y0 + 1.0) {
-        fail(QStringLiteral("서명/도장 배치 영역이 너무 작거나 올바르지 않습니다."));
+        fail(trKo("서명/도장 배치 영역이 너무 작거나 올바르지 않습니다."));
     }
     const double opacity = qBound(0.05, op.value(QStringLiteral("opacity")).toDouble(1.0), 1.0);
 
@@ -1934,16 +1933,16 @@ void stampImageOverlay(pdf_document* doc, const QJsonObject& op) {
     if (!b64.isEmpty()) {
         const QByteArray raw = QByteArray::fromBase64(b64.toLatin1());
         if (!img.loadFromData(raw)) {
-            fail(QStringLiteral("서명/도장 이미지 데이터를 읽을 수 없습니다."));
+            fail(trKo("서명/도장 이미지 데이터를 읽을 수 없습니다."));
         }
     } else {
         const QString imgPath = op.value(QStringLiteral("image_path")).toString();
         if (imgPath.isEmpty() || !img.load(imgPath)) {
-            fail(QStringLiteral("서명/도장 이미지 파일을 열 수 없습니다."));
+            fail(trKo("서명/도장 이미지 파일을 열 수 없습니다."));
         }
     }
     if (img.isNull() || img.width() < 1 || img.height() < 1) {
-        fail(QStringLiteral("서명/도장 이미지가 비어 있습니다."));
+        fail(trKo("서명/도장 이미지가 비어 있습니다."));
     }
     img = img.convertToFormat(QImage::Format_RGBA8888);
     if (op.value(QStringLiteral("remove_white_bg")).toBool(false)) {
@@ -1955,7 +1954,7 @@ void stampImageOverlay(pdf_document* doc, const QJsonObject& op) {
         QBuffer qbuf(&pngBytes);
         qbuf.open(QIODevice::WriteOnly);
         if (!img.save(&qbuf, "PNG")) {
-            fail(QStringLiteral("서명/도장 이미지를 PNG로 변환할 수 없습니다."));
+            fail(trKo("서명/도장 이미지를 PNG로 변환할 수 없습니다."));
         }
     }
 
@@ -2325,7 +2324,7 @@ void applyAddRectObject(pdf_document* doc, const QJsonObject& op) {
     const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
     validatePageIndex(doc, pageIdx);
     const auto rArr = op.value(QStringLiteral("rect")).toArray();
-    if (rArr.size() < 4) fail(QStringLiteral("Invalid rectangle."));
+    if (rArr.size() < 4) fail(trKo("올바르지 않은 사각형 영역입니다."));
     const QRectF rect = QRectF(QPointF(rArr[0].toDouble(), rArr[1].toDouble()),
                                QPointF(rArr[2].toDouble(), rArr[3].toDouble())).normalized();
     const QString id = op.value(QStringLiteral("id")).toString(
@@ -2363,17 +2362,17 @@ void applyAddImageObject(pdf_document* doc, const QJsonObject& op) {
     const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
     validatePageIndex(doc, pageIdx);
     const auto rArr = op.value(QStringLiteral("rect")).toArray();
-    if (rArr.size() < 4) fail(QStringLiteral("Invalid image rectangle."));
+    if (rArr.size() < 4) fail(trKo("올바르지 않은 이미지 영역입니다."));
     const QRectF rect = QRectF(QPointF(rArr[0].toDouble(), rArr[1].toDouble()),
                                QPointF(rArr[2].toDouble(), rArr[3].toDouble())).normalized();
     QImage img;
     const QString b64 = op.value(QStringLiteral("image_base64")).toString();
     if (!b64.isEmpty()) {
         if (!img.loadFromData(QByteArray::fromBase64(b64.toLatin1()))) {
-            fail(QStringLiteral("이미지 데이터를 읽을 수 없습니다."));
+            fail(trKo("이미지 데이터를 읽을 수 없습니다."));
         }
     } else if (!img.load(op.value(QStringLiteral("image_path")).toString())) {
-        fail(QStringLiteral("이미지 파일을 열 수 없습니다."));
+        fail(trKo("이미지 파일을 열 수 없습니다."));
     }
     QByteArray pngBytes;
     QBuffer qbuf(&pngBytes);
@@ -2413,10 +2412,10 @@ void applyMoveObject(pdf_document* doc, const QJsonObject& op) {
     validatePageIndex(doc, pageIdx);
     const QString id = op.value(QStringLiteral("id")).toString();
     const auto rArr = op.value(QStringLiteral("rect")).toArray();
-    if (rArr.size() < 4) fail(QStringLiteral("Invalid target rectangle."));
+    if (rArr.size() < 4) fail(trKo("올바르지 않은 대상 영역입니다."));
     const QRectF newRect = QRectF(QPointF(rArr[0].toDouble(), rArr[1].toDouble()),
                                   QPointF(rArr[2].toDouble(), rArr[3].toDouble())).normalized();
-    if (newRect.width() < 1.0 || newRect.height() < 1.0) fail(QStringLiteral("Object size is too small."));
+    if (newRect.width() < 1.0 || newRect.height() < 1.0) fail(trKo("개체 크기가 너무 작습니다."));
 
     pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIdx);
     QJsonArray objs = loadSpdfObjects(pageObj);
@@ -2424,7 +2423,7 @@ void applyMoveObject(pdf_document* doc, const QJsonObject& op) {
         QJsonObject meta = objs[i].toObject();
         if (meta.value(QStringLiteral("id")).toString() != id) continue;
         const int sr = meta.value(QStringLiteral("stream_ref")).toInt(0);
-        if (sr <= 0) fail(QStringLiteral("개체 스트림 참조가 유효하지 않습니다."));
+        if (sr <= 0) fail(trKo("개체 스트림 참조가 유효하지 않습니다."));
         if (meta.value(QStringLiteral("kind")).toString() == QLatin1String("rectangle")) {
             double stroke[3] = {0.15, 0.39, 0.92};
             const auto sa = meta.value(QStringLiteral("stroke")).toArray();
@@ -2484,7 +2483,7 @@ void applyMoveObject(pdf_document* doc, const QJsonObject& op) {
         updateStreamBytesByXref(doc, h.contentXref, data);
         return;
     }
-    fail(QStringLiteral("이동할 개체를 찾을 수 없습니다."));
+    fail(trKo("이동할 개체를 찾을 수 없습니다."));
 }
 
 void applyDeleteObject(pdf_document* doc, const QJsonObject& op) {
@@ -2517,7 +2516,7 @@ void applyDeleteObject(pdf_document* doc, const QJsonObject& op) {
         updateStreamBytesByXref(doc, h.contentXref, data);
         return;
     }
-    fail(QStringLiteral("삭제할 개체를 찾을 수 없습니다."));
+    fail(trKo("삭제할 개체를 찾을 수 없습니다."));
 }
 
 // --- HWPX native ZIP + XML plain-text & memo editor -------------------------
@@ -2606,7 +2605,7 @@ struct HwpxMemoParsed {
 
 void parseHwpxSectionXml(const QString& sectionName, const QByteArray& xml,
                          std::vector<HwpxRunParsed>& runs, std::vector<HwpxMemoParsed>& memos) {
-    if (xml.size() > kHwpxSectionLimit) fail(QStringLiteral("HWPX 섹션 크기가 허용 한도를 초과했습니다."));
+    if (xml.size() > kHwpxSectionLimit) fail(trKo("HWPX 섹션 크기가 허용 한도를 초과했습니다."));
     int pos = 0;
     const int total = xml.size();
     int cellDepth = 0;
@@ -2785,8 +2784,8 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         auto toc = loadToc(doc);
         const int idx = op.value(QStringLiteral("index")).toInt(-1);
         const QString title = op.value(QStringLiteral("title")).toString().trimmed();
-        if (idx < 0 || idx >= static_cast<int>(toc.size())) fail(QStringLiteral("Invalid bookmark."));
-        if (title.isEmpty()) fail(QStringLiteral("A bookmark needs a title."));
+        if (idx < 0 || idx >= static_cast<int>(toc.size())) fail(trKo("올바르지 않은 책갈피입니다."));
+        if (title.isEmpty()) fail(trKo("책갈피 제목을 입력하세요."));
         toc[idx].title = title;
         saveToc(doc, toc);
         return;
@@ -2794,7 +2793,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
     if (action == QLatin1String("delete_bookmark")) {
         auto toc = loadToc(doc);
         const int idx = op.value(QStringLiteral("index")).toInt(-1);
-        if (idx < 0 || idx >= static_cast<int>(toc.size())) fail(QStringLiteral("Invalid bookmark."));
+        if (idx < 0 || idx >= static_cast<int>(toc.size())) fail(trKo("올바르지 않은 책갈피입니다."));
         const int lvl = toc[idx].level;
         int end = idx + 1;
         while (end < static_cast<int>(toc.size()) && toc[end].level > lvl) ++end;
@@ -2816,7 +2815,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
             for (const auto& item : raw) {
                 const int oldIdx = item.toInt(-1);
                 if (oldIdx < 0 || oldIdx >= static_cast<int>(existing.size())) {
-                    fail(QStringLiteral("Invalid bookmark order."));
+                    fail(trKo("올바르지 않은 책갈피 순서입니다."));
                 }
                 pairs.emplace_back(existing[oldIdx].level, oldIdx);
             }
@@ -2826,11 +2825,11 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         std::sort(indices.begin(), indices.end());
         std::vector<int> expected(existing.size());
         std::iota(expected.begin(), expected.end(), 0);
-        if (indices != expected) fail(QStringLiteral("Invalid bookmark order."));
+        if (indices != expected) fail(trKo("올바르지 않은 책갈피 순서입니다."));
         std::vector<TocEntry> next;
         int prevLvl = 0;
         for (const auto& p : pairs) {
-            if (p.first < 1 || p.first > prevLvl + 1) fail(QStringLiteral("Invalid bookmark hierarchy."));
+            if (p.first < 1 || p.first > prevLvl + 1) fail(trKo("올바르지 않은 책갈피 계층입니다."));
             TocEntry e = existing[p.second];
             e.level = p.first;
             next.push_back(std::move(e));
@@ -2845,17 +2844,17 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         int prevLvl = 0;
         for (const auto& item : raw) {
             const auto a = item.toArray();
-            if (a.size() < 3) fail(QStringLiteral("Invalid bookmark outline."));
+            if (a.size() < 3) fail(trKo("올바르지 않은 책갈피 목록입니다."));
             const int lvl = a[0].toInt();
             const QString title = a[1].toString().trimmed();
             const int pno = a[2].toInt();
             if (title.isEmpty() || pno < 1 || pno > pageCount || lvl < 1 || lvl > prevLvl + 1) {
-                fail(QStringLiteral("Invalid bookmark outline."));
+                fail(trKo("올바르지 않은 책갈피 목록입니다."));
             }
             next.push_back({lvl, title, pno});
             prevLvl = lvl;
         }
-        if (next.empty()) fail(QStringLiteral("The bookmark outline is empty."));
+        if (next.empty()) fail(trKo("책갈피 목록이 비어 있습니다."));
         saveToc(doc, next);
         return;
     }
@@ -2889,15 +2888,15 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
     if (action == QLatin1String("crop_pages")) {
         const auto pages = parsePageArray(op.value(QStringLiteral("pages")), pageCount);
         const auto fr = op.value(QStringLiteral("fractions")).toArray();
-        if (fr.size() < 4) fail(QStringLiteral("Invalid crop rectangle."));
+        if (fr.size() < 4) fail(trKo("올바르지 않은 자르기 영역입니다."));
         cropPages(doc, pages, fr[0].toDouble(), fr[1].toDouble(), fr[2].toDouble(), fr[3].toDouble());
         return;
     }
     if (action == QLatin1String("canvas_size")) {
         const double w = op.value(QStringLiteral("width")).toDouble();
         const double h = op.value(QStringLiteral("height")).toDouble();
-        if (w < 1.0 || h < 1.0) fail(QStringLiteral("Invalid canvas size."));
-        if (w > 20000.0 || h > 20000.0) fail(QStringLiteral("The canvas size is too large."));
+        if (w < 1.0 || h < 1.0) fail(trKo("올바르지 않은 캔버스 크기입니다."));
+        if (w > 20000.0 || h > 20000.0) fail(trKo("캔버스 크기가 너무 큽니다."));
         const fz_rect r{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)};
         for (const int p : parsePageArray(op.value(QStringLiteral("pages")), pageCount)) {
             pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, p);
@@ -2970,7 +2969,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         rotatePage(doc, pageIdx, op.value(QStringLiteral("degrees")).toInt());
     } else if (action == QLatin1String("move")) {
         const int target = op.value(QStringLiteral("target")).toInt(-1);
-        if (target < 0 || target >= pageCount) fail(QStringLiteral("이동할 페이지 범위를 확인하세요."));
+        if (target < 0 || target >= pageCount) fail(trKo("이동할 페이지 범위를 확인하세요."));
         std::vector<int> order(static_cast<size_t>(pageCount));
         std::iota(order.begin(), order.end(), 0);
         const int moved = order[pageIdx];
@@ -2983,7 +2982,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const QString filePath = op.value(QStringLiteral("file")).toString();
         const std::string utf8 = toUtf8(filePath);
         DocGuard other(mupdf::ll_pdf_open_document(utf8.c_str()));
-        if (mupdf::ll_pdf_needs_password(other.get())) fail(QStringLiteral("암호화된 문서는 삽입할 수 없습니다."));
+        if (mupdf::ll_pdf_needs_password(other.get())) fail(trKo("암호화된 문서는 삽입할 수 없습니다."));
         const int otherCount = mupdf::ll_pdf_count_pages(other.get());
         GraftMapGuard gmap(mupdf::ll_pdf_new_graft_map(doc));
         for (int i = 0; i < otherCount; ++i) {
@@ -2993,7 +2992,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         insertOcrText(doc, pageIdx, op.value(QStringLiteral("items")).toArray());
     } else if (action == QLatin1String("highlight")) {
         const QJsonArray rects = op.value(QStringLiteral("rects")).toArray();
-        if (rects.isEmpty()) fail(QStringLiteral("하이라이트 영역을 지정하세요."));
+        if (rects.isEmpty()) fail(trKo("하이라이트 영역을 지정하세요."));
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
         // pdf_set_annot_quad_points expects doc (display) coordinates directly.
         std::vector<fz_quad> quads;
@@ -3012,7 +3011,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
             q.lr = {x1, y1};
             quads.push_back(q);
         }
-        if (quads.empty()) fail(QStringLiteral("하이라이트 영역을 지정하세요."));
+        if (quads.empty()) fail(trKo("하이라이트 영역을 지정하세요."));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_HIGHLIGHT);
         mupdf::ll_pdf_set_annot_quad_points(annot, static_cast<int>(quads.size()), quads.data());
         const float yellow[3] = {1.0f, 1.0f, 0.0f};
@@ -3080,11 +3079,11 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const auto spans = extractSpans(doc, pageIdx);
         const int idx = op.value(QStringLiteral("index")).toInt(-1);
         if (idx < 0 || idx >= static_cast<int>(spans.size())) {
-            fail(QStringLiteral("원본 텍스트 인덱스가 올바르지 않습니다."));
+            fail(trKo("원본 텍스트 인덱스가 올바르지 않습니다."));
         }
         const auto& sp = spans[idx];
         if (sp.text != op.value(QStringLiteral("original")).toString()) {
-            fail(QStringLiteral("원본 텍스트가 변경되었습니다."));
+            fail(trKo("원본 텍스트가 변경되었습니다."));
         }
         const QString newText = op.value(QStringLiteral("text")).toString();
         double size = op.contains(QStringLiteral("size")) ? op.value(QStringLiteral("size")).toDouble(sp.size) : sp.size;
@@ -3136,7 +3135,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         }
     } else if (action == QLatin1String("bookmark")) {
         const QString title = op.value(QStringLiteral("text")).toString().trimmed();
-        if (title.isEmpty()) fail(QStringLiteral("Invalid bookmark."));
+        if (title.isEmpty()) fail(trKo("올바르지 않은 책갈피입니다."));
         auto toc = loadToc(doc);
         toc.push_back({1, title, pageIdx + 1});
         saveToc(doc, toc);
@@ -3144,10 +3143,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         addWatermark(doc, {pageIdx}, op.value(QStringLiteral("text")).toString(), 42.0, 0.2, -35.0);
     } else if (action == QLatin1String("crop")) {
         const auto fr = op.value(QStringLiteral("fractions")).toArray();
-        if (fr.size() < 4) fail(QStringLiteral("Invalid crop rectangle."));
+        if (fr.size() < 4) fail(trKo("올바르지 않은 자르기 영역입니다."));
         cropPages(doc, {pageIdx}, fr[0].toDouble(), fr[1].toDouble(), fr[2].toDouble(), fr[3].toDouble());
     } else {
-        fail(QStringLiteral("지원하지 않는 편집 작업입니다."));
+        fail(trKo("지원하지 않는 편집 작업입니다."));
     }
 }
 
@@ -3168,7 +3167,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         } else if (preset == QLatin1String("strong")) {
             dpiThreshold = 120; dpiTarget = 96; qualityStr = "55";
         } else {
-            fail(QStringLiteral("Unknown PDF compression preset: %1").arg(preset));
+            fail(trKo("지원하지 않는 PDF 압축 설정입니다: %1").arg(preset));
         }
 
         const qint64 beforeBytes = QFileInfo(source).size();
@@ -3220,7 +3219,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
 
     if (tool == QLatin1String("merge")) {
         const QJsonArray files = req.value(QStringLiteral("files")).toArray();
-        if (files.size() < 2) fail(QStringLiteral("병합할 PDF 파일을 2개 이상 선택하세요."));
+        if (files.size() < 2) fail(trKo("병합할 PDF 파일을 2개 이상 선택하세요."));
         const QString output = req.value(QStringLiteral("output")).toString();
         DocGuard merged(mupdf::ll_pdf_create_document());
         for (const auto& fv : files) {
@@ -3264,7 +3263,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
         authenticateIfProvided(doc.get(), req);
         const auto pages = parsePageArray(req.value(QStringLiteral("pages")), mupdf::ll_pdf_count_pages(doc.get()));
-        if (pages.empty()) fail(QStringLiteral("추출할 페이지를 선택하세요."));
+        if (pages.empty()) fail(trKo("추출할 페이지를 선택하세요."));
         extractPagesAtomic(doc.get(), pages, output);
         return QJsonObject{{QStringLiteral("output"), output}, {QStringLiteral("pages"), static_cast<int>(pages.size())}};
     }
@@ -3275,10 +3274,10 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         QDir().mkpath(outDir);
         const QString fmt = req.value(QStringLiteral("format")).toString(QStringLiteral("png")).toLower();
         if (fmt != QLatin1String("png") && fmt != QLatin1String("jpeg")) {
-            fail(QStringLiteral("Unsupported image format."));
+            fail(trKo("지원하지 않는 이미지 형식입니다."));
         }
         const int dpi = req.value(QStringLiteral("dpi")).toInt(200);
-        if (dpi < 72 || dpi > 600) fail(QStringLiteral("Invalid image export options."));
+        if (dpi < 72 || dpi > 600) fail(trKo("이미지 내보내기 설정이 올바르지 않습니다."));
         const QString ext = (fmt == QLatin1String("jpeg")) ? QStringLiteral("jpg") : fmt;
 
         const std::string utf8Src = toUtf8(source);
@@ -3320,7 +3319,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
 
     if (tool == QLatin1String("images_to_pdf")) {
         const QJsonArray files = req.value(QStringLiteral("files")).toArray();
-        if (files.isEmpty()) fail(QStringLiteral("변환할 이미지가 없습니다."));
+        if (files.isEmpty()) fail(trKo("변환할 이미지가 없습니다."));
         const QString output = req.value(QStringLiteral("output")).toString();
         static const QStringList kAllowed = {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
                                              QStringLiteral("bmp"), QStringLiteral("tif"), QStringLiteral("tiff")};
@@ -3329,7 +3328,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
             const QString path = fv.toString();
             const QString ext = QFileInfo(path).suffix().toLower();
             if (!kAllowed.contains(ext)) {
-                fail(QStringLiteral("지원하지 않는 이미지 형식이 있습니다."));
+                fail(trKo("지원하지 않는 이미지 형식이 있습니다."));
             }
             ImageGuard img;
             if (ext == QLatin1String("png") || ext == QLatin1String("jpg") || ext == QLatin1String("jpeg")) {
@@ -3337,11 +3336,11 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
                 img.reset(mupdf::ll_fz_new_image_from_file(utf8.c_str()));
             } else {
                 QImage qi(path);
-                if (qi.isNull()) fail(QStringLiteral("이미지를 열 수 없습니다: %1").arg(path));
+                if (qi.isNull()) fail(trKo("이미지를 열 수 없습니다: %1").arg(path));
                 QByteArray pngBytes;
                 QBuffer qbuf(&pngBytes);
                 qbuf.open(QIODevice::WriteOnly);
-                if (!qi.save(&qbuf, "PNG")) fail(QStringLiteral("이미지 변환에 실패했습니다: %1").arg(path));
+                if (!qi.save(&qbuf, "PNG")) fail(trKo("이미지 변환에 실패했습니다: %1").arg(path));
                 BufGuard buf(mupdf::ll_fz_new_buffer_from_copied_data(
                     reinterpret_cast<const unsigned char*>(pngBytes.constData()),
                     static_cast<size_t>(pngBytes.size())));
@@ -3352,7 +3351,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
             addImagePage(doc.get(), img.get(), w, h);
         }
         const int count = mupdf::ll_pdf_count_pages(doc.get());
-        if (count < 1) fail(QStringLiteral("이미지에서 PDF 페이지를 만들지 못했습니다."));
+        if (count < 1) fail(trKo("이미지에서 PDF 페이지를 만들지 못했습니다."));
         savePdfAtomic(doc.get(), output, defaultWriteOpts(3, true));
         return QJsonObject{{QStringLiteral("output"), output}, {QStringLiteral("pages"), count}};
     }
@@ -3508,7 +3507,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
     if (tool == QLatin1String("hwpx_inspect")) {
         const QString source = req.value(QStringLiteral("source")).toString();
         if (isLegacyHwpFile(source)) {
-            fail(QStringLiteral("구형 바이너리 .hwp 파일은 읽기 전용입니다. .hwpx 파일만 직접 편집할 수 있습니다."));
+            fail(trKo("구형 바이너리 .hwp 파일은 읽기 전용입니다. .hwpx 파일만 직접 편집할 수 있습니다."));
         }
         const std::string utf8Src = toUtf8(source);
         ArchiveGuard arch(mupdf::ll_fz_open_zip_archive(utf8Src.c_str()));
@@ -3518,7 +3517,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         for (const QString& sec : listHwpxSections(arch.get())) {
             const QByteArray xml = readArchiveEntryBytes(arch.get(), sec);
             totalSize += xml.size();
-            if (totalSize > kHwpxPackageLimit) fail(QStringLiteral("HWPX 패키지 크기가 허용 한도를 초과했습니다."));
+            if (totalSize > kHwpxPackageLimit) fail(trKo("HWPX 패키지 크기가 허용 한도를 초과했습니다."));
             parseHwpxSectionXml(sec, xml, runs, memos);
         }
         QJsonArray rArr, mArr;
@@ -3546,7 +3545,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
     if (tool == QLatin1String("hwpx_save")) {
         const QString source = req.value(QStringLiteral("source")).toString();
         if (isLegacyHwpFile(source)) {
-            fail(QStringLiteral("구형 바이너리 .hwp 파일은 읽기 전용입니다. .hwpx 파일만 직접 편집할 수 있습니다."));
+            fail(trKo("구형 바이너리 .hwp 파일은 읽기 전용입니다. .hwpx 파일만 직접 편집할 수 있습니다."));
         }
         const QString dest = req.value(QStringLiteral("output")).toString(source);
         const std::string utf8Src = toUtf8(source);
@@ -3569,10 +3568,10 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         for (const auto& v : req.value(QStringLiteral("text_edits")).toArray()) {
             const QJsonObject o = v.toObject();
             const int idx = o.value(QStringLiteral("index")).toInt(-1);
-            if (idx < 0 || idx >= static_cast<int>(runs.size())) fail(QStringLiteral("잘못된 텍스트 인덱스입니다."));
+            if (idx < 0 || idx >= static_cast<int>(runs.size())) fail(trKo("잘못된 텍스트 인덱스입니다."));
             const QString val = o.value(QStringLiteral("text")).toString();
             for (const QChar ch : val) {
-                if (ch.unicode() < 32) fail(QStringLiteral("텍스트는 줄바꿈이나 제어 문자 없이 입력하세요."));
+                if (ch.unicode() < 32) fail(trKo("텍스트는 줄바꿈이나 제어 문자 없이 입력하세요."));
             }
             const auto& r = runs[idx];
             patches[r.section].push_back({r.startByte, r.endByte, xmlEscapeBytes(val)});
@@ -3688,7 +3687,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         return QJsonObject{{QStringLiteral("spans"), arr}};
     }
 
-    fail(QStringLiteral("지원하지 않는 도구 작업입니다: %1").arg(tool));
+    fail(trKo("지원하지 않는 도구 작업입니다: %1").arg(tool));
 }
 
 } // namespace
@@ -3723,7 +3722,7 @@ bool ensureMuPdfDllLoaded(QString* errorOut) {
         loaded = true;
         return true;
     }
-    if (errorOut) *errorOut = QStringLiteral("mupdfcpp64.dll을 찾을 수 없습니다.");
+    if (errorOut) *errorOut = trKo("mupdfcpp64.dll을 찾을 수 없습니다.");
     return false;
 }
 
@@ -3734,13 +3733,13 @@ QJsonObject executeRequest(const QJsonObject& req) {
     }
 
     const QString source = req.value(QStringLiteral("source")).toString();
-    if (source.isEmpty()) fail(QStringLiteral("원본 파일 경로가 없습니다."));
+    if (source.isEmpty()) fail(trKo("원본 파일 경로가 없습니다."));
     const std::string utf8Src = toUtf8(source);
     DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
     authenticateIfProvided(doc.get(), req);
     const bool savePdfA = req.value(QStringLiteral("save_pdfa")).toBool(false);
     if (savePdfA && isDocEncrypted(doc.get())) {
-        fail(QStringLiteral("암호로 보호된 PDF는 PDF/A 규격상 암호화가 금지되어 저장할 수 없습니다."));
+        fail(trKo("암호로 보호된 PDF는 PDF/A 규격상 암호화가 금지되어 저장할 수 없습니다."));
     }
     ensureEditable(doc.get());
 
@@ -3766,16 +3765,16 @@ QJsonObject executeRequest(const QJsonObject& req) {
     const bool removeIllustrator = (hasAiOpt ? aiCompat : !ops.isEmpty()) && hasIllustratorData(doc.get());
 
     if (savePdfA && inPlace) {
-        fail(QStringLiteral("PDF/A 저장은 원본을 덮어쓸 수 없습니다. 다른 파일을 지정하세요."));
+        fail(trKo("PDF/A 저장은 원본을 덮어쓸 수 없습니다. 다른 파일을 지정하세요."));
     }
 
     if (req.contains(QStringLiteral("rasterize_dpi")) && !req.value(QStringLiteral("rasterize_dpi")).isNull()) {
         if (inPlace) {
-            fail(QStringLiteral("이미지 PDF 저장은 원본을 덮어쓸 수 없습니다. 다른 파일을 지정하세요."));
+            fail(trKo("이미지 PDF 저장은 원본을 덮어쓸 수 없습니다. 다른 파일을 지정하세요."));
         }
         const QString output = req.value(QStringLiteral("output")).toString();
         if (!output.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) || pathsEqual(output, source)) {
-            fail(QStringLiteral("새 PDF 파일을 지정하세요."));
+            fail(trKo("새 PDF 파일을 지정하세요."));
         }
         exportRasterizedPdf(doc.get(), output, req.value(QStringLiteral("rasterize_dpi")).toInt(kDefaultRasterizeDpi),
                             removeMetadata, savePdfA, titleHint);
@@ -3790,7 +3789,7 @@ QJsonObject executeRequest(const QJsonObject& req) {
 
     const QString dest = inPlace ? source : req.value(QStringLiteral("output")).toString();
     if (!inPlace && (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) || pathsEqual(dest, source))) {
-        fail(QStringLiteral("새 PDF 파일을 지정하세요."));
+        fail(trKo("새 PDF 파일을 지정하세요."));
     }
 
     const int pageCount = mupdf::ll_pdf_count_pages(doc.get());

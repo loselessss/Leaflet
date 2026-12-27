@@ -43,6 +43,78 @@
       <source>Retry</source>
       <translation>다시 시도</translation>
     </message>
+    <message>
+      <source>&amp;Save</source>
+      <translation>저장(&amp;S)</translation>
+    </message>
+    <message>
+      <source>&amp;Discard</source>
+      <translation>저장 안 함(&amp;D)</translation>
+    </message>
+    <message>
+      <source>Do&amp;n't Save</source>
+      <translation>저장 안 함(&amp;N)</translation>
+    </message>
+    <message>
+      <source>&amp;Cancel</source>
+      <translation>취소(&amp;C)</translation>
+    </message>
+    <message>
+      <source>&amp;Close</source>
+      <translation>닫기(&amp;C)</translation>
+    </message>
+    <message>
+      <source>&amp;OK</source>
+      <translation>확인(&amp;O)</translation>
+    </message>
+    <message>
+      <source>&amp;Yes</source>
+      <translation>예(&amp;Y)</translation>
+    </message>
+    <message>
+      <source>&amp;No</source>
+      <translation>아니요(&amp;N)</translation>
+    </message>
+    <message>
+      <source>&amp;Apply</source>
+      <translation>적용(&amp;A)</translation>
+    </message>
+    <message>
+      <source>&amp;Retry</source>
+      <translation>다시 시도(&amp;R)</translation>
+    </message>
+    <message>
+      <source>Yes to &amp;All</source>
+      <translation>모두 예(&amp;A)</translation>
+    </message>
+    <message>
+      <source>No to &amp;All</source>
+      <translation>모두 아니요(&amp;L)</translation>
+    </message>
+    <message>
+      <source>&amp;Help</source>
+      <translation>도움말(&amp;H)</translation>
+    </message>
+    <message>
+      <source>Reset</source>
+      <translation>초기화</translation>
+    </message>
+    <message>
+      <source>Restore Defaults</source>
+      <translation>기본값 복원</translation>
+    </message>
+    <message>
+      <source>Open</source>
+      <translation>열기</translation>
+    </message>
+    <message>
+      <source>Ignore</source>
+      <translation>무시</translation>
+    </message>
+    <message>
+      <source>Abort</source>
+      <translation>중단</translation>
+    </message>
   </context>
   <context>
     <name>QDialogButtonBox</name>
@@ -86,6 +158,78 @@
       <source>Retry</source>
       <translation>다시 시도</translation>
     </message>
+    <message>
+      <source>&amp;Save</source>
+      <translation>저장(&amp;S)</translation>
+    </message>
+    <message>
+      <source>&amp;Discard</source>
+      <translation>저장 안 함(&amp;D)</translation>
+    </message>
+    <message>
+      <source>Do&amp;n't Save</source>
+      <translation>저장 안 함(&amp;N)</translation>
+    </message>
+    <message>
+      <source>&amp;Cancel</source>
+      <translation>취소(&amp;C)</translation>
+    </message>
+    <message>
+      <source>&amp;Close</source>
+      <translation>닫기(&amp;C)</translation>
+    </message>
+    <message>
+      <source>&amp;OK</source>
+      <translation>확인(&amp;O)</translation>
+    </message>
+    <message>
+      <source>&amp;Yes</source>
+      <translation>예(&amp;Y)</translation>
+    </message>
+    <message>
+      <source>&amp;No</source>
+      <translation>아니요(&amp;N)</translation>
+    </message>
+    <message>
+      <source>&amp;Apply</source>
+      <translation>적용(&amp;A)</translation>
+    </message>
+    <message>
+      <source>&amp;Retry</source>
+      <translation>다시 시도(&amp;R)</translation>
+    </message>
+    <message>
+      <source>Yes to &amp;All</source>
+      <translation>모두 예(&amp;A)</translation>
+    </message>
+    <message>
+      <source>No to &amp;All</source>
+      <translation>모두 아니요(&amp;L)</translation>
+    </message>
+    <message>
+      <source>&amp;Help</source>
+      <translation>도움말(&amp;H)</translation>
+    </message>
+    <message>
+      <source>Reset</source>
+      <translation>초기화</translation>
+    </message>
+    <message>
+      <source>Restore Defaults</source>
+      <translation>기본값 복원</translation>
+    </message>
+    <message>
+      <source>Open</source>
+      <translation>열기</translation>
+    </message>
+    <message>
+      <source>Ignore</source>
+      <translation>무시</translation>
+    </message>
+    <message>
+      <source>Abort</source>
+      <translation>중단</translation>
+    </message>
   </context>
   <context>
     <name>QMessageBox</name>
@@ -128,6 +272,78 @@
     <message>
       <source>Retry</source>
       <translation>다시 시도</translation>
+    </message>
+    <message>
+      <source>&amp;Save</source>
+      <translation>저장(&amp;S)</translation>
+    </message>
+    <message>
+      <source>&amp;Discard</source>
+      <translation>저장 안 함(&amp;D)</translation>
+    </message>
+    <message>
+      <source>Do&amp;n't Save</source>
+      <translation>저장 안 함(&amp;N)</translation>
+    </message>
+    <message>
+      <source>&amp;Cancel</source>
+      <translation>취소(&amp;C)</translation>
+    </message>
+    <message>
+      <source>&amp;Close</source>
+      <translation>닫기(&amp;C)</translation>
+    </message>
+    <message>
+      <source>&amp;OK</source>
+      <translation>확인(&amp;O)</translation>
+    </message>
+    <message>
+      <source>&amp;Yes</source>
+      <translation>예(&amp;Y)</translation>
+    </message>
+    <message>
+      <source>&amp;No</source>
+      <translation>아니요(&amp;N)</translation>
+    </message>
+    <message>
+      <source>&amp;Apply</source>
+      <translation>적용(&amp;A)</translation>
+    </message>
+    <message>
+      <source>&amp;Retry</source>
+      <translation>다시 시도(&amp;R)</translation>
+    </message>
+    <message>
+      <source>Yes to &amp;All</source>
+      <translation>모두 예(&amp;A)</translation>
+    </message>
+    <message>
+      <source>No to &amp;All</source>
+      <translation>모두 아니요(&amp;L)</translation>
+    </message>
+    <message>
+      <source>&amp;Help</source>
+      <translation>도움말(&amp;H)</translation>
+    </message>
+    <message>
+      <source>Reset</source>
+      <translation>초기화</translation>
+    </message>
+    <message>
+      <source>Restore Defaults</source>
+      <translation>기본값 복원</translation>
+    </message>
+    <message>
+      <source>Open</source>
+      <translation>열기</translation>
+    </message>
+    <message>
+      <source>Ignore</source>
+      <translation>무시</translation>
+    </message>
+    <message>
+      <source>Abort</source>
+      <translation>중단</translation>
     </message>
   </context>
   <context>
@@ -1920,6 +2136,148 @@ Recovered documents use Save As to protect the originals.</source>
     <message>
       <source>The recovery folder is not writable. Save your work manually.</source>
       <translation>복구 폴더에 쓸 수 없습니다. 작업을 직접 저장하세요.</translation>
+    </message>
+  </context>
+  <context>
+    <name>QColorDialog</name>
+    <message>
+      <source>Select Color</source>
+      <translation>색상 선택</translation>
+    </message>
+    <message>
+      <source>Hu&amp;e:</source>
+      <translation>색상(&amp;E):</translation>
+    </message>
+    <message>
+      <source>&amp;Sat:</source>
+      <translation>채도(&amp;S):</translation>
+    </message>
+    <message>
+      <source>&amp;Val:</source>
+      <translation>명도(&amp;V):</translation>
+    </message>
+    <message>
+      <source>&amp;Red:</source>
+      <translation>빨강(&amp;R):</translation>
+    </message>
+    <message>
+      <source>&amp;Green:</source>
+      <translation>녹색(&amp;G):</translation>
+    </message>
+    <message>
+      <source>Bl&amp;ue:</source>
+      <translation>파랑(&amp;U):</translation>
+    </message>
+    <message>
+      <source>A&amp;lpha channel:</source>
+      <translation>투명도(&amp;L):</translation>
+    </message>
+    <message>
+      <source>&amp;HTML:</source>
+      <translation>&amp;HTML:</translation>
+    </message>
+    <message>
+      <source>&amp;Basic colors</source>
+      <translation>기본 색상(&amp;B)</translation>
+    </message>
+    <message>
+      <source>&amp;Custom colors</source>
+      <translation>사용자 지정 색상(&amp;C)</translation>
+    </message>
+    <message>
+      <source>&amp;Add to Custom Colors</source>
+      <translation>사용자 지정 색상에 추가(&amp;A)</translation>
+    </message>
+    <message>
+      <source>&amp;Pick Screen Color</source>
+      <translation>화면 색상 추출(&amp;P)</translation>
+    </message>
+    <message>
+      <source>Cursor at %1, %2
+Press ESC to cancel</source>
+      <translation>커서 위치 %1, %2
+취소하려면 ESC를 누르세요</translation>
+    </message>
+    <message>
+      <source>OK</source>
+      <translation>확인</translation>
+    </message>
+    <message>
+      <source>Cancel</source>
+      <translation>취소</translation>
+    </message>
+  </context>
+  <context>
+    <name>QLineEdit</name>
+    <message>
+      <source>&amp;Undo</source>
+      <translation>실행 취소(&amp;U)</translation>
+    </message>
+    <message>
+      <source>&amp;Redo</source>
+      <translation>다시 실행(&amp;R)</translation>
+    </message>
+    <message>
+      <source>Cu&amp;t</source>
+      <translation>잘라내기(&amp;T)</translation>
+    </message>
+    <message>
+      <source>&amp;Copy</source>
+      <translation>복사(&amp;C)</translation>
+    </message>
+    <message>
+      <source>&amp;Paste</source>
+      <translation>붙여넣기(&amp;P)</translation>
+    </message>
+    <message>
+      <source>Delete</source>
+      <translation>삭제</translation>
+    </message>
+    <message>
+      <source>Select All</source>
+      <translation>모두 선택</translation>
+    </message>
+  </context>
+  <context>
+    <name>QWidgetTextControl</name>
+    <message>
+      <source>&amp;Undo</source>
+      <translation>실행 취소(&amp;U)</translation>
+    </message>
+    <message>
+      <source>&amp;Redo</source>
+      <translation>다시 실행(&amp;R)</translation>
+    </message>
+    <message>
+      <source>Cu&amp;t</source>
+      <translation>잘라내기(&amp;T)</translation>
+    </message>
+    <message>
+      <source>&amp;Copy</source>
+      <translation>복사(&amp;C)</translation>
+    </message>
+    <message>
+      <source>&amp;Paste</source>
+      <translation>붙여넣기(&amp;P)</translation>
+    </message>
+    <message>
+      <source>Delete</source>
+      <translation>삭제</translation>
+    </message>
+    <message>
+      <source>Select All</source>
+      <translation>모두 선택</translation>
+    </message>
+  </context>
+  <context>
+    <name>QInputDialog</name>
+    <message>
+      <source>OK</source>
+      <translation>확인</translation>
+    </message>
+    <message>
+      <source>Cancel</source>
+      <translation>취소</translation>
     </message>
   </context>
 </TS>

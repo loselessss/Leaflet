@@ -63,8 +63,8 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
             60000)) {
         QMessageBox::warning(
             parent,
-            QStringLiteral("HWPX 편집"),
-            err.isEmpty() ? QStringLiteral("HWPX 문서를 읽지 못했습니다.") : err);
+            trKo("HWPX 편집"),
+            err.isEmpty() ? trKo("HWPX 문서를 읽지 못했습니다.") : err);
         return false;
     }
 
@@ -94,7 +94,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
 
     QDialog dlg(parent);
     dlg.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dlg.setWindowTitle(QStringLiteral("HWPX 편집 · %1").arg(QFileInfo(hwpxPath).fileName()));
+    dlg.setWindowTitle(trKo("HWPX 편집 · %1").arg(QFileInfo(hwpxPath).fileName()));
     dlg.resize(860, 580);
     applyWindowDarkTitleBar(&dlg, darkTheme);
 
@@ -103,7 +103,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     root->setSpacing(10);
 
     auto* header = new QLabel(
-        QStringLiteral("원본 HWPX 파일의 서식·레이아웃을 유지하면서 본문·표 셀 일반 텍스트와 메모를 편집합니다."),
+        trKo("원본 HWPX 파일의 서식·레이아웃을 유지하면서 본문·표 셀 일반 텍스트와 메모를 편집합니다."),
         &dlg);
     header->setProperty("role", QStringLiteral("secondary"));
     header->setWordWrap(true);
@@ -116,15 +116,15 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     QSet<int> memoDeletes;
     QVector<HwpxPendingMemoAdd> memoAdds;
 
-    auto* statusLbl = new QLabel(QStringLiteral("변경 사항 없음"), &dlg);
+    auto* statusLbl = new QLabel(trKo("변경 사항 없음"), &dlg);
     statusLbl->setProperty("role", QStringLiteral("secondary"));
     auto updateStatus = [&]() {
         const int total = textEdits.size() + memoEdits.size() + memoDeletes.size() + memoAdds.size();
         if (total == 0) {
-            statusLbl->setText(QStringLiteral("변경 사항 없음"));
+            statusLbl->setText(trKo("변경 사항 없음"));
         } else {
             statusLbl->setText(
-                QStringLiteral("변경됨 · 텍스트 %1건 · 메모 수정 %2 · 삭제 %3 · 추가 %4")
+                trKo("변경됨 · 텍스트 %1건 · 메모 수정 %2 · 삭제 %3 · 추가 %4")
                     .arg(textEdits.size())
                     .arg(memoEdits.size())
                     .arg(memoDeletes.size())
@@ -139,7 +139,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     textLayout->setSpacing(8);
 
     auto* filterEdit = new QLineEdit(textTab);
-    filterEdit->setPlaceholderText(QStringLiteral("본문 · 표 텍스트 검색…"));
+    filterEdit->setPlaceholderText(trKo("본문 · 표 텍스트 검색…"));
     filterEdit->setClearButtonEnabled(true);
     textLayout->addWidget(filterEdit);
 
@@ -151,19 +151,19 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     auto* rrLayout = new QVBoxLayout(runRight);
     rrLayout->setContentsMargins(8, 0, 0, 0);
     rrLayout->setSpacing(6);
-    auto* runMeta = new QLabel(QStringLiteral("왼쪽 목록에서 수정할 텍스트를 선택하세요."), runRight);
+    auto* runMeta = new QLabel(trKo("왼쪽 목록에서 수정할 텍스트를 선택하세요."), runRight);
     runMeta->setProperty("role", QStringLiteral("secondary"));
     auto* runEdit = new QLineEdit(runRight);
-    runEdit->setPlaceholderText(QStringLiteral("새 텍스트 (줄바꿈 불가)"));
+    runEdit->setPlaceholderText(trKo("새 텍스트 (줄바꿈 불가)"));
     runEdit->setEnabled(false);
 
     auto* runBtns = new QHBoxLayout();
     auto* applyRunBtn = new QPushButton(trKo("적용"), runRight);
     applyRunBtn->setProperty("accent", true);
     applyRunBtn->setEnabled(false);
-    auto* undoRunBtn = new QPushButton(QStringLiteral("되돌리기"), runRight);
+    auto* undoRunBtn = new QPushButton(trKo("되돌리기"), runRight);
     undoRunBtn->setEnabled(false);
-    auto* addMemoHereBtn = new QPushButton(QStringLiteral("이 위치에 메모 추가…"), runRight);
+    auto* addMemoHereBtn = new QPushButton(trKo("이 위치에 메모 추가…"), runRight);
     addMemoHereBtn->setEnabled(false);
     runBtns->addWidget(applyRunBtn);
     runBtns->addWidget(undoRunBtn);
@@ -198,7 +198,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
                 !r.text.contains(q, Qt::CaseInsensitive)) {
                 continue;
             }
-            const QString badge = r.cell ? QStringLiteral("[표] ") : QStringLiteral("[본문] ");
+            const QString badge = r.cell ? trKo("[표] ") : trKo("[본문] ");
             const QString mark = textEdits.contains(r.index) ? QStringLiteral("* ") : QString();
             const QString preview = current.left(70).replace(QLatin1Char('\n'), QLatin1Char(' '));
             auto* item = new QListWidgetItem(mark + badge + preview);
@@ -227,14 +227,14 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         const auto& r = runs[idx];
         const QString cur = textEdits.contains(r.index) ? textEdits.value(r.index) : r.text;
         runMeta->setText(
-            QStringLiteral("%1 · %2 · 문단 %3")
-                .arg(r.section, r.cell ? QStringLiteral("표 셀") : QStringLiteral("본문"))
+            trKo("%1 · %2 · 문단 %3")
+                .arg(r.section, r.cell ? trKo("표 셀") : trKo("본문"))
                 .arg(r.paragraph + 1));
         runEdit->setEnabled(true);
         runEdit->setText(cur);
         applyRunBtn->setEnabled(true);
         addMemoHereBtn->setEnabled(true);
-        origLbl->setText(QStringLiteral("원본: %1").arg(r.text));
+        origLbl->setText(trKo("원본: %1").arg(r.text));
         undoRunBtn->setEnabled(!textUndoStack.isEmpty());
     };
 
@@ -246,8 +246,8 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         const QString newVal = runEdit->text();
         for (const QChar ch : newVal) {
             if (ch.unicode() < 32) {
-                QMessageBox::information(&dlg, QStringLiteral("HWPX 편집"),
-                                         QStringLiteral("텍스트에는 줄바꿈이나 제어 문자를 넣을 수 없습니다."));
+                QMessageBox::information(&dlg, trKo("HWPX 편집"),
+                                         trKo("텍스트에는 줄바꿈이나 제어 문자를 넣을 수 없습니다."));
                 return;
             }
         }
@@ -281,7 +281,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         updateStatus();
     });
 
-    tabs->addTab(textTab, QStringLiteral("본문 · 표 텍스트 (%1)").arg(runs.size()));
+    tabs->addTab(textTab, trKo("본문 · 표 텍스트 (%1)").arg(runs.size()));
 
     // --- Tab 2: Memos ---
     auto* memoTab = new QWidget(tabs);
@@ -296,12 +296,12 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     auto* mrLayout = new QVBoxLayout(memoRight);
     mrLayout->setContentsMargins(8, 0, 0, 0);
     mrLayout->setSpacing(6);
-    auto* memoMeta = new QLabel(QStringLiteral("목록에서 메모를 선택하거나 본문 탭에서 새 메모를 추가하세요."), memoRight);
+    auto* memoMeta = new QLabel(trKo("목록에서 메모를 선택하거나 본문 탭에서 새 메모를 추가하세요."), memoRight);
     memoMeta->setProperty("role", QStringLiteral("secondary"));
     auto* memoEdit = new QPlainTextEdit(memoRight);
     memoEdit->setEnabled(false);
     auto* memoBtns = new QHBoxLayout();
-    auto* applyMemoBtn = new QPushButton(QStringLiteral("메모 수정 적용"), memoRight);
+    auto* applyMemoBtn = new QPushButton(trKo("메모 수정 적용"), memoRight);
     applyMemoBtn->setEnabled(false);
     auto* delMemoBtn = new QPushButton(trKo("메모 삭제"), memoRight);
     delMemoBtn->setEnabled(false);
@@ -322,10 +322,10 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         for (const auto& m : memos) {
             const bool deleted = memoDeletes.contains(m.index);
             const QString cur = memoEdits.contains(m.index) ? memoEdits.value(m.index) : m.text;
-            const QString prefix = deleted ? QStringLiteral("[삭제됨] ")
+            const QString prefix = deleted ? trKo("[삭제됨] ")
                                            : (memoEdits.contains(m.index) ? QStringLiteral("* ") : QString());
             auto* item = new QListWidgetItem(
-                prefix + QStringLiteral("%1: %2").arg(m.author.isEmpty() ? QStringLiteral("작성자 없음") : m.author,
+                prefix + QStringLiteral("%1: %2").arg(m.author.isEmpty() ? trKo("작성자 없음") : m.author,
                                                       cur.left(50).replace(QLatin1Char('\n'), QLatin1Char(' '))));
             item->setData(Qt::UserRole, m.index);
             item->setData(Qt::UserRole + 1, false);
@@ -334,7 +334,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         for (int i = 0; i < memoAdds.size(); ++i) {
             const auto& ma = memoAdds[i];
             auto* item = new QListWidgetItem(
-                QStringLiteral("[새 메모] %1: %2").arg(ma.author, ma.text.left(50).replace(QLatin1Char('\n'), QLatin1Char(' '))));
+                trKo("[새 메모] %1: %2").arg(ma.author, ma.text.left(50).replace(QLatin1Char('\n'), QLatin1Char(' '))));
             item->setData(Qt::UserRole, i);
             item->setData(Qt::UserRole + 1, true);
             memoList->addItem(item);
@@ -353,21 +353,21 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         const bool isNew = it->data(Qt::UserRole + 1).toBool();
         const int idx = it->data(Qt::UserRole).toInt();
         if (isNew && idx >= 0 && idx < memoAdds.size()) {
-            memoMeta->setText(QStringLiteral("새 메모 · %1").arg(memoAdds[idx].author));
+            memoMeta->setText(trKo("새 메모 · %1").arg(memoAdds[idx].author));
             memoEdit->setPlainText(memoAdds[idx].text);
             memoEdit->setEnabled(true);
             applyMemoBtn->setEnabled(true);
             delMemoBtn->setEnabled(true);
-            delMemoBtn->setText(QStringLiteral("추가 취소"));
+            delMemoBtn->setText(trKo("추가 취소"));
         } else if (!isNew && idx >= 0 && idx < memos.size()) {
             const auto& m = memos[idx];
             const bool deleted = memoDeletes.contains(m.index);
-            memoMeta->setText(QStringLiteral("%1 · %2").arg(m.section, m.author.isEmpty() ? QStringLiteral("작성자 없음") : m.author));
+            memoMeta->setText(QStringLiteral("%1 · %2").arg(m.section, m.author.isEmpty() ? trKo("작성자 없음") : m.author));
             memoEdit->setPlainText(memoEdits.contains(m.index) ? memoEdits.value(m.index) : m.text);
             memoEdit->setEnabled(m.editable && !deleted);
             applyMemoBtn->setEnabled(m.editable && !deleted);
             delMemoBtn->setEnabled(m.editable);
-            delMemoBtn->setText(deleted ? QStringLiteral("삭제 복구") : trKo("메모 삭제"));
+            delMemoBtn->setText(deleted ? trKo("삭제 복구") : trKo("메모 삭제"));
         }
     });
 
@@ -407,16 +407,16 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         if (idx < 0 || idx >= runs.size()) return;
         QDialog md(&dlg);
         md.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-        md.setWindowTitle(QStringLiteral("새 메모 추가"));
+        md.setWindowTitle(trKo("새 메모 추가"));
         md.resize(400, 240);
         applyWindowDarkTitleBar(&md, darkTheme);
         auto* ml = new QVBoxLayout(&md);
         auto* authorEdit = new QLineEdit(QStringLiteral("Leaflet"), &md);
         auto* bodyEdit = new QPlainTextEdit(&md);
-        bodyEdit->setPlaceholderText(QStringLiteral("메모 내용을 입력하세요"));
-        ml->addWidget(new QLabel(QStringLiteral("작성자"), &md));
+        bodyEdit->setPlaceholderText(trKo("메모 내용을 입력하세요"));
+        ml->addWidget(new QLabel(trKo("작성자"), &md));
         ml->addWidget(authorEdit);
-        ml->addWidget(new QLabel(QStringLiteral("내용"), &md));
+        ml->addWidget(new QLabel(trKo("내용"), &md));
         ml->addWidget(bodyEdit, 1);
         auto* mbb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &md);
         QObject::connect(mbb, &QDialogButtonBox::accepted, &md, &QDialog::accept);
@@ -430,7 +430,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         tabs->setCurrentWidget(memoTab);
     });
 
-    tabs->addTab(memoTab, QStringLiteral("메모 (%1)").arg(memos.size()));
+    tabs->addTab(memoTab, trKo("메모 (%1)").arg(memos.size()));
     root->addWidget(tabs, 1);
 
     rebuildRunList();
@@ -440,7 +440,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     footer->addWidget(statusLbl, 1);
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dlg);
     if (auto* saveBtn = bb->button(QDialogButtonBox::Save)) {
-        saveBtn->setText(QStringLiteral("HWPX 저장"));
+        saveBtn->setText(trKo("HWPX 저장"));
         saveBtn->setProperty("accent", true);
     }
     if (auto* cancelBtn = bb->button(QDialogButtonBox::Cancel)) {
@@ -490,7 +490,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
                 &saveReply,
                 &saveErr,
                 60000)) {
-            QMessageBox::warning(&dlg, QStringLiteral("HWPX 저장 실패"), saveErr);
+            QMessageBox::warning(&dlg, trKo("HWPX 저장 실패"), saveErr);
             return;
         }
         saved = true;

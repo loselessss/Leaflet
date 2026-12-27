@@ -24,7 +24,7 @@ inline void showAnnotationManagerDialog(
     const std::function<void(const QJsonArray& ops, const QString& statusMsg)>& onEdit) {
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dialog.setWindowTitle(QStringLiteral("주석 관리"));
+    dialog.setWindowTitle(trKo("주석 관리"));
     dialog.resize(520, 420);
 
     auto* layout = new QVBoxLayout(&dialog);
@@ -42,12 +42,12 @@ inline void showAnnotationManagerDialog(
             const QVector<PdfAnnot> pageAnnots = PdfBridge::instance().pageAnnots(pdfPath, p);
             for (const PdfAnnot& a : pageAnnots) {
                 items.append(a);
-                QString kind = QStringLiteral("주석");
-                if (a.type == QStringLiteral("highlight")) kind = QStringLiteral("하이라이트");
-                else if (a.type == QStringLiteral("note")) kind = QStringLiteral("메모");
-                else if (a.type == QStringLiteral("underline")) kind = QStringLiteral("밑줄");
-                else if (a.type == QStringLiteral("strikeout")) kind = QStringLiteral("취소선");
-                else if (a.type == QStringLiteral("freetext")) kind = QStringLiteral("텍스트");
+                QString kind = trKo("주석");
+                if (a.type == QStringLiteral("highlight")) kind = trKo("하이라이트");
+                else if (a.type == QStringLiteral("note")) kind = trKo("메모");
+                else if (a.type == QStringLiteral("underline")) kind = trKo("밑줄");
+                else if (a.type == QStringLiteral("strikeout")) kind = trKo("취소선");
+                else if (a.type == QStringLiteral("freetext")) kind = trKo("텍스트");
                 const QString preview = a.contents.simplified().left(80);
                 const QString label = preview.isEmpty()
                                           ? QStringLiteral("p.%1 · %2").arg(p + 1).arg(kind)
@@ -57,17 +57,17 @@ inline void showAnnotationManagerDialog(
             }
         }
         if (items.isEmpty()) {
-            summaryLabel->setText(QStringLiteral("이 문서에 저장된 주석이 없습니다."));
+            summaryLabel->setText(trKo("이 문서에 저장된 주석이 없습니다."));
         } else {
-            summaryLabel->setText(QStringLiteral("주석 %1개").arg(items.size()));
+            summaryLabel->setText(trKo("주석 %1개").arg(items.size()));
             list->setCurrentRow(0);
         }
     };
 
     auto* btnRow = new QHBoxLayout();
-    auto* jumpBtn = new QPushButton(QStringLiteral("이동"), &dialog);
-    auto* editBtn = new QPushButton(QStringLiteral("내용 수정"), &dialog);
-    auto* deleteBtn = new QPushButton(QStringLiteral("삭제"), &dialog);
+    auto* jumpBtn = new QPushButton(trKo("이동"), &dialog);
+    auto* editBtn = new QPushButton(trKo("내용 수정"), &dialog);
+    auto* deleteBtn = new QPushButton(trKo("삭제"), &dialog);
     auto* closeBtn = new QPushButton(trKo("닫기"), &dialog);
     btnRow->addWidget(jumpBtn);
     btnRow->addWidget(editBtn);
@@ -107,7 +107,7 @@ inline void showAnnotationManagerDialog(
         if (!a || a->xref <= 0) return;
         bool ok = false;
         const QString next = QInputDialog::getMultiLineText(
-            &dialog, QStringLiteral("메모 수정"), QStringLiteral("메모 내용"), a->contents, &ok);
+            &dialog, trKo("메모 수정"), trKo("메모 내용"), a->contents, &ok);
         if (!ok || next == a->contents) return;
         QJsonArray ops;
         ops.append(QJsonObject{
@@ -117,7 +117,7 @@ inline void showAnnotationManagerDialog(
             {QStringLiteral("text"), next},
         });
         if (onEdit) {
-            onEdit(ops, QStringLiteral("메모를 수정했습니다."));
+            onEdit(ops, trKo("메모를 수정했습니다."));
         }
         reloadList();
         syncButtons();
@@ -127,7 +127,7 @@ inline void showAnnotationManagerDialog(
         if (!a || a->xref <= 0) return;
         if (QMessageBox::question(
                 &dialog, trKo("주석 삭제"),
-                QStringLiteral("선택한 주석을 삭제할까요?")) != QMessageBox::Yes) {
+                trKo("선택한 주석을 삭제할까요?")) != QMessageBox::Yes) {
             return;
         }
         QJsonArray ops;
@@ -137,7 +137,7 @@ inline void showAnnotationManagerDialog(
             {QStringLiteral("xref"), a->xref},
         });
         if (onEdit) {
-            onEdit(ops, QStringLiteral("주석을 삭제했습니다."));
+            onEdit(ops, trKo("주석을 삭제했습니다."));
         }
         reloadList();
         syncButtons();

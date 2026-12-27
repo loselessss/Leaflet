@@ -1,4 +1,5 @@
 #include "native_profile.h"
+#include "i18n.h"
 #include "pdf_bridge.h"
 
 #include "d2d_api.h"
@@ -124,26 +125,26 @@ PdfInfo PdfBridge::inspect(const QString& pdfPath) const {
     {
         QMutexLocker locker(&mu_);
         if (!fnInspect_(utf8.constData(), &pageCount, sizes.data(), capacity, &isCmyk, &needsPassword)) {
-            info.error = QStringLiteral("PDF 문서를 열 수 없습니다.");
+            info.error = trKo("PDF 문서를 열 수 없습니다.");
             return info;
         }
         if (needsPassword) {
             info.needsPassword = true;
-            info.error = QStringLiteral("암호로 보호된 PDF 문서입니다.");
+            info.error = trKo("암호로 보호된 PDF 문서입니다.");
             return info;
         }
         if (pageCount > capacity) {
             capacity = pageCount;
             sizes.assign(static_cast<size_t>(capacity) * 2, 0.0);
             if (!fnInspect_(utf8.constData(), &pageCount, sizes.data(), capacity, &isCmyk, &needsPassword)) {
-                info.error = QStringLiteral("PDF 페이지 정보를 읽을 수 없습니다.");
+                info.error = trKo("PDF 페이지 정보를 읽을 수 없습니다.");
                 return info;
             }
         }
     }
     info.ok = pageCount > 0;
     if (!info.ok) {
-        info.error = QStringLiteral("빈 PDF 문서입니다.");
+        info.error = trKo("빈 PDF 문서입니다.");
         return info;
     }
     info.pageCount = pageCount;

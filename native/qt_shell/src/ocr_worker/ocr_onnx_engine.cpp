@@ -1,4 +1,5 @@
 #include "ocr_onnx_engine.h"
+#include "../i18n.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -395,16 +396,16 @@ void OnnxOcrEngine::initialize() {
     }
     impl_->dll = LoadLibraryW(QDir::toNativeSeparators(ortPath).toStdWString().c_str());
     if (!impl_->dll) {
-        fail(QStringLiteral("onnxruntime.dll을 로드할 수 없습니다: %1").arg(ortPath));
+        fail(trKo("onnxruntime.dll을 로드할 수 없습니다: %1").arg(ortPath));
     }
     using GetApiBaseFn = const OrtApiBase* (ORT_API_CALL*)();
     auto getApiBase = reinterpret_cast<GetApiBaseFn>(GetProcAddress(impl_->dll, "OrtGetApiBase"));
     if (!getApiBase) {
-        fail(QStringLiteral("OrtGetApiBase 심볼을 찾을 수 없습니다."));
+        fail(trKo("OrtGetApiBase 심볼을 찾을 수 없습니다."));
     }
     impl_->api = getApiBase()->GetApi(ORT_API_VERSION);
     if (!impl_->api) {
-        fail(QStringLiteral("ONNX Runtime API v%1을 초기화할 수 없습니다.").arg(ORT_API_VERSION));
+        fail(trKo("ONNX Runtime API v%1을 초기화할 수 없습니다.").arg(ORT_API_VERSION));
     }
 
     auto* api = impl_->api;
@@ -432,7 +433,7 @@ void OnnxOcrEngine::initialize() {
     checkOrt(api, api->ModelMetadataLookupCustomMetadataMap(meta, impl_->alloc, "character", &charsRaw), "Lookup character metadata");
     api->ReleaseModelMetadata(meta);
     if (!charsRaw) {
-        fail(QStringLiteral("OCR 인식 모델에 character 사전 메타데이터가 없습니다."));
+        fail(trKo("OCR 인식 모델에 character 사전 메타데이터가 없습니다."));
     }
     const QString charsStr = QString::fromUtf8(charsRaw);
     api->AllocatorFree(impl_->alloc, charsRaw);

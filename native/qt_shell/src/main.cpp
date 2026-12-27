@@ -174,6 +174,7 @@ int main(int argc, char* argv[]) {
         uiLang = SettingsStore().uiLanguage();
     }
     uiLang = (uiLang == QStringLiteral("ko")) ? QStringLiteral("ko") : QStringLiteral("en");
+    qputenv("SPDF_UI_LANGUAGE", uiLang.toUtf8());
     const QString qmRel = (uiLang == QStringLiteral("ko"))
                               ? QStringLiteral("pdfeditor/catalogs/leaflet_ko.qm")
                               : QStringLiteral("pdfeditor/catalogs/leaflet_en.qm");

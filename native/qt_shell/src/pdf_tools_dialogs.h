@@ -86,7 +86,7 @@ inline bool runEditorWorkerSync(
     proc.start(program, args);
     if (!proc.waitForStarted(5000)) {
         QApplication::restoreOverrideCursor();
-        if (errorOut) *errorOut = QStringLiteral("작업 프로세스를 시작할 수 없습니다.");
+        if (errorOut) *errorOut = trKo("작업 프로세스를 시작할 수 없습니다.");
         return false;
     }
     proc.write(QJsonDocument(req).toJson(QJsonDocument::Compact));
@@ -96,7 +96,7 @@ inline bool runEditorWorkerSync(
     if (!finished) {
         proc.kill();
         proc.waitForFinished(3000);
-        if (errorOut) *errorOut = QStringLiteral("작업 시간이 초과되었습니다.");
+        if (errorOut) *errorOut = trKo("작업 시간이 초과되었습니다.");
         return false;
     }
     const QJsonObject reply = QJsonDocument::fromJson(proc.readAllStandardOutput()).object();
@@ -104,7 +104,7 @@ inline bool runEditorWorkerSync(
     if (proc.exitCode() != 0 || proc.exitStatus() != QProcess::NormalExit ||
         reply.isEmpty() || reply.contains(QStringLiteral("error"))) {
         if (errorOut) {
-            *errorOut = reply.value(QStringLiteral("error")).toString(QStringLiteral("작업에 실패했습니다."));
+            *errorOut = reply.value(QStringLiteral("error")).toString(trKo("작업에 실패했습니다."));
         }
         return false;
     }
@@ -115,30 +115,30 @@ inline QString showCompressPdfDialog(QWidget* parent, const QString& sourcePdfPa
     QString source = sourcePdfPath;
     if (source.isEmpty()) {
         source = QFileDialog::getOpenFileName(
-            parent, QStringLiteral("압축할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
+            parent, trKo("압축할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (source.isEmpty()) return {};
     }
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dialog.setWindowTitle(QStringLiteral("PDF 압축"));
+    dialog.setWindowTitle(trKo("PDF 압축"));
     dialog.resize(400, 210);
     auto* layout = new QVBoxLayout(&dialog);
     const qint64 origSize = QFileInfo(source).size();
     layout->addWidget(new QLabel(
-        QStringLiteral("원본: %1 (%2 KB)").arg(QFileInfo(source).fileName()).arg(origSize / 1024.0, 0, 'f', 1),
+        trKo("원본: %1 (%2 KB)").arg(QFileInfo(source).fileName()).arg(origSize / 1024.0, 0, 'f', 1),
         &dialog));
 
     auto* presetCombo = new QComboBox(&dialog);
-    presetCombo->addItem(QStringLiteral("무손실 최적화 (화질 유지)"), QStringLiteral("lossless"));
-    presetCombo->addItem(QStringLiteral("균형 압축 (150 DPI, 권장)"), QStringLiteral("balanced"));
-    presetCombo->addItem(QStringLiteral("강한 압축 (96 DPI, 최소 용량)"), QStringLiteral("strong"));
+    presetCombo->addItem(trKo("무손실 최적화 (화질 유지)"), QStringLiteral("lossless"));
+    presetCombo->addItem(trKo("균형 압축 (150 DPI, 권장)"), QStringLiteral("balanced"));
+    presetCombo->addItem(trKo("강한 압축 (96 DPI, 최소 용량)"), QStringLiteral("strong"));
     presetCombo->setCurrentIndex(1);
     auto* form = new QFormLayout();
-    form->addRow(QStringLiteral("압축 수준"), presetCombo);
+    form->addRow(trKo("압축 수준"), presetCombo);
     layout->addLayout(form);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("압축 저장..."));
+    buttons->button(QDialogButtonBox::Ok)->setText(trKo("압축 저장..."));
     buttons->button(QDialogButtonBox::Cancel)->setText(trKo("취소"));
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -148,7 +148,7 @@ inline QString showCompressPdfDialog(QWidget* parent, const QString& sourcePdfPa
     const QFileInfo fi(source);
     const QString suggested = fi.dir().filePath(fi.completeBaseName() + QStringLiteral("_compressed.pdf"));
     QString dest = QFileDialog::getSaveFileName(
-        parent, QStringLiteral("압축 PDF 저장"), suggested, trKo("PDF 파일 (*.pdf)"));
+        parent, trKo("압축 PDF 저장"), suggested, trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return {};
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
 
@@ -161,15 +161,15 @@ inline QString showCompressPdfDialog(QWidget* parent, const QString& sourcePdfPa
         {QStringLiteral("preset"), presetCombo->currentData().toString()},
     };
     if (!runEditorWorkerSync(parent, req, &reply, &err)) {
-        QMessageBox::warning(parent, QStringLiteral("PDF 압축"), err);
+        QMessageBox::warning(parent, trKo("PDF 압축"), err);
         return {};
     }
     const double beforeKb = reply.value(QStringLiteral("before_bytes")).toDouble(origSize) / 1024.0;
     const double afterKb = reply.value(QStringLiteral("after_bytes")).toDouble(0) / 1024.0;
     const double savedPct = (beforeKb > 0.0) ? (100.0 * (beforeKb - afterKb) / beforeKb) : 0.0;
     QMessageBox::information(
-        parent, QStringLiteral("PDF 압축"),
-        QStringLiteral("압축을 완료했습니다.\n%1 KB → %2 KB (%3% 절감)")
+        parent, trKo("PDF 압축"),
+        trKo("압축을 완료했습니다.\n%1 KB → %2 KB (%3% 절감)")
             .arg(beforeKb, 0, 'f', 1)
             .arg(afterKb, 0, 'f', 1)
             .arg(savedPct, 0, 'f', 1));
@@ -179,10 +179,10 @@ inline QString showCompressPdfDialog(QWidget* parent, const QString& sourcePdfPa
 inline QString showMergePdfsDialog(QWidget* parent, const QString& initialPdfPath = QString()) {
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dialog.setWindowTitle(QStringLiteral("PDF 병합"));
+    dialog.setWindowTitle(trKo("PDF 병합"));
     dialog.resize(480, 360);
     auto* layout = new QVBoxLayout(&dialog);
-    layout->addWidget(new QLabel(QStringLiteral("순서대로 하나의 PDF로 합칩니다."), &dialog));
+    layout->addWidget(new QLabel(trKo("순서대로 하나의 PDF로 합칩니다."), &dialog));
 
     auto* list = new QListWidget(&dialog);
     if (!initialPdfPath.isEmpty()) {
@@ -191,10 +191,10 @@ inline QString showMergePdfsDialog(QWidget* parent, const QString& initialPdfPat
     layout->addWidget(list, 1);
 
     auto* row = new QHBoxLayout();
-    auto* addBtn = new QPushButton(QStringLiteral("추가..."), &dialog);
-    auto* upBtn = new QPushButton(QStringLiteral("위로"), &dialog);
-    auto* downBtn = new QPushButton(QStringLiteral("아래로"), &dialog);
-    auto* remBtn = new QPushButton(QStringLiteral("제거"), &dialog);
+    auto* addBtn = new QPushButton(trKo("추가..."), &dialog);
+    auto* upBtn = new QPushButton(trKo("위로"), &dialog);
+    auto* downBtn = new QPushButton(trKo("아래로"), &dialog);
+    auto* remBtn = new QPushButton(trKo("제거"), &dialog);
     row->addWidget(addBtn);
     row->addWidget(upBtn);
     row->addWidget(downBtn);
@@ -204,7 +204,7 @@ inline QString showMergePdfsDialog(QWidget* parent, const QString& initialPdfPat
 
     QObject::connect(addBtn, &QPushButton::clicked, &dialog, [&]() {
         const QStringList files = QFileDialog::getOpenFileNames(
-            &dialog, QStringLiteral("PDF 파일 추가"), QString(), trKo("PDF 파일 (*.pdf)"));
+            &dialog, trKo("PDF 파일 추가"), QString(), trKo("PDF 파일 (*.pdf)"));
         for (const QString& f : files) list->addItem(f);
     });
     QObject::connect(upBtn, &QPushButton::clicked, &dialog, [&]() {
@@ -229,11 +229,11 @@ inline QString showMergePdfsDialog(QWidget* parent, const QString& initialPdfPat
     });
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("병합 저장..."));
+    buttons->button(QDialogButtonBox::Ok)->setText(trKo("병합 저장..."));
     buttons->button(QDialogButtonBox::Cancel)->setText(trKo("취소"));
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
         if (list->count() < 2) {
-            QMessageBox::information(&dialog, QStringLiteral("PDF 병합"), QStringLiteral("PDF 파일을 2개 이상 추가하세요."));
+            QMessageBox::information(&dialog, trKo("PDF 병합"), trKo("PDF 파일을 2개 이상 추가하세요."));
             return;
         }
         dialog.accept();
@@ -243,7 +243,7 @@ inline QString showMergePdfsDialog(QWidget* parent, const QString& initialPdfPat
     if (dialog.exec() != QDialog::Accepted) return {};
 
     QString dest = QFileDialog::getSaveFileName(
-        parent, QStringLiteral("병합 PDF 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
+        parent, trKo("병합 PDF 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return {};
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
 
@@ -256,12 +256,12 @@ inline QString showMergePdfsDialog(QWidget* parent, const QString& initialPdfPat
             {QStringLiteral("files"), files},
             {QStringLiteral("output"), dest},
         }, &reply, &err)) {
-        QMessageBox::warning(parent, QStringLiteral("PDF 병합"), err);
+        QMessageBox::warning(parent, trKo("PDF 병합"), err);
         return {};
     }
     QMessageBox::information(
-        parent, QStringLiteral("PDF 병합"),
-        QStringLiteral("총 %1쪽을 병합했습니다.").arg(reply.value(QStringLiteral("pages")).toInt()));
+        parent, trKo("PDF 병합"),
+        trKo("총 %1쪽을 병합했습니다.").arg(reply.value(QStringLiteral("pages")).toInt()));
     return dest;
 }
 
@@ -269,32 +269,32 @@ inline bool showSplitPdfDialog(QWidget* parent, const QString& sourcePdfPath, in
     QString source = sourcePdfPath;
     if (source.isEmpty()) {
         source = QFileDialog::getOpenFileName(
-            parent, QStringLiteral("분할할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
+            parent, trKo("분할할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (source.isEmpty()) return false;
     }
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dialog.setWindowTitle(QStringLiteral("PDF 분할"));
+    dialog.setWindowTitle(trKo("PDF 분할"));
     dialog.resize(440, 200);
     auto* layout = new QVBoxLayout(&dialog);
     const QString hint = pageCount > 0
-                             ? QStringLiteral("예: 1-3;4,6;7-%1  (모두 1쪽씩 분리: *)").arg(pageCount)
-                             : QStringLiteral("예: 1-3;4,6;7-9  (모두 1쪽씩 분리: *)");
+                             ? trKo("예: 1-3;4,6;7-%1  (모두 1쪽씩 분리: *)").arg(pageCount)
+                             : trKo("예: 1-3;4,6;7-9  (모두 1쪽씩 분리: *)");
     layout->addWidget(new QLabel(hint, &dialog));
     auto* rangeEdit = new QLineEdit(QStringLiteral("*"), &dialog);
     auto* form = new QFormLayout();
-    form->addRow(QStringLiteral("분리 범위"), rangeEdit);
+    form->addRow(trKo("분리 범위"), rangeEdit);
     layout->addLayout(form);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("폴더 선택 후 분할"));
+    buttons->button(QDialogButtonBox::Ok)->setText(trKo("폴더 선택 후 분할"));
     buttons->button(QDialogButtonBox::Cancel)->setText(trKo("취소"));
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);
     if (dialog.exec() != QDialog::Accepted) return false;
 
-    const QString outDir = QFileDialog::getExistingDirectory(parent, QStringLiteral("분할 파일 저장 폴더"));
+    const QString outDir = QFileDialog::getExistingDirectory(parent, trKo("분할 파일 저장 폴더"));
     if (outDir.isEmpty()) return false;
 
     QJsonObject reply;
@@ -305,13 +305,13 @@ inline bool showSplitPdfDialog(QWidget* parent, const QString& sourcePdfPath, in
             {QStringLiteral("ranges"), rangeEdit->text().trimmed()},
             {QStringLiteral("output_dir"), outDir},
         }, &reply, &err)) {
-        QMessageBox::warning(parent, QStringLiteral("PDF 분할"), err);
+        QMessageBox::warning(parent, trKo("PDF 분할"), err);
         return false;
     }
     const int n = reply.value(QStringLiteral("files")).toArray().size();
     QMessageBox::information(
-        parent, QStringLiteral("PDF 분할"),
-        QStringLiteral("PDF %1개로 분할했습니다.").arg(n));
+        parent, trKo("PDF 분할"),
+        trKo("PDF %1개로 분할했습니다.").arg(n));
     return true;
 }
 
@@ -320,35 +320,35 @@ inline bool showPdfToImagesDialog(
     QString source = sourcePdfPath;
     if (source.isEmpty()) {
         source = QFileDialog::getOpenFileName(
-            parent, QStringLiteral("변환할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
+            parent, trKo("변환할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (source.isEmpty()) return false;
     }
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dialog.setWindowTitle(QStringLiteral("PDF → 이미지"));
+    dialog.setWindowTitle(trKo("PDF → 이미지"));
     dialog.resize(400, 220);
     auto* layout = new QVBoxLayout(&dialog);
     auto* form = new QFormLayout();
     auto* fmtCombo = new QComboBox(&dialog);
-    fmtCombo->addItem(QStringLiteral("PNG (무손실)"), QStringLiteral("png"));
-    fmtCombo->addItem(QStringLiteral("JPEG (작은 용량)"), QStringLiteral("jpeg"));
+    fmtCombo->addItem(trKo("PNG (무손실)"), QStringLiteral("png"));
+    fmtCombo->addItem(trKo("JPEG (작은 용량)"), QStringLiteral("jpeg"));
     auto* dpiCombo = new QComboBox(&dialog);
     dpiCombo->addItem(QStringLiteral("150 DPI"), 150);
-    dpiCombo->addItem(QStringLiteral("200 DPI (권장)"), 200);
-    dpiCombo->addItem(QStringLiteral("300 DPI (고화질)"), 300);
+    dpiCombo->addItem(trKo("200 DPI (권장)"), 200);
+    dpiCombo->addItem(trKo("300 DPI (고화질)"), 300);
     dpiCombo->setCurrentIndex(1);
     auto* scopeCombo = new QComboBox(&dialog);
     scopeCombo->addItem(trKo("전체 페이지"), QStringLiteral("all"));
     if (pageCount > 0) {
-        scopeCombo->addItem(QStringLiteral("현재 페이지 (p.%1)").arg(currentPage + 1), QStringLiteral("current"));
+        scopeCombo->addItem(trKo("현재 페이지 (p.%1)").arg(currentPage + 1), QStringLiteral("current"));
     }
-    form->addRow(QStringLiteral("이미지 형식"), fmtCombo);
-    form->addRow(QStringLiteral("해상도"), dpiCombo);
-    form->addRow(QStringLiteral("대상 범위"), scopeCombo);
+    form->addRow(trKo("이미지 형식"), fmtCombo);
+    form->addRow(trKo("해상도"), dpiCombo);
+    form->addRow(trKo("대상 범위"), scopeCombo);
     layout->addLayout(form);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("폴더 선택 후 저장"));
+    buttons->button(QDialogButtonBox::Ok)->setText(trKo("폴더 선택 후 저장"));
     buttons->button(QDialogButtonBox::Cancel)->setText(trKo("취소"));
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -371,23 +371,23 @@ inline bool showPdfToImagesDialog(
     QJsonObject reply;
     QString err;
     if (!runEditorWorkerSync(parent, req, &reply, &err)) {
-        QMessageBox::warning(parent, QStringLiteral("PDF → 이미지"), err);
+        QMessageBox::warning(parent, trKo("PDF → 이미지"), err);
         return false;
     }
     const int n = reply.value(QStringLiteral("files")).toArray().size();
     QMessageBox::information(
-        parent, QStringLiteral("PDF → 이미지"),
-        QStringLiteral("이미지 %1장을 저장했습니다.").arg(n));
+        parent, trKo("PDF → 이미지"),
+        trKo("이미지 %1장을 저장했습니다.").arg(n));
     return true;
 }
 
 inline QString showImagesToPdfDialog(QWidget* parent) {
     const QStringList images = QFileDialog::getOpenFileNames(
-        parent, QStringLiteral("PDF로 만들 이미지 선택"), QString(),
-        QStringLiteral("이미지 파일 (*.png *.jpg *.jpeg *.bmp *.tif *.tiff);;모든 파일 (*)"));
+        parent, trKo("PDF로 만들 이미지 선택"), QString(),
+        trKo("이미지 파일 (*.png *.jpg *.jpeg *.bmp *.tif *.tiff);;모든 파일 (*)"));
     if (images.isEmpty()) return {};
     QString dest = QFileDialog::getSaveFileName(
-        parent, QStringLiteral("PDF 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
+        parent, trKo("PDF 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return {};
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
 
@@ -400,12 +400,12 @@ inline QString showImagesToPdfDialog(QWidget* parent) {
             {QStringLiteral("files"), arr},
             {QStringLiteral("output"), dest},
         }, &reply, &err)) {
-        QMessageBox::warning(parent, QStringLiteral("이미지 → PDF"), err);
+        QMessageBox::warning(parent, trKo("이미지 → PDF"), err);
         return {};
     }
     QMessageBox::information(
-        parent, QStringLiteral("이미지 → PDF"),
-        QStringLiteral("이미지 %1장을 PDF로 변환했습니다.").arg(reply.value(QStringLiteral("pages")).toInt()));
+        parent, trKo("이미지 → PDF"),
+        trKo("이미지 %1장을 PDF로 변환했습니다.").arg(reply.value(QStringLiteral("pages")).toInt()));
     return dest;
 }
 
@@ -419,7 +419,7 @@ inline QString showSavePdfADialog(
     const QFileInfo fi(basePath);
     QString dest = QFileDialog::getSaveFileName(
         parent,
-        QStringLiteral("PDF/A-2b로 저장"),
+        trKo("PDF/A-2b로 저장"),
         fi.dir().filePath(fi.completeBaseName() + QStringLiteral("_pdfa.pdf")),
         trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return {};
@@ -430,8 +430,8 @@ inline QString showSavePdfADialog(
     const QString dstCanon = QFileInfo(dest).canonicalFilePath();
     const QString dstKey = dstCanon.isEmpty() ? QFileInfo(dest).absoluteFilePath() : dstCanon;
     if (QString::compare(srcKey, dstKey, Qt::CaseInsensitive) == 0) {
-        QMessageBox::warning(parent, QStringLiteral("PDF/A 저장"),
-                             QStringLiteral("PDF/A 저장은 원본과 다른 파일을 지정하세요."));
+        QMessageBox::warning(parent, trKo("PDF/A 저장"),
+                             trKo("PDF/A 저장은 원본과 다른 파일을 지정하세요."));
         return {};
     }
 
@@ -448,11 +448,11 @@ inline QString showSavePdfADialog(
     QJsonObject reply;
     QString err;
     if (!runEditorWorkerSync(parent, req, &reply, &err, 180000)) {
-        QMessageBox::warning(parent, QStringLiteral("PDF/A 저장"), err);
+        QMessageBox::warning(parent, trKo("PDF/A 저장"), err);
         return {};
     }
-    QMessageBox::information(parent, QStringLiteral("PDF/A 저장"),
-                             QStringLiteral("PDF/A-2b 표준으로 저장했습니다."));
+    QMessageBox::information(parent, trKo("PDF/A 저장"),
+                             trKo("PDF/A-2b 표준으로 저장했습니다."));
     return dest;
 }
 
@@ -463,19 +463,19 @@ inline QString showSaveOptionsDialog(
     const QString& suggestedBasePath = QString()) {
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dialog.setWindowTitle(QStringLiteral("옵션 저장 / 이미지 PDF"));
+    dialog.setWindowTitle(trKo("옵션 저장 / 이미지 PDF"));
     dialog.resize(440, 290);
     auto* layout = new QVBoxLayout(&dialog);
 
-    auto* rmMeta = new QCheckBox(QStringLiteral("문서 메타데이터 제거 (작성자·제목·날짜 등)"), &dialog);
-    auto* rmEdit = new QCheckBox(QStringLiteral("편집 데이터 정리 (보조 편집 정보 제거)"), &dialog);
-    auto* rmAi = new QCheckBox(QStringLiteral("Illustrator 편집 사본 분리 (수정한 PDF 내용 기준)"), &dialog);
-    auto* pdfaCheck = new QCheckBox(QStringLiteral("PDF/A-2b 보존 표준으로 저장 (장기 보관용)"), &dialog);
-    auto* rasterCheck = new QCheckBox(QStringLiteral("이미지 PDF로 저장 (텍스트·객체 수정 불가)"), &dialog);
+    auto* rmMeta = new QCheckBox(trKo("문서 메타데이터 제거 (작성자·제목·날짜 등)"), &dialog);
+    auto* rmEdit = new QCheckBox(trKo("편집 데이터 정리 (보조 편집 정보 제거)"), &dialog);
+    auto* rmAi = new QCheckBox(trKo("Illustrator 편집 사본 분리 (수정한 PDF 내용 기준)"), &dialog);
+    auto* pdfaCheck = new QCheckBox(trKo("PDF/A-2b 보존 표준으로 저장 (장기 보관용)"), &dialog);
+    auto* rasterCheck = new QCheckBox(trKo("이미지 PDF로 저장 (텍스트·객체 수정 불가)"), &dialog);
     auto* dpiCombo = new QComboBox(&dialog);
     dpiCombo->addItem(QStringLiteral("150 DPI"), 150);
-    dpiCombo->addItem(QStringLiteral("200 DPI (권장)"), 200);
-    dpiCombo->addItem(QStringLiteral("300 DPI (고화질)"), 300);
+    dpiCombo->addItem(trKo("200 DPI (권장)"), 200);
+    dpiCombo->addItem(trKo("300 DPI (고화질)"), 300);
     dpiCombo->setCurrentIndex(1);
     dpiCombo->setEnabled(false);
     QObject::connect(rasterCheck, &QCheckBox::toggled, dpiCombo, &QComboBox::setEnabled);
@@ -487,7 +487,7 @@ inline QString showSaveOptionsDialog(
     layout->addWidget(pdfaCheck);
     layout->addWidget(rasterCheck);
     auto* dpiRow = new QFormLayout();
-    dpiRow->addRow(QStringLiteral("이미지 해상도"), dpiCombo);
+    dpiRow->addRow(trKo("이미지 해상도"), dpiCombo);
     layout->addLayout(dpiRow);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
@@ -504,7 +504,7 @@ inline QString showSaveOptionsDialog(
                                ? QStringLiteral("_pdfa.pdf")
                                : (rasterCheck->isChecked() ? QStringLiteral("_image.pdf") : QStringLiteral("_clean.pdf"));
     QString dest = QFileDialog::getSaveFileName(
-        parent, QStringLiteral("옵션 저장"), fi.dir().filePath(fi.completeBaseName() + suffix),
+        parent, trKo("옵션 저장"), fi.dir().filePath(fi.completeBaseName() + suffix),
         trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return {};
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
@@ -529,10 +529,10 @@ inline QString showSaveOptionsDialog(
     QJsonObject reply;
     QString err;
     if (!runEditorWorkerSync(parent, req, &reply, &err, 180000)) {
-        QMessageBox::warning(parent, QStringLiteral("옵션 저장"), err);
+        QMessageBox::warning(parent, trKo("옵션 저장"), err);
         return {};
     }
-    QMessageBox::information(parent, QStringLiteral("옵션 저장"), QStringLiteral("저장을 완료했습니다."));
+    QMessageBox::information(parent, trKo("옵션 저장"), trKo("저장을 완료했습니다."));
     return dest;
 }
 

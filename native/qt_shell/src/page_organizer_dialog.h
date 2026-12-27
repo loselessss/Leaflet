@@ -124,18 +124,18 @@ inline bool showPageOrganizerDialog(
 
     QTemporaryDir tmp;
     if (!tmp.isValid()) {
-        QMessageBox::warning(parent, QStringLiteral("페이지 구성기"), QStringLiteral("임시 폴더를 만들 수 없습니다."));
+        QMessageBox::warning(parent, trKo("페이지 구성기"), trKo("임시 폴더를 만들 수 없습니다."));
         return false;
     }
     const QString sourceCopy = tmp.filePath(QStringLiteral("source.pdf"));
     if (!QFile::copy(pdfPath, sourceCopy)) {
-        QMessageBox::warning(parent, QStringLiteral("페이지 구성기"), QStringLiteral("작업 복사본을 만들 수 없습니다."));
+        QMessageBox::warning(parent, trKo("페이지 구성기"), trKo("작업 복사본을 만들 수 없습니다."));
         return false;
     }
 
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dialog.setWindowTitle(QStringLiteral("페이지 구성기 · ") + docFileName);
+    dialog.setWindowTitle(trKo("페이지 구성기 · ") + docFileName);
     dialog.resize(1040, 720);
     dialog.setObjectName(QStringLiteral("pageOrganizerDialog"));
     applyWindowDarkTitleBar(&dialog, darkTheme);
@@ -221,7 +221,7 @@ inline bool showPageOrganizerDialog(
     auto* headerLayout = new QVBoxLayout(header);
     headerLayout->setContentsMargins(20, 14, 20, 12);
     headerLayout->setSpacing(2);
-    auto* titleLbl = new QLabel(QStringLiteral("페이지 구성기"), header);
+    auto* titleLbl = new QLabel(trKo("페이지 구성기"), header);
     QFont titleFont = titleLbl->font();
     titleFont.setPointSize(13);
     titleFont.setBold(true);
@@ -258,17 +258,17 @@ inline bool showPageOrganizerDialog(
         barLayout->addWidget(sep);
     };
 
-    auto* rotLeftBtn = makeBtn(QStringLiteral("rotate_ccw"), QStringLiteral("왼쪽 회전"), QStringLiteral("선택한 페이지를 반시계 방향으로 90° 회전"));
-    auto* rotRightBtn = makeBtn(QStringLiteral("rotate_cw"), QStringLiteral("오른쪽 회전"), QStringLiteral("선택한 페이지를 시계 방향으로 90° 회전"));
+    auto* rotLeftBtn = makeBtn(QStringLiteral("rotate_ccw"), trKo("왼쪽 회전"), trKo("선택한 페이지를 반시계 방향으로 90° 회전"));
+    auto* rotRightBtn = makeBtn(QStringLiteral("rotate_cw"), trKo("오른쪽 회전"), trKo("선택한 페이지를 시계 방향으로 90° 회전"));
     addSep();
-    auto* blankBtn = makeBtn(QStringLiteral("plus"), QStringLiteral("빈 페이지"), QStringLiteral("선택한 페이지 뒤에 빈 페이지 추가"));
-    auto* insertBtn = makeBtn(QStringLiteral("open"), QStringLiteral("PDF 삽입(병합)..."), QStringLiteral("다른 PDF 파일 하나 또는 여러 개를 순서대로 삽입하여 병합"));
-    auto* extractBtn = makeBtn(QStringLiteral("download"), QStringLiteral("선택 추출..."), QStringLiteral("선택한 페이지들을 새 PDF 파일로 저장"));
-    auto* splitBtn = makeBtn(QStringLiteral("copy"), QStringLiteral("범위 분할..."), QStringLiteral("페이지 범위를 지정해 여러 PDF 파일로 분할"));
-    auto* deleteBtn = makeBtn(QStringLiteral("delete"), QStringLiteral("삭제"), QStringLiteral("선택한 페이지 삭제"));
+    auto* blankBtn = makeBtn(QStringLiteral("plus"), trKo("빈 페이지"), trKo("선택한 페이지 뒤에 빈 페이지 추가"));
+    auto* insertBtn = makeBtn(QStringLiteral("open"), trKo("PDF 삽입(병합)..."), trKo("다른 PDF 파일 하나 또는 여러 개를 순서대로 삽입하여 병합"));
+    auto* extractBtn = makeBtn(QStringLiteral("download"), trKo("선택 추출..."), trKo("선택한 페이지들을 새 PDF 파일로 저장"));
+    auto* splitBtn = makeBtn(QStringLiteral("copy"), trKo("범위 분할..."), trKo("페이지 범위를 지정해 여러 PDF 파일로 분할"));
+    auto* deleteBtn = makeBtn(QStringLiteral("delete"), trKo("삭제"), trKo("선택한 페이지 삭제"));
     barLayout->addStretch(1);
-    auto* undoBtn = makeBtn(QStringLiteral("undo"), trKo("실행 취소"), QStringLiteral("이전 작업 취소"));
-    auto* redoBtn = makeBtn(QStringLiteral("redo"), trKo("다시 실행"), QStringLiteral("취소한 작업 다시 실행"));
+    auto* undoBtn = makeBtn(QStringLiteral("undo"), trKo("실행 취소"), trKo("이전 작업 취소"));
+    auto* redoBtn = makeBtn(QStringLiteral("redo"), trKo("다시 실행"), trKo("취소한 작업 다시 실행"));
     rootLayout->addWidget(bar);
 
     // 3. Thumbnail grid
@@ -297,7 +297,7 @@ inline bool showPageOrganizerDialog(
     dirtyLbl->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(textSub));
     auto* saveAsBtn = new QPushButton(trKo("다른 이름으로 저장..."), footer);
     auto* cancelBtn = new QPushButton(trKo("취소"), footer);
-    auto* applyBtn = new QPushButton(QStringLiteral("저장 (적용)"), footer);
+    auto* applyBtn = new QPushButton(trKo("저장 (적용)"), footer);
     applyBtn->setProperty("accent", true);
     applyBtn->setDefault(true);
     footerLayout->addWidget(dirtyLbl);
@@ -327,9 +327,9 @@ inline bool showPageOrganizerDialog(
     auto syncStatus = [&]() {
         const int sel = selectedPages().size();
         const QString selText = sel > 0
-                                    ? QStringLiteral(" · %1쪽 선택됨").arg(sel)
+                                    ? trKo(" · %1쪽 선택됨").arg(sel)
                                     : QString();
-        subtitleLbl->setText(QStringLiteral("%1 · 총 %2쪽%3 · 드래그하여 순서를 바꿀 수 있습니다")
+        subtitleLbl->setText(trKo("%1 · 총 %2쪽%3 · 드래그하여 순서를 바꿀 수 있습니다")
                                  .arg(docFileName)
                                  .arg(currentPageCount)
                                  .arg(selText));
@@ -340,8 +340,8 @@ inline bool showPageOrganizerDialog(
         undoBtn->setEnabled(cursor > 0);
         redoBtn->setEnabled(cursor < history.size());
         dirtyLbl->setText(cursor > 0
-                              ? QStringLiteral("미저장 변경 %1건").arg(cursor)
-                              : QStringLiteral("변경 사항 없음"));
+                              ? trKo("미저장 변경 %1건").arg(cursor)
+                              : trKo("변경 사항 없음"));
     };
 
     auto prefixOps = [&](int n) {
@@ -367,7 +367,7 @@ inline bool showPageOrganizerDialog(
         for (int p = 0; p < currentPageCount; ++p) {
             RasterWorkerPool::instance().enqueueRenderBgra(
                 2,
-                QStringLiteral("구성기 · p.%1").arg(p + 1),
+                trKo("구성기 · p.%1").arg(p + 1),
                 pdfForThumbs,
                 p,
                 0.7f,
@@ -400,7 +400,7 @@ inline bool showPageOrganizerDialog(
             {QStringLiteral("operations"), ops},
         };
         if (!runEditorWorkerSync(&dialog, req, &reply, &err)) {
-            QMessageBox::warning(&dialog, QStringLiteral("페이지 구성기"), err);
+            QMessageBox::warning(&dialog, trKo("페이지 구성기"), err);
             return false;
         }
         currentPdf = output;
@@ -468,7 +468,7 @@ inline bool showPageOrganizerDialog(
     });
     QObject::connect(insertBtn, &QToolButton::clicked, &dialog, [&]() {
         const QStringList files = QFileDialog::getOpenFileNames(
-            &dialog, QStringLiteral("삽입(병합)할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
+            &dialog, trKo("삽입(병합)할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (files.isEmpty()) return;
         const auto pages = selectedPages();
         int after = pages.isEmpty() ? (currentPageCount - 1) : pages.last();
@@ -493,7 +493,7 @@ inline bool showPageOrganizerDialog(
         const auto pages = selectedPages();
         if (pages.isEmpty()) return;
         QString dest = QFileDialog::getSaveFileName(
-            &dialog, QStringLiteral("선택 페이지 추출"), QString(), trKo("PDF 파일 (*.pdf)"));
+            &dialog, trKo("선택 페이지 추출"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (dest.isEmpty()) return;
         if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
         QJsonArray arr;
@@ -505,11 +505,11 @@ inline bool showPageOrganizerDialog(
                 {QStringLiteral("pages"), arr},
                 {QStringLiteral("output"), dest},
             }, nullptr, &err)) {
-            QMessageBox::warning(&dialog, QStringLiteral("페이지 구성기"), err);
+            QMessageBox::warning(&dialog, trKo("페이지 구성기"), err);
             return;
         }
-        QMessageBox::information(&dialog, QStringLiteral("페이지 구성기"),
-                                 QStringLiteral("%1쪽을 추출했습니다.").arg(pages.size()));
+        QMessageBox::information(&dialog, trKo("페이지 구성기"),
+                                 trKo("%1쪽을 추출했습니다.").arg(pages.size()));
     });
     QObject::connect(splitBtn, &QToolButton::clicked, &dialog, [&]() {
         showSplitPdfDialog(&dialog, currentPdf, currentPageCount);
@@ -518,7 +518,7 @@ inline bool showPageOrganizerDialog(
         const auto pages = selectedPages();
         if (pages.isEmpty()) return;
         if (pages.size() >= currentPageCount) {
-            QMessageBox::warning(&dialog, QStringLiteral("페이지 구성기"), QStringLiteral("마지막 페이지는 삭제할 수 없습니다."));
+            QMessageBox::warning(&dialog, trKo("페이지 구성기"), trKo("마지막 페이지는 삭제할 수 없습니다."));
             return;
         }
         QJsonArray arr;
@@ -547,10 +547,10 @@ inline bool showPageOrganizerDialog(
                 {QStringLiteral("output"), dest},
                 {QStringLiteral("operations"), prefixOps(cursor)},
             }, nullptr, &err)) {
-            QMessageBox::warning(&dialog, QStringLiteral("페이지 구성기"), err);
+            QMessageBox::warning(&dialog, trKo("페이지 구성기"), err);
             return;
         }
-        QMessageBox::information(&dialog, QStringLiteral("페이지 구성기"), QStringLiteral("저장을 완료했습니다."));
+        QMessageBox::information(&dialog, trKo("페이지 구성기"), trKo("저장을 완료했습니다."));
     });
     QObject::connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
     QObject::connect(applyBtn, &QPushButton::clicked, &dialog, [&]() {
@@ -565,7 +565,7 @@ inline bool showPageOrganizerDialog(
                 {QStringLiteral("in_place"), true},
                 {QStringLiteral("operations"), prefixOps(cursor)},
             }, &reply, &err)) {
-            QMessageBox::warning(&dialog, QStringLiteral("페이지 구성기"), err);
+            QMessageBox::warning(&dialog, trKo("페이지 구성기"), err);
             return;
         }
         modifiedSaved = true;

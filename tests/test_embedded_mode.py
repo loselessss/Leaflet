@@ -1420,6 +1420,7 @@ class NativeEmbeddedModeTests(unittest.TestCase):
                 doc.new_page(width=300, height=400).insert_text((30, 60), "Embedded Policy Test")
                 doc.save(pdf)
             env = os.environ.copy()
+            env.pop("QT_QPA_PLATFORM", None)
             env["LEAFLET_SMOKE_SETTINGS"] = str(Path(tmp) / "settings.json")
             proc = subprocess.run(
                 [str(exe), "--embedded", "--read-only", "--smoke", str(pdf)],

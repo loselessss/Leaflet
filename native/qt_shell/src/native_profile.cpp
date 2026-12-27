@@ -1,4 +1,5 @@
 #include "native_profile.h"
+#include "i18n.h"
 #include <QClipboard>
 #include <QComboBox>
 #include <QHeaderView>
@@ -28,7 +29,7 @@ struct Row {
 QString moduleFor(const QString& name) {
     if (name.startsWith("PdfBridge")) return "Parser";
     if (name.startsWith("DX12::import") || name.startsWith("DX12::create")) return "GPU Upload";
-    if (name.startsWith("DX12::request") || name.contains("SharpSignaled")) return "GPU Worker · 요청/완료";
+    if (name.startsWith("DX12::request") || name.contains("SharpSignaled")) return trKo("GPU Worker · 요청/완료");
     if (name.startsWith("DX12") || name.endsWith("paintEvent")) return "Present";
     if (name.contains("Task::")) return "CPU Worker";
     return "CPU Orchestrator";
@@ -91,7 +92,7 @@ QString workers(DWORD pid) {
             list << QString::fromWCharArray(e.szExeFile) + " " + memory(e.th32ProcessID);
     } while (Process32NextW(snapshot, &e));
     CloseHandle(snapshot);
-    return list.isEmpty() ? QStringLiteral("없음") : list.join("   ");
+    return list.isEmpty() ? trKo("없음") : list.join("   ");
 }
 
 struct View {
@@ -106,10 +107,10 @@ struct View {
         stack->addWidget(tree);
         stack->addWidget(functions);
         stack->addWidget(time);
-        functions->setHeaderLabels({"함수", "호출", "전체(ms)", "평균(ms)", "최소(ms)", "최대(ms)"});
+        functions->setHeaderLabels({trKo("함수"), trKo("호출"), trKo("전체(ms)"), trKo("평균(ms)"), trKo("최소(ms)"), trKo("최대(ms)")});
         functions->setRootIsDecorated(false);
-        tree->setHeaderLabels({"모듈 / 함수", "호출", "총 시간 (ms)", "자체 시간 (ms)", "CPU 시간 (ms)", "비중"});
-        time->setHeaderLabels({"레인", "이벤트", "시작 (ms)", "소요 시간 (ms)", "자체 CPU (ms)", "자체 Wall (ms)", "타임라인"});
+        tree->setHeaderLabels({trKo("모듈 / 함수"), trKo("호출"), trKo("총 시간 (ms)"), trKo("자체 시간 (ms)"), trKo("CPU 시간 (ms)"), trKo("비중")});
+        time->setHeaderLabels({trKo("레인"), trKo("이벤트"), trKo("시작 (ms)"), trKo("소요 시간 (ms)"), trKo("자체 CPU (ms)"), trKo("자체 Wall (ms)"), trKo("타임라인")});
         for (auto* t : {tree, functions, time}) {
             t->setAlternatingRowColors(true);
             t->setUniformRowHeights(true);
@@ -320,23 +321,23 @@ int inspect(QApplication& app, const QString& pid) {
     if (!parent) return 2;
     QWidget panel;
     panel.resize(1150, 720);
-    panel.setWindowTitle("Leaflet · 함수 검사기");
+    panel.setWindowTitle(trKo("Leaflet · 함수 검사기"));
     auto* box = new QVBoxLayout(&panel);
     auto* controls = new QHBoxLayout;
-    auto* pause = new QPushButton("일시 정지");
-    auto* reset = new QPushButton("초기화");
-    auto* copy = new QPushButton("표 복사");
+    auto* pause = new QPushButton(trKo("일시 정지"));
+    auto* reset = new QPushButton(trKo("초기화"));
+    auto* copy = new QPushButton(trKo("표 복사"));
     for (auto* b : {pause, reset, copy}) controls->addWidget(b);
     auto* display = new QComboBox;
-    display->addItems({"모듈별", "함수별", "타임라인"});
-    display->setAccessibleName("검사기 표시 방식");
+    display->addItems({trKo("모듈별"), trKo("함수별"), trKo("타임라인")});
+    display->setAccessibleName(trKo("검사기 표시 방식"));
     controls->addWidget(display);
     controls->addStretch();
     box->addLayout(controls);
     auto* mem = new QLabel;
     auto* worker = new QLabel;
     auto* status = new QLabel;
-    auto* hint = new QLabel("비중은 자체 경과 시간 기준입니다. GPU 요청과 완료는 호스트 측 측정값입니다. 누적 타임라인은 최근 500건을 표시합니다.");
+    auto* hint = new QLabel(trKo("비중은 자체 경과 시간 기준입니다. GPU 요청과 완료는 호스트 측 측정값입니다. 누적 타임라인은 최근 500건을 표시합니다."));
     for (auto* label : {mem, worker, status, hint}) {
         label->setWordWrap(true);
         label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -344,8 +345,8 @@ int inspect(QApplication& app, const QString& pid) {
     }
     auto* tabs = new QTabWidget;
     View live, all;
-    tabs->addTab(live.create(), "실시간 (1초)");
-    tabs->addTab(all.create(), "실행 중 누적");
+    tabs->addTab(live.create(), trKo("실시간 (1초)"));
+    tabs->addTab(all.create(), trKo("실행 중 누적"));
     box->addWidget(tabs);
     for (auto* stack : {live.stack, all.stack})
         QObject::connect(display, &QComboBox::currentIndexChanged, stack, &QStackedWidget::setCurrentIndex);
@@ -382,7 +383,7 @@ int inspect(QApplication& app, const QString& pid) {
     QObject::connect(pause, &QPushButton::clicked, &panel, [&] {
         paused = !paused;
         send(paused ? "pause\n" : "resume\n");
-        pause->setText(paused ? "계속 기록" : "일시 정지");
+        pause->setText(paused ? trKo("계속 기록") : trKo("일시 정지"));
     });
     QObject::connect(reset, &QPushButton::clicked, &panel, [&] {
         send("reset\n");
@@ -453,10 +454,10 @@ int inspect(QApplication& app, const QString& pid) {
     });
 
     QObject::connect(&refresh, &QTimer::timeout, &panel, [&] {
-        mem->setText("메모리 (작업 집합 / 전용)    Leaflet  " + memory(parent) +
-                     "    검사기  " + memory(GetCurrentProcessId()) +
-                     "    GPU 메모리  " + (video < 0 ? QString("—") : QString::number(video / 1048576) + " MiB"));
-        worker->setText("워커    " + workers(parent));
+        mem->setText(trKo("메모리 (작업 집합 / 전용)    Leaflet  ") + memory(parent) +
+                     trKo("    검사기  ") + memory(GetCurrentProcessId()) +
+                     trKo("    GPU 메모리  ") + (video < 0 ? QString("—") : QString::number(video / 1048576) + " MiB"));
+        worker->setText(trKo("워커    ") + workers(parent));
         if (paused) return;
 
         Stats recent, recentFlat;
@@ -503,8 +504,8 @@ int inspect(QApplication& app, const QString& pid) {
         lastWindow = std::move(window);
 
         renderVisible(false);
-        status->setText(QString("기록 %1건    누락 %2건").arg(count).arg(dropped));
-        panel.setWindowTitle(QString("Leaflet · 함수 검사기 (%1)").arg(count));
+        status->setText(trKo("기록 %1건    누락 %2건").arg(count).arg(dropped));
+        panel.setWindowTitle(trKo("Leaflet · 함수 검사기 (%1)").arg(count));
     });
 
     read.start(80);

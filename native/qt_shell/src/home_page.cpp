@@ -161,11 +161,11 @@ public:
                                   ? QStringLiteral("HWP")
                                   : (isHwpxFile(path) ? QStringLiteral("HWPX") : QStringLiteral("PDF")));
             painter->setPen(palette.color(QPalette::Disabled, QPalette::Text));
-            QString statusText = QStringLiteral("미리보기 준비 중…");
+            QString statusText = trKo("미리보기 준비 중…");
             if (entry.status == HomePage::PreviewStatus::Missing) {
                 statusText = trKo("파일 없음");
             } else if (entry.status == HomePage::PreviewStatus::Unavailable) {
-                statusText = QStringLiteral("미리보기 없음");
+                statusText = trKo("미리보기 없음");
             }
             painter->drawText(preview.adjusted(0, 75, 0, 0), Qt::AlignCenter, statusText);
         }
@@ -506,7 +506,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     tf.setBold(true);
     title->setFont(tf);
 
-    auto* modeLabel = new QLabel(QStringLiteral("리더 모드"), this);
+    auto* modeLabel = new QLabel(trKo("리더 모드"), this);
     QFont mf = modeLabel->font();
     mf.setPointSize(14);
     mf.setBold(true);
@@ -529,7 +529,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     rootLayout_->addLayout(titleRow);
 
     auto* purpose = new QLabel(
-        QStringLiteral("문서를 빠르게 읽고 검색할 수 있습니다."), this);
+        trKo("문서를 빠르게 읽고 검색할 수 있습니다."), this);
     purpose->setObjectName(QStringLiteral("subtitle"));
     purpose->setWordWrap(true);
     rootLayout_->addWidget(purpose);
@@ -543,14 +543,14 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     openBtn_->setCursor(Qt::PointingHandCursor);
     connect(openBtn_, &QPushButton::clicked, this, &HomePage::openFileDialogRequested);
 
-    editorBtn_ = new QPushButton(QStringLiteral("편집기 열기"), this);
+    editorBtn_ = new QPushButton(trKo("편집기 열기"), this);
     editorBtn_->setIcon(fluentIcon(QStringLiteral("magic_wand"), QColor(), 18));
     editorBtn_->setIconSize(QSize(18, 18));
-    editorBtn_->setToolTip(QStringLiteral("PDF 편집 작업 공간에서 문서를 편집합니다 (Ctrl+E)"));
+    editorBtn_->setToolTip(trKo("PDF 편집 작업 공간에서 문서를 편집합니다 (Ctrl+E)"));
     editorBtn_->setCursor(Qt::PointingHandCursor);
     connect(editorBtn_, &QPushButton::clicked, this, &HomePage::openEditorRequested);
 
-    backBtn_ = new QPushButton(QStringLiteral("열어둔 문서로 돌아가기"), this);
+    backBtn_ = new QPushButton(trKo("열어둔 문서로 돌아가기"), this);
     backBtn_->setIcon(fluentIcon(QStringLiteral("back"), QColor(), 18));
     backBtn_->setVisible(false);
     connect(backBtn_, &QPushButton::clicked, this, &HomePage::backToDocumentRequested);
@@ -582,7 +582,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     rootLayout_->addWidget(fileScroll_, 1);
 
     favList_ = new HomeCardList(
-        QStringLiteral("아직 즐겨찾기가 없습니다 — 최근 파일 카드를 우클릭하거나 별을 눌러 추가하세요."),
+        trKo("아직 즐겨찾기가 없습니다 — 최근 파일 카드를 우클릭하거나 별을 눌러 추가하세요."),
         this, files);
     favList_->setReorderable(true);
     connect(favList_, &HomeCardList::orderChanged, this, [this](const QStringList& displayOrder) {
@@ -594,7 +594,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
         scheduleVisiblePreviews();
     });
     recentList_ = new HomeCardList(
-        QStringLiteral("최근 연 파일이 없습니다."),
+        trKo("최근 연 파일이 없습니다."),
         this, files);
     for (HomeCardList* list : {favList_, recentList_}) {
         connect(list, &HomeCardList::favoriteToggleRequested, this, [this](const QString& path) {
@@ -701,7 +701,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
             const QString cacheFile = job.cacheFile;
             RasterWorkerPool::instance().enqueueRenderBgra(
                 2,
-                QStringLiteral("홈 미리보기"),
+                trKo("홈 미리보기"),
                 p,
                 0,
                 0.35f,
@@ -743,8 +743,8 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
         if (!QFileInfo::exists(p) && settings_) {
             const auto btn = QMessageBox::question(
                 this,
-                QStringLiteral("파일을 찾을 수 없음"),
-                QStringLiteral("다음 파일이 이동되었거나 삭제되었습니다.\n\n%1\n\n목록에서 제거할까요?")
+                trKo("파일을 찾을 수 없음"),
+                trKo("다음 파일이 이동되었거나 삭제되었습니다.\n\n%1\n\n목록에서 제거할까요?")
                     .arg(QDir::toNativeSeparators(p)),
                 QMessageBox::Yes | QMessageBox::No,
                 QMessageBox::Yes);
@@ -798,7 +798,7 @@ void HomePage::setCurrentDocName(const QString& docName) {
     if (docName.isEmpty()) {
         backBtn_->setVisible(false);
     } else {
-        backBtn_->setText(QStringLiteral("← %1(으)로 돌아가기").arg(docName));
+        backBtn_->setText(trKo("← %1(으)로 돌아가기").arg(docName));
         backBtn_->setIcon(fluentIcon(QStringLiteral("back"), QColor(), 16));
         backBtn_->setVisible(true);
     }
@@ -870,8 +870,8 @@ void HomePage::fitFavorites() {
     favList_->setFixedHeight(rows > 0 ? (rows * kCellHeight + 2) : 56);
     moreFavoritesBtn_->setVisible(totalRows > defaultRows);
     moreFavoritesBtn_->setText(
-        favoritesExpanded_ ? QStringLiteral("접기")
-                           : QStringLiteral("모두 보기 (%1)").arg(favCount));
+        favoritesExpanded_ ? trKo("접기")
+                           : trKo("모두 보기 (%1)").arg(favCount));
 
     const int recentCols = std::max(1, recentList_->columns());
     const int recentCount = recentList_->count();
@@ -905,12 +905,12 @@ void HomePage::showContextMenu(HomeCardList* list, const QPoint& pos, bool isFav
     if (path.isEmpty()) return;
 
     QMenu menu(this);
-    QAction* openAct = menu.addAction(fluentIcon(QStringLiteral("open")), QStringLiteral("열기"));
+    QAction* openAct = menu.addAction(fluentIcon(QStringLiteral("open")), trKo("열기"));
     const bool isFav = isFavoritePath(path);
     QAction* favAct = menu.addAction(
         fluentIcon(isFav ? QStringLiteral("star_filled") : QStringLiteral("star")),
         isFav ? trKo("즐겨찾기 해제") : trKo("즐겨찾기 추가"));
-    QAction* revealAct = menu.addAction(QStringLiteral("폴더에서 보기"));
+    QAction* revealAct = menu.addAction(trKo("폴더에서 보기"));
     QAction* removeAct = menu.addAction(
         fluentIcon(QStringLiteral("delete")),
         isFavoritesList ? trKo("즐겨찾기에서 제거") : trKo("최근 목록에서 제거"));

@@ -157,7 +157,7 @@ protected:
 
         if (strokes_.isEmpty()) {
             p.setPen(QColor(148, 163, 184));
-            p.drawText(rect(), Qt::AlignCenter, QStringLiteral("여기에 마우스나 펜으로 서명을 그리세요"));
+            p.drawText(rect(), Qt::AlignCenter, trKo("여기에 마우스나 펜으로 서명을 그리세요"));
             return;
         }
 
@@ -254,7 +254,7 @@ protected:
 
         if (img_.isNull()) {
             p.setPen(QColor(100, 116, 139));
-            p.drawText(rect(), Qt::AlignCenter, QStringLiteral("도장 또는 서명 이미지 파일을 선택하세요 (PNG, JPG, BMP, WebP)"));
+            p.drawText(rect(), Qt::AlignCenter, trKo("도장 또는 서명 이미지 파일을 선택하세요 (PNG, JPG, BMP, WebP)"));
         } else {
             const QRectF inner = r.adjusted(14.0, 14.0, -14.0, -14.0);
             const QSizeF scaled = QSizeF(img_.size()).scaled(inner.size(), Qt::KeepAspectRatio);
@@ -314,7 +314,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
 
     QDialog dlg(parent);
     dlg.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dlg.setWindowTitle(QStringLiteral("서명 / 도장 삽입"));
+    dlg.setWindowTitle(trKo("서명 / 도장 삽입"));
     dlg.setMinimumWidth(520);
     applyWindowDarkTitleBar(&dlg, darkTheme);
 
@@ -335,7 +335,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
 
     auto* drawCtrl = new QHBoxLayout();
     drawCtrl->setSpacing(8);
-    auto* colorLbl = new QLabel(QStringLiteral("색상:"), drawTab);
+    auto* colorLbl = new QLabel(trKo("색상:"), drawTab);
     drawCtrl->addWidget(colorLbl);
 
     auto makeSwatch = [&](const QColor& c, const QString& tip) {
@@ -349,12 +349,12 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
         QObject::connect(btn, &QToolButton::clicked, &dlg, [pad, c]() { pad->setInkColor(c); });
         drawCtrl->addWidget(btn);
     };
-    makeSwatch(QColor(17, 24, 39), QStringLiteral("검정 잉크"));
-    makeSwatch(QColor(29, 78, 216), QStringLiteral("파랑 잉크"));
-    makeSwatch(QColor(200, 30, 30), QStringLiteral("도장 빨강"));
+    makeSwatch(QColor(17, 24, 39), trKo("검정 잉크"));
+    makeSwatch(QColor(29, 78, 216), trKo("파랑 잉크"));
+    makeSwatch(QColor(200, 30, 30), trKo("도장 빨강"));
 
     drawCtrl->addSpacing(8);
-    drawCtrl->addWidget(new QLabel(QStringLiteral("굵기:"), drawTab));
+    drawCtrl->addWidget(new QLabel(trKo("굵기:"), drawTab));
     auto* widthSlider = new QSlider(Qt::Horizontal, drawTab);
     widthSlider->setRange(15, 60);
     widthSlider->setValue(28);
@@ -365,15 +365,15 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
     drawCtrl->addWidget(widthSlider);
     drawCtrl->addStretch(1);
 
-    auto* undoBtn = new QPushButton(QStringLiteral("되돌리기"), drawTab);
-    auto* clearBtn = new QPushButton(QStringLiteral("지우기"), drawTab);
+    auto* undoBtn = new QPushButton(trKo("되돌리기"), drawTab);
+    auto* clearBtn = new QPushButton(trKo("지우기"), drawTab);
     QObject::connect(undoBtn, &QPushButton::clicked, pad, &SignaturePadWidget::undo);
     QObject::connect(clearBtn, &QPushButton::clicked, pad, &SignaturePadWidget::clear);
     drawCtrl->addWidget(undoBtn);
     drawCtrl->addWidget(clearBtn);
     drawLayout->addLayout(drawCtrl);
 
-    tabs->addTab(drawTab, QStringLiteral("직접 그리기"));
+    tabs->addTab(drawTab, trKo("직접 그리기"));
 
     // --- Tab 2: Stamp / Signature Image ---
     auto* imgTab = new QWidget(tabs);
@@ -388,8 +388,8 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
     QImage processedImage;
 
     auto* imgBtnRow = new QHBoxLayout();
-    auto* pickImgBtn = new QPushButton(QStringLiteral("이미지 파일 선택..."), imgTab);
-    auto* imgNameLbl = new QLabel(QStringLiteral("선택된 파일 없음"), imgTab);
+    auto* pickImgBtn = new QPushButton(trKo("이미지 파일 선택..."), imgTab);
+    auto* imgNameLbl = new QLabel(trKo("선택된 파일 없음"), imgTab);
     imgNameLbl->setProperty("role", QStringLiteral("secondary"));
     imgBtnRow->addWidget(pickImgBtn);
     imgBtnRow->addWidget(imgNameLbl, 1);
@@ -397,14 +397,14 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
 
     auto* bgRow = new QHBoxLayout();
     bgRow->setSpacing(8);
-    auto* removeBgChk = new QCheckBox(QStringLiteral("배경 자동 투명화"), imgTab);
+    auto* removeBgChk = new QCheckBox(trKo("배경 자동 투명화"), imgTab);
     removeBgChk->setChecked(true);
-    auto* threshLbl = new QLabel(QStringLiteral("민감도:"), imgTab);
+    auto* threshLbl = new QLabel(trKo("민감도:"), imgTab);
     auto* threshSlider = new QSlider(Qt::Horizontal, imgTab);
     threshSlider->setRange(170, 250);
     threshSlider->setValue(232);
     threshSlider->setFixedWidth(120);
-    auto* trimChk = new QCheckBox(QStringLiteral("여백 자동 자르기"), imgTab);
+    auto* trimChk = new QCheckBox(trKo("여백 자동 자르기"), imgTab);
     trimChk->setChecked(true);
     bgRow->addWidget(removeBgChk);
     bgRow->addWidget(threshLbl);
@@ -435,12 +435,12 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
 
     QObject::connect(pickImgBtn, &QPushButton::clicked, &dlg, [&]() {
         const QString path = QFileDialog::getOpenFileName(
-            &dlg, QStringLiteral("서명 또는 도장 이미지 선택"), QString(),
-            QStringLiteral("이미지 파일 (*.png *.jpg *.jpeg *.bmp *.webp);;모든 파일 (*.*)"));
+            &dlg, trKo("서명 또는 도장 이미지 선택"), QString(),
+            trKo("이미지 파일 (*.png *.jpg *.jpeg *.bmp *.webp);;모든 파일 (*.*)"));
         if (path.isEmpty()) return;
         QImage loaded(path);
         if (loaded.isNull()) {
-            QMessageBox::warning(&dlg, QStringLiteral("Leaflet"), QStringLiteral("이미지를 열 수 없습니다."));
+            QMessageBox::warning(&dlg, QStringLiteral("Leaflet"), trKo("이미지를 열 수 없습니다."));
             return;
         }
         rawImage = loaded;
@@ -460,13 +460,13 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
         }
     });
 
-    tabs->addTab(imgTab, QStringLiteral("이미지 불러오기 (도장·서명)"));
+    tabs->addTab(imgTab, trKo("이미지 불러오기 (도장·서명)"));
     root->addWidget(tabs, 1);
 
     // --- Saved Library Strip ---
     QImage selectedSavedImage;
     QString selectedSavedPath;
-    auto* libLabel = new QLabel(QStringLiteral("저장된 서명 / 도장 보관함"), &dlg);
+    auto* libLabel = new QLabel(trKo("저장된 서명 / 도장 보관함"), &dlg);
     libLabel->setProperty("role", QStringLiteral("secondary"));
     root->addWidget(libLabel);
 
@@ -482,7 +482,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
     libScroll->setWidget(libHost);
     root->addWidget(libScroll);
 
-    auto* saveLibChk = new QCheckBox(QStringLiteral("보관함에 저장"), &dlg);
+    auto* saveLibChk = new QCheckBox(trKo("보관함에 저장"), &dlg);
     saveLibChk->setChecked(true);
 
     std::function<void()> rebuildLibrary;
@@ -495,7 +495,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
         const QFileInfoList files = dir.entryInfoList(
             {QStringLiteral("*.png")}, QDir::Files, QDir::Time);
         if (files.isEmpty()) {
-            auto* emptyLbl = new QLabel(QStringLiteral("저장된 항목이 없습니다. 새 서명/도장을 배치하면 여기에 보관됩니다."), libHost);
+            auto* emptyLbl = new QLabel(trKo("저장된 항목이 없습니다. 새 서명/도장을 배치하면 여기에 보관됩니다."), libHost);
             emptyLbl->setProperty("role", QStringLiteral("secondary"));
             libLayout->addWidget(emptyLbl);
             libLayout->addStretch(1);
@@ -520,7 +520,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
             selectBtn->setIconSize(QSize(80, 40));
             selectBtn->setStyleSheet(QStringLiteral("QToolButton { border: none; background: transparent; }"));
             selectBtn->setCursor(Qt::PointingHandCursor);
-            selectBtn->setToolTip(QStringLiteral("클릭하여 선택"));
+            selectBtn->setToolTip(trKo("클릭하여 선택"));
             QObject::connect(selectBtn, &QToolButton::clicked, &dlg, [&, fp, thumb]() {
                 selectedSavedPath = fp;
                 selectedSavedImage = thumb.convertToFormat(QImage::Format_RGBA8888);
@@ -532,7 +532,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
             delBtn->setGeometry(76, 2, 18, 18);
             delBtn->setIcon(fluentIcon(QStringLiteral("close"), QColor(100, 116, 139), 10));
             delBtn->setIconSize(QSize(10, 10));
-            delBtn->setToolTip(QStringLiteral("보관함에서 삭제"));
+            delBtn->setToolTip(trKo("보관함에서 삭제"));
             delBtn->setCursor(Qt::PointingHandCursor);
             delBtn->setStyleSheet(QStringLiteral("QToolButton { border: none; background: rgba(255,255,255,210); border-radius: 9px; }"));
             QObject::connect(delBtn, &QToolButton::clicked, &dlg, [&, fp]() {
@@ -577,7 +577,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
     // --- Buttons ---
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     if (auto* okBtn = bb->button(QDialogButtonBox::Ok)) {
-        okBtn->setText(QStringLiteral("배치 위치 선택"));
+        okBtn->setText(trKo("배치 위치 선택"));
         okBtn->setProperty("accent", true);
         okBtn->style()->unpolish(okBtn);
         okBtn->style()->polish(okBtn);
@@ -600,7 +600,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
         if (chosen.isNull()) {
             QMessageBox::information(
                 &dlg, QStringLiteral("Leaflet"),
-                QStringLiteral("서명을 그리거나 이미지·보관함 항목을 먼저 선택하세요."));
+                trKo("서명을 그리거나 이미지·보관함 항목을 먼저 선택하세요."));
             return;
         }
         if (!fromLibrary && saveLibChk->isChecked()) {

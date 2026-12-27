@@ -276,8 +276,8 @@ WindowChrome::WindowChrome(QWidget* ownerWindow, QTabBar* tabBar, QWidget* paren
     }
     brand_->setIconSize(QSize(16, 16));
     brand_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    brand_->setToolTip(QStringLiteral("홈"));
-    brand_->setAccessibleName(QStringLiteral("홈"));
+    brand_->setToolTip(trKo("홈"));
+    brand_->setAccessibleName(trKo("홈"));
     connect(brand_, &QToolButton::clicked, this, &WindowChrome::homeRequested);
     row->addWidget(brand_);
 
@@ -293,11 +293,11 @@ WindowChrome::WindowChrome(QWidget* ownerWindow, QTabBar* tabBar, QWidget* paren
     row->addWidget(dragSpace_);
 
     minimize_ = new CaptionButton(CaptionButton::Kind::Minimize, caption_, caption_);
-    minimize_->setToolTip(QStringLiteral("최소화"));
+    minimize_->setToolTip(trKo("최소화"));
     connect(minimize_, &QToolButton::clicked, owner_, &QWidget::showMinimized);
 
     maximize_ = new CaptionButton(CaptionButton::Kind::Maximize, caption_, caption_);
-    maximize_->setToolTip(QStringLiteral("최대화"));
+    maximize_->setToolTip(trKo("최대화"));
     connect(maximize_, &QToolButton::clicked, this, &WindowChrome::toggleMaximized);
 
     closeBtn_ = new CaptionButton(CaptionButton::Kind::Close, caption_, caption_);
@@ -455,7 +455,7 @@ bool WindowChrome::eventFilter(QObject* watched, QEvent* event) {
         if (event->type() == QEvent::WindowStateChange) {
             const bool maximized = owner_->isMaximized();
             maximize_->setKind(maximized ? CaptionButton::Kind::Restore : CaptionButton::Kind::Maximize);
-            maximize_->setToolTip(maximized ? QStringLiteral("이전 크기로 복원") : QStringLiteral("최대화"));
+            maximize_->setToolTip(maximized ? trKo("이전 크기로 복원") : trKo("최대화"));
         }
     }
 

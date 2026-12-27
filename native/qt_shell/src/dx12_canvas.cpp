@@ -1,4 +1,5 @@
 #include "native_profile.h"
+#include "i18n.h"
 #include "dx12_canvas.h"
 #include "power_mode.h"
 #include "raster_pool.h"
@@ -246,8 +247,8 @@ void Dx12Canvas::ensureSurface() {
         const std::int32_t hr = api.create_surface(
             static_cast<std::uintptr_t>(winId()), physW, physH, dpi, &info_, &surface_);
         if (hr < 0 || !surface_) {
-            backendLabel_ = QStringLiteral("오류");
-            emit statusMessage(QStringLiteral("GPU 표면 초기화 실패 (HRESULT 0x%1)")
+            backendLabel_ = trKo("오류");
+            emit statusMessage(trKo("GPU 표면 초기화 실패 (HRESULT 0x%1)")
                                    .arg(static_cast<quint32>(hr), 8, 16, QLatin1Char('0')));
             return;
         }
@@ -1088,18 +1089,18 @@ void Dx12Canvas::setScrollY(double y) {
 
 void Dx12Canvas::copySelection() {
     if (selectedText_.isEmpty()) {
-        emit statusMessage(QStringLiteral("복사할 텍스트가 선택되지 않았습니다."));
+        emit statusMessage(trKo("복사할 텍스트가 선택되지 않았습니다."));
         return;
     }
     if (auto* cb = QApplication::clipboard()) {
         cb->setText(selectedText_);
     }
-    emit statusMessage(QStringLiteral("선택한 텍스트를 복사했습니다."));
+    emit statusMessage(trKo("선택한 텍스트를 복사했습니다."));
 }
 
 void Dx12Canvas::copyReadingOrderSelection() {
     if (pdfPath_.isEmpty() || selectionPage_ < 0 || selectionRects_.isEmpty()) {
-        emit statusMessage(QStringLiteral("복사할 텍스트가 선택되지 않았습니다."));
+        emit statusMessage(trKo("복사할 텍스트가 선택되지 않았습니다."));
         return;
     }
     QString ordered = PdfBridge::instance().selectReadingOrderText(
@@ -1108,13 +1109,13 @@ void Dx12Canvas::copyReadingOrderSelection() {
         ordered = selectedText_;
     }
     if (ordered.isEmpty()) {
-        emit statusMessage(QStringLiteral("복사할 텍스트가 선택되지 않았습니다."));
+        emit statusMessage(trKo("복사할 텍스트가 선택되지 않았습니다."));
         return;
     }
     if (auto* cb = QApplication::clipboard()) {
         cb->setText(ordered);
     }
-    emit statusMessage(QStringLiteral("읽기 순서로 텍스트를 복사했습니다."));
+    emit statusMessage(trKo("읽기 순서로 텍스트를 복사했습니다."));
 }
 
 void Dx12Canvas::setNotePlacementMode(bool enabled) {
@@ -1122,7 +1123,7 @@ void Dx12Canvas::setNotePlacementMode(bool enabled) {
     notePlacementMode_ = enabled;
     if (enabled) {
         setCursor(Qt::CrossCursor);
-        emit statusMessage(QStringLiteral("메모를 놓을 위치를 클릭하세요 (Esc로 취소)"));
+        emit statusMessage(trKo("메모를 놓을 위치를 클릭하세요 (Esc로 취소)"));
     } else {
         setCursor(toolMode_ == ToolMode::HandPan ? Qt::OpenHandCursor : Qt::IBeamCursor);
     }
@@ -1397,7 +1398,7 @@ void Dx12Canvas::requestCpuPage(int pageIndex, double scale) {
     const int gen = generation_;
     RasterWorkerPool::instance().enqueueRenderBgraBanded(
         0,
-        QStringLiteral("CPU 래스터 · p.%1").arg(pageIndex + 1),
+        trKo("CPU 래스터 · p.%1").arg(pageIndex + 1),
         pdfPath_,
         pageIndex,
         pageSizes_[pageIndex],
@@ -1427,7 +1428,7 @@ void Dx12Canvas::requestCpuSharp(int pageIndex, double scale, const QRectF& page
     const int gen = generation_;
     RasterWorkerPool::instance().enqueueRenderClipBgraBanded(
         0,
-        QStringLiteral("선명 확대 · p.%1").arg(pageIndex + 1),
+        trKo("선명 확대 · p.%1").arg(pageIndex + 1),
         pdfPath_,
         pageIndex,
         pageSizes_[pageIndex],
@@ -1463,7 +1464,7 @@ void Dx12Canvas::requestNightMask(int pageIndex) {
     const int gen = generation_;
     RasterWorkerPool::instance().enqueueRenderBgra(
         1,
-        QStringLiteral("야간 마스크 · p.%1").arg(pageIndex + 1),
+        trKo("야간 마스크 · p.%1").arg(pageIndex + 1),
         pdfPath_,
         pageIndex,
         0.6f,
@@ -1669,18 +1670,18 @@ void Dx12Canvas::onSceneReady(
         const quint32 code = static_cast<quint32>(hr);
         QString reason;
         if (code == 0x887A0004u) {
-            reason = QStringLiteral("GPU 미지원 페이지 요소 (0x887A0004)");
+            reason = trKo("GPU 미지원 페이지 요소 (0x887A0004)");
         } else if (code == 0x8007000Eu) {
-            reason = QStringLiteral("GPU 장면 메모리 부족 (0x8007000E)");
+            reason = trKo("GPU 장면 메모리 부족 (0x8007000E)");
         } else {
-            reason = QStringLiteral("GPU 장면 임포트 실패 (0x%1)")
+            reason = trKo("GPU 장면 임포트 실패 (0x%1)")
                          .arg(code, 8, 16, QLatin1Char('0'))
                          .toUpper();
         }
         gpuUnsupportedPages_.insert(pageIndex);
         gpuFallbackReasons_.insert(pageIndex, reason);
         emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
-        emit statusMessage(QStringLiteral("페이지 %1 CPU 폴백 (%2)").arg(pageIndex + 1).arg(reason));
+        emit statusMessage(trKo("페이지 %1 CPU 폴백 (%2)").arg(pageIndex + 1).arg(reason));
         requestCpuPage(pageIndex, std::clamp(zoom_ * devicePixelRatioF(), 0.5, 2.0));
         update();
         return;
@@ -1738,7 +1739,7 @@ void Dx12Canvas::onSceneFailed(int generation, int pageIndex, double scale, cons
     gpuUnsupportedPages_.insert(pageIndex);
     gpuFallbackReasons_.insert(pageIndex, reason);
     emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
-    emit statusMessage(QStringLiteral("페이지 %1 CPU 폴백 (%2)").arg(pageIndex + 1).arg(reason));
+    emit statusMessage(trKo("페이지 %1 CPU 폴백 (%2)").arg(pageIndex + 1).arg(reason));
     requestCpuPage(pageIndex, std::clamp(zoom_ * devicePixelRatioF(), 0.5, 2.0));
     update();
 }
@@ -2929,7 +2930,7 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
                 const QString hint = link.external
                                          ? link.uri
                                          : (link.targetPage >= 0
-                                                ? QStringLiteral("페이지 %1로 이동").arg(link.targetPage + 1)
+                                                ? trKo("페이지 %1로 이동").arg(link.targetPage + 1)
                                                 : link.uri);
                 emit statusMessage(hint);
                 update();
@@ -3105,37 +3106,37 @@ void Dx12Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
 
 void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
     QMenu menu(this);
-    QAction* copyAct = menu.addAction(QStringLiteral("복사 (Ctrl+C)"));
+    QAction* copyAct = menu.addAction(trKo("복사 (Ctrl+C)"));
     copyAct->setEnabled(!selectedText_.isEmpty());
     connect(copyAct, &QAction::triggered, this, &Dx12Canvas::copySelection);
-    QAction* orderedCopyAct = menu.addAction(QStringLiteral("읽기 순서로 복사 (Ctrl+Shift+C)"));
+    QAction* orderedCopyAct = menu.addAction(trKo("읽기 순서로 복사 (Ctrl+Shift+C)"));
     orderedCopyAct->setEnabled(!selectedText_.isEmpty());
     connect(orderedCopyAct, &QAction::triggered, this, &Dx12Canvas::copyReadingOrderSelection);
-    QAction* highlightAct = menu.addAction(QStringLiteral("선택 영역 하이라이트 (Ctrl+H)"));
+    QAction* highlightAct = menu.addAction(trKo("선택 영역 하이라이트 (Ctrl+H)"));
     highlightAct->setEnabled(selectionPage_ >= 0 && !selectionRects_.isEmpty());
     connect(highlightAct, &QAction::triggered, this, &Dx12Canvas::highlightSelectionRequested);
-    QAction* selectAllAct = menu.addAction(QStringLiteral("현재 페이지 모두 선택 (Ctrl+A)"));
+    QAction* selectAllAct = menu.addAction(trKo("현재 페이지 모두 선택 (Ctrl+A)"));
     selectAllAct->setEnabled(hasDocument());
     connect(selectAllAct, &QAction::triggered, this, &Dx12Canvas::selectAllOnCurrentPage);
 
     menu.addSeparator();
-    connect(menu.addAction(QStringLiteral("폭 맞춤 (Ctrl+0)")), &QAction::triggered,
+    connect(menu.addAction(trKo("폭 맞춤 (Ctrl+0)")), &QAction::triggered,
             this, &Dx12Canvas::fitWidth);
-    connect(menu.addAction(QStringLiteral("쪽 맞춤 (Ctrl+9)")), &QAction::triggered,
+    connect(menu.addAction(trKo("쪽 맞춤 (Ctrl+9)")), &QAction::triggered,
             this, &Dx12Canvas::fitPage);
-    connect(menu.addAction(QStringLiteral("실제 크기 100% (Ctrl+1)")), &QAction::triggered,
+    connect(menu.addAction(trKo("실제 크기 100% (Ctrl+1)")), &QAction::triggered,
             this, &Dx12Canvas::actualSize);
     menu.addSeparator();
-    connect(menu.addAction(QStringLiteral("왼쪽으로 회전 (Ctrl+[)")), &QAction::triggered,
+    connect(menu.addAction(trKo("왼쪽으로 회전 (Ctrl+[)")), &QAction::triggered,
             this, &Dx12Canvas::rotateViewCcw);
-    connect(menu.addAction(QStringLiteral("오른쪽으로 회전 (Ctrl+])")), &QAction::triggered,
+    connect(menu.addAction(trKo("오른쪽으로 회전 (Ctrl+])")), &QAction::triggered,
             this, &Dx12Canvas::rotateViewCw);
 
     menu.addSeparator();
     QAction* toggleToolAct = menu.addAction(
         toolMode_ == ToolMode::TextSelect
-            ? QStringLiteral("손바닥 이동 모드로 전환")
-            : QStringLiteral("텍스트 선택 모드로 전환"));
+            ? trKo("손바닥 이동 모드로 전환")
+            : trKo("텍스트 선택 모드로 전환"));
     connect(toggleToolAct, &QAction::triggered, this, [this]() {
         setToolMode(toolMode_ == ToolMode::TextSelect ? ToolMode::HandPan : ToolMode::TextSelect);
     });
@@ -3174,7 +3175,7 @@ void Dx12Canvas::keyPressEvent(QKeyEvent* event) {
     }
     if (notePlacementMode_ && event->key() == Qt::Key_Escape) {
         setNotePlacementMode(false);
-        emit statusMessage(QStringLiteral("메모 추가를 취소했습니다."));
+        emit statusMessage(trKo("메모 추가를 취소했습니다."));
         event->accept();
         return;
     }

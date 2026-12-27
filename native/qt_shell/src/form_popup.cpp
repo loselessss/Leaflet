@@ -195,7 +195,7 @@ void showFormFieldPopup(
 
         auto* footer = new QHBoxLayout();
         footer->setSpacing(6);
-        auto* hint = new QLabel(QStringLiteral("Ctrl+Enter 저장"), popup);
+        auto* hint = new QLabel(trKo("Ctrl+Enter 저장"), popup);
         auto* okBtn = new QPushButton(trKo("적용"), popup);
         okBtn->setProperty("accent", true);
         auto* cancelBtn = new QPushButton(trKo("취소"), popup);

@@ -1,4 +1,5 @@
 #include "scene_service.h"
+#include "i18n.h"
 
 #include "d2d_api.h"
 #include "native_profile.h"
@@ -480,7 +481,7 @@ void SceneService::onPipeReadyRead() {
         if (NativeProfile::running.load(std::memory_order_relaxed)) {
             NativeProfile::recordWorker(
                 QStringLiteral("CPU Worker #0"),
-                QStringLiteral("암호 장면 컴파일 · p.%1").arg(job.pageIndex + 1),
+                trKo("암호 장면 컴파일 · p.%1").arg(job.pageIndex + 1),
                 job.submitUs,
                 std::max<qint64>(1, finishedUs - job.submitUs),
                 0);
@@ -597,7 +598,7 @@ void SceneService::pollRequests() {
                         const qint64 startUs = job.submitUs + (sp.sNs - minStartNs) / 1000;
                         const qint64 elapsedUs = std::max<qint64>(1, (sp.eNs - sp.sNs) / 1000);
                         const QString label = QStringLiteral("%1 · p.%2")
-                                                  .arg(sp.prep ? QStringLiteral("장면 준비") : QStringLiteral("경로 경계"))
+                                                  .arg(sp.prep ? trKo("장면 준비") : trKo("경로 경계"))
                                                   .arg(job.pageIndex + 1);
                         NativeProfile::recordWorker(
                             QStringLiteral("CPU Worker #%1").arg(sp.lane), label, startUs, elapsedUs, 0);
@@ -609,7 +610,7 @@ void SceneService::pollRequests() {
         if (!recordedLanes && NativeProfile::running.load(std::memory_order_relaxed)) {
             NativeProfile::recordWorker(
                 QStringLiteral("CPU Worker #0"),
-                QStringLiteral("장면 컴파일 · p.%1").arg(job.pageIndex + 1),
+                trKo("장면 컴파일 · p.%1").arg(job.pageIndex + 1),
                 job.submitUs,
                 std::max<qint64>(1, finishedUs - job.submitUs),
                 0);

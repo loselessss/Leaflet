@@ -165,7 +165,7 @@ public:
         payload.append('\n');
         if (proc_->write(payload) != payload.size()) {
             stop();
-            if (errorOut) *errorOut = QStringLiteral("편집 작업 프로세스에 요청을 전달할 수 없습니다.");
+            if (errorOut) *errorOut = trKo("편집 작업 프로세스에 요청을 전달할 수 없습니다.");
             return false;
         }
 
@@ -215,7 +215,7 @@ public:
 
         if (timedOut) {
             stop();
-            if (errorOut) *errorOut = QStringLiteral("작업 시간이 초과되었습니다.");
+            if (errorOut) *errorOut = trKo("작업 시간이 초과되었습니다.");
             return false;
         }
         if (responseLine.isEmpty() && procEnded) {
@@ -225,13 +225,13 @@ public:
         }
         if (responseLine.isEmpty()) {
             stop();
-            if (errorOut) *errorOut = QStringLiteral("편집 작업 프로세스에서 응답이 없습니다.");
+            if (errorOut) *errorOut = trKo("편집 작업 프로세스에서 응답이 없습니다.");
             return false;
         }
         QJsonParseError pe{};
         const QJsonDocument doc = QJsonDocument::fromJson(responseLine, &pe);
         if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-            if (errorOut) *errorOut = QStringLiteral("잘못된 응답 형식입니다: %1").arg(pe.errorString());
+            if (errorOut) *errorOut = trKo("잘못된 응답 형식입니다: %1").arg(pe.errorString());
             return false;
         }
         const QJsonObject reply = doc.object();
@@ -254,7 +254,7 @@ private:
         proc_->start(program, {QStringLiteral("--daemon")});
         if (!proc_->waitForStarted(5000)) {
             proc_.reset();
-            if (errorOut) *errorOut = QStringLiteral("편집 작업 프로세스를 시작할 수 없습니다.");
+            if (errorOut) *errorOut = trKo("편집 작업 프로세스를 시작할 수 없습니다.");
             return false;
         }
         return true;
@@ -393,7 +393,7 @@ struct EditorWindow::Impl {
     }
 
     void warn(const QString& message) const {
-        QMessageBox::warning(self, QStringLiteral("PDF 편집"), message);
+        QMessageBox::warning(self, trKo("PDF 편집"), message);
     }
 
     void pruneSnapshots(int keepMinCursor = -1) {
@@ -428,7 +428,7 @@ struct EditorWindow::Impl {
     void updateTitleAndState() {
         const QString fileName = QFileInfo(opts.pdfPath).fileName();
         const QString title = (dirty ? QStringLiteral("* ") : QString()) +
-                              QStringLiteral("PDF 편집 · ") + fileName;
+                              trKo("PDF 편집 · ") + fileName;
         self->setWindowTitle(title);
         if (opts.onTitleChanged) {
             opts.onTitleChanged(title);
@@ -440,9 +440,9 @@ struct EditorWindow::Impl {
         if (dirtyStatusLabel) {
             if (dirty) {
                 dirtyStatusLabel->setText(
-                    QStringLiteral("수정됨 · %1개 작업").arg(cursor));
+                    trKo("수정됨 · %1개 작업").arg(cursor));
             } else {
-                dirtyStatusLabel->setText(QStringLiteral("저장됨"));
+                dirtyStatusLabel->setText(trKo("저장됨"));
             }
         }
         if (reader && reader->canvas() && reader->canvas()->hasDocument()) {
@@ -479,20 +479,20 @@ struct EditorWindow::Impl {
                                     reader->canvas()->toolMode() == Dx12Canvas::ToolMode::HandPan);
         }
         if (mode == Dx12Canvas::EditOverlayMode::ClickText) {
-            modeBannerLabel->setText(QStringLiteral("클릭 텍스트 수정 모드 · 페이지 위 글자를 바로 클릭하세요 (ESC로 해제)"));
+            modeBannerLabel->setText(trKo("클릭 텍스트 수정 모드 · 페이지 위 글자를 바로 클릭하세요 (ESC로 해제)"));
             modeBanner->setVisible(true);
         } else if (mode == Dx12Canvas::EditOverlayMode::AddText) {
-            modeBannerLabel->setText(QStringLiteral("클릭 텍스트 추가 모드 · 글자를 넣을 위치를 클릭하세요 (ESC로 해제)"));
+            modeBannerLabel->setText(trKo("클릭 텍스트 추가 모드 · 글자를 넣을 위치를 클릭하세요 (ESC로 해제)"));
             modeBanner->setVisible(true);
         } else if (mode == Dx12Canvas::EditOverlayMode::DragCrop) {
-            modeBannerLabel->setText(QStringLiteral("드래그 자르기 모드 · 남길 영역을 마우스로 드래그하세요 (ESC로 해제)"));
+            modeBannerLabel->setText(trKo("드래그 자르기 모드 · 남길 영역을 마우스로 드래그하세요 (ESC로 해제)"));
             modeBanner->setVisible(true);
         } else if (mode == Dx12Canvas::EditOverlayMode::ArrangeObjects) {
-            modeBannerLabel->setText(QStringLiteral("개체 배치 모드 · 이미지·사각형을 드래그해 이동/크기 조절하세요 (Ctrl: 안내선만 · Shift: 축 고정 · Delete: 삭제)"));
+            modeBannerLabel->setText(trKo("개체 배치 모드 · 이미지·사각형을 드래그해 이동/크기 조절하세요 (Ctrl: 안내선만 · Shift: 축 고정 · Delete: 삭제)"));
             modeBanner->setVisible(true);
             refreshEditorObjects();
         } else if (mode == Dx12Canvas::EditOverlayMode::PlaceStamp) {
-            modeBannerLabel->setText(QStringLiteral("서명/도장 배치 모드 · 클릭하거나 드래그해 배치하세요 (Shift 자유 비율 · ESC로 취소)"));
+            modeBannerLabel->setText(trKo("서명/도장 배치 모드 · 클릭하거나 드래그해 배치하세요 (Shift 자유 비율 · ESC로 취소)"));
             modeBanner->setVisible(true);
         } else {
             if (hasPendingStamp) {
@@ -618,8 +618,8 @@ struct EditorWindow::Impl {
                 spanCache.clear();
                 commitRecoveryAndDirty(prefix(cursor));
                 self->statusBar()->showMessage(
-                    nextCursor == 0 ? QStringLiteral("원본 상태로 되돌렸습니다.")
-                                    : QStringLiteral("작업 %1/%2").arg(cursor).arg(history.size()),
+                    nextCursor == 0 ? trKo("원본 상태로 되돌렸습니다.")
+                                    : trKo("작업 %1/%2").arg(cursor).arg(history.size()),
                     2000);
                 if (reader->canvas()->editOverlayMode() == Dx12Canvas::EditOverlayMode::ArrangeObjects) {
                     refreshEditorObjects();
@@ -693,7 +693,7 @@ struct EditorWindow::Impl {
         busy = false;
         if (!savedOk) {
             updateTitleAndState();
-            warn(err.isEmpty() ? QStringLiteral("문서를 저장할 수 없습니다.") : err);
+            warn(err.isEmpty() ? trKo("문서를 저장할 수 없습니다.") : err);
             return false;
         }
         savedOps = prefix(cursor);
@@ -702,7 +702,7 @@ struct EditorWindow::Impl {
         QFile::remove(recoveryPath);
         updateTitleAndState();
         if (opts.onSavedInPlace) opts.onSavedInPlace();
-        self->statusBar()->showMessage(QStringLiteral("문서를 저장했습니다."), 3000);
+        self->statusBar()->showMessage(trKo("문서를 저장했습니다."), 3000);
         return true;
     }
 
@@ -712,7 +712,7 @@ struct EditorWindow::Impl {
         if (dest.isEmpty()) return;
         if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
         if (QFileInfo(dest) == QFileInfo(opts.pdfPath)) {
-            warn(QStringLiteral("원본과 다른 파일을 선택하세요."));
+            warn(trKo("원본과 다른 파일을 선택하세요."));
             return;
         }
         QFile src(currentPdf);
@@ -724,7 +724,7 @@ struct EditorWindow::Impl {
         while (!src.atEnd()) {
             const QByteArray block = src.read(1048576);
             if (block.isEmpty() || dst.write(block) != block.size()) {
-                warn(QStringLiteral("복사 오류가 발생했습니다."));
+                warn(trKo("복사 오류가 발생했습니다."));
                 return;
             }
         }
@@ -737,12 +737,12 @@ struct EditorWindow::Impl {
         dirty = false;
         QFile::remove(recoveryPath);
         updateTitleAndState();
-        self->statusBar()->showMessage(QStringLiteral("저장했습니다: %1").arg(QFileInfo(dest).fileName()), 3500);
+        self->statusBar()->showMessage(trKo("저장했습니다: %1").arg(QFileInfo(dest).fileName()), 3500);
     }
 
     void openCropDialog(int page, double initL, double initT, double initR, double initB) {
         QDialog d(self);
-        styleSubDialog(d, darkTheme, QStringLiteral("여백 자르기"));
+        styleSubDialog(d, darkTheme, trKo("여백 자르기"));
         auto* f = new QFormLayout(&d);
         f->setContentsMargins(16, 16, 16, 14);
         f->setSpacing(10);
@@ -755,20 +755,20 @@ struct EditorWindow::Impl {
             spins[i]->setValue(qBound(0.0, vals[i], 48.0));
             spins[i]->setSuffix(QStringLiteral(" %"));
         }
-        auto* allChk = new QCheckBox(QStringLiteral("모든 페이지에 적용"), &d);
-        f->addRow(QStringLiteral("왼쪽 제거"), spins[0]);
-        f->addRow(QStringLiteral("위쪽 제거"), spins[1]);
-        f->addRow(QStringLiteral("오른쪽 제거"), spins[2]);
-        f->addRow(QStringLiteral("아래쪽 제거"), spins[3]);
+        auto* allChk = new QCheckBox(trKo("모든 페이지에 적용"), &d);
+        f->addRow(trKo("왼쪽 제거"), spins[0]);
+        f->addRow(trKo("위쪽 제거"), spins[1]);
+        f->addRow(trKo("오른쪽 제거"), spins[2]);
+        f->addRow(trKo("아래쪽 제거"), spins[3]);
         f->addRow(allChk);
-        f->addRow(makeAccentButtons(d, QStringLiteral("자르기")));
+        f->addRow(makeAccentButtons(d, trKo("자르기")));
         if (d.exec() != QDialog::Accepted) return;
         const double f0 = spins[0]->value() / 100.0;
         const double f1 = spins[1]->value() / 100.0;
         const double f2 = 1.0 - spins[2]->value() / 100.0;
         const double f3 = 1.0 - spins[3]->value() / 100.0;
         if (f0 >= f2 || f1 >= f3) {
-            warn(QStringLiteral("자를 여백이 너무 큽니다."));
+            warn(trKo("자를 여백이 너무 큽니다."));
             return;
         }
         applySingleOp(QJsonObject{
@@ -784,11 +784,11 @@ struct EditorWindow::Impl {
         updatingObjSpins = true;
         if (objInfoLabel) {
             if (!hasSel) {
-                objInfoLabel->setText(QStringLiteral("페이지 위의 이미지나 사각형을 선택하세요."));
+                objInfoLabel->setText(trKo("페이지 위의 이미지나 사각형을 선택하세요."));
             } else {
                 const QString kindLbl = (obj.kind == QLatin1String("rectangle"))
-                                            ? QStringLiteral("사각형 개체")
-                                            : (obj.existing ? QStringLiteral("기존 PDF 이미지") : QStringLiteral("이미지 개체"));
+                                            ? trKo("사각형 개체")
+                                            : (obj.existing ? trKo("기존 PDF 이미지") : trKo("이미지 개체"));
                 objInfoLabel->setText(kindLbl);
             }
         }
@@ -942,7 +942,7 @@ struct EditorWindow::Impl {
         auto* edit = new QLineEdit(initialText, canvas);
         inlineEdit = edit;
         edit->setObjectName(QStringLiteral("inlineCanvasTextEdit"));
-        edit->setPlaceholderText(QStringLiteral("내용 입력 (Enter: 적용, Esc: 취소)"));
+        edit->setPlaceholderText(trKo("내용 입력 (Enter: 적용, Esc: 취소)"));
         edit->setStyleSheet(
             QStringLiteral("QLineEdit { background: %1; color: %2; border: 1.5px solid #0f6cbd; "
                            "border-radius: 3px; padding: 1px 4px; }")
@@ -973,11 +973,11 @@ struct EditorWindow::Impl {
 
         auto* fontCombo = new QComboBox(bar);
         inlineFontCombo = fontCombo;
-        fontCombo->addItem(QStringLiteral("기본(한글)"), QStringLiteral("korea"));
+        fontCombo->addItem(trKo("기본(한글)"), QStringLiteral("korea"));
         fontCombo->addItem(QStringLiteral("Helvetica"), QStringLiteral("helv"));
         fontCombo->addItem(QStringLiteral("Times"), QStringLiteral("tiro"));
         fontCombo->addItem(QStringLiteral("Courier"), QStringLiteral("cour"));
-        fontCombo->addItem(QStringLiteral("파일 선택…"), QStringLiteral("custom"));
+        fontCombo->addItem(trKo("파일 선택…"), QStringLiteral("custom"));
         fontCombo->setFixedWidth(104);
         QObject::connect(fontCombo, qOverload<int>(&QComboBox::activated), self, [this, fontCombo]() {
             if (fontCombo->currentData().toString() != QLatin1String("custom")) {
@@ -986,7 +986,7 @@ struct EditorWindow::Impl {
                 return;
             }
             const QString fp = QFileDialog::getOpenFileName(
-                self, QStringLiteral("글꼴 파일 선택"), QString(), QStringLiteral("Fonts (*.ttf *.otf)"));
+                self, trKo("글꼴 파일 선택"), QString(), QStringLiteral("Fonts (*.ttf *.otf)"));
             if (!fp.isEmpty()) {
                 inlineCustomFontFile = fp;
                 fontCombo->setItemText(fontCombo->currentIndex(), QFileInfo(fp).fileName());
@@ -1007,11 +1007,11 @@ struct EditorWindow::Impl {
         auto* colorBtn = new QToolButton(bar);
         inlineColorBtn = colorBtn;
         colorBtn->setFixedSize(22, 22);
-        colorBtn->setToolTip(QStringLiteral("글자 색상 선택"));
+        colorBtn->setToolTip(trKo("글자 색상 선택"));
         colorBtn->setStyleSheet(QStringLiteral("QToolButton { background: %1; border: 1px solid %2; border-radius: 3px; }")
                                     .arg(inlineColor.name(), barBorder));
         QObject::connect(colorBtn, &QToolButton::clicked, self, [this, colorBtn, barBorder]() {
-            const QColor c = QColorDialog::getColor(inlineColor, self, QStringLiteral("글자 색상 선택"));
+            const QColor c = QColorDialog::getColor(inlineColor, self, trKo("글자 색상 선택"));
             if (c.isValid()) {
                 inlineColor = c;
                 colorBtn->setStyleSheet(
@@ -1022,7 +1022,7 @@ struct EditorWindow::Impl {
         });
 
         auto* cleanBgChk = new QCheckBox(
-            inlineIsReplace ? QStringLiteral("배경 정리") : QStringLiteral("흰 배경"), bar);
+            inlineIsReplace ? trKo("배경 정리") : trKo("흰 배경"), bar);
         inlineCleanBgChk = cleanBgChk;
         cleanBgChk->setChecked(isScanned);
 
@@ -1082,7 +1082,7 @@ struct EditorWindow::Impl {
         if (bestIdx < 0) {
             if (showMissBanner && modeBannerLabel && modeBanner) {
                 modeBannerLabel->setText(
-                    QStringLiteral("클릭한 위치에 편집할 텍스트가 없습니다. 글자 위를 클릭해 주세요 (ESC로 해제)"));
+                    trKo("클릭한 위치에 편집할 텍스트가 없습니다. 글자 위를 클릭해 주세요 (ESC로 해제)"));
                 modeBanner->setVisible(true);
             }
             return;
@@ -1105,7 +1105,7 @@ struct EditorWindow::Impl {
         const bool isScanned = obj.value(QStringLiteral("is_scanned")).toBool(false);
 
         QDialog d(self);
-        styleSubDialog(d, darkTheme, QStringLiteral("텍스트 수정"), 420);
+        styleSubDialog(d, darkTheme, trKo("텍스트 수정"), 420);
         auto* f = new QFormLayout(&d);
         f->setContentsMargins(16, 16, 16, 14);
         f->setSpacing(10);
@@ -1115,12 +1115,12 @@ struct EditorWindow::Impl {
         sizeSpin->setRange(4.0, 200.0);
         sizeSpin->setValue(origSize);
         sizeSpin->setSuffix(QStringLiteral(" pt"));
-        auto* cleanBgChk = new QCheckBox(QStringLiteral("스캔본 배경 정리 (주변 배경색으로 기존 이미지 글자 덮기)"), &d);
+        auto* cleanBgChk = new QCheckBox(trKo("스캔본 배경 정리 (주변 배경색으로 기존 이미지 글자 덮기)"), &d);
         cleanBgChk->setChecked(isScanned);
-        f->addRow(QStringLiteral("새 내용"), textEdit);
-        f->addRow(QStringLiteral("글자 크기"), sizeSpin);
+        f->addRow(trKo("새 내용"), textEdit);
+        f->addRow(trKo("글자 크기"), sizeSpin);
         f->addRow(cleanBgChk);
-        f->addRow(makeAccentButtons(d, QStringLiteral("수정")));
+        f->addRow(makeAccentButtons(d, trKo("수정")));
         if (d.exec() != QDialog::Accepted) return;
         if (textEdit->text() == original && qAbs(sizeSpin->value() - origSize) < 0.05 &&
             cleanBgChk->isChecked() == isScanned && !isScanned) {
@@ -1152,15 +1152,15 @@ struct EditorWindow::Impl {
         auto* ySpin = new QDoubleSpinBox(&d);
         xSpin->setRange(0.0, 100000.0); xSpin->setDecimals(1); xSpin->setValue(x); xSpin->setSuffix(QStringLiteral(" pt"));
         ySpin->setRange(0.0, 100000.0); ySpin->setDecimals(1); ySpin->setValue(y); ySpin->setSuffix(QStringLiteral(" pt"));
-        auto* bgChk = new QCheckBox(QStringLiteral("배경 흰색으로 덮기 (스캔본 위에 쓰기)"), &d);
-        f->addRow(QStringLiteral("내용"), textEdit);
-        f->addRow(QStringLiteral("글자 크기"), sizeSpin);
+        auto* bgChk = new QCheckBox(trKo("배경 흰색으로 덮기 (스캔본 위에 쓰기)"), &d);
+        f->addRow(trKo("내용"), textEdit);
+        f->addRow(trKo("글자 크기"), sizeSpin);
         if (showCoords) {
-            f->addRow(QStringLiteral("가로 위치 (X)"), xSpin);
-            f->addRow(QStringLiteral("세로 위치 (Y)"), ySpin);
+            f->addRow(trKo("가로 위치 (X)"), xSpin);
+            f->addRow(trKo("세로 위치 (Y)"), ySpin);
         }
         f->addRow(bgChk);
-        f->addRow(makeAccentButtons(d, QStringLiteral("추가")));
+        f->addRow(makeAccentButtons(d, trKo("추가")));
         textEdit->setFocus();
         if (d.exec() != QDialog::Accepted || textEdit->text().isEmpty()) return;
         QJsonObject op{
@@ -1179,7 +1179,7 @@ struct EditorWindow::Impl {
 
     void openCanvasBleedDialog() {
         QDialog d(self);
-        styleSubDialog(d, darkTheme, QStringLiteral("캔버스 크기 및 도련 설정"), 380);
+        styleSubDialog(d, darkTheme, trKo("캔버스 크기 및 도련 설정"), 380);
         auto* f = new QFormLayout(&d);
         f->setContentsMargins(16, 16, 16, 14);
         f->setSpacing(10);
@@ -1194,21 +1194,21 @@ struct EditorWindow::Impl {
         wSpin->setRange(20, 2000); wSpin->setValue(210); wSpin->setSuffix(QStringLiteral(" mm"));
         hSpin->setRange(20, 2000); hSpin->setValue(297); hSpin->setSuffix(QStringLiteral(" mm"));
         bleedSpin->setRange(0, 50); bleedSpin->setValue(3.0); bleedSpin->setSuffix(QStringLiteral(" mm"));
-        auto* applySize = new QCheckBox(QStringLiteral("캔버스 크기 변경"), &d);
+        auto* applySize = new QCheckBox(trKo("캔버스 크기 변경"), &d);
         applySize->setChecked(true);
-        auto* applyBleed = new QCheckBox(QStringLiteral("도련 여백 추가"), &d);
-        auto* allChk = new QCheckBox(QStringLiteral("모든 페이지에 적용"), &d);
+        auto* applyBleed = new QCheckBox(trKo("도련 여백 추가"), &d);
+        auto* allChk = new QCheckBox(trKo("모든 페이지에 적용"), &d);
         QObject::connect(preset, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, [&]() {
             const QSizeF mm = preset->currentData().toSizeF();
             wSpin->setValue(mm.width());
             hSpin->setValue(mm.height());
         });
-        f->addRow(QStringLiteral("프리셋"), preset);
+        f->addRow(trKo("프리셋"), preset);
         f->addRow(applySize);
-        f->addRow(QStringLiteral("너비"), wSpin);
-        f->addRow(QStringLiteral("높이"), hSpin);
+        f->addRow(trKo("너비"), wSpin);
+        f->addRow(trKo("높이"), hSpin);
         f->addRow(applyBleed);
-        f->addRow(QStringLiteral("사방 도련"), bleedSpin);
+        f->addRow(trKo("사방 도련"), bleedSpin);
         f->addRow(allChk);
         f->addRow(makeAccentButtons(d));
         if (d.exec() != QDialog::Accepted) return;
@@ -1237,27 +1237,27 @@ struct EditorWindow::Impl {
 
     void openBindingGuidesDialog() {
         QDialog d(self);
-        styleSubDialog(d, darkTheme, QStringLiteral("제본/접지 안내선 추가"), 380);
+        styleSubDialog(d, darkTheme, trKo("제본/접지 안내선 추가"), 380);
         auto* f = new QFormLayout(&d);
         f->setContentsMargins(16, 16, 16, 14);
         f->setSpacing(10);
         auto* edgeCombo = new QComboBox(&d);
-        edgeCombo->addItem(QStringLiteral("왼쪽 기준"), QStringLiteral("left"));
-        edgeCombo->addItem(QStringLiteral("오른쪽 기준"), QStringLiteral("right"));
-        edgeCombo->addItem(QStringLiteral("위쪽 기준"), QStringLiteral("top"));
-        edgeCombo->addItem(QStringLiteral("아래쪽 기준"), QStringLiteral("bottom"));
-        edgeCombo->addItem(QStringLiteral("세로 중앙"), QStringLiteral("vertical-center"));
-        edgeCombo->addItem(QStringLiteral("가로 중앙"), QStringLiteral("horizontal-center"));
+        edgeCombo->addItem(trKo("왼쪽 기준"), QStringLiteral("left"));
+        edgeCombo->addItem(trKo("오른쪽 기준"), QStringLiteral("right"));
+        edgeCombo->addItem(trKo("위쪽 기준"), QStringLiteral("top"));
+        edgeCombo->addItem(trKo("아래쪽 기준"), QStringLiteral("bottom"));
+        edgeCombo->addItem(trKo("세로 중앙"), QStringLiteral("vertical-center"));
+        edgeCombo->addItem(trKo("가로 중앙"), QStringLiteral("horizontal-center"));
         auto* offsetSpin = new QDoubleSpinBox(&d);
         offsetSpin->setRange(0.0, 200.0); offsetSpin->setValue(15.0); offsetSpin->setSuffix(QStringLiteral(" mm"));
         auto* insetSpin = new QDoubleSpinBox(&d);
         insetSpin->setRange(0.0, 100.0); insetSpin->setValue(5.0); insetSpin->setSuffix(QStringLiteral(" mm"));
-        auto* dashedChk = new QCheckBox(QStringLiteral("점선으로 그리기"), &d); dashedChk->setChecked(true);
-        auto* mirrorChk = new QCheckBox(QStringLiteral("홀/짝수 페이지 좌우 대칭"), &d);
-        auto* allChk = new QCheckBox(QStringLiteral("모든 페이지에 적용"), &d); allChk->setChecked(true);
-        f->addRow(QStringLiteral("위치"), edgeCombo);
-        f->addRow(QStringLiteral("가장자리 거리"), offsetSpin);
-        f->addRow(QStringLiteral("끝 여백"), insetSpin);
+        auto* dashedChk = new QCheckBox(trKo("점선으로 그리기"), &d); dashedChk->setChecked(true);
+        auto* mirrorChk = new QCheckBox(trKo("홀/짝수 페이지 좌우 대칭"), &d);
+        auto* allChk = new QCheckBox(trKo("모든 페이지에 적용"), &d); allChk->setChecked(true);
+        f->addRow(trKo("위치"), edgeCombo);
+        f->addRow(trKo("가장자리 거리"), offsetSpin);
+        f->addRow(trKo("끝 여백"), insetSpin);
         f->addRow(dashedChk);
         f->addRow(mirrorChk);
         f->addRow(allChk);
@@ -1285,11 +1285,11 @@ struct EditorWindow::Impl {
         auto* sizeSpin = new QSpinBox(&d); sizeSpin->setRange(8, 200); sizeSpin->setValue(42); sizeSpin->setSuffix(QStringLiteral(" pt"));
         auto* opSpin = new QSpinBox(&d); opSpin->setRange(5, 100); opSpin->setValue(20); opSpin->setSuffix(QStringLiteral(" %"));
         auto* angleSpin = new QSpinBox(&d); angleSpin->setRange(-90, 90); angleSpin->setValue(-35); angleSpin->setSuffix(QStringLiteral("°"));
-        auto* allChk = new QCheckBox(QStringLiteral("모든 페이지에 적용"), &d); allChk->setChecked(true);
-        f->addRow(QStringLiteral("문구"), textEdit);
-        f->addRow(QStringLiteral("글자 크기"), sizeSpin);
-        f->addRow(QStringLiteral("투명도"), opSpin);
-        f->addRow(QStringLiteral("각도"), angleSpin);
+        auto* allChk = new QCheckBox(trKo("모든 페이지에 적용"), &d); allChk->setChecked(true);
+        f->addRow(trKo("문구"), textEdit);
+        f->addRow(trKo("글자 크기"), sizeSpin);
+        f->addRow(trKo("투명도"), opSpin);
+        f->addRow(trKo("각도"), angleSpin);
         f->addRow(allChk);
         f->addRow(makeAccentButtons(d));
         if (d.exec() != QDialog::Accepted || textEdit->text().trimmed().isEmpty()) return;
@@ -1313,7 +1313,7 @@ struct EditorWindow::Impl {
             return;
         }
         if (spans.isEmpty()) {
-            warn(QStringLiteral("편집 가능한 텍스트가 없습니다."));
+            warn(trKo("편집 가능한 텍스트가 없습니다."));
             return;
         }
         QStringList labels;
@@ -1327,7 +1327,7 @@ struct EditorWindow::Impl {
         }
         bool ok = false;
         const QString picked = QInputDialog::getItem(
-            self, QStringLiteral("텍스트 수정"), QStringLiteral("원문"), labels, 0, false, &ok);
+            self, trKo("텍스트 수정"), trKo("원문"), labels, 0, false, &ok);
         if (!ok) return;
         const int idx = labels.indexOf(picked);
         if (idx >= 0) {
@@ -1353,7 +1353,7 @@ struct EditorWindow::Impl {
             QString err;
             reader->reloadEditedPdf(currentPdf, -1, &err);
             updateTitleAndState();
-            self->statusBar()->showMessage(QStringLiteral("페이지 구성이 반영되었습니다. Ctrl+S로 저장하세요."), 4000);
+            self->statusBar()->showMessage(trKo("페이지 구성이 반영되었습니다. Ctrl+S로 저장하세요."), 4000);
         }, QFileInfo(opts.pdfPath).fileName());
     }
 
@@ -1374,7 +1374,7 @@ struct EditorWindow::Impl {
         bannerLayout->setSpacing(8);
         modeBannerLabel = new QLabel(modeBanner);
         modeBannerClose = new QToolButton(modeBanner);
-        modeBannerClose->setText(QStringLiteral("해제"));
+        modeBannerClose->setText(trKo("해제"));
         modeBannerClose->setCursor(Qt::PointingHandCursor);
         QObject::connect(modeBannerClose, &QToolButton::clicked, self, [this]() {
             reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
@@ -1401,11 +1401,11 @@ struct EditorWindow::Impl {
         auto* opLayout = new QVBoxLayout(objectPanel);
         opLayout->setContentsMargins(12, 12, 12, 12);
         opLayout->setSpacing(8);
-        auto* opTitle = new QLabel(QStringLiteral("<b>개체 속성</b>"), objectPanel);
-        objInfoLabel = new QLabel(QStringLiteral("페이지 위의 이미지나 사각형을 선택하세요."), objectPanel);
+        auto* opTitle = new QLabel(trKo("<b>개체 속성</b>"), objectPanel);
+        objInfoLabel = new QLabel(trKo("페이지 위의 이미지나 사각형을 선택하세요."), objectPanel);
         objInfoLabel->setWordWrap(true);
         objInfoLabel->setProperty("role", QStringLiteral("secondary"));
-        objSnapCheck = new QCheckBox(QStringLiteral("자석 정렬 안내선"), objectPanel);
+        objSnapCheck = new QCheckBox(trKo("자석 정렬 안내선"), objectPanel);
         objSnapCheck->setChecked(true);
         QObject::connect(objSnapCheck, &QCheckBox::toggled, self, [this](bool on) {
             reader->canvas()->setObjectSnapping(on);
@@ -1417,14 +1417,15 @@ struct EditorWindow::Impl {
         });
         auto* geomForm = new QFormLayout();
         geomForm->setSpacing(6);
-        const char* labels[4] = {"X (mm)", "Y (mm)", "너비 (mm)", "높이 (mm)"};
+        const QString labels[4] = {QStringLiteral("X (mm)"), QStringLiteral("Y (mm)"),
+                                   trKo("너비 (mm)"), trKo("높이 (mm)")};
         for (int i = 0; i < 4; ++i) {
             objSpins[i] = new QDoubleSpinBox(objectPanel);
             objSpins[i]->setDecimals(2);
             objSpins[i]->setRange(i >= 2 ? 1.0 : -10000.0, 10000.0);
             objSpins[i]->setKeyboardTracking(false);
             objSpins[i]->setEnabled(false);
-            geomForm->addRow(QString::fromUtf8(labels[i]), objSpins[i]);
+            geomForm->addRow(labels[i], objSpins[i]);
             QObject::connect(objSpins[i], qOverload<double>(&QDoubleSpinBox::valueChanged), self, [this](double) {
                 if (updatingObjSpins || selectedObj.id.isEmpty()) return;
                 const QRectF r(objSpins[0]->value() * kMmToPt,
@@ -1439,9 +1440,9 @@ struct EditorWindow::Impl {
                 }, reader->canvas()->currentPage());
             });
         }
-        auto* btnAddRect = new QPushButton(fluentIcon(QStringLiteral("rectangle")), QStringLiteral("사각형 추가"), objectPanel);
-        auto* btnAddImg = new QPushButton(fluentIcon(QStringLiteral("image")), QStringLiteral("이미지 배치…"), objectPanel);
-        objDeleteBtn = new QPushButton(fluentIcon(QStringLiteral("delete")), QStringLiteral("선택 개체 삭제"), objectPanel);
+        auto* btnAddRect = new QPushButton(fluentIcon(QStringLiteral("rectangle")), trKo("사각형 추가"), objectPanel);
+        auto* btnAddImg = new QPushButton(fluentIcon(QStringLiteral("image")), trKo("이미지 배치…"), objectPanel);
+        objDeleteBtn = new QPushButton(fluentIcon(QStringLiteral("delete")), trKo("선택 개체 삭제"), objectPanel);
         objDeleteBtn->setEnabled(false);
         QObject::connect(btnAddRect, &QPushButton::clicked, self, [this]() {
             if (addRectObjAct) addRectObjAct->trigger();
@@ -1473,7 +1474,7 @@ struct EditorWindow::Impl {
         self->setCentralWidget(central);
 
         // 3. Actions
-        backToReaderAct = new QAction(fluentIcon(QStringLiteral("back")), QStringLiteral("리더로 돌아가기"), self);
+        backToReaderAct = new QAction(fluentIcon(QStringLiteral("back")), trKo("리더로 돌아가기"), self);
         backToReaderAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_W));
         backToReaderAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(backToReaderAct, &QAction::triggered, self, [this]() {
@@ -1488,22 +1489,22 @@ struct EditorWindow::Impl {
 
         saveAct = new QAction(fluentIcon(QStringLiteral("save")), trKo("저장"), self);
         saveAct->setShortcut(QKeySequence::Save);
-        saveAct->setToolTip(QStringLiteral("원본 파일에 변경 사항 저장 (Ctrl+S)"));
+        saveAct->setToolTip(trKo("원본 파일에 변경 사항 저장 (Ctrl+S)"));
         QObject::connect(saveAct, &QAction::triggered, self, [this]() { saveInPlace(); });
 
         saveAsAct = new QAction(trKo("다른 이름으로 저장..."), self);
         saveAsAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
         QObject::connect(saveAsAct, &QAction::triggered, self, [this]() { saveAs(); });
 
-        savePdfAAct = new QAction(QStringLiteral("PDF/A로 저장..."), self);
+        savePdfAAct = new QAction(trKo("PDF/A로 저장..."), self);
         QObject::connect(savePdfAAct, &QAction::triggered, self, [this]() {
             const QString out = showSavePdfADialog(self, currentPdf, opts.pdfPath);
             if (!out.isEmpty()) {
-                self->statusBar()->showMessage(QStringLiteral("PDF/A-2b로 저장했습니다."), 3000);
+                self->statusBar()->showMessage(trKo("PDF/A-2b로 저장했습니다."), 3000);
             }
         });
 
-        saveOptionsAct = new QAction(QStringLiteral("옵션 저장 (메타데이터/이미지화)..."), self);
+        saveOptionsAct = new QAction(trKo("옵션 저장 (메타데이터/이미지화)..."), self);
         QObject::connect(saveOptionsAct, &QAction::triggered, self, [this]() {
             showSaveOptionsDialog(self, currentPdf, QJsonArray{}, opts.pdfPath);
         });
@@ -1516,7 +1517,7 @@ struct EditorWindow::Impl {
         redoAct->setShortcut(QKeySequence::Redo);
         QObject::connect(redoAct, &QAction::triggered, self, [this]() { jumpToCursor(cursor + 1); });
 
-        selectToolAct = new QAction(fluentIcon(QStringLiteral("text_select")), QStringLiteral("텍스트 선택"), self);
+        selectToolAct = new QAction(fluentIcon(QStringLiteral("text_select")), trKo("텍스트 선택"), self);
         selectToolAct->setCheckable(true);
         QObject::connect(selectToolAct, &QAction::triggered, self, [this]() {
             reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
@@ -1532,9 +1533,9 @@ struct EditorWindow::Impl {
             syncModeBanner(Dx12Canvas::EditOverlayMode::None);
         });
 
-        clickTextAct = new QAction(fluentIcon(QStringLiteral("edit_text")), QStringLiteral("텍스트 수정"), self);
+        clickTextAct = new QAction(fluentIcon(QStringLiteral("edit_text")), trKo("텍스트 수정"), self);
         clickTextAct->setCheckable(true);
-        clickTextAct->setToolTip(QStringLiteral("페이지 위 글자를 클릭해 바로 수정"));
+        clickTextAct->setToolTip(trKo("페이지 위 글자를 클릭해 바로 수정"));
         QObject::connect(clickTextAct, &QAction::triggered, self, [this](bool on) {
             reader->canvas()->setEditOverlayMode(
                 on ? Dx12Canvas::EditOverlayMode::ClickText : Dx12Canvas::EditOverlayMode::None);
@@ -1542,29 +1543,29 @@ struct EditorWindow::Impl {
 
         addTextAct = new QAction(fluentIcon(QStringLiteral("add_text")), trKo("텍스트 추가"), self);
         addTextAct->setCheckable(true);
-        addTextAct->setToolTip(QStringLiteral("원하는 위치를 클릭해 새 텍스트 추가"));
+        addTextAct->setToolTip(trKo("원하는 위치를 클릭해 새 텍스트 추가"));
         QObject::connect(addTextAct, &QAction::triggered, self, [this](bool on) {
             reader->canvas()->setEditOverlayMode(
                 on ? Dx12Canvas::EditOverlayMode::AddText : Dx12Canvas::EditOverlayMode::None);
         });
 
-        dragCropAct = new QAction(fluentIcon(QStringLiteral("crop")), QStringLiteral("여백 자르기"), self);
+        dragCropAct = new QAction(fluentIcon(QStringLiteral("crop")), trKo("여백 자르기"), self);
         dragCropAct->setCheckable(true);
-        dragCropAct->setToolTip(QStringLiteral("마우스로 영역을 드래그해 여백 자르기"));
+        dragCropAct->setToolTip(trKo("마우스로 영역을 드래그해 여백 자르기"));
         QObject::connect(dragCropAct, &QAction::triggered, self, [this](bool on) {
             reader->canvas()->setEditOverlayMode(
                 on ? Dx12Canvas::EditOverlayMode::DragCrop : Dx12Canvas::EditOverlayMode::None);
         });
 
-        arrangeObjAct = new QAction(fluentIcon(QStringLiteral("object_select")), QStringLiteral("개체 배치"), self);
+        arrangeObjAct = new QAction(fluentIcon(QStringLiteral("object_select")), trKo("개체 배치"), self);
         arrangeObjAct->setCheckable(true);
-        arrangeObjAct->setToolTip(QStringLiteral("기존 PDF 이미지·추가한 개체 선택, 이동, 크기 조절 및 자석 정렬"));
+        arrangeObjAct->setToolTip(trKo("기존 PDF 이미지·추가한 개체 선택, 이동, 크기 조절 및 자석 정렬"));
         QObject::connect(arrangeObjAct, &QAction::triggered, self, [this](bool on) {
             reader->canvas()->setEditOverlayMode(
                 on ? Dx12Canvas::EditOverlayMode::ArrangeObjects : Dx12Canvas::EditOverlayMode::None);
         });
 
-        addRectObjAct = new QAction(fluentIcon(QStringLiteral("rectangle")), QStringLiteral("사각형 추가"), self);
+        addRectObjAct = new QAction(fluentIcon(QStringLiteral("rectangle")), trKo("사각형 추가"), self);
         QObject::connect(addRectObjAct, &QAction::triggered, self, [this]() {
             const int page = reader->canvas()->currentPage();
             const QSizeF ps = reader->canvas()->pageSize(page);
@@ -1584,14 +1585,14 @@ struct EditorWindow::Impl {
             reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::ArrangeObjects);
         });
 
-        addImgObjAct = new QAction(fluentIcon(QStringLiteral("image")), QStringLiteral("이미지 배치…"), self);
+        addImgObjAct = new QAction(fluentIcon(QStringLiteral("image")), trKo("이미지 배치…"), self);
         QObject::connect(addImgObjAct, &QAction::triggered, self, [this]() {
             const QString fp = QFileDialog::getOpenFileName(
-                self, QStringLiteral("배치할 이미지 선택"), QString(),
-                QStringLiteral("이미지 파일 (*.png *.jpg *.jpeg *.bmp *.webp);;모든 파일 (*.*)"));
+                self, trKo("배치할 이미지 선택"), QString(),
+                trKo("이미지 파일 (*.png *.jpg *.jpeg *.bmp *.webp);;모든 파일 (*.*)"));
             if (fp.isEmpty()) return;
             QImage img(fp);
-            if (img.isNull()) { warn(QStringLiteral("이미지를 열 수 없습니다.")); return; }
+            if (img.isNull()) { warn(trKo("이미지를 열 수 없습니다.")); return; }
             QByteArray pngBytes;
             QBuffer buf(&pngBytes);
             buf.open(QIODevice::WriteOnly);
@@ -1615,7 +1616,7 @@ struct EditorWindow::Impl {
             reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::ArrangeObjects);
         });
 
-        snapToggleAct = new QAction(fluentIcon(QStringLiteral("magnet")), QStringLiteral("자석 정렬"), self);
+        snapToggleAct = new QAction(fluentIcon(QStringLiteral("magnet")), trKo("자석 정렬"), self);
         snapToggleAct->setCheckable(true);
         snapToggleAct->setChecked(true);
         QObject::connect(snapToggleAct, &QAction::toggled, self, [this](bool on) {
@@ -1627,9 +1628,9 @@ struct EditorWindow::Impl {
             }
         });
 
-        stampAct = new QAction(fluentIcon(QStringLiteral("signature")), QStringLiteral("서명/도장"), self);
+        stampAct = new QAction(fluentIcon(QStringLiteral("signature")), trKo("서명/도장"), self);
         stampAct->setCheckable(true);
-        stampAct->setToolTip(QStringLiteral("서명 또는 도장을 그려서 배치하거나 이미지로 삽입"));
+        stampAct->setToolTip(trKo("서명 또는 도장을 그려서 배치하거나 이미지로 삽입"));
         QObject::connect(stampAct, &QAction::triggered, self, [this](bool on) {
             if (!on) {
                 reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
@@ -1647,21 +1648,21 @@ struct EditorWindow::Impl {
         pageOrganizerAct = new QAction(fluentIcon(QStringLiteral("pages")), trKo("페이지 구성"), self);
         QObject::connect(pageOrganizerAct, &QAction::triggered, self, [this]() { openPageOrganizer(); });
 
-        cropDialogAct = new QAction(fluentIcon(QStringLiteral("crop")), QStringLiteral("여백 자르기 (수치 입력)..."), self);
+        cropDialogAct = new QAction(fluentIcon(QStringLiteral("crop")), trKo("여백 자르기 (수치 입력)..."), self);
         QObject::connect(cropDialogAct, &QAction::triggered, self, [this]() {
             openCropDialog(reader->canvas()->currentPage(), 5.0, 5.0, 5.0, 5.0);
         });
 
-        canvasBleedAct = new QAction(QStringLiteral("캔버스 크기 / 도련..."), self);
+        canvasBleedAct = new QAction(trKo("캔버스 크기 / 도련..."), self);
         QObject::connect(canvasBleedAct, &QAction::triggered, self, [this]() { openCanvasBleedDialog(); });
 
-        bindingGuidesAct = new QAction(QStringLiteral("제본 / 접지 안내선..."), self);
+        bindingGuidesAct = new QAction(trKo("제본 / 접지 안내선..."), self);
         QObject::connect(bindingGuidesAct, &QAction::triggered, self, [this]() { openBindingGuidesDialog(); });
 
         watermarkAct = new QAction(trKo("워터마크 추가..."), self);
         QObject::connect(watermarkAct, &QAction::triggered, self, [this]() { openWatermarkDialog(); });
 
-        fullOcrAct = new QAction(fluentIcon(QStringLiteral("ocr")), QStringLiteral("문서 OCR..."), self);
+        fullOcrAct = new QAction(fluentIcon(QStringLiteral("ocr")), trKo("문서 OCR..."), self);
         QObject::connect(fullOcrAct, &QAction::triggered, self, [this]() {
             showFullOcrDialog(self, currentPdf, reader->canvas()->pageCount(), reader->canvas()->currentPage(),
                               [this](const QJsonArray& ocrOps) {
@@ -1672,10 +1673,10 @@ struct EditorWindow::Impl {
                               QFileInfo(opts.pdfPath).fileName());
         });
 
-        replaceListAct = new QAction(QStringLiteral("목록에서 텍스트 수정..."), self);
+        replaceListAct = new QAction(trKo("목록에서 텍스트 수정..."), self);
         QObject::connect(replaceListAct, &QAction::triggered, self, [this]() { openReplaceListDialog(); });
 
-        auto* addTextAtDialogAct = new QAction(QStringLiteral("좌표 지정 텍스트 추가..."), self);
+        auto* addTextAtDialogAct = new QAction(trKo("좌표 지정 텍스트 추가..."), self);
         QObject::connect(addTextAtDialogAct, &QAction::triggered, self, [this]() {
             openAddTextDialog(reader->canvas()->currentPage(), 72.0, 72.0, true);
         });
@@ -1708,15 +1709,15 @@ struct EditorWindow::Impl {
         fitPageAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_9));
         QObject::connect(fitPageAct, &QAction::triggered, self, [this]() { reader->canvas()->fitPage(); });
 
-        actualSizeAct = new QAction(fluentIcon(QStringLiteral("actual_size")), QStringLiteral("실제 크기 (100%)"), self);
+        actualSizeAct = new QAction(fluentIcon(QStringLiteral("actual_size")), trKo("실제 크기 (100%)"), self);
         actualSizeAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_1));
         QObject::connect(actualSizeAct, &QAction::triggered, self, [this]() { reader->canvas()->actualSize(); });
 
-        rotateCcwAct = new QAction(fluentIcon(QStringLiteral("rotate_ccw")), QStringLiteral("왼쪽으로 보기 회전"), self);
+        rotateCcwAct = new QAction(fluentIcon(QStringLiteral("rotate_ccw")), trKo("왼쪽으로 보기 회전"), self);
         rotateCcwAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_BracketLeft));
         QObject::connect(rotateCcwAct, &QAction::triggered, self, [this]() { reader->canvas()->rotateViewCcw(); });
 
-        rotateCwAct = new QAction(fluentIcon(QStringLiteral("rotate_cw")), QStringLiteral("오른쪽으로 보기 회전"), self);
+        rotateCwAct = new QAction(fluentIcon(QStringLiteral("rotate_cw")), trKo("오른쪽으로 보기 회전"), self);
         rotateCwAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_BracketRight));
         QObject::connect(rotateCwAct, &QAction::triggered, self, [this]() { reader->canvas()->rotateViewCw(); });
 
@@ -1745,7 +1746,7 @@ struct EditorWindow::Impl {
         editMenu->addAction(snapToggleAct);
         editMenu->addAction(stampAct);
 
-        auto* toolsMenu = self->menuBar()->addMenu(QStringLiteral("도구(&T)"));
+        auto* toolsMenu = self->menuBar()->addMenu(trKo("도구(&T)"));
         toolsMenu->addAction(pageOrganizerAct);
         toolsMenu->addSeparator();
         toolsMenu->addAction(cropDialogAct);
@@ -1770,7 +1771,7 @@ struct EditorWindow::Impl {
         viewMenu->addAction(rotateCwAct);
 
         // 5. Fluent CommandBar (icon-only consistency matching reader; unified crisp chevron arrows)
-        commandBar = new QToolBar(QStringLiteral("편집 도구"), self);
+        commandBar = new QToolBar(trKo("편집 도구"), self);
         commandBar->setObjectName(QStringLiteral("command_bar"));
         commandBar->setMovable(false);
         commandBar->setFloatable(false);
@@ -1802,7 +1803,7 @@ struct EditorWindow::Impl {
         saveMoreBtn->setIcon(fluentIcon(QStringLiteral("chevron_down"),
                                         darkTheme ? QColor("#ececec") : QColor("#2b2b2b"), 10));
         saveMoreBtn->setIconSize(QSize(10, 10));
-        saveMoreBtn->setToolTip(QStringLiteral("다른 이름으로 저장 / 옵션 저장"));
+        saveMoreBtn->setToolTip(trKo("다른 이름으로 저장 / 옵션 저장"));
         saveMoreBtn->setPopupMode(QToolButton::InstantPopup);
         auto* saveMenu = new QMenu(saveMoreBtn);
         saveMenu->addAction(saveAsAct);
@@ -1834,8 +1835,8 @@ struct EditorWindow::Impl {
         toolsBtn->setIcon(makeIconWithChevron(QStringLiteral("tools"),
                                               darkTheme ? QColor("#ececec") : QColor("#2b2b2b")));
         toolsBtn->setIconSize(QSize(34, 20));
-        toolsBtn->setToolTip(QStringLiteral("문서 도구"));
-        toolsBtn->setAccessibleName(QStringLiteral("문서 도구"));
+        toolsBtn->setToolTip(trKo("문서 도구"));
+        toolsBtn->setAccessibleName(trKo("문서 도구"));
         toolsBtn->setPopupMode(QToolButton::InstantPopup);
         toolsBtn->setMenu(toolsMenu);
         commandBar->addWidget(toolsBtn);
@@ -1850,7 +1851,7 @@ struct EditorWindow::Impl {
         commandBar->addAction(rotateCwAct);
 
         // 6. Fluent StatusBar (matching reader page jump & zoom box!)
-        dirtyStatusLabel = new QLabel(QStringLiteral("저장됨"), self);
+        dirtyStatusLabel = new QLabel(trKo("저장됨"), self);
         dirtyStatusLabel->setProperty("role", QStringLiteral("secondary"));
         dirtyStatusLabel->setContentsMargins(6, 0, 8, 0);
         self->statusBar()->addWidget(dirtyStatusLabel);
@@ -1868,7 +1869,7 @@ struct EditorWindow::Impl {
         pageJumpEdit->setValidator(pageJumpValidator);
         pageJumpEdit->setFixedSize(48, 22);
         pageJumpEdit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        pageJumpEdit->setToolTip(QStringLiteral("페이지 번호를 입력하고 Enter를 누르면 이동합니다"));
+        pageJumpEdit->setToolTip(trKo("페이지 번호를 입력하고 Enter를 누르면 이동합니다"));
         pageJumpEdit->installEventFilter(self);
         QObject::connect(pageJumpEdit, &QLineEdit::returnPressed, self, [this]() {
             const int count = reader->canvas()->pageCount();
@@ -1900,7 +1901,7 @@ struct EditorWindow::Impl {
         zoomStepOutBtn->setAutoRepeat(true);
         zoomStepOutBtn->setFixedSize(22, 22);
         zoomStepOutBtn->setCursor(Qt::PointingHandCursor);
-        zoomStepOutBtn->setToolTip(QStringLiteral("축소 (-1%)"));
+        zoomStepOutBtn->setToolTip(trKo("축소 (-1%)"));
 
         zoomSpin = new QSpinBox(zoomBox);
         zoomSpin->setRange(25, 3200);
@@ -1922,7 +1923,7 @@ struct EditorWindow::Impl {
         zoomStepInBtn->setAutoRepeat(true);
         zoomStepInBtn->setFixedSize(22, 22);
         zoomStepInBtn->setCursor(Qt::PointingHandCursor);
-        zoomStepInBtn->setToolTip(QStringLiteral("확대 (+1%)"));
+        zoomStepInBtn->setToolTip(trKo("확대 (+1%)"));
 
         QObject::connect(zoomStepOutBtn, &QToolButton::clicked, zoomSpin, &QSpinBox::stepDown);
         QObject::connect(zoomStepInBtn, &QToolButton::clicked, zoomSpin, &QSpinBox::stepUp);
@@ -2105,12 +2106,12 @@ EditorWindow::EditorWindow(EditorLaunchOptions options, QWidget* parent)
     setWindowIcon(QApplication::windowIcon());
 
     if (!d_->tmp.isValid()) {
-        d_->warn(QStringLiteral("작업 임시 폴더를 만들 수 없습니다."));
+        d_->warn(trKo("작업 임시 폴더를 만들 수 없습니다."));
         return;
     }
     d_->sourceCopy = d_->tmp.filePath(QStringLiteral("original.pdf"));
     if (!QFile::copy(sourcePath_, d_->sourceCopy)) {
-        d_->warn(QStringLiteral("작업 복사본을 만들 수 없습니다."));
+        d_->warn(trKo("작업 복사본을 만들 수 없습니다."));
         return;
     }
     d_->currentPdf = d_->sourceCopy;
@@ -2181,10 +2182,10 @@ void EditorWindow::showEvent(QShowEvent* event) {
             if (recOps.isEmpty()) return;
             QMessageBox box(this);
             box.setIcon(QMessageBox::Question);
-            box.setWindowTitle(QStringLiteral("편집본 복구"));
-            box.setText(QStringLiteral("이 문서의 저장되지 않은 이전 편집 기록(%1건)을 복구할까요?").arg(recOps.size()));
-            QPushButton* restoreBtn = box.addButton(QStringLiteral("복구"), QMessageBox::AcceptRole);
-            box.addButton(QStringLiteral("건너뛰기"), QMessageBox::RejectRole);
+            box.setWindowTitle(trKo("편집본 복구"));
+            box.setText(trKo("이 문서의 저장되지 않은 이전 편집 기록(%1건)을 복구할까요?").arg(recOps.size()));
+            QPushButton* restoreBtn = box.addButton(trKo("복구"), QMessageBox::AcceptRole);
+            box.addButton(trKo("건너뛰기"), QMessageBox::RejectRole);
             box.setDefaultButton(restoreBtn);
             box.exec();
             if (box.clickedButton() == restoreBtn) {
@@ -2203,11 +2204,11 @@ bool EditorWindow::requestClose() {
     if (d_->dirty) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Question);
-        box.setWindowTitle(QStringLiteral("PDF 편집"));
-        box.setText(QStringLiteral("저장하지 않은 변경 사항이 있습니다.\n문서에 적용하고 편집을 닫을까요?"));
-        QPushButton* applyBtn = box.addButton(QStringLiteral("적용"), QMessageBox::AcceptRole);
-        QPushButton* discardBtn = box.addButton(QStringLiteral("미적용"), QMessageBox::DestructiveRole);
-        QPushButton* cancelBtn = box.addButton(QStringLiteral("취소"), QMessageBox::RejectRole);
+        box.setWindowTitle(trKo("PDF 편집"));
+        box.setText(trKo("저장하지 않은 변경 사항이 있습니다.\n문서에 적용하고 편집을 닫을까요?"));
+        QPushButton* applyBtn = box.addButton(trKo("적용"), QMessageBox::AcceptRole);
+        QPushButton* discardBtn = box.addButton(trKo("미적용"), QMessageBox::DestructiveRole);
+        QPushButton* cancelBtn = box.addButton(trKo("취소"), QMessageBox::RejectRole);
         box.setDefaultButton(applyBtn);
         box.setEscapeButton(cancelBtn);
         box.exec();

@@ -135,7 +135,7 @@ QString readTextAsset(const QString& relativePath) {
 
 void MainWindow::showPreferencesDialog() {
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("Leaflet 환경설정"));
+    dlg.setWindowTitle(trKo("Leaflet 환경설정"));
     dlg.resize(560, 560);
 
     auto* outer = new QVBoxLayout(&dlg);
@@ -152,50 +152,50 @@ void MainWindow::showPreferencesDialog() {
     bodyLayout->setSpacing(12);
 
     // 1. 보기 및 읽기
-    auto* viewGroup = new QGroupBox(QStringLiteral("보기 및 읽기"), body);
+    auto* viewGroup = new QGroupBox(trKo("보기 및 읽기"), body);
     auto* viewForm = new QFormLayout(viewGroup);
     viewForm->setSpacing(10);
 
     auto* themeCombo = new QComboBox(viewGroup);
-    themeCombo->addItem(QStringLiteral("Windows 설정 따름"), QStringLiteral("system"));
-    themeCombo->addItem(QStringLiteral("라이트 모드"), QStringLiteral("light"));
-    themeCombo->addItem(QStringLiteral("다크 모드 (문서 포함)"), QStringLiteral("dark"));
-    themeCombo->addItem(QStringLiteral("다크 모드 (문서 제외)"), QStringLiteral("dark_ui"));
+    themeCombo->addItem(trKo("Windows 설정 따름"), QStringLiteral("system"));
+    themeCombo->addItem(trKo("라이트 모드"), QStringLiteral("light"));
+    themeCombo->addItem(trKo("다크 모드 (문서 포함)"), QStringLiteral("dark"));
+    themeCombo->addItem(trKo("다크 모드 (문서 제외)"), QStringLiteral("dark_ui"));
     const QString curTheme = settings_.themeMode();
     const QString curThemeChoice = (curTheme == QStringLiteral("dark") && !settings_.documentNight())
                                        ? QStringLiteral("dark_ui")
                                        : curTheme;
     const int themeIdx = themeCombo->findData(curThemeChoice);
     themeCombo->setCurrentIndex(themeIdx >= 0 ? themeIdx : 0);
-    viewForm->addRow(QStringLiteral("테마"), themeCombo);
+    viewForm->addRow(trKo("테마"), themeCombo);
 
     auto* scrollCombo = new QComboBox(viewGroup);
-    scrollCombo->addItem(QStringLiteral("연속 스크롤 (부드럽게 연결)"), QStringLiteral("continuous"));
-    scrollCombo->addItem(QStringLiteral("페이지별 보기 (한 페이지씩)"), QStringLiteral("single"));
+    scrollCombo->addItem(trKo("연속 스크롤 (부드럽게 연결)"), QStringLiteral("continuous"));
+    scrollCombo->addItem(trKo("페이지별 보기 (한 페이지씩)"), QStringLiteral("single"));
     scrollCombo->setCurrentIndex(settings_.pageScrollMode() == QStringLiteral("single") ? 1 : 0);
-    viewForm->addRow(QStringLiteral("페이지 넘김 방식"), scrollCombo);
+    viewForm->addRow(trKo("페이지 넘김 방식"), scrollCombo);
 
     auto* sidebarCombo = new QComboBox(viewGroup);
     sidebarCombo->addItem(trKo("페이지 미리보기"), QStringLiteral("thumbnails"));
     sidebarCombo->addItem(trKo("책갈피"), QStringLiteral("bookmarks"));
-    sidebarCombo->addItem(QStringLiteral("표시 안 함"), QStringLiteral("none"));
+    sidebarCombo->addItem(trKo("표시 안 함"), QStringLiteral("none"));
     const int sbIdx = sidebarCombo->findData(settings_.sidebarMode());
     sidebarCombo->setCurrentIndex(sbIdx >= 0 ? sbIdx : 0);
-    viewForm->addRow(QStringLiteral("왼쪽 패널 기본값"), sidebarCombo);
+    viewForm->addRow(trKo("왼쪽 패널 기본값"), sidebarCombo);
 
     auto* badgeCombo = new QComboBox(viewGroup);
-    badgeCombo->addItem(QStringLiteral("색 공간 / 렌더러 (RGB/GPU, CMYK/GPU)"), QStringLiteral("color_device"));
-    badgeCombo->addItem(QStringLiteral("색 공간만 (RGB, CMYK)"), QStringLiteral("color"));
-    badgeCombo->addItem(QStringLiteral("렌더러만 (GPU, CPU)"), QStringLiteral("device"));
-    badgeCombo->addItem(QStringLiteral("모드 / 렌더러 (읽기/GPU)"), QStringLiteral("mode_device"));
-    badgeCombo->addItem(QStringLiteral("끄기"), QStringLiteral("none"));
+    badgeCombo->addItem(trKo("색 공간 / 렌더러 (RGB/GPU, CMYK/GPU)"), QStringLiteral("color_device"));
+    badgeCombo->addItem(trKo("색 공간만 (RGB, CMYK)"), QStringLiteral("color"));
+    badgeCombo->addItem(trKo("렌더러만 (GPU, CPU)"), QStringLiteral("device"));
+    badgeCombo->addItem(trKo("모드 / 렌더러 (읽기/GPU)"), QStringLiteral("mode_device"));
+    badgeCombo->addItem(trKo("끄기"), QStringLiteral("none"));
     const int badgeIdx = badgeCombo->findData(settings_.tabBadgeMode());
     badgeCombo->setCurrentIndex(badgeIdx >= 0 ? badgeIdx : 0);
-    viewForm->addRow(QStringLiteral("탭 상태 표시"), badgeCombo);
+    viewForm->addRow(trKo("탭 상태 표시"), badgeCombo);
     bodyLayout->addWidget(viewGroup);
 
     // 2. 화면 렌더러 및 성능
-    auto* perfGroup = new QGroupBox(QStringLiteral("화면 렌더러 및 성능"), body);
+    auto* perfGroup = new QGroupBox(trKo("화면 렌더러 및 성능"), body);
     auto* perfForm = new QFormLayout(perfGroup);
     perfForm->setSpacing(10);
 
@@ -207,67 +207,67 @@ void MainWindow::showPreferencesDialog() {
     backendCombo->setCurrentIndex(beIdx >= 0 ? beIdx : 0);
     perfForm->addRow(trKo("화면 렌더러"), backendCombo);
 
-    auto* diagCheck = new QCheckBox(QStringLiteral("상태 표시줄에 렌더링 경로 및 폴백 사유 표시"), perfGroup);
+    auto* diagCheck = new QCheckBox(trKo("상태 표시줄에 렌더링 경로 및 폴백 사유 표시"), perfGroup);
     diagCheck->setChecked(settings_.renderDiagnostics());
-    perfForm->addRow(QStringLiteral("렌더링 진단"), diagCheck);
+    perfForm->addRow(trKo("렌더링 진단"), diagCheck);
 
     auto* renderCacheCombo = new QComboBox(perfGroup);
-    renderCacheCombo->addItem(QStringLiteral("자동 (기본값)"), 0);
+    renderCacheCombo->addItem(trKo("자동 (기본값)"), 0);
     renderCacheCombo->addItem(QStringLiteral("256 MB"), 256);
     renderCacheCombo->addItem(QStringLiteral("512 MB"), 512);
     renderCacheCombo->addItem(QStringLiteral("1024 MB"), 1024);
     renderCacheCombo->addItem(QStringLiteral("2048 MB"), 2048);
     const int rcIdx = renderCacheCombo->findData(settings_.renderCacheMb());
     renderCacheCombo->setCurrentIndex(rcIdx >= 0 ? rcIdx : 0);
-    perfForm->addRow(QStringLiteral("렌더 메모리 캐시"), renderCacheCombo);
+    perfForm->addRow(trKo("렌더 메모리 캐시"), renderCacheCombo);
 
     auto* diskCacheCombo = new QComboBox(perfGroup);
-    diskCacheCombo->addItem(QStringLiteral("사용 안 함"), 0);
+    diskCacheCombo->addItem(trKo("사용 안 함"), 0);
     diskCacheCombo->addItem(QStringLiteral("50 MB"), 50);
     diskCacheCombo->addItem(QStringLiteral("100 MB"), 100);
     diskCacheCombo->addItem(QStringLiteral("250 MB"), 250);
     diskCacheCombo->addItem(QStringLiteral("500 MB"), 500);
-    diskCacheCombo->addItem(QStringLiteral("1024 MB (기본값)"), 1024);
+    diskCacheCombo->addItem(trKo("1024 MB (기본값)"), 1024);
     diskCacheCombo->addItem(QStringLiteral("2048 MB"), 2048);
     const int dcIdx = diskCacheCombo->findData(settings_.diskCacheMb());
     diskCacheCombo->setCurrentIndex(dcIdx >= 0 ? dcIdx : 5);
-    perfForm->addRow(QStringLiteral("홈 미리보기 캐시"), diskCacheCombo);
+    perfForm->addRow(trKo("홈 미리보기 캐시"), diskCacheCombo);
     bodyLayout->addWidget(perfGroup);
 
     // 3. 시작 및 언어
-    auto* startupGroup = new QGroupBox(QStringLiteral("시작 및 언어"), body);
+    auto* startupGroup = new QGroupBox(trKo("시작 및 언어"), body);
     auto* startupForm = new QFormLayout(startupGroup);
     startupForm->setSpacing(10);
 
     auto* workspaceCombo = new QComboBox(startupGroup);
-    workspaceCombo->addItem(QStringLiteral("리더 모드 (문서 열람)"), QStringLiteral("reader"));
-    workspaceCombo->addItem(QStringLiteral("편집기 모드 (PDF 편집)"), QStringLiteral("editor"));
+    workspaceCombo->addItem(trKo("리더 모드 (문서 열람)"), QStringLiteral("reader"));
+    workspaceCombo->addItem(trKo("편집기 모드 (PDF 편집)"), QStringLiteral("editor"));
     const int wsIdx = workspaceCombo->findData(settings_.startupWorkspace());
     workspaceCombo->setCurrentIndex(wsIdx >= 0 ? wsIdx : 0);
-    startupForm->addRow(QStringLiteral("기본 시작 작업 공간"), workspaceCombo);
+    startupForm->addRow(trKo("기본 시작 작업 공간"), workspaceCombo);
 
     auto* langCombo = new QComboBox(startupGroup);
     langCombo->addItem(trKo("한국어"), QStringLiteral("ko"));
     langCombo->addItem(QStringLiteral("English"), QStringLiteral("en"));
     const int langIdx = langCombo->findData(settings_.uiLanguage());
     langCombo->setCurrentIndex(langIdx >= 0 ? langIdx : 0);
-    startupForm->addRow(QStringLiteral("언어 (편집기/재시작 후 반영)"), langCombo);
+    startupForm->addRow(trKo("언어 (편집기/재시작 후 반영)"), langCombo);
     bodyLayout->addWidget(startupGroup);
 
     // 4. 업데이트
-    auto* updateGroup = new QGroupBox(QStringLiteral("업데이트 및 시스템"), body);
+    auto* updateGroup = new QGroupBox(trKo("업데이트 및 시스템"), body);
     auto* updateForm = new QFormLayout(updateGroup);
     updateForm->setSpacing(10);
-    auto* silentCheck = new QCheckBox(QStringLiteral("업데이트 설치 시 추가 확인 없이 진행"), updateGroup);
+    auto* silentCheck = new QCheckBox(trKo("업데이트 설치 시 추가 확인 없이 진행"), updateGroup);
     silentCheck->setChecked(settings_.silentInstallEnabled());
-    updateForm->addRow(QStringLiteral("자동 업데이트"), silentCheck);
+    updateForm->addRow(trKo("자동 업데이트"), silentCheck);
     auto* sidecarCheck = new QCheckBox(
         trKo("원본 PDF를 수정하지 않고 별도 사이드카 파일에 주석 자동 저장"), updateGroup);
     sidecarCheck->setChecked(settings_.annotationSidecarAutosave());
     updateForm->addRow(trKo("주석 보관"), sidecarCheck);
-    auto* defaultAppBtn = new QPushButton(QStringLiteral("PDF 기본 앱 / 브라우저 설정..."), updateGroup);
+    auto* defaultAppBtn = new QPushButton(trKo("PDF 기본 앱 / 브라우저 설정..."), updateGroup);
     connect(defaultAppBtn, &QPushButton::clicked, this, &MainWindow::showDefaultAppDialog);
-    updateForm->addRow(QStringLiteral("기본 앱"), defaultAppBtn);
+    updateForm->addRow(trKo("기본 앱"), defaultAppBtn);
     bodyLayout->addWidget(updateGroup);
     updateGroup->setVisible(!embeddedMode_);
 
@@ -276,7 +276,7 @@ void MainWindow::showPreferencesDialog() {
     outer->addWidget(scroll, 1);
 
     auto* btnRow = new QHBoxLayout();
-    auto* resetBtn = new QPushButton(QStringLiteral("기본값 복원"), &dlg);
+    auto* resetBtn = new QPushButton(trKo("기본값 복원"), &dlg);
     connect(resetBtn, &QPushButton::clicked, &dlg, [&]() {
         themeCombo->setCurrentIndex(0);
         scrollCombo->setCurrentIndex(0);
@@ -290,7 +290,7 @@ void MainWindow::showPreferencesDialog() {
         silentCheck->setChecked(false);
     });
 
-    auto* okBtn = new QPushButton(QStringLiteral("확인"), &dlg);
+    auto* okBtn = new QPushButton(trKo("확인"), &dlg);
     okBtn->setProperty("accent", true);
     okBtn->setDefault(true);
     auto* cancelBtn = new QPushButton(trKo("취소"), &dlg);
@@ -339,7 +339,7 @@ void MainWindow::showPreferencesDialog() {
         renderDiagAct_->blockSignals(false);
     }
     syncToolbar();
-    statusBar()->showMessage(QStringLiteral("환경설정을 저장했습니다."), 3000);
+    statusBar()->showMessage(trKo("환경설정을 저장했습니다."), 3000);
 }
 
 
@@ -347,11 +347,12 @@ void MainWindow::showHelpDialog() {
     const bool korean = (resolveEffectiveUpdateLanguage(settings_) == QLatin1String("ko"));
     QDialog dlg(this);
     dlg.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dlg.setWindowTitle(korean ? QStringLiteral("Leaflet 사용법") : QStringLiteral("Leaflet User Guide"));
+    dlg.setWindowTitle(korean ? trKo("Leaflet 사용법") : QStringLiteral("Leaflet User Guide"));
     dlg.resize(680, 620);
     auto* layout = new QVBoxLayout(&dlg);
     auto* browser = new QTextBrowser(&dlg);
     browser->setOpenExternalLinks(true);
+    // i18n-bilingual-block:start
     if (korean) {
         browser->setHtml(QStringLiteral(
             "<h2>Leaflet v%1 사용법</h2>"
@@ -426,6 +427,7 @@ void MainWindow::showHelpDialog() {
             "</ul>"
         ).arg(QStringLiteral(LEAFLET_APP_VERSION)));
     }
+    // i18n-bilingual-block:end
     layout->addWidget(browser, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
@@ -448,25 +450,25 @@ void MainWindow::showLicensesDialog() {
         if (html) {
             view->setHtml(content);
         } else {
-            view->setPlainText(content.isEmpty() ? QStringLiteral("(라이선스 파일을 찾을 수 없습니다.)") : content);
+            view->setPlainText(content.isEmpty() ? trKo("(라이선스 파일을 찾을 수 없습니다.)") : content);
         }
         tabs->addTab(view, title);
     };
-    const QString summaryHtml = QStringLiteral(
+    const QString summaryHtml = trKo(
         "<h3>Leaflet v%1</h3>"
         "<p>Copyright (c) 2026 loselessss and contributors · MIT License</p>"
         "<p>이 소프트웨어는 PDF 문서 처리 및 렌더링을 위해 오픈소스 라이브러리를 사용합니다. "
         "해당 버전의 소스 코드 및 의존성 안내는 아래에서 확인할 수 있습니다.</p>"
         "<p><a href='%2'>%2</a></p>"
     ).arg(QStringLiteral(LEAFLET_APP_VERSION), sourceUrl);
-    addTextTab(QStringLiteral("요약"), summaryHtml, true);
+    addTextTab(trKo("요약"), summaryHtml, true);
     addTextTab(QStringLiteral("MIT (Leaflet)"), readTextAsset(QStringLiteral("LICENSE")));
-    addTextTab(QStringLiteral("라이선스 목록"), readTextAsset(QStringLiteral("LICENSES.md")));
+    addTextTab(trKo("라이선스 목록"), readTextAsset(QStringLiteral("LICENSES.md")));
     addTextTab(QStringLiteral("AGPL-3.0"), readTextAsset(QStringLiteral("licenses/AGPL-3.0.txt")));
     addTextTab(QStringLiteral("GPL-3.0"), readTextAsset(QStringLiteral("licenses/GPL-3.0.txt")));
     addTextTab(QStringLiteral("LGPL-3.0"), readTextAsset(QStringLiteral("licenses/LGPL-3.0.txt")));
     addTextTab(QStringLiteral("Apache-2.0"), readTextAsset(QStringLiteral("licenses/Apache-2.0.txt")));
-    addTextTab(QStringLiteral("소스 안내"), readTextAsset(QStringLiteral("SOURCE_CODE.md")));
+    addTextTab(trKo("소스 안내"), readTextAsset(QStringLiteral("SOURCE_CODE.md")));
     layout->addWidget(tabs, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
@@ -477,11 +479,11 @@ void MainWindow::showLicensesDialog() {
 
 void MainWindow::showDefaultAppDialog() {
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("PDF 기본 앱 / 브라우저 설정"));
+    dlg.setWindowTitle(trKo("PDF 기본 앱 / 브라우저 설정"));
     dlg.resize(480, 290);
     auto* layout = new QVBoxLayout(&dlg);
     auto* desc = new QLabel(
-        QStringLiteral("Windows 기본 앱에서 PDF 연결 프로그램을 선택하거나, 브라우저에서 PDF를 외부 앱(Leaflet)으로 열도록 사용자별 정책(HKCU)을 전환합니다."),
+        trKo("Windows 기본 앱에서 PDF 연결 프로그램을 선택하거나, 브라우저에서 PDF를 외부 앱(Leaflet)으로 열도록 사용자별 정책(HKCU)을 전환합니다."),
         &dlg);
     desc->setWordWrap(true);
     layout->addWidget(desc);
@@ -493,9 +495,9 @@ void MainWindow::showDefaultAppDialog() {
     });
     layout->addWidget(winBtn);
 
-    auto* edgeCheck = new QCheckBox(QStringLiteral("Microsoft Edge에서 PDF를 항상 외부 앱으로 열기"), &dlg);
-    auto* chromeCheck = new QCheckBox(QStringLiteral("Google Chrome에서 PDF를 항상 외부 앱으로 열기"), &dlg);
-    auto* firefoxCheck = new QCheckBox(QStringLiteral("Mozilla Firefox에서 내장 PDF 뷰어 끄기"), &dlg);
+    auto* edgeCheck = new QCheckBox(trKo("Microsoft Edge에서 PDF를 항상 외부 앱으로 열기"), &dlg);
+    auto* chromeCheck = new QCheckBox(trKo("Google Chrome에서 PDF를 항상 외부 앱으로 열기"), &dlg);
+    auto* firefoxCheck = new QCheckBox(trKo("Mozilla Firefox에서 내장 PDF 뷰어 끄기"), &dlg);
     QSettings edgeReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Microsoft\\Edge"), QSettings::NativeFormat);
     QSettings chromeReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Google\\Chrome"), QSettings::NativeFormat);
     QSettings firefoxReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Policies\\Mozilla\\Firefox"), QSettings::NativeFormat);
@@ -506,7 +508,7 @@ void MainWindow::showDefaultAppDialog() {
     layout->addWidget(edgeCheck);
     layout->addWidget(chromeCheck);
     layout->addWidget(firefoxCheck);
-    auto* note = new QLabel(QStringLiteral("※ 브라우저 정책 변경은 브라우저를 다시 시작하면 반영됩니다."), &dlg);
+    auto* note = new QLabel(trKo("※ 브라우저 정책 변경은 브라우저를 다시 시작하면 반영됩니다."), &dlg);
     note->setObjectName(QStringLiteral("subtitle"));
     layout->addWidget(note);
     layout->addStretch(1);
@@ -535,7 +537,7 @@ void MainWindow::showDefaultAppDialog() {
         edgeReg.sync();
         chromeReg.sync();
         firefoxReg.sync();
-        statusBar()->showMessage(QStringLiteral("브라우저 PDF 설정을 저장했습니다."), 3000);
+        statusBar()->showMessage(trKo("브라우저 PDF 설정을 저장했습니다."), 3000);
     }
 }
 

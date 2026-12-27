@@ -1,4 +1,5 @@
 #include "ocr_onnx_engine.h"
+#include "../i18n.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -10,6 +11,7 @@
 #include <QJsonParseError>
 #include <QString>
 #include <QStringList>
+#include <QTranslator>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -94,7 +96,7 @@ bool ensureMuPdfDllLoaded(QString* errorOut) {
         loaded = true;
         return true;
     }
-    if (errorOut) *errorOut = QStringLiteral("mupdfcpp64.dll을 찾을 수 없습니다.");
+    if (errorOut) *errorOut = trKo("mupdfcpp64.dll을 찾을 수 없습니다.");
     return false;
 }
 
@@ -139,7 +141,7 @@ QJsonArray itemsToJson(const std::vector<leaflet::ocr::OcrItem>& items) {
 leaflet::ocr::RgbImage renderPdfPage(pdf_document* doc, int pageIndex, double explicitZoom, double* zoomOut) {
     const int pageCount = mupdf::ll_pdf_count_pages(doc);
     if (pageIndex < 0 || pageIndex >= pageCount) {
-        throw std::runtime_error("페이지 범위를 확인하세요.");
+        throw std::runtime_error(trKo("페이지 범위를 확인하세요.").toUtf8().constData());
     }
     PageGuard page(mupdf::ll_pdf_load_page(doc, pageIndex));
     const fz_rect rect = mupdf::ll_pdf_bound_page(page.ptr, FZ_CROP_BOX);
@@ -156,7 +158,7 @@ leaflet::ocr::RgbImage renderPdfPage(pdf_document* doc, int pageIndex, double ex
     const int stride = pix.ptr->stride;
     const size_t expected = static_cast<size_t>(w) * h * 3;
     if (w <= 0 || h <= 0 || expected > kMaxPageBytes) {
-        throw std::runtime_error("렌더링된 OCR 페이지 크기가 허용 범위를 초과했습니다.");
+        throw std::runtime_error(trKo("렌더링된 OCR 페이지 크기가 허용 범위를 초과했습니다.").toUtf8().constData());
     }
     leaflet::ocr::RgbImage img;
     img.w = w;
@@ -177,6 +179,8 @@ int main(int argc, char* argv[]) {
     _setmode(_fileno(stdout), _O_BINARY);
 
     QCoreApplication app(argc, argv);
+    QTranslator workerTranslator;
+    installLeafletWorkerTranslator(app, workerTranslator);
 
     const QByteArray firstLine = readStdinLine();
     QJsonParseError parseErr{};
@@ -184,7 +188,7 @@ int main(int argc, char* argv[]) {
     if (parseErr.error != QJsonParseError::NoError || !jobDoc.isObject()) {
         emitJsonLine(QJsonObject{
             {QStringLiteral("type"), QStringLiteral("error")},
-            {QStringLiteral("message"), QStringLiteral("잘못된 작업 입력: %1").arg(parseErr.errorString())},
+            {QStringLiteral("message"), trKo("잘못된 작업 입력: %1").arg(parseErr.errorString())},
         });
         return 1;
     }
@@ -194,7 +198,7 @@ int main(int argc, char* argv[]) {
     if (engineName != QLatin1String("rapidocr")) {
         emitJsonLine(QJsonObject{
             {QStringLiteral("type"), QStringLiteral("error")},
-            {QStringLiteral("message"), QStringLiteral("지원하지 않는 OCR 엔진입니다.")},
+            {QStringLiteral("message"), trKo("지원하지 않는 OCR 엔진입니다.")},
         });
         return 1;
     }
@@ -279,7 +283,7 @@ int main(int argc, char* argv[]) {
             if (mupdf::ll_pdf_needs_password(doc.ptr)) {
                 const QByteArray pw = job.value(QStringLiteral("password")).toString().toUtf8();
                 if (pw.isEmpty() || !mupdf::ll_pdf_authenticate_password(doc.ptr, pw.constData())) {
-                    throw std::runtime_error("암호화된 PDF의 비밀번호가 올바르지 않습니다.");
+                    throw std::runtime_error(trKo("암호화된 PDF의 비밀번호가 올바르지 않습니다.").toUtf8().constData());
                 }
             }
             for (int i = 0; i < pages.size(); ++i) {
@@ -317,7 +321,7 @@ int main(int argc, char* argv[]) {
     } catch (...) {
         emitJsonLine(QJsonObject{
             {QStringLiteral("type"), QStringLiteral("error")},
-            {QStringLiteral("message"), QStringLiteral("알 수 없는 OCR 오류가 발생했습니다.")},
+            {QStringLiteral("message"), trKo("알 수 없는 OCR 오류가 발생했습니다.")},
         });
         return 1;
     }

@@ -124,14 +124,14 @@
 void MainWindow::printCurrentDocument() {
     ReaderTab* tab = currentTab();
     if (!tab || !tab->canvas()->hasDocument()) {
-        statusBar()->showMessage(QStringLiteral("인쇄할 문서가 열려 있지 않습니다."), 3000);
+        statusBar()->showMessage(trKo("인쇄할 문서가 열려 있지 않습니다."), 3000);
         return;
     }
     const QString pdfPath = tab->canvas()->pdfPath();
     const int pageCount = tab->canvas()->pageCount();
     const int curPage = tab->canvas()->currentPage();
     if (pdfPath.isEmpty() || pageCount <= 0) {
-        QMessageBox::warning(this, QStringLiteral("인쇄 오류"), QStringLiteral("인쇄할 PDF 데이터를 찾을 수 없습니다."));
+        QMessageBox::warning(this, trKo("인쇄 오류"), trKo("인쇄할 PDF 데이터를 찾을 수 없습니다."));
         return;
     }
 
@@ -268,8 +268,8 @@ void MainWindow::printCurrentDocument() {
     previewColumn->addWidget(previewTitle);
 
     auto* previewModeTabs = new QTabBar(previewCard);
-    previewModeTabs->addTab(QStringLiteral("표준"));
-    previewModeTabs->addTab(QStringLiteral("오버프린트"));
+    previewModeTabs->addTab(trKo("표준"));
+    previewModeTabs->addTab(trKo("오버프린트"));
     previewColumn->addWidget(previewModeTabs);
 
     auto* previewWidget = new QPrintPreviewWidget(&previewPrinter, previewCard);
@@ -385,7 +385,7 @@ void MainWindow::printCurrentDocument() {
                 }
                 progress->setValue(i);
                 progress->setLabelText(
-                    QStringLiteral("인쇄 중 (%1 / %2 페이지)...").arg(i + 1).arg(pages.size()));
+                    trKo("인쇄 중 (%1 / %2 페이지)...").arg(i + 1).arg(pages.size()));
                 QApplication::processEvents();
             }
 
@@ -501,9 +501,9 @@ void MainWindow::printCurrentDocument() {
     applyOptionsToPrinter(&finalPrinter, copiesSpin->value());
     if (paintDocument(&finalPrinter, true, false)) {
         statusBar()->showMessage(
-            QStringLiteral("인쇄 작업을 전송했습니다 (%1페이지).").arg(selectedPages().size()), 4000);
+            trKo("인쇄 작업을 전송했습니다 (%1페이지).").arg(selectedPages().size()), 4000);
     } else {
-        statusBar()->showMessage(QStringLiteral("인쇄가 취소되었습니다."), 3000);
+        statusBar()->showMessage(trKo("인쇄가 취소되었습니다."), 3000);
     }
 }
 

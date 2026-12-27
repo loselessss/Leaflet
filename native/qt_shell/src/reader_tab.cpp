@@ -579,12 +579,12 @@ ReaderTab::ReaderTab(
     infoLayout->setSpacing(8);
     infoBannerLabel_ = new QLabel(infoBanner_);
     infoBannerActionBtn_ = new QToolButton(infoBanner_);
-    infoBannerActionBtn_->setText(QStringLiteral("편집 사용"));
+    infoBannerActionBtn_->setText(trKo("편집 사용"));
     infoBannerActionBtn_->setVisible(false);
     infoBannerActionBtn_->setCursor(Qt::PointingHandCursor);
     connect(infoBannerActionBtn_, &QToolButton::clicked, this, &ReaderTab::unlockPdfAEditing);
     infoBannerToggleBtn_ = new QToolButton(infoBanner_);
-    infoBannerToggleBtn_->setText(QStringLiteral("양식 강조"));
+    infoBannerToggleBtn_->setText(trKo("양식 강조"));
     infoBannerToggleBtn_->setCheckable(true);
     infoBannerToggleBtn_->setChecked(true);
     infoBannerToggleBtn_->setCursor(Qt::PointingHandCursor);
@@ -615,7 +615,7 @@ ReaderTab::ReaderTab(
     sidebarTitleBtn_ = new QToolButton(sidebarHeader_);
     sidebarTitleBtn_->setObjectName(QStringLiteral("sidebarTitleBtn"));
     sidebarTitleBtn_->setText(trKo("페이지 미리보기"));
-    sidebarTitleBtn_->setToolTip(QStringLiteral("페이지 미리보기 / 책갈피 전환"));
+    sidebarTitleBtn_->setToolTip(trKo("페이지 미리보기 / 책갈피 전환"));
     connect(sidebarTitleBtn_, &QToolButton::clicked, this, [this]() {
         if (sidebarMode_ == QStringLiteral("thumbnails")) {
             setSidebarMode(QStringLiteral("bookmarks"));
@@ -652,8 +652,8 @@ ReaderTab::ReaderTab(
     searchLayout->setSpacing(4);
 
     searchEdit_ = new QLineEdit(searchBar_);
-    searchEdit_->setPlaceholderText(QStringLiteral("문서에서 찾기"));
-    searchEdit_->setToolTip(QStringLiteral("검색어를 입력하면 바로 찾습니다"));
+    searchEdit_->setPlaceholderText(trKo("문서에서 찾기"));
+    searchEdit_->setToolTip(trKo("검색어를 입력하면 바로 찾습니다"));
     searchEdit_->setClearButtonEnabled(true);
     searchEdit_->addAction(fluentIcon(QStringLiteral("search"), QColor(), 16), QLineEdit::LeadingPosition);
     searchLayout->addWidget(searchEdit_);
@@ -842,7 +842,7 @@ ReaderTab::ReaderTab(
                 scheme == QStringLiteral("mailto")) {
                 QDesktopServices::openUrl(url);
             } else {
-                emit canvas_->statusMessage(QStringLiteral("지원하지 않거나 안전하지 않은 링크 형식입니다."));
+                emit canvas_->statusMessage(trKo("지원하지 않거나 안전하지 않은 링크 형식입니다."));
             }
         }
     });
@@ -851,7 +851,7 @@ ReaderTab::ReaderTab(
     connect(canvas_, &Dx12Canvas::notePlaceRequested, this, [this](int pageIndex, const QPointF& pagePt) {
         bool ok = false;
         const QString text = QInputDialog::getMultiLineText(
-            this, trKo("메모 추가"), QStringLiteral("메모 내용"), QString(), &ok);
+            this, trKo("메모 추가"), trKo("메모 내용"), QString(), &ok);
         if (!ok || text.trimmed().isEmpty()) return;
         QJsonObject op{
             {QStringLiteral("action"), QStringLiteral("note")},
@@ -860,7 +860,7 @@ ReaderTab::ReaderTab(
             {QStringLiteral("y"), pagePt.y()},
             {QStringLiteral("text"), text},
         };
-        applyReaderAnnotationOp(op, QStringLiteral("메모를 추가했습니다 (Ctrl+S로 저장)."));
+        applyReaderAnnotationOp(op, trKo("메모를 추가했습니다 (Ctrl+S로 저장)."));
     });
     connect(canvas_, &Dx12Canvas::highlightSelectionRequested, this, &ReaderTab::highlightSelection);
     connect(infoBannerToggleBtn_, &QToolButton::toggled, this, [this](bool on) {
@@ -905,13 +905,13 @@ ReaderTab::ReaderTab(
             {QStringLiteral("image_base64"), QString::fromLatin1(pngBytes.toBase64())},
             {QStringLiteral("opacity"), stamp.opacity},
         });
-        applyInPlaceEdit(ops, QStringLiteral("서명/도장을 삽입했습니다."));
+        applyInPlaceEdit(ops, trKo("서명/도장을 삽입했습니다."));
     });
     connect(canvas_, &Dx12Canvas::formWidgetClicked, this, [this](const PdfFormWidget& widget, const QRect& globalRect) {
         if (embeddedInEditor_ || widget.readonly) return;
         if (isPdfAProtected()) {
             emit canvas_->statusMessage(
-                QStringLiteral("%1 문서는 읽기 전용으로 보호되어 있습니다. 상단 배너에서 '편집 사용'을 눌러 잠금을 해제하세요.")
+                trKo("%1 문서는 읽기 전용으로 보호되어 있습니다. 상단 배너에서 '편집 사용'을 눌러 잠금을 해제하세요.")
                     .arg(pdfaLabel_));
             return;
         }
@@ -925,7 +925,7 @@ ReaderTab::ReaderTab(
                 {QStringLiteral("name"), widget.name},
                 {QStringLiteral("toggle"), true},
             });
-            applyInPlaceEdit(ops, QStringLiteral("양식 항목을 저장했습니다."));
+            applyInPlaceEdit(ops, trKo("양식 항목을 저장했습니다."));
         } else if (widget.type == QLatin1String("radio")) {
             QJsonArray ops;
             ops.append(QJsonObject{
@@ -935,7 +935,7 @@ ReaderTab::ReaderTab(
                 {QStringLiteral("name"), widget.name},
                 {QStringLiteral("checked"), true},
             });
-            applyInPlaceEdit(ops, QStringLiteral("양식 선택을 저장했습니다."));
+            applyInPlaceEdit(ops, trKo("양식 선택을 저장했습니다."));
         } else if (widget.type == QLatin1String("signature")) {
             SignatureResult res;
             if (!showSignatureDialog(this, canvas_ && canvas_->isDarkTheme(), &res)) return;
@@ -951,7 +951,7 @@ ReaderTab::ReaderTab(
                 {QStringLiteral("image_base64"), QString::fromLatin1(pngBytes.toBase64())},
                 {QStringLiteral("opacity"), res.opacity},
             });
-            applyInPlaceEdit(ops, QStringLiteral("서명을 삽입했습니다."));
+            applyInPlaceEdit(ops, trKo("서명을 삽입했습니다."));
         } else if (widget.type == QLatin1String("text") ||
                    widget.type == QLatin1String("combobox") ||
                    widget.type == QLatin1String("listbox")) {
@@ -960,7 +960,7 @@ ReaderTab::ReaderTab(
                 [this](const QJsonObject& op) {
                     QJsonArray ops;
                     ops.append(op);
-                    applyInPlaceEdit(ops, QStringLiteral("양식 입력을 저장했습니다."));
+                    applyInPlaceEdit(ops, trKo("양식 입력을 저장했습니다."));
                 });
         }
     });
@@ -1109,30 +1109,30 @@ bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
         if (isSmoke) {
             const QString smokePw = qEnvironmentVariable("LEAFLET_SMOKE_PASSWORD");
             if (!PdfBridge::instance().authenticate(pdfPath, smokePw)) {
-                if (errorOut) *errorOut = QStringLiteral("암호가 올바르지 않습니다.");
+                if (errorOut) *errorOut = trKo("암호가 올바르지 않습니다.");
                 return false;
             }
             info = PdfBridge::instance().inspect(pdfPath);
         } else {
-            QString prompt = QStringLiteral("이 문서는 암호로 보호되어 있습니다.\n암호를 입력하세요:");
+            QString prompt = trKo("이 문서는 암호로 보호되어 있습니다.\n암호를 입력하세요:");
             while (true) {
                 bool accepted = false;
                 const QString pw = QInputDialog::getText(
                     this,
-                    QStringLiteral("PDF 암호 입력"),
+                    trKo("PDF 암호 입력"),
                     prompt,
                     QLineEdit::Password,
                     QString(),
                     &accepted);
                 if (!accepted) {
-                    if (errorOut) *errorOut = QStringLiteral("암호 입력이 취소되었습니다.");
+                    if (errorOut) *errorOut = trKo("암호 입력이 취소되었습니다.");
                     return false;
                 }
                 if (PdfBridge::instance().authenticate(pdfPath, pw)) {
                     info = PdfBridge::instance().inspect(pdfPath);
                     break;
                 }
-                prompt = QStringLiteral("암호가 올바르지 않습니다.\n다시 입력하세요:");
+                prompt = trKo("암호가 올바르지 않습니다.\n다시 입력하세요:");
             }
         }
     }
@@ -1198,14 +1198,14 @@ bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) 
     const QString rhwp = QDir(nativeDir).filePath(QStringLiteral("rhwp.exe"));
     if (!QFileInfo::exists(rhwp)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("%1 문서 변환기를 찾을 수 없습니다.").arg(label);
+            *errorOut = trKo("%1 문서 변환기를 찾을 수 없습니다.").arg(label);
         }
         return false;
     }
 
     hwpxTempDir_ = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/leaflet-qt-hwpx-XXXXXX"));
     if (!hwpxTempDir_->isValid()) {
-        if (errorOut) *errorOut = QStringLiteral("임시 폴더를 만들 수 없습니다.");
+        if (errorOut) *errorOut = trKo("임시 폴더를 만들 수 없습니다.");
         return false;
     }
 
@@ -1221,13 +1221,13 @@ bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) 
         preparing_ = false;
         if (status != QProcess::NormalExit || exitCode != 0 || !QFileInfo::exists(outPdf)) {
             const QString err = QString::fromUtf8(rhwpProcess_->readAllStandardError()).trimmed();
-            emit openFailed(err.isEmpty() ? QStringLiteral("%1 미리보기를 변환하지 못했습니다.").arg(label) : err);
+            emit openFailed(err.isEmpty() ? trKo("%1 미리보기를 변환하지 못했습니다.").arg(label) : err);
             emit tabUpdated();
             return;
         }
         QString err;
         if (!openPdfInternal(outPdf, &err)) {
-            emit openFailed(err.isEmpty() ? QStringLiteral("변환된 %1 문서를 열지 못했습니다.").arg(label) : err);
+            emit openFailed(err.isEmpty() ? trKo("변환된 %1 문서를 열지 못했습니다.").arg(label) : err);
             emit tabUpdated();
         } else if (hwpxSavedView_.valid) {
             applyViewState(hwpxSavedView_);
@@ -1237,7 +1237,7 @@ bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) 
     connect(rhwpProcess_, &QProcess::errorOccurred, this, [this, label](QProcess::ProcessError err) {
         if (err == QProcess::FailedToStart) {
             preparing_ = false;
-            emit openFailed(QStringLiteral("%1 변환기 실행에 실패했습니다.").arg(label));
+            emit openFailed(trKo("%1 변환기 실행에 실패했습니다.").arg(label));
             emit tabUpdated();
         }
     });
@@ -1275,7 +1275,7 @@ void ReaderTab::populateThumbnails() {
         item->setData(Qt::UserRole + 1, aspect);
         thumbs_->addItem(item);
         if (pageList_) {
-            pageList_->addItem(QStringLiteral("%1 페이지").arg(i + 1));
+            pageList_->addItem(trKo("%1 페이지").arg(i + 1));
         }
     }
     if (n > 0 && !seededPage0Thumb_.isNull()) {
@@ -1329,7 +1329,7 @@ void ReaderTab::requestVisibleThumbnails() {
             const int gen = thumbGen_;
             RasterWorkerPool::instance().enqueueRenderBgra(
                 2,
-                QStringLiteral("썸네일 · p.%1").arg(i + 1),
+                trKo("썸네일 · p.%1").arg(i + 1),
                 renderPdfPath_,
                 i,
                 0.8f,
@@ -1374,7 +1374,7 @@ void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
     outlineTree_->clear();
     if (items.isEmpty()) {
         auto* empty = new QTreeWidgetItem(outlineTree_);
-        empty->setText(0, QStringLiteral("(목차 없음)"));
+        empty->setText(0, trKo("(목차 없음)"));
         empty->setData(0, Qt::UserRole, -1);
         empty->setDisabled(true);
         return;
@@ -1394,7 +1394,7 @@ void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
         node->setData(0, Qt::UserRole + 1, flatIndex);
         node->setData(0, Qt::UserRole + 2, item.level);
         if (item.page >= 0) {
-            node->setToolTip(0, QStringLiteral("%1쪽").arg(item.page + 1));
+            node->setToolTip(0, trKo("%1쪽").arg(item.page + 1));
         }
         parents.push({item.level, node});
         ++flatIndex;
@@ -1407,12 +1407,12 @@ bool ReaderTab::applyInPlaceEdit(
     if (renderPdfPath_.isEmpty() || ops.isEmpty()) return false;
     if (isHwpx_) {
         QMessageBox::information(this, QStringLiteral("Leaflet"),
-                                 QStringLiteral("한글 문서는 주석이나 책갈피를 직접 저장할 수 없습니다."));
+                                 trKo("한글 문서는 주석이나 책갈피를 직접 저장할 수 없습니다."));
         return false;
     }
     if (PdfBridge::instance().isEncrypted(renderPdfPath_)) {
         QMessageBox::information(this, QStringLiteral("Leaflet"),
-                                 QStringLiteral("암호화된 문서는 현재 주석이나 책갈피를 직접 저장할 수 없습니다."));
+                                 trKo("암호화된 문서는 현재 주석이나 책갈피를 직접 저장할 수 없습니다."));
         return false;
     }
 
@@ -1432,7 +1432,7 @@ bool ReaderTab::applyInPlaceEdit(
     if (!proc.waitForStarted(5000)) {
         QApplication::restoreOverrideCursor();
         QMessageBox::warning(this, QStringLiteral("Leaflet"),
-                             QStringLiteral("문서 저장 작업을 시작할 수 없습니다."));
+                             trKo("문서 저장 작업을 시작할 수 없습니다."));
         return false;
     }
     const QJsonObject req{
@@ -1447,14 +1447,14 @@ bool ReaderTab::applyInPlaceEdit(
     if (!finished) {
         proc.kill();
         QMessageBox::warning(this, QStringLiteral("Leaflet"),
-                             QStringLiteral("문서 저장 시간이 초과되었습니다."));
+                             trKo("문서 저장 시간이 초과되었습니다."));
         return false;
     }
     const QJsonObject reply = QJsonDocument::fromJson(proc.readAllStandardOutput()).object();
     if (proc.exitCode() != 0 || proc.exitStatus() != QProcess::NormalExit ||
         reply.isEmpty() || reply.contains(QStringLiteral("error"))) {
         QMessageBox::warning(this, QStringLiteral("Leaflet"),
-                             reply.value(QStringLiteral("error")).toString(QStringLiteral("문서 저장에 실패했습니다.")));
+                             reply.value(QStringLiteral("error")).toString(trKo("문서 저장에 실패했습니다.")));
         return false;
     }
 
@@ -1476,7 +1476,7 @@ void ReaderTab::highlightSelection() {
     const int page = canvas_->selectionPage();
     const QVector<QRectF> rects = canvas_->selectionRects();
     if (page < 0 || rects.isEmpty()) {
-        emit canvas_->statusMessage(QStringLiteral("하이라이트할 텍스트를 먼저 선택하세요."));
+        emit canvas_->statusMessage(trKo("하이라이트할 텍스트를 먼저 선택하세요."));
         return;
     }
     QJsonArray jsonRects;
@@ -1488,7 +1488,7 @@ void ReaderTab::highlightSelection() {
         {QStringLiteral("page"), page},
         {QStringLiteral("rects"), jsonRects},
     };
-    if (applyReaderAnnotationOp(op, QStringLiteral("하이라이트를 추가했습니다 (Ctrl+S로 저장)."))) {
+    if (applyReaderAnnotationOp(op, trKo("하이라이트를 추가했습니다 (Ctrl+S로 저장)."))) {
         canvas_->clearSelection();
     }
 }
@@ -1503,22 +1503,22 @@ void ReaderTab::startSignaturePlacement() {
     if (isPdfAProtected()) {
         QMessageBox::information(
             this, QStringLiteral("Leaflet"),
-            QStringLiteral("%1 문서는 읽기 전용으로 보호되어 있습니다.\n상단 배너에서 '편집 사용'을 눌러 잠금을 해제한 뒤 서명/도장을 삽입하세요.")
+            trKo("%1 문서는 읽기 전용으로 보호되어 있습니다.\n상단 배너에서 '편집 사용'을 눌러 잠금을 해제한 뒤 서명/도장을 삽입하세요.")
                 .arg(pdfaLabel_));
         return;
     }
     if (isHwpx_) {
         QMessageBox::information(this, QStringLiteral("Leaflet"),
-                                 QStringLiteral("한글 문서는 서명이나 도장을 직접 삽입할 수 없습니다."));
+                                 trKo("한글 문서는 서명이나 도장을 직접 삽입할 수 없습니다."));
         return;
     }
     if (!editRestrictionReason_.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("편집할 수 없는 문서"), editRestrictionReason_);
+        QMessageBox::warning(this, trKo("편집할 수 없는 문서"), editRestrictionReason_);
         return;
     }
     if (PdfBridge::instance().isEncrypted(renderPdfPath_)) {
         QMessageBox::information(this, QStringLiteral("Leaflet"),
-                                 QStringLiteral("암호화된 문서는 현재 서명이나 도장을 직접 삽입할 수 없습니다."));
+                                 trKo("암호화된 문서는 현재 서명이나 도장을 직접 삽입할 수 없습니다."));
         return;
     }
     SignatureResult res;
@@ -1553,7 +1553,7 @@ void ReaderTab::unlockPdfAEditing() {
     updateInfoBanner();
     if (canvas_) {
         emit canvas_->statusMessage(
-            QStringLiteral("%1 보호가 해제되어 편집할 수 있습니다. 저장 시 PDF/A 규격이 변경될 수 있습니다.")
+            trKo("%1 보호가 해제되어 편집할 수 있습니다. 저장 시 PDF/A 규격이 변경될 수 있습니다.")
                 .arg(pdfaLabel_));
     }
     emit tabUpdated();
@@ -1568,7 +1568,7 @@ void ReaderTab::updateInfoBanner() {
     }
     if (canvas_ && canvas_->editOverlayMode() == Dx12Canvas::EditOverlayMode::PlaceStamp) {
         infoBannerLabel_->setText(
-            QStringLiteral("서명/도장 배치 모드 · 원하는 위치를 클릭하거나 드래그해 크기를 정하세요 (ESC로 취소)"));
+            trKo("서명/도장 배치 모드 · 원하는 위치를 클릭하거나 드래그해 크기를 정하세요 (ESC로 취소)"));
         infoBannerActionBtn_->setVisible(false);
         infoBannerToggleBtn_->setVisible(false);
         infoBannerCloseBtn_->setText(trKo("취소"));
@@ -1577,9 +1577,9 @@ void ReaderTab::updateInfoBanner() {
     }
     if (isPdfAProtected() && !pdfaBannerDismissed_) {
         infoBannerLabel_->setText(
-            QStringLiteral("%1 표준을 준수하는 문서입니다 · 변경을 방지하기 위해 읽기 전용으로 열렸습니다")
+            trKo("%1 표준을 준수하는 문서입니다 · 변경을 방지하기 위해 읽기 전용으로 열렸습니다")
                 .arg(pdfaLabel_));
-        infoBannerActionBtn_->setText(QStringLiteral("편집 사용"));
+        infoBannerActionBtn_->setText(trKo("편집 사용"));
         infoBannerActionBtn_->setVisible(true);
         infoBannerToggleBtn_->setVisible(false);
         infoBannerCloseBtn_->setText(trKo("닫기"));
@@ -1589,16 +1589,16 @@ void ReaderTab::updateInfoBanner() {
     if (formWidgetCount_ > 0 && !formBannerDismissed_) {
         if (isPdfAProtected()) {
             infoBannerLabel_->setText(
-                QStringLiteral("양식 필드 %1개 · %2 읽기 전용 보호가 활성화되어 있습니다")
+                trKo("양식 필드 %1개 · %2 읽기 전용 보호가 활성화되어 있습니다")
                     .arg(formWidgetCount_)
                     .arg(pdfaLabel_));
         } else if (formEditable_) {
             infoBannerLabel_->setText(
-                QStringLiteral("입력 가능한 양식 필드 %1개 · 필드를 클릭해 바로 입력하고 저장할 수 있습니다")
+                trKo("입력 가능한 양식 필드 %1개 · 필드를 클릭해 바로 입력하고 저장할 수 있습니다")
                     .arg(formWidgetCount_));
         } else {
             infoBannerLabel_->setText(
-                QStringLiteral("양식 필드 %1개 · 이 문서는 보안 또는 권한 제한으로 읽기 전용입니다")
+                trKo("양식 필드 %1개 · 이 문서는 보안 또는 권한 제한으로 읽기 전용입니다")
                     .arg(formWidgetCount_));
         }
         infoBannerActionBtn_->setVisible(false);
@@ -1720,12 +1720,12 @@ QString ReaderTab::sha256FileHex(const QString& path) {
 bool ReaderTab::saveAnnotationSidecar(QString* errorOut) {
     const QString sidecar = annotationSidecarPath();
     if (sidecar.isEmpty() || displayPath_.isEmpty() || isHwpx_) {
-        if (errorOut) *errorOut = QStringLiteral("사이드카 경로를 결정할 수 없습니다.");
+        if (errorOut) *errorOut = trKo("사이드카 경로를 결정할 수 없습니다.");
         return false;
     }
     const QString srcHash = sha256FileHex(displayPath_);
     if (srcHash.isEmpty()) {
-        if (errorOut) *errorOut = QStringLiteral("원본 PDF 해시를 계산할 수 없습니다.");
+        if (errorOut) *errorOut = trKo("원본 PDF 해시를 계산할 수 없습니다.");
         return false;
     }
     QJsonArray ops;
@@ -1740,7 +1740,7 @@ bool ReaderTab::saveAnnotationSidecar(QString* errorOut) {
     };
     const QByteArray bytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
     if (bytes.size() > 16 * 1024 * 1024) {
-        if (errorOut) *errorOut = QStringLiteral("주석 사이드카 파일 크기가 제한을 초과했습니다.");
+        if (errorOut) *errorOut = trKo("주석 사이드카 파일 크기가 제한을 초과했습니다.");
         return false;
     }
     QSaveFile dst(sidecar);
@@ -1837,36 +1837,36 @@ bool ReaderTab::applyReaderAnnotationOp(const QJsonObject& op, const QString& su
     if (isPdfAProtected()) {
         QMessageBox::information(
             this, QStringLiteral("Leaflet"),
-            QStringLiteral("%1 문서는 읽기 전용으로 보호되어 있습니다.\n상단 배너에서 '편집 사용'을 눌러 잠금을 해제한 뒤 주석을 추가하세요.")
+            trKo("%1 문서는 읽기 전용으로 보호되어 있습니다.\n상단 배너에서 '편집 사용'을 눌러 잠금을 해제한 뒤 주석을 추가하세요.")
                 .arg(pdfaLabel_));
         return false;
     }
     if (isHwpx_) {
         QMessageBox::information(this, QStringLiteral("Leaflet"),
-                                 QStringLiteral("한글 문서는 PDF 주석을 직접 추가할 수 없습니다."));
+                                 trKo("한글 문서는 PDF 주석을 직접 추가할 수 없습니다."));
         return false;
     }
     if (!editRestrictionReason_.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("편집할 수 없는 문서"), editRestrictionReason_);
+        QMessageBox::warning(this, trKo("편집할 수 없는 문서"), editRestrictionReason_);
         return false;
     }
     if (PdfBridge::instance().isEncrypted(renderPdfPath_)) {
         QMessageBox::information(this, QStringLiteral("Leaflet"),
-                                 QStringLiteral("암호화된 문서는 현재 주석을 추가할 수 없습니다."));
+                                 trKo("암호화된 문서는 현재 주석을 추가할 수 없습니다."));
         return false;
     }
     if (!annotTmpDir_ || !annotTmpDir_->isValid()) {
         annotTmpDir_ = std::make_unique<QTemporaryDir>();
         if (!annotTmpDir_->isValid()) {
             QMessageBox::warning(this, QStringLiteral("Leaflet"),
-                                 QStringLiteral("주석 임시 폴더를 만들 수 없습니다."));
+                                 trKo("주석 임시 폴더를 만들 수 없습니다."));
             return false;
         }
         annotSourceCopy_ = annotTmpDir_->filePath(QStringLiteral("base.pdf"));
         if (!QFile::copy(renderPdfPath_, annotSourceCopy_)) {
             annotTmpDir_.reset();
             QMessageBox::warning(this, QStringLiteral("Leaflet"),
-                                 QStringLiteral("주석 작업 사본을 만들 수 없습니다."));
+                                 trKo("주석 작업 사본을 만들 수 없습니다."));
             return false;
         }
         annotWorkingPdf_ = annotSourceCopy_;
@@ -1891,7 +1891,7 @@ bool ReaderTab::applyReaderAnnotationOp(const QJsonObject& op, const QString& su
             },
             &reply, &err, 30000)) {
         QMessageBox::warning(this, QStringLiteral("Leaflet"),
-                             err.isEmpty() ? QStringLiteral("주석 적용에 실패했습니다.") : err);
+                             err.isEmpty() ? trKo("주석 적용에 실패했습니다.") : err);
         return false;
     }
     const ReadingPosition savedPos = captureViewState();
@@ -2004,7 +2004,7 @@ bool ReaderTab::saveReaderAnnotations() {
     QFile src(annotWorkingPdf_);
     QSaveFile dst(displayPath_);
     if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly)) {
-        QMessageBox::warning(this, trKo("저장 실패"), QStringLiteral("원본 파일을 열 수 없습니다."));
+        QMessageBox::warning(this, trKo("저장 실패"), trKo("원본 파일을 열 수 없습니다."));
         return false;
     }
     while (!src.atEnd()) {
@@ -2019,7 +2019,7 @@ bool ReaderTab::saveReaderAnnotations() {
         return false;
     }
     annotSavedCursor_ = annotCursor_;
-    emit canvas_->statusMessage(QStringLiteral("주석 변경 사항을 저장했습니다."));
+    emit canvas_->statusMessage(trKo("주석 변경 사항을 저장했습니다."));
     emit tabUpdated();
     return true;
 }
@@ -2027,12 +2027,12 @@ bool ReaderTab::saveReaderAnnotations() {
 bool ReaderTab::saveReaderAnnotationsAs() {
     if (annotWorkingPdf_.isEmpty()) return false;
     const QString dest = QFileDialog::getSaveFileName(
-        this, QStringLiteral("주석 사본을 다른 이름으로 저장"), displayPath_, QStringLiteral("PDF (*.pdf)"));
+        this, trKo("주석 사본을 다른 이름으로 저장"), displayPath_, QStringLiteral("PDF (*.pdf)"));
     if (dest.isEmpty()) return false;
     QFile src(annotWorkingPdf_);
     QSaveFile dst(dest);
     if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly)) {
-        QMessageBox::warning(this, trKo("저장 실패"), QStringLiteral("대상 파일을 열 수 없습니다."));
+        QMessageBox::warning(this, trKo("저장 실패"), trKo("대상 파일을 열 수 없습니다."));
         return false;
     }
     while (!src.atEnd()) {
@@ -2046,7 +2046,7 @@ bool ReaderTab::saveReaderAnnotationsAs() {
         QMessageBox::warning(this, trKo("저장 실패"), dst.errorString());
         return false;
     }
-    emit canvas_->statusMessage(QStringLiteral("주석 사본을 저장했습니다: %1").arg(QFileInfo(dest).fileName()));
+    emit canvas_->statusMessage(trKo("주석 사본을 저장했습니다: %1").arg(QFileInfo(dest).fileName()));
     return true;
 }
 
@@ -2055,8 +2055,8 @@ void ReaderTab::addBookmarkAtCurrentPage() {
     const int page = canvas_->currentPage();
     bool ok = false;
     const QString title = QInputDialog::getText(
-        this, QStringLiteral("책갈피 추가"), QStringLiteral("제목"),
-        QLineEdit::Normal, QStringLiteral("페이지 %1").arg(page + 1), &ok);
+        this, trKo("책갈피 추가"), trKo("제목"),
+        QLineEdit::Normal, trKo("페이지 %1").arg(page + 1), &ok);
     if (!ok || title.trimmed().isEmpty()) return;
     QJsonArray ops;
     ops.append(QJsonObject{
@@ -2064,17 +2064,17 @@ void ReaderTab::addBookmarkAtCurrentPage() {
         {QStringLiteral("page"), page},
         {QStringLiteral("text"), title.trimmed()},
     });
-    applyInPlaceEdit(ops, QStringLiteral("책갈피를 추가했습니다."), false);
+    applyInPlaceEdit(ops, trKo("책갈피를 추가했습니다."), false);
 }
 
 void ReaderTab::importBookmarksFromTxt() {
     if (!canvas_ || !canvas_->hasDocument()) return;
     const QString file = QFileDialog::getOpenFileName(
-        this, QStringLiteral("TXT에서 책갈피 가져오기"), QString(), QStringLiteral("텍스트 파일 (*.txt);;모든 파일 (*)"));
+        this, trKo("TXT에서 책갈피 가져오기"), QString(), trKo("텍스트 파일 (*.txt);;모든 파일 (*)"));
     if (file.isEmpty()) return;
     QFile f(file);
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        QMessageBox::warning(this, QStringLiteral("책갈피 가져오기"), trKo("파일을 열 수 없습니다."));
+        QMessageBox::warning(this, trKo("책갈피 가져오기"), trKo("파일을 열 수 없습니다."));
         return;
     }
     const int maxPage = canvas_->pageCount();
@@ -2100,13 +2100,13 @@ void ReaderTab::importBookmarksFromTxt() {
         entries.append(QJsonArray{std::clamp(level, 1, 8), title, page1});
     }
     if (entries.isEmpty()) {
-        QMessageBox::information(this, QStringLiteral("책갈피 가져오기"),
-                                 QStringLiteral("가져올 수 있는 책갈피 항목이 없습니다. ('제목<탭>페이지' 형식)"));
+        QMessageBox::information(this, trKo("책갈피 가져오기"),
+                                 trKo("가져올 수 있는 책갈피 항목이 없습니다. ('제목<탭>페이지' 형식)"));
         return;
     }
     if (QMessageBox::question(
-            this, QStringLiteral("책갈피 가져오기"),
-            QStringLiteral("책갈피 %1개로 기존 책갈피를 교체할까요?").arg(entries.size())) != QMessageBox::Yes) {
+            this, trKo("책갈피 가져오기"),
+            trKo("책갈피 %1개로 기존 책갈피를 교체할까요?").arg(entries.size())) != QMessageBox::Yes) {
         return;
     }
     QJsonArray ops;
@@ -2114,7 +2114,7 @@ void ReaderTab::importBookmarksFromTxt() {
         {QStringLiteral("action"), QStringLiteral("replace_bookmarks")},
         {QStringLiteral("entries"), entries},
     });
-    applyInPlaceEdit(ops, QStringLiteral("책갈피 %1개를 가져왔습니다.").arg(entries.size()), false);
+    applyInPlaceEdit(ops, trKo("책갈피 %1개를 가져왔습니다.").arg(entries.size()), false);
 }
 
 void ReaderTab::onOutlineContextMenu(const QPoint& pos) {
@@ -2140,15 +2140,15 @@ void ReaderTab::onOutlineContextMenu(const QPoint& pos) {
     }
 
     QMenu menu(outlineTree_);
-    connect(menu.addAction(QStringLiteral("현재 페이지 책갈피 추가 (Ctrl+B)")),
+    connect(menu.addAction(trKo("현재 페이지 책갈피 추가 (Ctrl+B)")),
             &QAction::triggered, this, &ReaderTab::addBookmarkAtCurrentPage);
     if (validItem) {
         menu.addSeparator();
-        connect(menu.addAction(QStringLiteral("이름 바꾸기...")), &QAction::triggered, this, [this, item, idx]() {
+        connect(menu.addAction(trKo("이름 바꾸기...")), &QAction::triggered, this, [this, item, idx]() {
             bool ok = false;
             const QString cur = item->text(0);
             const QString next = QInputDialog::getText(
-                this, QStringLiteral("책갈피 이름 바꾸기"), QStringLiteral("새 이름"), QLineEdit::Normal, cur, &ok);
+                this, trKo("책갈피 이름 바꾸기"), trKo("새 이름"), QLineEdit::Normal, cur, &ok);
             if (!ok || next.trimmed().isEmpty() || next.trimmed() == cur) return;
             QJsonArray ops;
             ops.append(QJsonObject{
@@ -2156,9 +2156,9 @@ void ReaderTab::onOutlineContextMenu(const QPoint& pos) {
                 {QStringLiteral("index"), idx},
                 {QStringLiteral("title"), next.trimmed()},
             });
-            applyInPlaceEdit(ops, QStringLiteral("책갈피 이름을 변경했습니다."), false);
+            applyInPlaceEdit(ops, trKo("책갈피 이름을 변경했습니다."), false);
         });
-        QAction* upAct = menu.addAction(QStringLiteral("위로 이동"));
+        QAction* upAct = menu.addAction(trKo("위로 이동"));
         upAct->setEnabled(idx > 0);
         connect(upAct, &QAction::triggered, this, [this, idx, totalCount]() {
             QJsonArray order;
@@ -2170,9 +2170,9 @@ void ReaderTab::onOutlineContextMenu(const QPoint& pos) {
                 {QStringLiteral("action"), QStringLiteral("reorder_bookmarks")},
                 {QStringLiteral("order"), order},
             });
-            applyInPlaceEdit(ops, QStringLiteral("책갈피 순서를 변경했습니다."), false);
+            applyInPlaceEdit(ops, trKo("책갈피 순서를 변경했습니다."), false);
         });
-        QAction* downAct = menu.addAction(QStringLiteral("아래로 이동"));
+        QAction* downAct = menu.addAction(trKo("아래로 이동"));
         downAct->setEnabled(idx + 1 < totalCount);
         connect(downAct, &QAction::triggered, this, [this, idx, totalCount]() {
             QJsonArray order;
@@ -2184,20 +2184,20 @@ void ReaderTab::onOutlineContextMenu(const QPoint& pos) {
                 {QStringLiteral("action"), QStringLiteral("reorder_bookmarks")},
                 {QStringLiteral("order"), order},
             });
-            applyInPlaceEdit(ops, QStringLiteral("책갈피 순서를 변경했습니다."), false);
+            applyInPlaceEdit(ops, trKo("책갈피 순서를 변경했습니다."), false);
         });
         menu.addSeparator();
-        connect(menu.addAction(QStringLiteral("삭제")), &QAction::triggered, this, [this, idx]() {
+        connect(menu.addAction(trKo("삭제")), &QAction::triggered, this, [this, idx]() {
             QJsonArray ops;
             ops.append(QJsonObject{
                 {QStringLiteral("action"), QStringLiteral("delete_bookmark")},
                 {QStringLiteral("index"), idx},
             });
-            applyInPlaceEdit(ops, QStringLiteral("책갈피를 삭제했습니다."), false);
+            applyInPlaceEdit(ops, trKo("책갈피를 삭제했습니다."), false);
         });
     }
     menu.addSeparator();
-    connect(menu.addAction(QStringLiteral("TXT에서 책갈피 가져오기...")),
+    connect(menu.addAction(trKo("TXT에서 책갈피 가져오기...")),
             &QAction::triggered, this, &ReaderTab::importBookmarksFromTxt);
     menu.exec(outlineTree_->viewport()->mapToGlobal(pos));
 }
@@ -2207,27 +2207,27 @@ void ReaderTab::exportHancomPdf() {
     const QFileInfo fi(displayPath_);
     const QString suggested = fi.dir().filePath(fi.completeBaseName() + QStringLiteral(".pdf"));
     QString dest = QFileDialog::getSaveFileName(
-        this, QStringLiteral("PDF로 내보내기"), suggested, trKo("PDF 파일 (*.pdf)"));
+        this, trKo("PDF로 내보내기"), suggested, trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return;
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
     QFile src(renderPdfPath_);
     QSaveFile dst(dest);
     if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly)) {
-        QMessageBox::warning(this, QStringLiteral("PDF로 내보내기"), QStringLiteral("파일을 저장할 수 없습니다."));
+        QMessageBox::warning(this, trKo("PDF로 내보내기"), trKo("파일을 저장할 수 없습니다."));
         return;
     }
     while (!src.atEnd()) {
         const QByteArray chunk = src.read(1048576);
         if (chunk.isEmpty() || dst.write(chunk) != chunk.size()) {
-            QMessageBox::warning(this, QStringLiteral("PDF로 내보내기"), QStringLiteral("복사 중 오류가 발생했습니다."));
+            QMessageBox::warning(this, trKo("PDF로 내보내기"), trKo("복사 중 오류가 발생했습니다."));
             return;
         }
     }
     if (!dst.commit()) {
-        QMessageBox::warning(this, QStringLiteral("PDF로 내보내기"), dst.errorString());
+        QMessageBox::warning(this, trKo("PDF로 내보내기"), dst.errorString());
         return;
     }
-    emit canvas_->statusMessage(QStringLiteral("PDF로 내보냈습니다: %1").arg(QFileInfo(dest).fileName()));
+    emit canvas_->statusMessage(trKo("PDF로 내보냈습니다: %1").arg(QFileInfo(dest).fileName()));
 }
 
 void ReaderTab::reloadFromDiskPreservingView() {
@@ -2397,7 +2397,7 @@ void ReaderTab::applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>
     const QString query = searchEdit_->text().trimmed();
     for (int i = 0; i < hits.size(); ++i) {
         auto* item = new QListWidgetItem(
-            QStringLiteral("%1쪽 · \"%2\" (#%3)").arg(hits[i].pageIndex + 1).arg(query).arg(i + 1));
+            trKo("%1쪽 · \"%2\" (#%3)").arg(hits[i].pageIndex + 1).arg(query).arg(i + 1));
         item->setData(Qt::UserRole, i);
         searchResultList_->addItem(item);
     }
@@ -2581,12 +2581,12 @@ QString ReaderTab::tabTitle(const QString& badgeMode) const {
     const QString baseName = displayPath_.isEmpty() ? trKo("새 탭") : QFileInfo(displayPath_).fileName();
     if (isEditing()) {
         return (embeddedEditor_->isDirty() ? QStringLiteral("* ") : QString()) +
-               QStringLiteral("편집 · ") + baseName;
+               trKo("편집 · ") + baseName;
     }
     const QString name = hasUnsavedAnnotations() ? (QStringLiteral("* ") + baseName) : baseName;
     const QString docLabel = hancomLabel_.isEmpty() ? QStringLiteral("HWPX") : hancomLabel_;
     if (preparing_) {
-        return QStringLiteral("%1 [%2 준비 중]").arg(name, docLabel);
+        return trKo("%1 [%2 준비 중]").arg(name, docLabel);
     }
     if (badgeMode == QStringLiteral("none")) {
         return name;
@@ -2602,7 +2602,7 @@ QString ReaderTab::tabTitle(const QString& badgeMode) const {
         return QStringLiteral("%1 [%2]").arg(name, dev);
     }
     if (badgeMode == QStringLiteral("mode_device")) {
-        return QStringLiteral("%1 [읽기/%2]").arg(name, dev);
+        return trKo("%1 [읽기/%2]").arg(name, dev);
     }
     return QStringLiteral("%1 [%2/%3]").arg(name, cs, dev);
 }

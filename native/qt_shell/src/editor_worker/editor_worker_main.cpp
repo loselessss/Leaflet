@@ -1,4 +1,5 @@
 #include "editor_pdf_ops.h"
+#include "../i18n.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -6,6 +7,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QString>
+#include <QTranslator>
 
 #include <cstdio>
 #include <cstring>
@@ -63,7 +65,7 @@ int runDaemonLoop() {
         const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &parseErr);
         if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
             writeReply(QJsonObject{{QStringLiteral("error"),
-                QStringLiteral("잘못된 JSON 요청입니다: %1").arg(parseErr.errorString())}}, true);
+                trKo("잘못된 JSON 요청입니다: %1").arg(parseErr.errorString())}}, true);
             continue;
         }
         const QJsonObject req = doc.object();
@@ -77,10 +79,10 @@ int runDaemonLoop() {
         } catch (const std::exception& e) {
             const QString msg = QString::fromUtf8(e.what());
             writeReply(QJsonObject{{QStringLiteral("error"),
-                msg.isEmpty() ? QStringLiteral("작업에 실패했습니다.") : msg}}, true);
+                msg.isEmpty() ? trKo("작업에 실패했습니다.") : msg}}, true);
         } catch (...) {
             writeReply(QJsonObject{{QStringLiteral("error"),
-                QStringLiteral("알 수 없는 오류가 발생했습니다.")}}, true);
+                trKo("알 수 없는 오류가 발생했습니다.")}}, true);
         }
     }
     return 0;
@@ -93,6 +95,8 @@ int main(int argc, char* argv[]) {
     _setmode(_fileno(stdout), _O_BINARY);
 
     QCoreApplication app(argc, argv);
+    QTranslator workerTranslator;
+    installLeafletWorkerTranslator(app, workerTranslator);
 
     bool daemonMode = false;
     for (int i = 1; i < argc; ++i) {
@@ -116,7 +120,7 @@ int main(int argc, char* argv[]) {
     QJsonParseError parseErr{};
     const QJsonDocument doc = QJsonDocument::fromJson(input, &parseErr);
     if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
-        writeReply(QJsonObject{{QStringLiteral("error"), QStringLiteral("잘못된 JSON 요청입니다: %1").arg(parseErr.errorString())}});
+        writeReply(QJsonObject{{QStringLiteral("error"), trKo("잘못된 JSON 요청입니다: %1").arg(parseErr.errorString())}});
         return 1;
     }
 
@@ -126,10 +130,10 @@ int main(int argc, char* argv[]) {
         return reply.contains(QStringLiteral("error")) ? 1 : 0;
     } catch (const std::exception& e) {
         const QString msg = QString::fromUtf8(e.what());
-        writeReply(QJsonObject{{QStringLiteral("error"), msg.isEmpty() ? QStringLiteral("작업에 실패했습니다.") : msg}});
+        writeReply(QJsonObject{{QStringLiteral("error"), msg.isEmpty() ? trKo("작업에 실패했습니다.") : msg}});
         return 1;
     } catch (...) {
-        writeReply(QJsonObject{{QStringLiteral("error"), QStringLiteral("알 수 없는 오류가 발생했습니다.")}});
+        writeReply(QJsonObject{{QStringLiteral("error"), trKo("알 수 없는 오류가 발생했습니다.")}});
         return 1;
     }
 }

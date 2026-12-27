@@ -133,7 +133,7 @@ protected:
 
         if (loading_) {
             p.setPen(darkTheme_ ? QColor(0xb0, 0xb0, 0xb0) : QColor(0x61, 0x61, 0x61));
-            p.drawText(rect(), Qt::AlignCenter, QStringLiteral("미리보기 렌더링 중..."));
+            p.drawText(rect(), Qt::AlignCenter, trKo("미리보기 렌더링 중..."));
             return;
         }
         if (!errorText_.isEmpty()) {
@@ -143,7 +143,7 @@ protected:
         }
         if (image_.isNull()) {
             p.setPen(darkTheme_ ? QColor(0x9a, 0x9a, 0x9a) : QColor(0x70, 0x70, 0x70));
-            p.drawText(rect(), Qt::AlignCenter, QStringLiteral("미리보기할 페이지가 없습니다."));
+            p.drawText(rect(), Qt::AlignCenter, trKo("미리보기할 페이지가 없습니다."));
             return;
         }
 
@@ -231,7 +231,7 @@ bool showFullOcrDialog(
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
     dialog.setWindowFlag(Qt::WindowMaximizeButtonHint, true);
-    dialog.setWindowTitle(QStringLiteral("문서 OCR · ") + docFileName);
+    dialog.setWindowTitle(trKo("문서 OCR · ") + docFileName);
     dialog.resize(980, 680);
     dialog.setMinimumSize(820, 560);
     applyWindows11RoundedCorners(&dialog);
@@ -253,15 +253,15 @@ bool showFullOcrDialog(
     leftLay->setContentsMargins(0, 0, 0, 0);
     leftLay->setSpacing(8);
 
-    auto* leftTitle = new QLabel(QStringLiteral("인식할 페이지"), leftPane);
+    auto* leftTitle = new QLabel(trKo("인식할 페이지"), leftPane);
     leftTitle->setProperty("role", QStringLiteral("cardTitle"));
     leftLay->addWidget(leftTitle);
 
     auto* quickRow = new QHBoxLayout();
     quickRow->setSpacing(4);
-    auto* selAllBtn = makeCardButton(QStringLiteral("전체"), leftPane);
-    auto* selCurBtn = makeCardButton(QStringLiteral("현재"), leftPane);
-    auto* selNoneBtn = makeCardButton(QStringLiteral("해제"), leftPane);
+    auto* selAllBtn = makeCardButton(trKo("전체"), leftPane);
+    auto* selCurBtn = makeCardButton(trKo("현재"), leftPane);
+    auto* selNoneBtn = makeCardButton(trKo("해제"), leftPane);
     quickRow->addWidget(selAllBtn);
     quickRow->addWidget(selCurBtn);
     quickRow->addWidget(selNoneBtn);
@@ -270,7 +270,7 @@ bool showFullOcrDialog(
     auto* rangeRow = new QHBoxLayout();
     rangeRow->setSpacing(4);
     auto* rangeEdit = new QLineEdit(QStringLiteral("1-%1").arg(pageCount), leftPane);
-    rangeEdit->setPlaceholderText(QStringLiteral("예: 1-3, 5"));
+    rangeEdit->setPlaceholderText(trKo("예: 1-3, 5"));
     auto* applyRangeBtn = makeCardButton(trKo("적용"), leftPane);
     rangeRow->addWidget(rangeEdit, 1);
     rangeRow->addWidget(applyRangeBtn);
@@ -311,10 +311,10 @@ bool showFullOcrDialog(
     nextBtn->setCursor(Qt::PointingHandCursor);
     nextBtn->setFixedSize(30, 28);
 
-    auto* compareBtn = new QPushButton(QStringLiteral("원본 비교"), centerPane);
+    auto* compareBtn = new QPushButton(trKo("원본 비교"), centerPane);
     compareBtn->setCheckable(true);
     compareBtn->setCursor(Qt::PointingHandCursor);
-    compareBtn->setToolTip(QStringLiteral("켜는 동안 보정 전 원본을 표시합니다"));
+    compareBtn->setToolTip(trKo("켜는 동안 보정 전 원본을 표시합니다"));
 
     navRow->addWidget(prevBtn);
     navRow->addWidget(pageBadge);
@@ -341,7 +341,7 @@ bool showFullOcrDialog(
     adjLay->setContentsMargins(14, 14, 14, 14);
     adjLay->setSpacing(10);
 
-    auto* adjTitle = new QLabel(QStringLiteral("현재 페이지 보정"), adjCard);
+    auto* adjTitle = new QLabel(trKo("현재 페이지 보정"), adjCard);
     adjTitle->setProperty("role", QStringLiteral("cardTitle"));
     auto* adjPageLabel = new QLabel(adjCard);
     adjPageLabel->setProperty("role", QStringLiteral("secondary"));
@@ -349,7 +349,7 @@ bool showFullOcrDialog(
     adjLay->addWidget(adjPageLabel);
 
     auto* bHeader = new QHBoxLayout();
-    bHeader->addWidget(new QLabel(QStringLiteral("밝기"), adjCard));
+    bHeader->addWidget(new QLabel(trKo("밝기"), adjCard));
     bHeader->addStretch(1);
     auto* bValueLabel = new QLabel(QStringLiteral("0"), adjCard);
     bValueLabel->setProperty("role", QStringLiteral("secondary"));
@@ -362,7 +362,7 @@ bool showFullOcrDialog(
     adjLay->addWidget(bSlider);
 
     auto* cHeader = new QHBoxLayout();
-    cHeader->addWidget(new QLabel(QStringLiteral("대비"), adjCard));
+    cHeader->addWidget(new QLabel(trKo("대비"), adjCard));
     cHeader->addStretch(1);
     auto* cValueLabel = new QLabel(QStringLiteral("0"), adjCard);
     cValueLabel->setProperty("role", QStringLiteral("secondary"));
@@ -376,16 +376,16 @@ bool showFullOcrDialog(
 
     auto* presetRow = new QHBoxLayout();
     presetRow->setSpacing(4);
-    auto* presetFaintBtn = makeCardButton(QStringLiteral("흐린 스캔"), adjCard);
-    auto* presetDarkBtn = makeCardButton(QStringLiteral("어두운 스캔"), adjCard);
-    auto* presetResetBtn = makeCardButton(QStringLiteral("원본"), adjCard);
+    auto* presetFaintBtn = makeCardButton(trKo("흐린 스캔"), adjCard);
+    auto* presetDarkBtn = makeCardButton(trKo("어두운 스캔"), adjCard);
+    auto* presetResetBtn = makeCardButton(trKo("원본"), adjCard);
     presetRow->addWidget(presetFaintBtn);
     presetRow->addWidget(presetDarkBtn);
     presetRow->addWidget(presetResetBtn);
     adjLay->addLayout(presetRow);
 
-    auto* applyCheckedBtn = makeCardButton(QStringLiteral("선택한 모든 페이지에 적용"), adjCard);
-    auto* resetAllBtn = makeCardButton(QStringLiteral("전체 보정 초기화"), adjCard);
+    auto* applyCheckedBtn = makeCardButton(trKo("선택한 모든 페이지에 적용"), adjCard);
+    auto* resetAllBtn = makeCardButton(trKo("전체 보정 초기화"), adjCard);
     adjLay->addWidget(applyCheckedBtn);
     adjLay->addWidget(resetAllBtn);
     rightLay->addWidget(adjCard);
@@ -397,12 +397,12 @@ bool showFullOcrDialog(
     optLay->setContentsMargins(14, 14, 14, 14);
     optLay->setSpacing(8);
 
-    auto* optTitle = new QLabel(QStringLiteral("인식 옵션"), optCard);
+    auto* optTitle = new QLabel(trKo("인식 옵션"), optCard);
     optTitle->setProperty("role", QStringLiteral("cardTitle"));
-    auto* preprocessChk = new QCheckBox(QStringLiteral("스캔 자동 전처리 (권장)"), optCard);
+    auto* preprocessChk = new QCheckBox(trKo("스캔 자동 전처리 (권장)"), optCard);
     preprocessChk->setChecked(true);
     auto* noteLabel = new QLabel(
-        QStringLiteral("밝기·대비 보정은 OCR 인식용 입력에만 적용되며 원본 페이지 이미지는 바뀌지 않습니다."),
+        trKo("밝기·대비 보정은 OCR 인식용 입력에만 적용되며 원본 페이지 이미지는 바뀌지 않습니다."),
         optCard);
     noteLabel->setWordWrap(true);
     noteLabel->setProperty("role", QStringLiteral("secondary"));
@@ -425,7 +425,7 @@ bool showFullOcrDialog(
     auto* statusLabel = new QLabel(&dialog);
     statusLabel->setProperty("role", QStringLiteral("secondary"));
 
-    auto* startBtn = new QPushButton(QStringLiteral("OCR 시작"), &dialog);
+    auto* startBtn = new QPushButton(trKo("OCR 시작"), &dialog);
     startBtn->setProperty("accent", true);
     startBtn->style()->unpolish(startBtn);
     startBtn->style()->polish(startBtn);
@@ -471,7 +471,7 @@ bool showFullOcrDialog(
         pageList->item(p)->setText(
             adj.isNeutral()
                 ? QStringLiteral("p.%1").arg(p + 1)
-                : QStringLiteral("p.%1 · 보정").arg(p + 1));
+                : trKo("p.%1 · 보정").arg(p + 1));
     };
 
     auto updateStatusSummary = [&]() {
@@ -483,8 +483,8 @@ bool showFullOcrDialog(
         }
         statusLabel->setText(
             adjustedCount > 0
-                ? QStringLiteral("선택됨: %1페이지 (보정 %2페이지)").arg(n).arg(adjustedCount)
-                : QStringLiteral("선택됨: %1페이지").arg(n));
+                ? trKo("선택됨: %1페이지 (보정 %2페이지)").arg(n).arg(adjustedCount)
+                : trKo("선택됨: %1페이지").arg(n));
         startBtn->setEnabled(n > 0);
     };
 
@@ -510,7 +510,7 @@ bool showFullOcrDialog(
         bValueLabel->setText(signedText(adj.brightness));
         cValueLabel->setText(signedText(adj.contrast));
         pageBadge->setText(QStringLiteral("p. %1 / %2").arg(previewPage + 1).arg(pageCount));
-        adjPageLabel->setText(QStringLiteral("현재: p.%1").arg(previewPage + 1));
+        adjPageLabel->setText(trKo("현재: p.%1").arg(previewPage + 1));
         prevBtn->setEnabled(previewPage > 0);
         nextBtn->setEnabled(previewPage + 1 < pageCount);
     };
@@ -545,7 +545,7 @@ bool showFullOcrDialog(
                         if (!alive->load(std::memory_order_acquire) || !guard) return;
                         if (img.isNull()) {
                             if (taskGen == renderGen && renderedPage == previewPage) {
-                                previewCanvas->setError(QStringLiteral("이 페이지의 미리보기를 만들 수 없습니다."));
+                                previewCanvas->setError(trKo("이 페이지의 미리보기를 만들 수 없습니다."));
                             }
                             return;
                         }
@@ -614,7 +614,7 @@ bool showFullOcrDialog(
     QObject::connect(applyRangeBtn, &QPushButton::clicked, &dialog, [&]() {
         const QVector<int> sel = parseSimplePageSelection(rangeEdit->text(), pageCount);
         if (sel.isEmpty()) {
-            QMessageBox::warning(&dialog, QStringLiteral("문서 OCR"), QStringLiteral("올바른 페이지 범위를 입력하세요."));
+            QMessageBox::warning(&dialog, trKo("문서 OCR"), trKo("올바른 페이지 범위를 입력하세요."));
             return;
         }
         QSet<int> wanted;
@@ -671,7 +671,7 @@ bool showFullOcrDialog(
     QObject::connect(startBtn, &QPushButton::clicked, &dialog, [&]() {
         const QVector<int> pages = checkedPages();
         if (pages.isEmpty()) {
-            QMessageBox::warning(&dialog, QStringLiteral("문서 OCR"), QStringLiteral("인식할 페이지를 하나 이상 선택하세요."));
+            QMessageBox::warning(&dialog, trKo("문서 OCR"), trKo("인식할 페이지를 하나 이상 선택하세요."));
             return;
         }
 
@@ -684,7 +684,7 @@ bool showFullOcrDialog(
         progressBar->setVisible(true);
         progressBar->setRange(0, pages.size());
         progressBar->setValue(0);
-        statusLabel->setText(QStringLiteral("OCR 준비 중..."));
+        statusLabel->setText(trKo("OCR 준비 중..."));
 
         QString program, workDir;
         QStringList args;
@@ -716,7 +716,7 @@ bool showFullOcrDialog(
                     }
                     const int done = progressBar->value() + 1;
                     progressBar->setValue(std::min(done, progressBar->maximum()));
-                    statusLabel->setText(QStringLiteral("%1 / %2 페이지 인식 완료").arg(done).arg(pages.size()));
+                    statusLabel->setText(trKo("%1 / %2 페이지 인식 완료").arg(done).arg(pages.size()));
                 } else if (type == QStringLiteral("error")) {
                     statusLabel->setText(obj.value(QStringLiteral("message")).toString());
                 }
@@ -730,7 +730,7 @@ bool showFullOcrDialog(
             proc->deleteLater();
             proc = nullptr;
             running = false;
-            QMessageBox::warning(&dialog, QStringLiteral("문서 OCR"), QStringLiteral("OCR 워커를 시작할 수 없습니다."));
+            QMessageBox::warning(&dialog, trKo("문서 OCR"), trKo("OCR 워커를 시작할 수 없습니다."));
             dialog.reject();
         });
 
@@ -744,13 +744,13 @@ bool showFullOcrDialog(
             if (cancelled) return;
             if (code != 0 || st != QProcess::NormalExit) {
                 QMessageBox::warning(
-                    &dialog, QStringLiteral("문서 OCR"),
-                    statusLabel->text().isEmpty() ? QStringLiteral("OCR 작업에 실패했습니다.") : statusLabel->text());
+                    &dialog, trKo("문서 OCR"),
+                    statusLabel->text().isEmpty() ? trKo("OCR 작업에 실패했습니다.") : statusLabel->text());
                 dialog.reject();
                 return;
             }
             if (collected.isEmpty()) {
-                QMessageBox::information(&dialog, QStringLiteral("문서 OCR"), QStringLiteral("인식된 텍스트가 없습니다."));
+                QMessageBox::information(&dialog, trKo("문서 OCR"), trKo("인식된 텍스트가 없습니다."));
                 dialog.reject();
                 return;
             }
@@ -768,14 +768,14 @@ bool showFullOcrDialog(
                 {QStringLiteral("operations"), collected},
             };
             if (!runEditorWorkerSync(&dialog, req, &reply, &err)) {
-                QMessageBox::warning(&dialog, QStringLiteral("문서 OCR"), err);
+                QMessageBox::warning(&dialog, trKo("문서 OCR"), err);
                 dialog.reject();
                 return;
             }
             succeeded = true;
             QMessageBox::information(
-                &dialog, QStringLiteral("문서 OCR"),
-                QStringLiteral("%1페이지에 검색 가능한 텍스트를 저장했습니다.").arg(collected.size()));
+                &dialog, trKo("문서 OCR"),
+                trKo("%1페이지에 검색 가능한 텍스트를 저장했습니다.").arg(collected.size()));
             dialog.accept();
         });
 
