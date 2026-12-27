@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.43.1)
+
 ## 1.43.0 - 2026-12-27
 
 - Added **direct PDF form (AcroForm) filling and saving** in both Reader and Editor: click text fields (including Korean and multiline), checkboxes, radio buttons, combo boxes, and list boxes directly on the page to edit and save, with a compact form info banner and field highlight toggle.
