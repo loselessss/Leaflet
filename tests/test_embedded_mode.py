@@ -1405,3 +1405,37 @@ class NativeEmbeddedModeTests(unittest.TestCase):
         subprocess.run([sys.executable, "-B", "-S", "-c",
                         "from pdfeditor.app import AppWindow; assert not AppWindow().updates_enabled"],
                        check=True)
+
+    def test_native_shell_embedded_readonly_policy(self):
+        import json
+        import os
+        import subprocess
+        import pymupdf
+        exe = Path(__file__).resolve().parents[1] / "native" / "bin" / "qt_shell" / "leaflet-qt.exe"
+        if os.name != "nt" or not exe.is_file():
+            self.skipTest("leaflet-qt.exe is not built")
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "embedded_policy.pdf"
+            with pymupdf.open() as doc:
+                doc.new_page(width=300, height=400).insert_text((30, 60), "Embedded Policy Test")
+                doc.save(pdf)
+            env = os.environ.copy()
+            env["LEAFLET_SMOKE_SETTINGS"] = str(Path(tmp) / "settings.json")
+            proc = subprocess.run(
+                [str(exe), "--embedded", "--read-only", "--smoke", str(pdf)],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
+            self.assertTrue(lines, proc.stdout)
+            data = json.loads(lines[-1])
+            self.assertTrue(data.get("ok"), data)
+            self.assertTrue(data["embedded"])
+            self.assertTrue(data["readOnly"])
+            self.assertFalse(data["updaterEnabled"])
+            self.assertTrue(data["editorBlocked"])

@@ -1,4 +1,5 @@
 #include "window_chrome.h"
+#include "i18n.h"
 
 #include "fluent_theme.h"
 
@@ -35,7 +36,7 @@ public:
         setFocusPolicy(Qt::NoFocus);
         setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_Hover, true);
-        setToolTip(QStringLiteral("탭 닫기"));
+        setToolTip(trKo("탭 닫기"));
     }
 
 protected:
@@ -301,7 +302,7 @@ WindowChrome::WindowChrome(QWidget* ownerWindow, QTabBar* tabBar, QWidget* paren
 
     closeBtn_ = new CaptionButton(CaptionButton::Kind::Close, caption_, caption_);
     closeBtn_->setObjectName(QStringLiteral("captionClose"));
-    closeBtn_->setToolTip(QStringLiteral("닫기"));
+    closeBtn_->setToolTip(trKo("닫기"));
     connect(closeBtn_, &QToolButton::clicked, owner_, &QWidget::close);
 
     row->addWidget(minimize_);

@@ -101,12 +101,6 @@ def zero_objects_pdf():
 
 
 class GpuBudgetTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-        from PyQt5.QtWidgets import QApplication
-        cls.app = QApplication.instance() or QApplication([])
-
     def test_declared_image_above_128_mib_is_rejected_before_pixel_copy(self):
         import struct
         from pdfeditor._path_packer import compile_native_scene

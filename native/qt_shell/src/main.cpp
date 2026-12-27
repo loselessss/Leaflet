@@ -93,7 +93,10 @@ int main(int argc, char* argv[]) {
     // is locked in before Windows Shell sees any window handle.
     bool smoke = false;
     bool smokePanZoom = false;
+    bool smokeParity = false;
+    QString scanPdf;
     bool embedded = false;
+    bool readOnly = false;
     bool newWindow = false;
     bool hasExplicitWorkspace = false;
     QString workspace = QStringLiteral("reader");
@@ -105,13 +108,22 @@ int main(int argc, char* argv[]) {
         } else if (arg.startsWith(QStringLiteral("--workspace="))) {
             workspace = arg.section(QLatin1Char('='), 1);
             hasExplicitWorkspace = true;
+        } else if (arg == QStringLiteral("--scan-pdf") && i + 1 < argc) {
+            scanPdf = QString::fromLocal8Bit(argv[++i]);
+        } else if (arg.startsWith(QStringLiteral("--scan-pdf="))) {
+            scanPdf = arg.section(QLatin1Char('='), 1);
         } else if (arg == QStringLiteral("--smoke")) {
             smoke = true;
         } else if (arg == QStringLiteral("--smoke-pan-zoom")) {
             smoke = true;
             smokePanZoom = true;
+        } else if (arg == QStringLiteral("--smoke-parity")) {
+            smoke = true;
+            smokeParity = true;
         } else if (arg == QStringLiteral("--embedded")) {
             embedded = true;
+        } else if (arg == QStringLiteral("--read-only")) {
+            readOnly = true;
         } else if (arg == QStringLiteral("--new-window")) {
             newWindow = true;
         }
@@ -157,11 +169,17 @@ int main(int argc, char* argv[]) {
     app.setApplicationName(QStringLiteral("Leaflet"));
     applyFluentFont(&app);
     QTranslator appTranslator;
-    if (SettingsStore().uiLanguage() == QStringLiteral("en")) {
-        const QString qm = findAssetPath(QStringLiteral("pdfeditor/catalogs/leaflet_en.qm"));
-        if (!qm.isEmpty() && appTranslator.load(qm)) {
-            app.installTranslator(&appTranslator);
-        }
+    QString uiLang = qEnvironmentVariable("SPDF_UI_LANGUAGE").trimmed().toLower().section(QLatin1Char('-'), 0, 0);
+    if (uiLang.isEmpty()) {
+        uiLang = SettingsStore().uiLanguage();
+    }
+    uiLang = (uiLang == QStringLiteral("ko")) ? QStringLiteral("ko") : QStringLiteral("en");
+    const QString qmRel = (uiLang == QStringLiteral("ko"))
+                              ? QStringLiteral("pdfeditor/catalogs/leaflet_ko.qm")
+                              : QStringLiteral("pdfeditor/catalogs/leaflet_en.qm");
+    const QString qm = findAssetPath(qmRel);
+    if (!qm.isEmpty() && appTranslator.load(qm)) {
+        app.installTranslator(&appTranslator);
     }
     QString iconPath = findAssetPath(QStringLiteral("assets/spdf.ico"));
     if (iconPath.isEmpty()) {
@@ -177,7 +195,7 @@ int main(int argc, char* argv[]) {
         return NativeProfile::inspect(app, args[2]);
     }
     for (int i = 1; i < args.size(); ++i) {
-        if (args[i] == QStringLiteral("--workspace") && i + 1 < args.size()) {
+        if ((args[i] == QStringLiteral("--workspace") || args[i] == QStringLiteral("--scan-pdf")) && i + 1 < args.size()) {
             ++i;
         } else if (args[i].startsWith(QStringLiteral("--"))) {
             continue;
@@ -214,9 +232,20 @@ int main(int argc, char* argv[]) {
             });
             return 1;
         }
+        if (smokeParity) {
+            window.setAttribute(Qt::WA_ShowWithoutActivating, true);
+            window.setWindowFlags(window.windowFlags() | Qt::Tool | Qt::WindowDoesNotAcceptFocus);
+            window.setWindowOpacity(0.0);
+            window.move(-32000, -32000);
+            window.show();
+            QApplication::processEvents();
+            QJsonObject result = window.runParitySmoke(initialPdf, scanPdf, uiLang);
+            writeSmokeJson(result);
+            return result.value(QStringLiteral("ok")).toBool(false) ? 0 : 1;
+        }
         bool finished = false;
         QObject::connect(&window, &MainWindow::smokeFrameReady, &app,
-                         [&app, &finished, &window, smokePanZoom](int pages, const QString& backend,
+                         [&app, &finished, &window, smokePanZoom, embedded, readOnly, uiLang](int pages, const QString& backend,
                                            const QString& adapter, bool isDx12,
                                            bool gpuScene, const QString& fallbackReason) {
             if (finished) return;
@@ -234,6 +263,13 @@ int main(int argc, char* argv[]) {
                     {QStringLiteral("fallback_reason"), fallbackReason},
                     {QStringLiteral("powerSaver"), window.isPowerSaver()},
                     {QStringLiteral("meteredConnection"), leafletIsMeteredConnection()},
+                    {QStringLiteral("embedded"), embedded},
+                    {QStringLiteral("readOnly"), readOnly},
+                    {QStringLiteral("updaterEnabled"), window.isUpdaterEnabled()},
+                    {QStringLiteral("editorBlocked"), window.isEditorBlocked()},
+                    {QStringLiteral("uiLanguage"), uiLang},
+                    {QStringLiteral("trFileMenu"), QCoreApplication::translate("LeafletKorean", "파일(&F)")},
+                    {QStringLiteral("qtSaveButton"), QCoreApplication::translate("QPlatformTheme", "Save")},
                 });
                 QTimer::singleShot(50, &app, &QApplication::quit);
                 return;

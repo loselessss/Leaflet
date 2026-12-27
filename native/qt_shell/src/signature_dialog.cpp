@@ -1,4 +1,5 @@
 #include "signature_dialog.h"
+#include "i18n.h"
 
 #include "fluent_icons.h"
 #include "fluent_theme.h"
@@ -560,7 +561,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
 
     // --- Opacity + Save checkbox ---
     auto* optRow = new QHBoxLayout();
-    optRow->addWidget(new QLabel(QStringLiteral("투명도:"), &dlg));
+    optRow->addWidget(new QLabel(trKo("투명도:"), &dlg));
     auto* opacityValLbl = new QLabel(QStringLiteral("100%"), &dlg);
     opacityValLbl->setFixedWidth(40);
     opacitySlider->setFixedWidth(130);
@@ -582,7 +583,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
         okBtn->style()->polish(okBtn);
     }
     if (auto* cancelBtn = bb->button(QDialogButtonBox::Cancel)) {
-        cancelBtn->setText(QStringLiteral("취소"));
+        cancelBtn->setText(trKo("취소"));
     }
     QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, [&]() {

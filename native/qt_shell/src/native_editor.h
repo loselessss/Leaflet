@@ -29,6 +29,7 @@ public:
 
     QString sourcePath() const { return sourcePath_; }
     void applyTheme(bool dark, bool docNight);
+    void setCpuMode(bool cpu);
 
 protected:
     void showEvent(QShowEvent* event) override;

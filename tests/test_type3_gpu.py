@@ -102,12 +102,6 @@ class Type3CompilerTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows renderer")
 class Type3PixelTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from PyQt5.QtWidgets import QApplication
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        cls.app = QApplication.instance() or QApplication([])
-
     def test_vector_glyph_keeps_color_hole_and_transformed_position(self):
         import ctypes
         import numpy as np

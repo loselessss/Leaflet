@@ -50,12 +50,6 @@ class ExtendedCompilerTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows GPU renderer")
 class ExtendedPixelTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from PyQt5.QtWidgets import QApplication
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        cls.app = QApplication.instance() or QApplication([])
-
     def test_extended_gpu_pixels_match_cpu_reference(self):
         from PIL import Image
         from pdfeditor.d2d_backend import D2DSurface

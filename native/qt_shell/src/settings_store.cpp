@@ -66,9 +66,12 @@ QJsonArray stringsToArray(const QStringList& list) {
 SettingsStore::SettingsStore() = default;
 
 QString SettingsStore::settingsPath() const {
-    if (QCoreApplication::arguments().contains("--smoke") && qEnvironmentVariableIsSet("LEAFLET_SMOKE_SETTINGS"))
+    const QStringList args = QCoreApplication::arguments();
+    if ((args.contains(QStringLiteral("--smoke")) || args.contains(QStringLiteral("--smoke-parity"))) &&
+        qEnvironmentVariableIsSet("LEAFLET_SMOKE_SETTINGS")) {
         return qEnvironmentVariable("LEAFLET_SMOKE_SETTINGS");
-    if (QCoreApplication::arguments().contains("--embedded")) return {};
+    }
+    if (args.contains(QStringLiteral("--embedded"))) return {};
     return QDir(QDir::homePath()).filePath(QStringLiteral(".spdf.json"));
 }
 
@@ -418,6 +421,16 @@ bool SettingsStore::silentInstallEnabled() const {
 void SettingsStore::setSilentInstallEnabled(bool enabled) {
     QJsonObject obj = load();
     obj.insert(QStringLiteral("silent_install"), enabled);
+    save(obj);
+}
+
+bool SettingsStore::annotationSidecarAutosave() const {
+    return load().value(QStringLiteral("annotation_sidecar_autosave")).toBool(false);
+}
+
+void SettingsStore::setAnnotationSidecarAutosave(bool enabled) {
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("annotation_sidecar_autosave"), enabled);
     save(obj);
 }
 

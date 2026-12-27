@@ -163,7 +163,7 @@ public:
             painter->setPen(palette.color(QPalette::Disabled, QPalette::Text));
             QString statusText = QStringLiteral("미리보기 준비 중…");
             if (entry.status == HomePage::PreviewStatus::Missing) {
-                statusText = QStringLiteral("파일 없음");
+                statusText = trKo("파일 없음");
             } else if (entry.status == HomePage::PreviewStatus::Unavailable) {
                 statusText = QStringLiteral("미리보기 없음");
             }
@@ -605,7 +605,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     }
 
     auto* favHeading = new QHBoxLayout();
-    auto* favTitle = new QLabel(QStringLiteral("★ 즐겨찾기"), files);
+    auto* favTitle = new QLabel(trKo("★ 즐겨찾기"), files);
     favTitle->setProperty("role", QStringLiteral("cardTitle"));
     QFont hf = favTitle->font();
     hf.setBold(true);
@@ -909,11 +909,11 @@ void HomePage::showContextMenu(HomeCardList* list, const QPoint& pos, bool isFav
     const bool isFav = isFavoritePath(path);
     QAction* favAct = menu.addAction(
         fluentIcon(isFav ? QStringLiteral("star_filled") : QStringLiteral("star")),
-        isFav ? QStringLiteral("즐겨찾기 해제") : QStringLiteral("즐겨찾기 추가"));
+        isFav ? trKo("즐겨찾기 해제") : trKo("즐겨찾기 추가"));
     QAction* revealAct = menu.addAction(QStringLiteral("폴더에서 보기"));
     QAction* removeAct = menu.addAction(
         fluentIcon(QStringLiteral("delete")),
-        isFavoritesList ? QStringLiteral("즐겨찾기에서 제거") : QStringLiteral("최근 목록에서 제거"));
+        isFavoritesList ? trKo("즐겨찾기에서 제거") : trKo("최근 목록에서 제거"));
 
     QAction* chosen = menu.exec(list->viewport()->mapToGlobal(pos));
     if (chosen == openAct) {

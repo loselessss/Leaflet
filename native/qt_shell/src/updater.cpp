@@ -1,4 +1,5 @@
 #include "updater.h"
+#include "i18n.h"
 
 #include "fluent_icons.h"
 #include "fluent_theme.h"
@@ -101,7 +102,7 @@ QString readRegistryString(HKEY hive, const wchar_t* subkey, const wchar_t* valu
 }
 
 QString sizeText(qint64 bytes) {
-    if (bytes <= 0) return QStringLiteral("크기 정보 없음");
+    if (bytes <= 0) return trKo("크기 정보 없음");
     return QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
 }
 
@@ -215,7 +216,7 @@ bool parseGitHubReleaseJson(
     AvailableUpdate* out,
     QString* errorOut) {
     if (payload.size() > kMaxReleaseJsonBytes) {
-        if (errorOut) *errorOut = QStringLiteral("GitHub 릴리스 응답이 허용 크기를 초과했습니다.");
+        if (errorOut) *errorOut = trKo("GitHub 릴리스 응답이 허용 크기를 초과했습니다.");
         return false;
     }
     QJsonParseError pe{};
@@ -257,7 +258,7 @@ bool parseGitHubReleaseJson(
         const QString urlStr = item.value(QStringLiteral("browser_download_url")).toString();
         if (QFileInfo(name).fileName() != name || !installerNameRe().match(name).hasMatch() ||
             !isTrustedGitHubUrl(QUrl(urlStr), true)) {
-            if (errorOut) *errorOut = QStringLiteral("릴리스 설치 파일 정보가 안전하지 않습니다.");
+            if (errorOut) *errorOut = trKo("릴리스 설치 파일 정보가 안전하지 않습니다.");
             return false;
         }
         const QString digestRaw = item.value(QStringLiteral("digest")).toString();
@@ -365,7 +366,7 @@ bool verifyFileSha256(const QString& path, const QString& expectedHex) {
 bool launchInteractiveInstaller(const QString& path, const QString& language, QString* errorOut) {
     const QFileInfo fi(path);
     if (!fi.isFile() || !installerNameRe().match(fi.fileName()).hasMatch()) {
-        if (errorOut) *errorOut = QStringLiteral("실행할 업데이트 설치 파일이 올바르지 않습니다.");
+        if (errorOut) *errorOut = trKo("실행할 업데이트 설치 파일이 올바르지 않습니다.");
         return false;
     }
     const QString langArg = (language == QLatin1String("ko")) ? QStringLiteral("korean") : QStringLiteral("english");
@@ -395,7 +396,7 @@ bool launchBackgroundSilentInstaller(
         return false;
     }
     if (!verifyFileSha256(fi.absoluteFilePath(), update.asset.sha256)) {
-        if (errorOut) *errorOut = QStringLiteral("설치 파일 SHA-256 검증에 실패했습니다.");
+        if (errorOut) *errorOut = trKo("설치 파일 SHA-256 검증에 실패했습니다.");
         return false;
     }
     const QString langArg = (language == QLatin1String("ko")) ? QStringLiteral("korean") : QStringLiteral("english");
@@ -446,7 +447,7 @@ bool showNativeUpdateDialog(
     if (!network) return false;
     QDialog dlg(parent);
     dlg.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dlg.setWindowTitle(QStringLiteral("Leaflet 업데이트"));
+    dlg.setWindowTitle(trKo("Leaflet 업데이트"));
     dlg.setMinimumSize(680, 540);
     dlg.resize(760, 600);
     applyWindowDarkTitleBar(&dlg, darkTheme);
@@ -465,24 +466,24 @@ bool showNativeUpdateDialog(
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form->setHorizontalSpacing(20);
     form->setVerticalSpacing(8);
-    form->addRow(QStringLiteral("현재 버전"), new QLabel(QStringLiteral("v%1").arg(currentVersion), &dlg));
-    form->addRow(QStringLiteral("새 버전"), new QLabel(QStringLiteral("v%1").arg(update.version), &dlg));
+    form->addRow(trKo("현재 버전"), new QLabel(QStringLiteral("v%1").arg(currentVersion), &dlg));
+    form->addRow(trKo("새 버전"), new QLabel(QStringLiteral("v%1").arg(update.version), &dlg));
     auto* assetLabel = new QLabel(
         update.hasAsset
             ? QStringLiteral("%1 (%2)").arg(update.asset.name, sizeText(update.asset.size))
-            : QStringLiteral("등록 대기 중"),
+            : trKo("등록 대기 중"),
         &dlg);
     assetLabel->setWordWrap(true);
-    form->addRow(QStringLiteral("설치 파일"), assetLabel);
+    form->addRow(trKo("설치 파일"), assetLabel);
     layout->addLayout(form);
 
-    layout->addWidget(new QLabel(QStringLiteral("변경 내용"), &dlg));
+    layout->addWidget(new QLabel(trKo("변경 내용"), &dlg));
     auto* notesView = new QTextBrowser(&dlg);
     notesView->setMinimumHeight(220);
     notesView->setOpenExternalLinks(true);
     notesView->document()->setDocumentMargin(14);
     notesView->setMarkdown(
-        update.releaseNotes.isEmpty() ? QStringLiteral("변경 기록이 없습니다.") : update.releaseNotes);
+        update.releaseNotes.isEmpty() ? trKo("변경 기록이 없습니다.") : update.releaseNotes);
     layout->addWidget(notesView, 1);
 
     if (metered && update.hasAsset) {
@@ -505,7 +506,7 @@ bool showNativeUpdateDialog(
     layout->addWidget(statusLabel);
 
     auto* buttons = new QDialogButtonBox(&dlg);
-    auto* releaseBtn = new QPushButton(QStringLiteral("릴리스 페이지"), &dlg);
+    auto* releaseBtn = new QPushButton(trKo("릴리스 페이지"), &dlg);
     releaseBtn->setIcon(fluentIcon(QStringLiteral("external")));
     releaseBtn->setMinimumHeight(36);
     releaseBtn->setStyleSheet(QStringLiteral("padding: 6px 14px;"));
@@ -516,13 +517,13 @@ bool showNativeUpdateDialog(
     });
     buttons->addButton(releaseBtn, QDialogButtonBox::HelpRole);
 
-    auto* laterBtn = new QPushButton(QStringLiteral("나중에"), &dlg);
+    auto* laterBtn = new QPushButton(trKo("나중에"), &dlg);
     laterBtn->setIcon(fluentIcon(QStringLiteral("close")));
     laterBtn->setMinimumHeight(36);
     laterBtn->setStyleSheet(QStringLiteral("padding: 6px 14px;"));
     buttons->addButton(laterBtn, QDialogButtonBox::RejectRole);
 
-    auto* installBtn = new QPushButton(QStringLiteral("다운로드 후 설치"), &dlg);
+    auto* installBtn = new QPushButton(trKo("다운로드 후 설치"), &dlg);
     installBtn->setProperty("accent", true);
     installBtn->setIcon(fluentIcon(QStringLiteral("download"), Qt::white));
     installBtn->setMinimumHeight(36);
@@ -532,10 +533,10 @@ bool showNativeUpdateDialog(
 
     if (!update.hasAsset) {
         installBtn->setEnabled(false);
-        statusLabel->setText(QStringLiteral("이 릴리스에는 아직 Windows 설치 파일이 없습니다."));
+        statusLabel->setText(trKo("이 릴리스에는 아직 Windows 설치 파일이 없습니다."));
     } else if (update.asset.sha256.isEmpty()) {
         installBtn->setEnabled(false);
-        statusLabel->setText(QStringLiteral("설치 파일 무결성 정보가 없어 앱 안에서는 자동 설치하지 않습니다."));
+        statusLabel->setText(trKo("설치 파일 무결성 정보가 없어 앱 안에서는 자동 설치하지 않습니다."));
     }
 
     QPointer<QNetworkReply> activeReply;
@@ -563,7 +564,7 @@ bool showNativeUpdateDialog(
     QObject::connect(laterBtn, &QPushButton::clicked, &dlg, [&]() {
         if (activeReply) {
             cancelled = true;
-            statusLabel->setText(QStringLiteral("다운로드를 취소하는 중입니다…"));
+            statusLabel->setText(trKo("다운로드를 취소하는 중입니다…"));
             activeReply->abort();
             return;
         }
@@ -574,7 +575,7 @@ bool showNativeUpdateDialog(
         if (activeReply || !update.hasAsset || update.asset.sha256.isEmpty()) return;
         const QString root = tempUpdatesDir();
         if (!QDir().mkpath(root)) {
-            QMessageBox::warning(&dlg, QStringLiteral("업데이트 다운로드 실패"), QStringLiteral("임시 다운로드 폴더를 만들 수 없습니다."));
+            QMessageBox::warning(&dlg, trKo("업데이트 다운로드 실패"), QStringLiteral("임시 다운로드 폴더를 만들 수 없습니다."));
             return;
         }
         destPath = QDir(root).filePath(update.asset.name);
@@ -583,7 +584,7 @@ bool showNativeUpdateDialog(
         partFile = new QFile(partPath);
         if (!partFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             cleanupPart();
-            QMessageBox::warning(&dlg, QStringLiteral("업데이트 다운로드 실패"), QStringLiteral("임시 파일을 열 수 없습니다."));
+            QMessageBox::warning(&dlg, trKo("업데이트 다운로드 실패"), QStringLiteral("임시 파일을 열 수 없습니다."));
             return;
         }
         hasher.reset();
@@ -596,7 +597,7 @@ bool showNativeUpdateDialog(
         releaseBtn->setEnabled(false);
         progressBar->setVisible(true);
         progressBar->setRange(0, 0);
-        statusLabel->setText(QStringLiteral("업데이트 설치 파일을 다운로드하는 중입니다…"));
+        statusLabel->setText(trKo("업데이트 설치 파일을 다운로드하는 중입니다…"));
 
         QNetworkRequest req{QUrl(update.asset.downloadUrl)};
         req.setRawHeader("User-Agent", QByteArray("Leaflet/") + currentVersion.toUtf8());
@@ -656,7 +657,7 @@ bool showNativeUpdateDialog(
             if (cancelled) {
                 cleanupPart();
                 progressBar->setVisible(false);
-                statusLabel->setText(QStringLiteral("업데이트 다운로드를 취소했습니다."));
+                statusLabel->setText(trKo("업데이트 다운로드를 취소했습니다."));
                 resetButtons();
                 return;
             }
@@ -667,7 +668,7 @@ bool showNativeUpdateDialog(
                                         ? QStringLiteral("설치 파일을 디스크에 저장할 수 없습니다.")
                                         : QStringLiteral("업데이트 다운로드에 실패했습니다: %1").arg(errStr);
                 statusLabel->setText(msg);
-                QMessageBox::warning(&dlg, QStringLiteral("업데이트 다운로드 실패"), msg);
+                QMessageBox::warning(&dlg, trKo("업데이트 다운로드 실패"), msg);
                 resetButtons();
                 return;
             }
@@ -693,7 +694,7 @@ bool showNativeUpdateDialog(
                 QFile::remove(partPath);
                 partPath.clear();
                 progressBar->setVisible(false);
-                const QString msg = QStringLiteral("설치 파일 SHA-256 검증에 실패했습니다.");
+                const QString msg = trKo("설치 파일 SHA-256 검증에 실패했습니다.");
                 statusLabel->setText(msg);
                 QMessageBox::warning(&dlg, QStringLiteral("업데이트 검증 실패"), msg);
                 resetButtons();
@@ -712,7 +713,7 @@ bool showNativeUpdateDialog(
             partPath.clear();
             progressBar->setRange(0, 100);
             progressBar->setValue(100);
-            statusLabel->setText(QStringLiteral("다운로드와 SHA-256 검증을 마쳤습니다."));
+            statusLabel->setText(trKo("다운로드와 SHA-256 검증을 마쳤습니다."));
             if (downloadedPathOut) *downloadedPathOut = destPath;
             dlg.accept();
         });

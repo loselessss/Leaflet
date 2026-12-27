@@ -1089,24 +1089,40 @@ void cropPages(pdf_document* doc, const std::vector<int>& pages, double f0, doub
         fail(QStringLiteral("Invalid page selection."));
     }
     for (const int idx : uniq) {
-        PageGuard page(mupdf::ll_pdf_load_page(doc, idx));
-        fz_rect disp{};
-        const fz_matrix inv = displayToPdfMatrix(page.get(), &disp);
-        const float w = disp.x1 - disp.x0;
-        const float h = disp.y1 - disp.y0;
-        const fz_rect selected{
-            disp.x0 + static_cast<float>(f0) * w,
-            disp.y0 + static_cast<float>(f1) * h,
-            disp.x0 + static_cast<float>(f2) * w,
-            disp.y0 + static_cast<float>(f3) * h,
+        pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, idx);
+        ObjGuard kCrop(mupdf::ll_pdf_new_name("CropBox"));
+        ObjGuard kMedia(mupdf::ll_pdf_new_name("MediaBox"));
+        ObjGuard kRot(mupdf::ll_pdf_new_name("Rotate"));
+        fz_rect unrot = mupdf::ll_pdf_dict_get_inheritable_rect(pageObj, kCrop.get());
+        if (unrot.x1 <= unrot.x0 || unrot.y1 <= unrot.y0) {
+            unrot = mupdf::ll_pdf_dict_get_inheritable_rect(pageObj, kMedia.get());
+        }
+        if (unrot.x0 > unrot.x1) std::swap(unrot.x0, unrot.x1);
+        if (unrot.y0 > unrot.y1) std::swap(unrot.y0, unrot.y1);
+        if ((unrot.x1 - unrot.x0) < 1.0f || (unrot.y1 - unrot.y0) < 1.0f) {
+            fail(QStringLiteral("Invalid page rectangle."));
+        }
+        const int rot = ((mupdf::ll_pdf_dict_get_inheritable_int(pageObj, kRot.get()) % 360) + 360) % 360;
+        double u0 = f0, u1 = f1, u2 = f2, u3 = f3;
+        if (rot == 90) {
+            u0 = f1; u1 = 1.0 - f2; u2 = f3; u3 = 1.0 - f0;
+        } else if (rot == 180) {
+            u0 = 1.0 - f2; u1 = 1.0 - f3; u2 = 1.0 - f0; u3 = 1.0 - f1;
+        } else if (rot == 270) {
+            u0 = 1.0 - f3; u1 = f0; u2 = 1.0 - f1; u3 = f2;
+        }
+        const float uw = unrot.x1 - unrot.x0;
+        const float uh = unrot.y1 - unrot.y0;
+        const fz_rect cropPdf{
+            unrot.x0 + static_cast<float>(u0) * uw,
+            unrot.y0 + static_cast<float>(1.0 - u3) * uh,
+            unrot.x0 + static_cast<float>(u2) * uw,
+            unrot.y0 + static_cast<float>(1.0 - u1) * uh,
         };
-        fz_rect cropPdf = xformRect(selected, inv);
-        if (cropPdf.x0 > cropPdf.x1) std::swap(cropPdf.x0, cropPdf.x1);
-        if (cropPdf.y0 > cropPdf.y1) std::swap(cropPdf.y0, cropPdf.y1);
         if ((cropPdf.x1 - cropPdf.x0) < 1.0f || (cropPdf.y1 - cropPdf.y0) < 1.0f) {
             fail(QStringLiteral("The crop area is too small."));
         }
-        setPageBox(mupdf::ll_pdf_lookup_page_obj(doc, idx), "CropBox", cropPdf);
+        setPageBox(pageObj, "CropBox", cropPdf);
     }
 }
 

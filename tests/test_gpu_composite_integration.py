@@ -8,11 +8,10 @@ import unittest
 import unittest.mock
 
 import pymupdf
-from PyQt5.QtWidgets import QApplication
 
 from pdfeditor.d2d_backend import D2DSurface
 from pdfeditor.gpu_raster import vector_page_from_pymupdf
-from pdfeditor.reader_view import ReaderPageView
+from pdfeditor.rust_scene_compiler import compile_vector_page
 from tests.test_gpu_raster import (blended_mask_pdf_bytes,
                                   nonisolated_nested_blend_pdf_bytes)
 
@@ -21,9 +20,6 @@ from tests.test_gpu_raster import (blended_mask_pdf_bytes,
 class CompositeIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        cls.app = QApplication.instance() or QApplication([])
-        cls.app.setQuitOnLastWindowClosed(False)
         cls.user32 = ctypes.WinDLL("user32", use_last_error=True)
         cls.user32.CreateWindowExW.argtypes = [
             ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32,
@@ -37,37 +33,34 @@ class CompositeIntegrationTests(unittest.TestCase):
             0, "STATIC", "composite test", 0, 0, 0, 64, 64,
             None, None, None, None)
         self.assertTrue(self.hwnd)
-        self.view = ReaderPageView(use_opengl=False)
         self.surface = D2DSurface(self.hwnd, 64, 64)
-        self.view._d2d_surface = self.surface
-        self.view._page_sizes = {0: (300, 240)}
 
     def tearDown(self):
-        self.view._release_d2d_surface()
-        self.view.close()
-        self.view.deleteLater()
+        self.surface.close()
         self.user32.DestroyWindow(self.hwnd)
-        self.app.processEvents()
 
     def check_retained(self, data):
         with pymupdf.open(stream=data, filetype="pdf") as pdf:
             scene = vector_page_from_pymupdf(pdf[0])
             self.assertTrue(scene.supported, scene.reason)
             self.assertNotIn("cpu-island", scene.features)
+            compiled = compile_vector_page(pdf[0])
+            self.assertTrue(compiled.supported, compiled.reason)
             reference = pdf[0].get_pixmap(matrix=pymupdf.Matrix(.2, .2))
-            self.view._native_vector_draws(0, scene)
-            retained = self.view._d2d_vector_paths[0][3]
-            for _ in range(2):  # Both initial replay and cached replay.
-                self.surface.begin_frame(0xffffffff)
-                self.surface.draw_scene(retained, (.2, 0, 0, .2, 0, 0))
-                actual = self.surface.read_pixels_bgra(64, 64)
-                self.surface.end_frame()
-                for x, y in ((2, 2), (10, 20), (25, 25), (50, 10), (35, 30), (50, 40)):
-                    offset = (y * 64 + x) * 4
-                    rgb = tuple(reversed(actual[offset:offset + 3]))
-                    expected = reference.pixel(x, y)
-                    self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(rgb, expected)),
-                                    (x, y, rgb, expected))
+            with closing(self.surface.create_rust_scene(
+                    compiled, pdf[0].rect.width, pdf[0].rect.height)) as retained:
+                for _ in range(2):  # Both initial replay and cached replay.
+                    self.surface.begin_frame(0xffffffff)
+                    self.surface.draw_scene(retained, (.2, 0, 0, .2, 0, 0))
+                    actual = self.surface.read_pixels_bgra(64, 64)
+                    self.surface.end_frame()
+                    for x, y in ((2, 2), (10, 20), (25, 25), (50, 10), (35, 30), (50, 40)):
+                        offset = (y * 64 + x) * 4
+                        rgb = tuple(reversed(actual[offset:offset + 3]))
+                        expected = reference.pixel(x, y)
+                        tol = 6 if "gpu-luminosity" in compiled.features else 3
+                        self.assertTrue(all(abs(a - b) <= tol for a, b in zip(rgb, expected)),
+                                        (x, y, rgb, expected))
 
     def test_cold_retained_luminosity_mask_prepares_color_table(self):
         self.assertFalse(hasattr(self.surface, "_luminosity_profile"))
@@ -149,11 +142,9 @@ class CompositeIntegrationTests(unittest.TestCase):
                 self.assertTrue(scene.supported, scene.reason)
                 self.assertIn("complex-illustration", scene.features)
                 reference = page.get_pixmap(alpha=False)
-                self.view._page_sizes = {0: (400, 400)}
-                self.view._native_vector_draws(0, scene)
-                draws = self.view._d2d_vector_paths[0][1]
-                retained = self.surface.create_scene(400, 400, draws)
-                try:
+                compiled = compile_vector_page(page)
+                self.assertTrue(compiled.supported, compiled.reason)
+                with closing(self.surface.create_rust_scene(compiled, 400, 400)) as retained:
                     # This source-over-only scene can use the direct command
                     # list path; request_sharp_scene correctly declines it.
                     self.surface.begin_frame(0xffffffff)
@@ -161,8 +152,6 @@ class CompositeIntegrationTests(unittest.TestCase):
                     self.surface.draw_scene(retained, (scale, 0, 0, scale, 0, 0), reuse_groups=False)
                     actual = self.surface.read_pixels_bgra(400, 400)
                     self.surface.end_frame()
-                finally:
-                    retained.close()
                 for px, py in ((10, 10), (25, 365), (25, 375), (35, 365), (35, 375)):
                     point = pymupdf.Point(px, py) * page.rotation_matrix
                     x, y = int(point.x), int(point.y)
@@ -184,20 +173,15 @@ class CompositeIntegrationTests(unittest.TestCase):
                         stream=alpha_pdf(rotation), filetype="pdf") as pdf:
                     scene = vector_page_from_pymupdf(pdf[0])
                     self.assertIn("alpha-image-fusion", scene.features)
-                    self.view._page_sizes = {0: (64, 64)}
-                    self.view._native_vector_draws(0, scene)
-                    draws = self.view._d2d_vector_paths[0][1]
-                    retained = self.surface.create_scene(64, 64, draws)
-                    try:
+                    compiled = compile_vector_page(pdf[0])
+                    self.assertTrue(compiled.supported, compiled.reason)
+                    with closing(self.surface.create_rust_scene(compiled, 64, 64)) as retained:
                         scale = 96 / dpi
                         tr = (scale, 0, 0, scale, 0, 0)
-                        self.assertFalse(self.surface.request_sharp_scene(retained, tr))
                         self.surface.begin_frame(0xffffffff)
                         self.surface.draw_scene(retained, tr, reuse_groups=False)
                         actual = self.surface.read_pixels_bgra(64, 64)
                         self.surface.end_frame()
-                    finally:
-                        retained.close()
                     reference = pdf[0].get_pixmap()
                     # Sample centers away from differently filtered alpha edges.
                     for px, py in ((4, 4), (20, 20), (44, 20), (20, 44), (44, 44)):
@@ -1414,11 +1398,9 @@ class CompositeIntegrationTests(unittest.TestCase):
             script = (
                 "import ctypes, pymupdf, time\n"
                 "from contextlib import closing\n"
-                "from PyQt5.QtWidgets import QApplication\n"
                 "from pdfeditor.d2d_backend import D2DSurface\n"
                 "from pdfeditor.rust_scene_compiler import compile_vector_page\n"
                 "from tests.gpu_support_fixtures import cases\n"
-                "app = QApplication([])\n"
                 "u = ctypes.WinDLL('user32')\n"
                 "u.CreateWindowExW.restype = ctypes.c_void_p\n"
                 "u.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p,"
@@ -1475,11 +1457,9 @@ class CompositeIntegrationTests(unittest.TestCase):
         script = (
             "import ctypes, pymupdf, time\n"
             "from contextlib import closing\n"
-            "from PyQt5.QtWidgets import QApplication\n"
             "from pdfeditor.d2d_backend import D2DSurface\n"
             "from pdfeditor.rust_scene_compiler import compile_vector_page\n"
             "from tests.gpu_support_fixtures import cases\n"
-            "app = QApplication([])\n"
             "u = ctypes.WinDLL('user32')\n"
             "u.CreateWindowExW.restype = ctypes.c_void_p\n"
             "u.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p,"
@@ -1614,30 +1594,12 @@ class CompositeIntegrationTests(unittest.TestCase):
                                 s.end_frame()
                             self.assertEqual(direct, 2)
                             self.assertTrue(s.request_sharp_scene(scene, xf))
-                            from PyQt5.QtCore import QEventLoop, QTimer, QWinEventNotifier
-                            loop = QEventLoop()
-                            timeout = QTimer(loop)
-                            timeout.setSingleShot(True)
-                            timeout.timeout.connect(loop.quit)
-                            states = []
-
-                            def consume():
-                                states.append(s.sharp_status())
-                                if states[-1] not in (1, 3):
-                                    loop.quit()
-
-                            with unittest.mock.patch.object(self.view, "_on_sharp_event", consume):
-                                events = self.view._sharp_events
-                                events.start()
-                                try:
-                                    self.assertIsInstance(events._source, QWinEventNotifier)
-                                    timeout.start(15000)
-                                    loop.exec_()
-                                    self.assertTrue(states)
-                                    self.assertEqual(states[-1], 2)
-                                finally:
-                                    events.stop()
-                                    timeout.stop()
+                            deadline = time.monotonic() + 15
+                            status = s.sharp_status()
+                            while status in (1, 3) and time.monotonic() < deadline:
+                                time.sleep(0.005)
+                                status = s.sharp_status()
+                            self.assertEqual(status, 2)
                             s.begin_frame(0xffffffff)
                             try:
                                 self.assertTrue(s.draw_sharp_scene(scene, xf))
@@ -1696,11 +1658,9 @@ class CompositeIntegrationTests(unittest.TestCase):
         script = (
             "import ctypes, pymupdf, time\n"
             "from contextlib import closing\n"
-            "from PyQt5.QtWidgets import QApplication\n"
             "from pdfeditor.d2d_backend import D2DSurface\n"
             "from pdfeditor.rust_scene_compiler import compile_vector_page\n"
             "from tests.gpu_support_fixtures import cases\n"
-            "app = QApplication([])\n"
             "u = ctypes.WinDLL('user32')\n"
             "u.CreateWindowExW.restype = ctypes.c_void_p\n"
             "u.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p,"

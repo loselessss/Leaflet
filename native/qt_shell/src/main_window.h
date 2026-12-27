@@ -38,6 +38,7 @@ class QListWidget;
 class QListWidgetItem;
 class QMenu;
 class QMenuBar;
+class QPushButton;
 class QScrollBar;
 class QShortcut;
 class QSpinBox;
@@ -92,7 +93,7 @@ public:
     void applyThumbnail(int gen, int page, const QImage& image);
     void applyOutline(int gen, const QVector<PdfOutlineItem>& items);
     void applyFormWidgets(int gen, const QVector<PdfFormWidget>& widgets, bool editable);
-    void applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>& hits);
+    void applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>& hits, bool likelyScanned = false);
     bool applyInPlaceEdit(const QJsonArray& ops, const QString& successStatus, bool reloadDocument = true);
     void highlightSelection();
     void startNotePlacement();
@@ -101,6 +102,14 @@ public:
     bool isFormHighlightEnabled() const;
     void setEmbeddedInEditor(bool embedded) { embeddedInEditor_ = embedded; }
     void openAnnotationManager();
+    void setAnnotationSidecarMode(bool enabled) { annotSidecarMode_ = enabled; }
+    bool annotationSidecarMode() const { return annotSidecarMode_; }
+    QString annotationSidecarPath() const;
+    static QString sha256FileHex(const QString& path);
+    bool saveAnnotationSidecar(QString* errorOut = nullptr);
+    bool tryLoadAnnotationSidecar();
+    bool discardReaderAnnotations();
+    int annotationHistoryCount() const { return static_cast<int>(annotHistory_.size()); }
     bool applyReaderAnnotationOp(const QJsonObject& op, const QString& successStatus);
     bool undoReaderAnnotation();
     bool redoReaderAnnotation();
@@ -114,6 +123,12 @@ public:
     void exportHancomPdf();
     void reloadFromDiskPreservingView();
     bool reloadEditedPdf(const QString& pdfPath, int editedPage = -1, QString* errorOut = nullptr);
+    void runSearchForSmoke(const QString& query);
+    void setSearchThumbnailFilter(bool enabled);
+    void syncSearchHitRotation();
+    bool isSearchOcrOfferVisible() const;
+    int searchHitCount() const { return searchHits_.size(); }
+    int visibleThumbnailCount() const;
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -124,6 +139,7 @@ signals:
     void openFailed(const QString& message);
     void sidebarModeChanged(const QString& mode);
     void sidebarWidthChanged(int width);
+    void requestOcr();
 
 private:
     bool openPdfInternal(const QString& pdfPath, QString* errorOut);
@@ -135,6 +151,8 @@ private:
     void updateInfoBanner();
     void runSearch();
     void updateSearchCountLabel();
+    void updateSearchThumbnailOverlay();
+    void applySearchThumbnailFilter();
     void recordHistory(int pageIndex);
     void onOutlineContextMenu(const QPoint& pos);
     void syncScrollbars(int maxX, int valX, int pageX, int maxY, int valY, int pageY);
@@ -160,8 +178,12 @@ private:
     QWidget* searchBar_ = nullptr;
     QLineEdit* searchEdit_ = nullptr;
     QLabel* searchCountLabel_ = nullptr;
+    QToolButton* searchThumbFilterBtn_ = nullptr;
     QToolButton* searchPrevBtn_ = nullptr;
     QToolButton* searchNextBtn_ = nullptr;
+    QFrame* searchOcrBanner_ = nullptr;
+    QLabel* searchOcrLabel_ = nullptr;
+    QPushButton* searchOcrBtn_ = nullptr;
     QTimer searchDebounce_;
 
     QString displayPath_;
@@ -185,6 +207,8 @@ private:
     int annotCursor_ = 0;
     int annotSavedCursor_ = 0;
     int annotRev_ = 0;
+    bool annotSidecarMode_ = false;
+    bool annotSidecarLoaded_ = false;
     bool isHwpx_ = false;
     bool preparing_ = false;
     std::unique_ptr<QTemporaryDir> hwpxTempDir_;
@@ -227,7 +251,11 @@ public:
         return currentTab() ? currentTab()->canvas() : nullptr;
     }
     bool isPowerSaver() const { return powerSaver_; }
+    bool isReadOnly() const { return readOnlyMode_; }
+    bool isUpdaterEnabled() const { return !embeddedMode_ && !isMsixPackagedHint(); }
+    bool isEditorBlocked() const { return readOnlyMode_ || embeddedMode_; }
     void launchEditor(const QString& path) { openEditor(path); }
+    QJsonObject runParitySmoke(const QString& pdfPath, const QString& scanPdfPath, const QString& uiLang);
 
 signals:
     void smokeFrameReady(
@@ -259,6 +287,7 @@ private:
     void applyAppearanceChoice(const QString& choice);
     void syncAppearanceActions();
     void selectRenderBackend(const QString& mode);
+    void applyRenderCacheSetting(int mb);
     void selectTabBadgeMode(const QString& mode);
     void selectPageScrollMode(const QString& mode);
     void selectSidebarMode(const QString& mode, bool persist = true);
@@ -285,8 +314,10 @@ private:
     void showTabs();
 
     SettingsStore settings_;
+    static bool isMsixPackagedHint();
     bool smokeMode_ = false;
     bool embeddedMode_ = false;
+    bool readOnlyMode_ = false;
     bool darkTheme_ = false;
     bool cpuDefault_ = false;
     bool powerSaver_ = false;
@@ -354,6 +385,7 @@ private:
     QAction* annotRedoAct_ = nullptr;
     QAction* annotSaveAct_ = nullptr;
     QAction* annotSaveAsAct_ = nullptr;
+    QAction* annotSidecarAct_ = nullptr;
     QAction* signStampAct_ = nullptr;
     QAction* formHighlightAct_ = nullptr;
     QAction* annotManagerAct_ = nullptr;
@@ -374,6 +406,11 @@ private:
     QAction* renderCpuAct_ = nullptr;
     QAction* renderDiagAct_ = nullptr;
     QAction* copyDiagAct_ = nullptr;
+
+    QActionGroup* renderCacheGroup_ = nullptr;
+    QHash<int, QAction*> renderCacheActs_;
+    QActionGroup* diskCacheGroup_ = nullptr;
+    QHash<int, QAction*> diskCacheActs_;
 
     QAction* pageOrganizerAct_ = nullptr;
     QAction* fullOcrAct_ = nullptr;

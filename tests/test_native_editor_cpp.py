@@ -705,3 +705,136 @@ class NativeEditorCppTests(unittest.TestCase):
             pix_d = doc[0].get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
             self.assertGreater(pix_d.pixel(210, 60)[0], 240)
             self.assertGreater(pix_d.pixel(100, 190)[1], 240)
+
+    def test_bleed_canvas_size_and_crop_rotated_pages(self):
+        src = self.root / "geometry_src.pdf"
+        cropped = self.root / "cropped.pdf"
+        bled = self.root / "bled.pdf"
+        resized = self.root / "resized.pdf"
+        with pymupdf.open() as doc:
+            p0 = doc.new_page(width=400, height=600)
+            p0.insert_text((40, 80), "Normal Page")
+            p1 = doc.new_page(width=400, height=600)
+            p1.insert_text((40, 80), "Rotated Page")
+            p1.set_rotation(90)
+            doc.save(src)
+
+        orig_bytes = src.read_bytes()
+        crop_op = {"action": "crop_pages", "pages": [0, 1], "fractions": [0.1, 0.1, 0.9, 0.9]}
+        run_editor(dict(source=str(src), output=str(cropped), operations=[crop_op]))
+        with pymupdf.open(cropped) as doc:
+            self.assertAlmostEqual(doc[0].rect.width, 320.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].rect.height, 480.0, delta=1.0)
+            # Rotated 90° page displayed size was 600x400 -> 0.8 scale = 480x320.
+            self.assertAlmostEqual(doc[1].rect.width, 480.0, delta=1.0)
+            self.assertAlmostEqual(doc[1].rect.height, 320.0, delta=1.0)
+
+        bleed_op = {"action": "bleed", "pages": [0], "left": 9.0, "top": 9.0, "right": 9.0, "bottom": 9.0}
+        run_editor(dict(source=str(src), output=str(bled), operations=[bleed_op]))
+        with pymupdf.open(bled) as doc:
+            self.assertAlmostEqual(doc[0].mediabox.width, 418.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].mediabox.height, 618.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].bleedbox.width, 418.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].bleedbox.height, 618.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].trimbox.width, 400.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].trimbox.height, 600.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].rect.width, 400.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].rect.height, 600.0, delta=1.0)
+
+        canvas_op = {"action": "canvas_size", "pages": [0], "width": 500.0, "height": 700.0}
+        run_editor(dict(source=str(src), output=str(resized), operations=[crop_op, canvas_op]))
+        with pymupdf.open(resized) as doc:
+            self.assertAlmostEqual(doc[0].rect.width, 500.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].rect.height, 700.0, delta=1.0)
+
+        # Invalid page index must fail without modifying source.
+        bad = self.root / "bad_geom.pdf"
+        rc, reply = run_editor(dict(source=str(src), output=str(bad), operations=[
+            {"action": "canvas_size", "pages": [99], "width": 500.0, "height": 700.0}
+        ]), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", reply)
+        self.assertEqual(src.read_bytes(), orig_bytes)
+        self.assertFalse(bad.exists())
+
+    def test_bookmark_hierarchy_rename_reorder_delete_and_undo(self):
+        src = self.root / "bm_src.pdf"
+        out_reordered = self.root / "bm_reordered.pdf"
+        out_deleted = self.root / "bm_deleted.pdf"
+        out_undo = self.root / "bm_undo.pdf"
+        with pymupdf.open() as doc:
+            doc.new_page(width=400, height=600).insert_text((40, 80), "P1")
+            doc.new_page(width=400, height=600).insert_text((40, 80), "P2")
+            doc.save(src)
+
+        ops = [
+            {"action": "replace_bookmarks", "entries": [
+                [1, "Ch 1", 1],
+                [2, "Sec 1.1", 1],
+                [1, "Ch 2", 2],
+            ]},
+            {"action": "rename_bookmark", "index": 1, "title": "Sec 1.1 Renamed"},
+            {"action": "reorder_bookmarks", "order": [[1, 2], [1, 0], [2, 1]]},
+        ]
+        run_editor(dict(source=str(src), output=str(out_reordered), operations=ops))
+        with pymupdf.open(out_reordered) as doc:
+            self.assertEqual(doc.get_toc(), [
+                [1, "Ch 2", 2],
+                [1, "Ch 1", 1],
+                [2, "Sec 1.1 Renamed", 1],
+            ])
+
+        run_editor(dict(source=str(src), output=str(out_deleted),
+                        operations=[*ops, {"action": "delete_bookmark", "index": 1}]))
+        with pymupdf.open(out_deleted) as doc:
+            self.assertEqual(doc.get_toc(), [[1, "Ch 2", 2]])
+
+        # Undo via replay restores the full hierarchy.
+        run_editor(dict(source=str(src), output=str(out_undo), operations=ops))
+        with pymupdf.open(out_undo) as doc:
+            self.assertEqual(doc.get_toc(), [
+                [1, "Ch 2", 2],
+                [1, "Ch 1", 1],
+                [2, "Sec 1.1 Renamed", 1],
+            ])
+
+    def test_save_options_rasterize_illustrator_and_encrypted_guard(self):
+        src = self.root / "save_opt_src.pdf"
+        out_rast = self.root / "save_opt_rast.pdf"
+        enc_src = self.root / "save_opt_enc.pdf"
+        enc_out = self.root / "save_opt_enc_out.pdf"
+        with pymupdf.open() as doc:
+            doc.new_page(width=300, height=400).insert_text((30, 60), "Secret Vector Text")
+            doc.set_metadata({"author": "SecretAuthor", "title": "SecretTitle"})
+            doc.save(src)
+        orig_bytes = src.read_bytes()
+
+        _, res = run_editor(dict(
+            source=str(src),
+            output=str(out_rast),
+            operations=[],
+            rasterize_dpi=150,
+            remove_metadata=True,
+        ))
+        self.assertTrue(res.get("rasterized"))
+        self.assertEqual(src.read_bytes(), orig_bytes)
+        with pymupdf.open(out_rast) as doc:
+            self.assertEqual(doc.page_count, 1)
+            self.assertEqual(doc[0].get_text().strip(), "")
+            self.assertFalse((doc.metadata or {}).get("author"))
+
+        # Rasterizing in place must be rejected.
+        rc, reply = run_editor(dict(source=str(src), in_place=True, operations=[], rasterize_dpi=150), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", reply)
+
+        # Encrypted PDF must reject rasterized save cleanly.
+        with pymupdf.open(src) as doc:
+            doc.save(enc_src, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="u", owner_pw="o")
+        enc_bytes = enc_src.read_bytes()
+        rc, reply = run_editor(
+            dict(source=str(enc_src), output=str(enc_out), operations=[], rasterize_dpi=150), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", reply)
+        self.assertEqual(enc_src.read_bytes(), enc_bytes)
+        self.assertFalse(enc_out.exists())

@@ -814,6 +814,27 @@ void Dx12Canvas::setDisplayColor(const QString& mode) {
     update();
 }
 
+bool Dx12Canvas::isGpuHardwareAvailable() const {
+    const auto& api = loadD2dApi();
+    if (!api.isLoaded() || !api.create_surface) return false;
+    if (surface_) {
+        return info_.driver != SPDF_D2D_DRIVER_NONE;
+    }
+    return true;
+}
+
+void Dx12Canvas::setMemoryCacheLimitMb(int mb) {
+    memoryCacheLimitMb_ = std::max(0, mb);
+    const int sceneCap = memoryCacheLimitMb_ > 0 ? std::clamp(memoryCacheLimitMb_ / 32, 2, 64) : 6;
+    const int bitmapCap = memoryCacheLimitMb_ > 0 ? std::clamp(memoryCacheLimitMb_ / 32, 2, 64) : 6;
+    const int sharpCap = memoryCacheLimitMb_ > 0 ? std::clamp(memoryCacheLimitMb_ / 64, 2, 32) : 4;
+    const int maskCap = memoryCacheLimitMb_ > 0 ? std::clamp(memoryCacheLimitMb_ / 32, 2, 64) : 8;
+    evictScenesIfNeeded(sceneCap);
+    evictBitmapsIfNeeded(bitmapCap);
+    evictCpuSharpIfNeeded(sharpCap);
+    evictNightMasksIfNeeded(maskCap);
+}
+
 void Dx12Canvas::setCpuMode(bool cpu) {
     if (cpuMode_ == cpu) return;
     cpuMode_ = cpu;
@@ -1560,7 +1581,7 @@ void Dx12Canvas::handleCpuRendered(int generation, int pageIndex, double scale, 
     }
     const double effScale = static_cast<double>(converted.width()) / std::max(1.0, pageSizes_[pageIndex].width());
     bitmapCache_.insert(pageIndex, BitmapEntry{bmp, scale, effScale, ++useTick_});
-    evictBitmapsIfNeeded(6);
+    evictBitmapsIfNeeded(memoryCacheLimitMb_ > 0 ? std::clamp(memoryCacheLimitMb_ / 32, 2, 64) : 6);
     emit cpuPageRendered(pageIndex, converted);
     update();
 }
@@ -1601,7 +1622,7 @@ void Dx12Canvas::handleCpuSharpRendered(
     const double effScale = static_cast<double>(converted.width()) / std::max(0.01, actualPageRect.width());
     Q_UNUSED(scale);
     cpuSharpCache_.insert(pageIndex, CpuSharpEntry{bmp, effScale, actualPageRect, ++useTick_});
-    evictCpuSharpIfNeeded(4);
+    evictCpuSharpIfNeeded(memoryCacheLimitMb_ > 0 ? std::clamp(memoryCacheLimitMb_ / 64, 2, 32) : 4);
     update();
 }
 
@@ -1690,7 +1711,7 @@ void Dx12Canvas::onSceneReady(
     sceneCache_.insert(
         pageIndex,
         SceneEntry{scene, scale, pw, ph, ++useTick_, hasImageDownsample, viewport, 0.0});
-    evictScenesIfNeeded(6);
+    evictScenesIfNeeded(memoryCacheLimitMb_ > 0 ? std::clamp(memoryCacheLimitMb_ / 32, 2, 64) : 6);
     sharpRequested_ = false;
     emit diagnosticsChanged(backendLabel_, adapterName_, isDx12_);
     if (!inMotion_) {

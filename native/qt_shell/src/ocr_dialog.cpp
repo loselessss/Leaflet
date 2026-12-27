@@ -1,4 +1,5 @@
 #include "ocr_dialog.h"
+#include "i18n.h"
 
 #include "fluent_icons.h"
 #include "fluent_theme.h"
@@ -268,7 +269,7 @@ bool showFullOcrDialog(
     rangeRow->setSpacing(4);
     auto* rangeEdit = new QLineEdit(QStringLiteral("1-%1").arg(pageCount), leftPane);
     rangeEdit->setPlaceholderText(QStringLiteral("예: 1-3, 5"));
-    auto* applyRangeBtn = makeCardButton(QStringLiteral("적용"), leftPane);
+    auto* applyRangeBtn = makeCardButton(trKo("적용"), leftPane);
     rangeRow->addWidget(rangeEdit, 1);
     rangeRow->addWidget(applyRangeBtn);
     leftLay->addLayout(rangeRow);
@@ -295,7 +296,7 @@ bool showFullOcrDialog(
     auto* prevBtn = new QToolButton(centerPane);
     prevBtn->setText(QStringLiteral("◀"));
     prevBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    prevBtn->setToolTip(QStringLiteral("이전 페이지"));
+    prevBtn->setToolTip(trKo("이전 페이지"));
     prevBtn->setCursor(Qt::PointingHandCursor);
     prevBtn->setFixedSize(30, 28);
     auto* pageBadge = new QLabel(centerPane);
@@ -304,7 +305,7 @@ bool showFullOcrDialog(
     auto* nextBtn = new QToolButton(centerPane);
     nextBtn->setText(QStringLiteral("▶"));
     nextBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    nextBtn->setToolTip(QStringLiteral("다음 페이지"));
+    nextBtn->setToolTip(trKo("다음 페이지"));
     nextBtn->setCursor(Qt::PointingHandCursor);
     nextBtn->setFixedSize(30, 28);
 
@@ -429,7 +430,7 @@ bool showFullOcrDialog(
     startBtn->setMinimumWidth(104);
     startBtn->setCursor(Qt::PointingHandCursor);
 
-    auto* cancelBtn = new QPushButton(QStringLiteral("닫기"), &dialog);
+    auto* cancelBtn = new QPushButton(trKo("닫기"), &dialog);
     cancelBtn->setMinimumWidth(78);
     cancelBtn->setCursor(Qt::PointingHandCursor);
 
@@ -675,7 +676,7 @@ bool showFullOcrDialog(
         running = true;
         cancelled = false;
         startBtn->setEnabled(false);
-        cancelBtn->setText(QStringLiteral("취소"));
+        cancelBtn->setText(trKo("취소"));
         leftPane->setEnabled(false);
         rightPane->setEnabled(false);
         progressBar->setVisible(true);

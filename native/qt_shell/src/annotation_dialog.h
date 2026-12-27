@@ -1,4 +1,5 @@
 #pragma once
+#include "i18n.h"
 
 #include "pdf_bridge.h"
 
@@ -67,7 +68,7 @@ inline void showAnnotationManagerDialog(
     auto* jumpBtn = new QPushButton(QStringLiteral("이동"), &dialog);
     auto* editBtn = new QPushButton(QStringLiteral("내용 수정"), &dialog);
     auto* deleteBtn = new QPushButton(QStringLiteral("삭제"), &dialog);
-    auto* closeBtn = new QPushButton(QStringLiteral("닫기"), &dialog);
+    auto* closeBtn = new QPushButton(trKo("닫기"), &dialog);
     btnRow->addWidget(jumpBtn);
     btnRow->addWidget(editBtn);
     btnRow->addWidget(deleteBtn);
@@ -125,7 +126,7 @@ inline void showAnnotationManagerDialog(
         const PdfAnnot* a = selectedAnnot();
         if (!a || a->xref <= 0) return;
         if (QMessageBox::question(
-                &dialog, QStringLiteral("주석 삭제"),
+                &dialog, trKo("주석 삭제"),
                 QStringLiteral("선택한 주석을 삭제할까요?")) != QMessageBox::Yes) {
             return;
         }

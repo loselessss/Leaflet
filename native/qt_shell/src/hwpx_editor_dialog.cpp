@@ -1,4 +1,5 @@
 #include "hwpx_editor_dialog.h"
+#include "i18n.h"
 
 #include "fluent_theme.h"
 #include "pdf_tools_dialogs.h"
@@ -157,7 +158,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     runEdit->setEnabled(false);
 
     auto* runBtns = new QHBoxLayout();
-    auto* applyRunBtn = new QPushButton(QStringLiteral("적용"), runRight);
+    auto* applyRunBtn = new QPushButton(trKo("적용"), runRight);
     applyRunBtn->setProperty("accent", true);
     applyRunBtn->setEnabled(false);
     auto* undoRunBtn = new QPushButton(QStringLiteral("되돌리기"), runRight);
@@ -302,7 +303,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     auto* memoBtns = new QHBoxLayout();
     auto* applyMemoBtn = new QPushButton(QStringLiteral("메모 수정 적용"), memoRight);
     applyMemoBtn->setEnabled(false);
-    auto* delMemoBtn = new QPushButton(QStringLiteral("메모 삭제"), memoRight);
+    auto* delMemoBtn = new QPushButton(trKo("메모 삭제"), memoRight);
     delMemoBtn->setEnabled(false);
     memoBtns->addWidget(applyMemoBtn);
     memoBtns->addWidget(delMemoBtn);
@@ -366,7 +367,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
             memoEdit->setEnabled(m.editable && !deleted);
             applyMemoBtn->setEnabled(m.editable && !deleted);
             delMemoBtn->setEnabled(m.editable);
-            delMemoBtn->setText(deleted ? QStringLiteral("삭제 복구") : QStringLiteral("메모 삭제"));
+            delMemoBtn->setText(deleted ? QStringLiteral("삭제 복구") : trKo("메모 삭제"));
         }
     });
 
@@ -443,7 +444,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         saveBtn->setProperty("accent", true);
     }
     if (auto* cancelBtn = bb->button(QDialogButtonBox::Cancel)) {
-        cancelBtn->setText(QStringLiteral("닫기"));
+        cancelBtn->setText(trKo("닫기"));
     }
     footer->addWidget(bb);
     root->addLayout(footer);

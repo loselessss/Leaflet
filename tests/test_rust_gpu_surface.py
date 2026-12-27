@@ -1,12 +1,11 @@
 import ctypes
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
 import unittest
-
-from PyQt5.QtWidgets import QApplication
 
 from pdfeditor import _path_packer
 from pdfeditor.dev_function_inspector import classify_logical_module
@@ -30,12 +29,6 @@ def _create_hidden_hwnd(width=64, height=64):
 
 @unittest.skipUnless(os.name == "nt", "DirectX GPU backend requires Windows")
 class RustGpuSurfaceTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        cls.app = QApplication.instance() or QApplication([])
-        cls.app.setQuitOnLastWindowClosed(False)
-
     def test_probe_matches_legacy_d2d_backend(self):
         from pdfeditor.d2d_backend import ABI_VERSION, probe_d2d_backend
 
@@ -49,17 +42,27 @@ class RustGpuSurfaceTests(unittest.TestCase):
         self.assertEqual(rust_info.hresult, py_info.hresult)
 
     def test_production_imports_do_not_load_d2d_backend(self):
-        script = (
-            "import sys; "
-            "from PyQt5.QtWidgets import QApplication; "
-            "app = QApplication([]); "
-            "import pdfeditor.reader_widget; "
-            "import pdfeditor.app; "
-            "import pdfeditor.gpu_report; "
-            "import pdfeditor.dev_function_inspector; "
-            "assert 'pdfeditor.d2d_backend' not in sys.modules, list(sys.modules); "
-            "assert 'pdfeditor.reader_prefetch' not in sys.modules"
-        )
+        if importlib.util.find_spec("PyQt5") is not None:
+            script = (
+                "import sys; "
+                "from PyQt5.QtWidgets import QApplication; "
+                "app = QApplication([]); "
+                "import pdfeditor.reader_widget; "
+                "import pdfeditor.app; "
+                "import pdfeditor.gpu_report; "
+                "import pdfeditor.dev_function_inspector; "
+                "assert 'pdfeditor.d2d_backend' not in sys.modules, list(sys.modules); "
+                "assert 'pdfeditor.reader_prefetch' not in sys.modules"
+            )
+        else:
+            script = (
+                "import sys; "
+                "import pdfeditor.gpu_report; "
+                "import pdfeditor.dev_function_inspector; "
+                "import pdfeditor.native_scene_worker; "
+                "assert 'pdfeditor.d2d_backend' not in sys.modules, list(sys.modules); "
+                "assert 'pdfeditor.reader_prefetch' not in sys.modules"
+            )
         env = dict(os.environ)
         env.setdefault("QT_QPA_PLATFORM", "offscreen")
         completed = subprocess.run(

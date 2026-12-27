@@ -1,4 +1,5 @@
 #pragma once
+#include "i18n.h"
 
 #include "fluent_icons.h"
 #include "fluent_theme.h"
@@ -220,8 +221,8 @@ inline bool showPageOrganizerDialog(
     auto* splitBtn = makeBtn(QStringLiteral("copy"), QStringLiteral("범위 분할..."), QStringLiteral("페이지 범위를 지정해 여러 PDF 파일로 분할"));
     auto* deleteBtn = makeBtn(QStringLiteral("delete"), QStringLiteral("삭제"), QStringLiteral("선택한 페이지 삭제"));
     barLayout->addStretch(1);
-    auto* undoBtn = makeBtn(QStringLiteral("back"), QStringLiteral("실행 취소"), QStringLiteral("이전 작업 취소"));
-    auto* redoBtn = makeBtn(QStringLiteral("external"), QStringLiteral("다시 실행"), QStringLiteral("취소한 작업 다시 실행"));
+    auto* undoBtn = makeBtn(QStringLiteral("back"), trKo("실행 취소"), QStringLiteral("이전 작업 취소"));
+    auto* redoBtn = makeBtn(QStringLiteral("external"), trKo("다시 실행"), QStringLiteral("취소한 작업 다시 실행"));
     rootLayout->addWidget(bar);
 
     // 3. Thumbnail grid
@@ -247,8 +248,8 @@ inline bool showPageOrganizerDialog(
     footerLayout->setSpacing(8);
     auto* dirtyLbl = new QLabel(footer);
     dirtyLbl->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(textSub));
-    auto* saveAsBtn = new QPushButton(QStringLiteral("다른 이름으로 저장..."), footer);
-    auto* cancelBtn = new QPushButton(QStringLiteral("취소"), footer);
+    auto* saveAsBtn = new QPushButton(trKo("다른 이름으로 저장..."), footer);
+    auto* cancelBtn = new QPushButton(trKo("취소"), footer);
     auto* applyBtn = new QPushButton(QStringLiteral("저장 (적용)"), footer);
     applyBtn->setProperty("accent", true);
     applyBtn->setDefault(true);
@@ -421,7 +422,7 @@ inline bool showPageOrganizerDialog(
     });
     QObject::connect(insertBtn, &QToolButton::clicked, &dialog, [&]() {
         const QStringList files = QFileDialog::getOpenFileNames(
-            &dialog, QStringLiteral("삽입(병합)할 PDF 선택"), QString(), QStringLiteral("PDF 파일 (*.pdf)"));
+            &dialog, QStringLiteral("삽입(병합)할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (files.isEmpty()) return;
         const auto pages = selectedPages();
         int after = pages.isEmpty() ? (currentPageCount - 1) : pages.last();
@@ -446,7 +447,7 @@ inline bool showPageOrganizerDialog(
         const auto pages = selectedPages();
         if (pages.isEmpty()) return;
         QString dest = QFileDialog::getSaveFileName(
-            &dialog, QStringLiteral("선택 페이지 추출"), QString(), QStringLiteral("PDF 파일 (*.pdf)"));
+            &dialog, QStringLiteral("선택 페이지 추출"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (dest.isEmpty()) return;
         if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
         QJsonArray arr;
@@ -491,7 +492,7 @@ inline bool showPageOrganizerDialog(
     });
     QObject::connect(saveAsBtn, &QPushButton::clicked, &dialog, [&]() {
         QString dest = QFileDialog::getSaveFileName(
-            &dialog, QStringLiteral("다른 이름으로 저장"), QString(), QStringLiteral("PDF 파일 (*.pdf)"));
+            &dialog, trKo("다른 이름으로 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (dest.isEmpty()) return;
         if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
         QString err;

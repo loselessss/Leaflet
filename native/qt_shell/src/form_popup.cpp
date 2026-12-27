@@ -1,4 +1,5 @@
 #include "form_popup.h"
+#include "i18n.h"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -195,9 +196,9 @@ void showFormFieldPopup(
         auto* footer = new QHBoxLayout();
         footer->setSpacing(6);
         auto* hint = new QLabel(QStringLiteral("Ctrl+Enter 저장"), popup);
-        auto* okBtn = new QPushButton(QStringLiteral("적용"), popup);
+        auto* okBtn = new QPushButton(trKo("적용"), popup);
         okBtn->setProperty("accent", true);
-        auto* cancelBtn = new QPushButton(QStringLiteral("취소"), popup);
+        auto* cancelBtn = new QPushButton(trKo("취소"), popup);
         footer->addWidget(hint, 1);
         footer->addWidget(cancelBtn);
         footer->addWidget(okBtn);

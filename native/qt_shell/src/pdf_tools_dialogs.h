@@ -1,4 +1,5 @@
 #pragma once
+#include "i18n.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -114,7 +115,7 @@ inline QString showCompressPdfDialog(QWidget* parent, const QString& sourcePdfPa
     QString source = sourcePdfPath;
     if (source.isEmpty()) {
         source = QFileDialog::getOpenFileName(
-            parent, QStringLiteral("압축할 PDF 선택"), QString(), QStringLiteral("PDF 파일 (*.pdf)"));
+            parent, QStringLiteral("압축할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (source.isEmpty()) return {};
     }
     QDialog dialog(parent);
@@ -138,7 +139,7 @@ inline QString showCompressPdfDialog(QWidget* parent, const QString& sourcePdfPa
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("압축 저장..."));
-    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("취소"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(trKo("취소"));
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);
@@ -147,7 +148,7 @@ inline QString showCompressPdfDialog(QWidget* parent, const QString& sourcePdfPa
     const QFileInfo fi(source);
     const QString suggested = fi.dir().filePath(fi.completeBaseName() + QStringLiteral("_compressed.pdf"));
     QString dest = QFileDialog::getSaveFileName(
-        parent, QStringLiteral("압축 PDF 저장"), suggested, QStringLiteral("PDF 파일 (*.pdf)"));
+        parent, QStringLiteral("압축 PDF 저장"), suggested, trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return {};
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
 
@@ -203,7 +204,7 @@ inline QString showMergePdfsDialog(QWidget* parent, const QString& initialPdfPat
 
     QObject::connect(addBtn, &QPushButton::clicked, &dialog, [&]() {
         const QStringList files = QFileDialog::getOpenFileNames(
-            &dialog, QStringLiteral("PDF 파일 추가"), QString(), QStringLiteral("PDF 파일 (*.pdf)"));
+            &dialog, QStringLiteral("PDF 파일 추가"), QString(), trKo("PDF 파일 (*.pdf)"));
         for (const QString& f : files) list->addItem(f);
     });
     QObject::connect(upBtn, &QPushButton::clicked, &dialog, [&]() {
@@ -229,7 +230,7 @@ inline QString showMergePdfsDialog(QWidget* parent, const QString& initialPdfPat
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("병합 저장..."));
-    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("취소"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(trKo("취소"));
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
         if (list->count() < 2) {
             QMessageBox::information(&dialog, QStringLiteral("PDF 병합"), QStringLiteral("PDF 파일을 2개 이상 추가하세요."));
@@ -242,7 +243,7 @@ inline QString showMergePdfsDialog(QWidget* parent, const QString& initialPdfPat
     if (dialog.exec() != QDialog::Accepted) return {};
 
     QString dest = QFileDialog::getSaveFileName(
-        parent, QStringLiteral("병합 PDF 저장"), QString(), QStringLiteral("PDF 파일 (*.pdf)"));
+        parent, QStringLiteral("병합 PDF 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return {};
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
 
@@ -268,7 +269,7 @@ inline bool showSplitPdfDialog(QWidget* parent, const QString& sourcePdfPath, in
     QString source = sourcePdfPath;
     if (source.isEmpty()) {
         source = QFileDialog::getOpenFileName(
-            parent, QStringLiteral("분할할 PDF 선택"), QString(), QStringLiteral("PDF 파일 (*.pdf)"));
+            parent, QStringLiteral("분할할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (source.isEmpty()) return false;
     }
     QDialog dialog(parent);
@@ -287,7 +288,7 @@ inline bool showSplitPdfDialog(QWidget* parent, const QString& sourcePdfPath, in
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("폴더 선택 후 분할"));
-    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("취소"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(trKo("취소"));
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);
@@ -319,7 +320,7 @@ inline bool showPdfToImagesDialog(
     QString source = sourcePdfPath;
     if (source.isEmpty()) {
         source = QFileDialog::getOpenFileName(
-            parent, QStringLiteral("변환할 PDF 선택"), QString(), QStringLiteral("PDF 파일 (*.pdf)"));
+            parent, QStringLiteral("변환할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (source.isEmpty()) return false;
     }
     QDialog dialog(parent);
@@ -337,7 +338,7 @@ inline bool showPdfToImagesDialog(
     dpiCombo->addItem(QStringLiteral("300 DPI (고화질)"), 300);
     dpiCombo->setCurrentIndex(1);
     auto* scopeCombo = new QComboBox(&dialog);
-    scopeCombo->addItem(QStringLiteral("전체 페이지"), QStringLiteral("all"));
+    scopeCombo->addItem(trKo("전체 페이지"), QStringLiteral("all"));
     if (pageCount > 0) {
         scopeCombo->addItem(QStringLiteral("현재 페이지 (p.%1)").arg(currentPage + 1), QStringLiteral("current"));
     }
@@ -348,13 +349,13 @@ inline bool showPdfToImagesDialog(
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("폴더 선택 후 저장"));
-    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("취소"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(trKo("취소"));
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);
     if (dialog.exec() != QDialog::Accepted) return false;
 
-    const QString outDir = QFileDialog::getExistingDirectory(parent, QStringLiteral("이미지 저장 폴더"));
+    const QString outDir = QFileDialog::getExistingDirectory(parent, trKo("이미지 저장 폴더"));
     if (outDir.isEmpty()) return false;
 
     QJsonObject req{
@@ -386,7 +387,7 @@ inline QString showImagesToPdfDialog(QWidget* parent) {
         QStringLiteral("이미지 파일 (*.png *.jpg *.jpeg *.bmp *.tif *.tiff);;모든 파일 (*)"));
     if (images.isEmpty()) return {};
     QString dest = QFileDialog::getSaveFileName(
-        parent, QStringLiteral("PDF 저장"), QString(), QStringLiteral("PDF 파일 (*.pdf)"));
+        parent, QStringLiteral("PDF 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return {};
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
 
@@ -440,8 +441,8 @@ inline QString showSaveOptionsDialog(
     layout->addLayout(dpiRow);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("다른 이름으로 저장..."));
-    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("취소"));
+    buttons->button(QDialogButtonBox::Ok)->setText(trKo("다른 이름으로 저장..."));
+    buttons->button(QDialogButtonBox::Cancel)->setText(trKo("취소"));
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);
@@ -451,7 +452,7 @@ inline QString showSaveOptionsDialog(
     const QString suffix = rasterCheck->isChecked() ? QStringLiteral("_image.pdf") : QStringLiteral("_clean.pdf");
     QString dest = QFileDialog::getSaveFileName(
         parent, QStringLiteral("옵션 저장"), fi.dir().filePath(fi.completeBaseName() + suffix),
-        QStringLiteral("PDF 파일 (*.pdf)"));
+        trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return {};
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
 

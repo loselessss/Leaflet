@@ -71,6 +71,9 @@ public:
     bool isContinuousScroll() const { return continuousScroll_; }
     bool isPresentationMode() const { return presentationMode_; }
     bool isCpuMode() const { return cpuMode_; }
+    bool isGpuHardwareAvailable() const;
+    void setMemoryCacheLimitMb(int mb);
+    int memoryCacheLimitMb() const { return memoryCacheLimitMb_; }
     void setDisplayColor(const QString& mode);
     qint64 videoUsage() const;
     bool isCmyk() const { return isCmyk_; }
@@ -281,6 +284,7 @@ private:
     bool documentCmyk_ = false;
     bool isCmyk_ = false;
     bool cpuMode_ = false;
+    int memoryCacheLimitMb_ = 0;
     ToolMode toolMode_ = ToolMode::TextSelect;
     bool darkTheme_ = false;
     bool documentNight_ = false;

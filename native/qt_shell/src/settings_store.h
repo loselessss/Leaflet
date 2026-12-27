@@ -86,6 +86,9 @@ public:
     bool silentInstallEnabled() const;
     void setSilentInstallEnabled(bool enabled);
 
+    bool annotationSidecarAutosave() const;
+    void setAnnotationSidecarAutosave(bool enabled);
+
     QString printDuplexMode() const;
     void setPrintDuplexMode(const QString& mode);
 

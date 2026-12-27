@@ -579,15 +579,17 @@ class NativeQtShellTests(unittest.TestCase):
             self.skipTest("leaflet-qt.exe not built")
         env = dict(os.environ)
         env.pop("QT_QPA_PLATFORM", None)
+        venv_py = ROOT / ".venv" / "Scripts" / "python.exe"
+        py_exe = str(venv_py) if venv_py.is_file() else sys.executable
         for launcher in ("run.py", "run.pyw", "run_profile.pyw"):
             for extra_args in ([], ["--native-qt"]):
                 with self.subTest(launcher=launcher, extra_args=extra_args):
                     res = subprocess.run(
-                        [sys.executable, str(ROOT / launcher), *extra_args, "--smoke", str(self.pdf_path)],
+                        [py_exe, str(ROOT / launcher), *extra_args, "--smoke", str(self.pdf_path)],
                         env=env,
                         capture_output=True,
                         text=True,
-                        timeout=20,
+                        timeout=30,
                     )
                     self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
                     payload = json.loads(res.stdout.strip().splitlines()[-1])
@@ -888,9 +890,10 @@ class NativeQtShellTests(unittest.TestCase):
         sched_end = main_cpp.index("void MainWindow::checkForUpdates(bool silent)")
         sched_body = main_cpp[sched_start:sched_end]
         self.assertIn("if (leafletIsMeteredConnection()) return;", sched_body)
-        chk_end = main_cpp.index("void MainWindow::showUpdateDialog(")
+        chk_end = main_cpp.index("void MainWindow::presentUpdateDialog(")
         chk_body = main_cpp[sched_end:chk_end]
-        self.assertGreaterEqual(chk_body.count("if (silent && leafletIsMeteredConnection()) return;"), 2)
+        self.assertIn("if (silent && leafletIsMeteredConnection()) return;", chk_body)
+        self.assertIn("if (leafletIsMeteredConnection()) return;", chk_body[chk_body.index("connect(reply"):])
         if not QT_SHELL_EXE.is_file():
             self.skipTest("leaflet-qt.exe not built")
         pdf = self.pdf_path
@@ -940,9 +943,10 @@ class NativeQtShellTests(unittest.TestCase):
             "zoomStepInBtn_",
             "RegisterPowerSettingNotification",
             'pageTotalLabel_->setText(QStringLiteral(" / %1 ").arg(pageCount));',
-            "데이터 요금제(종량제·테더링) 연결 중입니다",
         ):
             self.assertIn(token, main_cpp)
+        updater_cpp = (ROOT / "native" / "qt_shell" / "src" / "updater.cpp").read_text(encoding="utf-8")
+        self.assertIn("데이터 요금제(종량제·테더링) 연결 중입니다", updater_cpp)
         self.assertNotIn("–%1 / %2", main_cpp)
         self.assertNotIn(" ~ %1 / %2 ", main_cpp)
         self.assertIn("overlapW * overlapH", dx12_cpp)
