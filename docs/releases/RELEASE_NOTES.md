@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.43.3)
+
 ## 1.43.2 - 2026-12-27
 
 - Fixed a critical stack buffer overflow crash when searching PDFs with multiple matches on a page (sized `fz_search_stext_page` `hit_mark` buffer to match the hit capacity).

@@ -118,7 +118,7 @@
 #include <windows.h>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.43.2"
+#define LEAFLET_APP_VERSION "1.43.3"
 #endif
 
 namespace {
