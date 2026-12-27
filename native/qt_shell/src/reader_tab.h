@@ -124,6 +124,7 @@ public:
     bool isSearchOcrOfferVisible() const;
     int searchHitCount() const { return searchHits_.size(); }
     int visibleThumbnailCount() const;
+    int renderedVisibleThumbnailCount() const;
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -186,6 +187,7 @@ private:
     QLabel* searchOcrLabel_ = nullptr;
     QPushButton* searchOcrBtn_ = nullptr;
     QTimer searchDebounce_;
+    QString lastSearchedQuery_;
 
     QString displayPath_;
     QString renderPdfPath_;

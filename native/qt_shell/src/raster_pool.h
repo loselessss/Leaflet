@@ -104,11 +104,11 @@ private:
     void ensureStarted();
     void enqueue(Job job);
     void workerLoop(int workerIdx);
-    bool startProcess(WorkerHandle& h) const;
-    void stopProcess(WorkerHandle& h, bool waitGraceful) const;
-    bool executeJobOnProcess(WorkerHandle& h, const Job& job,
+    bool startProcess(WorkerHandle& h, int workerIdx = -1);
+    void stopProcess(WorkerHandle& h, bool waitGraceful, int workerIdx = -1);
+    bool executeJobOnProcess(WorkerHandle& h, const Job& job, int workerIdx,
                              QImage& outImage, QRectF& outActualClip,
-                             qint64& outWallUs, qint64& outCpuUs, bool& outOk) const;
+                             qint64& outWallUs, qint64& outCpuUs, bool& outOk);
 
     int workerCount_ = 2;
     std::atomic<bool> powerSaver_{false};
@@ -119,5 +119,6 @@ private:
     bool started_ = false;
     bool stopping_ = false;
     std::vector<WorkerHandle> handles_;
+    std::vector<void*> activeProcs_;
     std::vector<std::thread> threads_;
 };

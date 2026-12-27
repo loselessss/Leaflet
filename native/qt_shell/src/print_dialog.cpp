@@ -134,6 +134,10 @@ void MainWindow::printCurrentDocument() {
         QMessageBox::warning(this, trKo("인쇄 오류"), trKo("인쇄할 PDF 데이터를 찾을 수 없습니다."));
         return;
     }
+    if (!PdfBridge::instance().canPrint(pdfPath)) {
+        QMessageBox::warning(this, trKo("인쇄 제한"), trKo("이 문서는 인쇄가 제한되어 있습니다."));
+        return;
+    }
 
     const QString docName = QFileInfo(tab->displayPath()).completeBaseName();
 
@@ -439,8 +443,8 @@ void MainWindow::printCurrentDocument() {
         }
 
         if (canceled) {
-            painter.end();
             targetPrinter->abort();
+            painter.end();
             return false;
         }
         if (progress) {

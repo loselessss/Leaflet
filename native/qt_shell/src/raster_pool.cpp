@@ -236,6 +236,7 @@ void RasterWorkerPool::ensureStarted() {
     if (started_ || stopping_) return;
     started_ = true;
     handles_.resize(static_cast<size_t>(workerCount_));
+    activeProcs_.assign(static_cast<size_t>(workerCount_), nullptr);
     threads_.reserve(static_cast<size_t>(workerCount_));
     for (int i = 0; i < workerCount_; ++i) {
         threads_.emplace_back(&RasterWorkerPool::workerLoop, this, i);
@@ -583,10 +584,9 @@ void RasterWorkerPool::shutdown() {
         if (stopping_ && threads_.empty()) return;
         stopping_ = true;
         queue_.clear();
-        for (auto& h : handles_) {
-            if (h.stdinWrite) {
-                CloseHandle(static_cast<HANDLE>(h.stdinWrite));
-                h.stdinWrite = nullptr;
+        for (void* p : activeProcs_) {
+            if (p) {
+                TerminateProcess(static_cast<HANDLE>(p), 0);
             }
         }
         toJoin.swap(threads_);
@@ -598,13 +598,14 @@ void RasterWorkerPool::shutdown() {
     {
         std::lock_guard<std::mutex> guard(mutex_);
         toClose.swap(handles_);
+        activeProcs_.clear();
     }
     for (auto& h : toClose) {
-        stopProcess(h, true);
+        stopProcess(h, false, -1);
     }
 }
 
-bool RasterWorkerPool::startProcess(WorkerHandle& h) const {
+bool RasterWorkerPool::startProcess(WorkerHandle& h, int workerIdx) {
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
@@ -676,6 +677,22 @@ bool RasterWorkerPool::startProcess(WorkerHandle& h) const {
     }
 
     CloseHandle(pi.hThread);
+    bool isStopping = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) {
+            isStopping = true;
+        } else if (workerIdx >= 0 && static_cast<size_t>(workerIdx) < activeProcs_.size()) {
+            activeProcs_[static_cast<size_t>(workerIdx)] = pi.hProcess;
+        }
+    }
+    if (isStopping) {
+        CloseHandle(parentInWrite);
+        CloseHandle(parentOutRead);
+        TerminateProcess(pi.hProcess, 0);
+        CloseHandle(pi.hProcess);
+        return false;
+    }
     h.process = pi.hProcess;
     if (powerSaver_.load(std::memory_order_relaxed)) {
         spdf_power::apply_process_eco_qos(static_cast<HANDLE>(h.process), true);
@@ -685,7 +702,14 @@ bool RasterWorkerPool::startProcess(WorkerHandle& h) const {
     return true;
 }
 
-void RasterWorkerPool::stopProcess(WorkerHandle& h, bool waitGraceful) const {
+void RasterWorkerPool::stopProcess(WorkerHandle& h, bool waitGraceful, int workerIdx) {
+    if (workerIdx >= 0) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (static_cast<size_t>(workerIdx) < activeProcs_.size() &&
+            activeProcs_[static_cast<size_t>(workerIdx)] == h.process) {
+            activeProcs_[static_cast<size_t>(workerIdx)] = nullptr;
+        }
+    }
     if (h.stdinWrite) {
         CloseHandle(static_cast<HANDLE>(h.stdinWrite));
         h.stdinWrite = nullptr;
@@ -706,15 +730,15 @@ void RasterWorkerPool::stopProcess(WorkerHandle& h, bool waitGraceful) const {
 }
 
 bool RasterWorkerPool::executeJobOnProcess(
-    WorkerHandle& h, const Job& job,
+    WorkerHandle& h, const Job& job, int workerIdx,
     QImage& outImage, QRectF& outActualClip,
-    qint64& outWallUs, qint64& outCpuUs, bool& outOk) const {
+    qint64& outWallUs, qint64& outCpuUs, bool& outOk) {
     outOk = false;
     outWallUs = 0;
     outCpuUs = 0;
 
     if (!h.process || !h.stdinWrite || !h.stdoutRead) {
-        if (!startProcess(h)) return false;
+        if (!startProcess(h, workerIdx)) return false;
     }
 
     const QByteArray pathUtf8 = QDir::toNativeSeparators(job.pdfPath).toUtf8();
@@ -815,23 +839,26 @@ void RasterWorkerPool::workerLoop(int workerIdx) {
             }
             if (isStopping) break;
             ipcOk = executeJobOnProcess(
-                localHandle, job, image, actualClip, workerWallUs, workerCpuUs, renderOk);
+                localHandle, job, workerIdx, image, actualClip, workerWallUs, workerCpuUs, renderOk);
             if (!ipcOk) {
-                stopProcess(localHandle, false);
+                stopProcess(localHandle, false, workerIdx);
             }
         }
 
+        bool shouldStopLocal = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (stopping_) {
-                stopProcess(localHandle, true);
-                break;
-            }
-            if (static_cast<size_t>(workerIdx) < handles_.size()) {
+                shouldStopLocal = true;
+            } else if (static_cast<size_t>(workerIdx) < handles_.size()) {
                 handles_[static_cast<size_t>(workerIdx)] = localHandle;
             } else {
-                stopProcess(localHandle, true);
+                shouldStopLocal = true;
             }
+        }
+        if (shouldStopLocal) {
+            stopProcess(localHandle, false, workerIdx);
+            break;
         }
 
         if (!ipcOk) {

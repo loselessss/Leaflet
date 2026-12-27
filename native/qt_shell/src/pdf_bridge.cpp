@@ -5,6 +5,7 @@
 #include "d2d_api.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -83,6 +84,7 @@ PdfBridge::PdfBridge() {
     fnInspect_ = reinterpret_cast<InspectFn>(GetProcAddress(mod, "leaflet_pdf_inspect"));
     fnIsEncrypted_ = reinterpret_cast<IsEncryptedFn>(GetProcAddress(mod, "leaflet_pdf_is_encrypted"));
     fnAuth_ = reinterpret_cast<AuthFn>(GetProcAddress(mod, "leaflet_pdf_authenticate"));
+    fnHasPermission_ = reinterpret_cast<HasPermFn>(GetProcAddress(mod, "leaflet_pdf_has_permission"));
     proof_ = reinterpret_cast<void(*)(int)>(GetProcAddress(mod, "leaflet_pdf_proof_cmyk"));
     fnRender_ = reinterpret_cast<RenderFn>(GetProcAddress(mod, "leaflet_pdf_render_bgra"));
     fnRenderOverprint_ = reinterpret_cast<RenderFn>(GetProcAddress(mod, "leaflet_pdf_render_overprint_bgra"));
@@ -165,12 +167,31 @@ bool PdfBridge::isEncrypted(const QString& pdfPath) const {
         return false;
     }
     const QString nativePath = QDir::toNativeSeparators(pdfPath);
-    const QByteArray pathUtf8 = nativePath.toUtf8();
-    QMutexLocker locker(&mu_);
-    if (passwords_.contains(nativePath)) {
-        return true;
+    const QFileInfo fi(nativePath);
+    const qint64 size = fi.exists() ? fi.size() : -1;
+    const qint64 mtimeMs = fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : -1;
+    if (size >= 0) {
+        QMutexLocker locker(&encMu_);
+        const auto it = encCache_.constFind(nativePath);
+        if (it != encCache_.constEnd() && it->size == size && it->mtimeMs == mtimeMs) {
+            return it->encrypted;
+        }
     }
-    return fnIsEncrypted_ && fnIsEncrypted_(pathUtf8.constData()) != 0;
+    const QByteArray pathUtf8 = nativePath.toUtf8();
+    bool enc = false;
+    {
+        QMutexLocker locker(&mu_);
+        if (passwords_.contains(nativePath)) {
+            enc = true;
+        } else {
+            enc = fnIsEncrypted_ && fnIsEncrypted_(pathUtf8.constData()) != 0;
+        }
+    }
+    if (size >= 0) {
+        QMutexLocker locker(&encMu_);
+        encCache_.insert(nativePath, EncCacheEntry{size, mtimeMs, enc});
+    }
+    return enc;
 }
 
 bool PdfBridge::authenticate(const QString& pdfPath, const QString& password) const {
@@ -180,13 +201,42 @@ bool PdfBridge::authenticate(const QString& pdfPath, const QString& password) co
     const QString nativePath = QDir::toNativeSeparators(pdfPath);
     const QByteArray pathUtf8 = nativePath.toUtf8();
     const QByteArray pwUtf8 = password.toUtf8();
-    QMutexLocker locker(&mu_);
-    const int ok = fnAuth_(pathUtf8.constData(), pwUtf8.constData());
+    int ok = 0;
+    {
+        QMutexLocker locker(&mu_);
+        ok = fnAuth_(pathUtf8.constData(), pwUtf8.constData());
+        if (ok) {
+            passwords_.insert(nativePath, password);
+        }
+    }
     if (ok) {
-        passwords_.insert(nativePath, password);
+        const QFileInfo fi(nativePath);
+        if (fi.exists()) {
+            QMutexLocker locker(&encMu_);
+            encCache_.insert(nativePath, EncCacheEntry{
+                fi.size(), fi.lastModified().toMSecsSinceEpoch(), true});
+        }
         return true;
     }
     return false;
+}
+
+bool PdfBridge::canCopy(const QString& pdfPath) const {
+    if (!loaded_ || !fnHasPermission_ || pdfPath.isEmpty()) {
+        return true;
+    }
+    const QByteArray pathUtf8 = QDir::toNativeSeparators(pdfPath).toUtf8();
+    QMutexLocker locker(&mu_);
+    return fnHasPermission_(pathUtf8.constData(), 0) != 0;
+}
+
+bool PdfBridge::canPrint(const QString& pdfPath) const {
+    if (!loaded_ || !fnHasPermission_ || pdfPath.isEmpty()) {
+        return true;
+    }
+    const QByteArray pathUtf8 = QDir::toNativeSeparators(pdfPath).toUtf8();
+    QMutexLocker locker(&mu_);
+    return fnHasPermission_(pathUtf8.constData(), 1) != 0;
 }
 
 QString PdfBridge::passwordFor(const QString& pdfPath) const {

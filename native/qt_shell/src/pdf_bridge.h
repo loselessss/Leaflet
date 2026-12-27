@@ -77,6 +77,8 @@ public:
     PdfInfo inspect(const QString& pdfPath) const;
     bool isEncrypted(const QString& pdfPath) const;
     bool authenticate(const QString& pdfPath, const QString& password) const;
+    bool canCopy(const QString& pdfPath) const;
+    bool canPrint(const QString& pdfPath) const;
     QString passwordFor(const QString& pdfPath) const;
     QImage renderBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
     QImage renderOverprintBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
@@ -103,6 +105,7 @@ private:
     using InspectFn = int(*)(const char*, int*, double*, int, int*, int*) noexcept;
     using IsEncryptedFn = int(*)(const char*) noexcept;
     using AuthFn = int(*)(const char*, const char*) noexcept;
+    using HasPermFn = int(*)(const char*, int) noexcept;
     using RenderFn = int(*)(
         const char*, int, float, int, int*, int*, int*, unsigned char**) noexcept;
 
@@ -122,6 +125,13 @@ private:
     using ReadingOrderFn = int(*)(const char*, int, float, float, float, float, char**) noexcept;
     using LuminosityLutFn = int(*)(int, unsigned char**, int*) noexcept;
 
+    struct EncCacheEntry {
+        qint64 size = -1;
+        qint64 mtimeMs = -1;
+        bool encrypted = false;
+    };
+    mutable QMutex encMu_;
+    mutable QHash<QString, EncCacheEntry> encCache_;
     mutable QMutex mu_;
     mutable QHash<QString, QString> passwords_;
     bool loaded_ = false;
@@ -139,6 +149,7 @@ private:
     InspectFn fnInspect_ = nullptr;
     IsEncryptedFn fnIsEncrypted_ = nullptr;
     AuthFn fnAuth_ = nullptr;
+    HasPermFn fnHasPermission_ = nullptr;
     void (*proof_)(int) = nullptr;
     RenderFn fnRender_ = nullptr;
     RenderFn fnRenderOverprint_ = nullptr;

@@ -263,6 +263,23 @@ extern "C" __declspec(dllexport) int leaflet_pdf_authenticate(
     }
 }
 
+extern "C" __declspec(dllexport) int leaflet_pdf_has_permission(
+    const char* filename,
+    int perm_kind
+) noexcept {
+    if (!filename || filename[0] == '\0') return 1;
+    try {
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
+        pdf_document* pdoc = mupdf::ll_pdf_specifics(doc.get());
+        if (!pdoc) return 1;
+        const fz_permission perm = (perm_kind == 1) ? FZ_PERMISSION_PRINT : FZ_PERMISSION_COPY;
+        return mupdf::ll_pdf_has_permission(pdoc, perm) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
 extern "C" __declspec(dllexport) int leaflet_pdf_inspect(
     const char* filename,
     int* out_page_count,
@@ -601,9 +618,9 @@ extern "C" __declspec(dllexport) int leaflet_pdf_search_page(
         if (!stext) return 0;
         const int cap = std::clamp(max_rects, 1, 512);
         std::vector<fz_quad> quads(static_cast<size_t>(cap));
-        int hitMark = 0;
+        std::vector<int> hitMarks(static_cast<size_t>(cap), 0);
         const int found = mupdf::ll_fz_search_stext_page(
-            stext.get(), query_utf8, &hitMark, quads.data(), cap);
+            stext.get(), query_utf8, hitMarks.data(), quads.data(), cap);
         const int n = (found > 0) ? (std::min)(found, cap) : 0;
         if (out_rects_ltrb && max_rects > 0) {
             const int writeN = (std::min)(n, max_rects);
@@ -640,6 +657,11 @@ extern "C" __declspec(dllexport) int leaflet_pdf_select_text(
     try {
         std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
         if (!doc) return 0;
+        if (pdf_document* pdoc = mupdf::ll_pdf_specifics(doc.get())) {
+            if (!mupdf::ll_pdf_has_permission(pdoc, FZ_PERMISSION_COPY)) {
+                return 0;
+            }
+        }
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
         std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
@@ -934,6 +956,11 @@ extern "C" __declspec(dllexport) int leaflet_pdf_word_at(
     try {
         std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
         if (!doc) return 0;
+        if (pdf_document* pdoc = mupdf::ll_pdf_specifics(doc.get())) {
+            if (!mupdf::ll_pdf_has_permission(pdoc, FZ_PERMISSION_COPY)) {
+                return 0;
+            }
+        }
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
         std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
@@ -1639,9 +1666,9 @@ extern "C" __declspec(dllexport) int leaflet_pdf_search_chunk(
             if (!stext) continue;
             const int pageCap = std::clamp(hitCap - total, 1, 256);
             std::vector<fz_quad> quads(static_cast<size_t>(pageCap));
-            int hitMark = 0;
+            std::vector<int> hitMarks(static_cast<size_t>(pageCap), 0);
             const int found = mupdf::ll_fz_search_stext_page(
-                stext.get(), query_utf8, &hitMark, quads.data(), pageCap);
+                stext.get(), query_utf8, hitMarks.data(), quads.data(), pageCap);
             const int n = (found > 0) ? (std::min)(found, pageCap) : 0;
             for (int i = 0; i < n && total < hitCap; ++i) {
                 const fz_rect r = mupdf::ll_fz_rect_from_quad(quads[static_cast<size_t>(i)]);

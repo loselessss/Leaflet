@@ -1,6 +1,11 @@
 # Leaflet Release Notes
 
-## Unreleased (1.43.2)
+## 1.43.2 - 2026-12-27
+
+- Fixed a critical stack buffer overflow crash when searching PDFs with multiple matches on a page (sized `fz_search_stext_page` `hit_mark` buffer to match the hit capacity).
+- Fixed canvas signature/stamp placement being silently ignored, enforced copy/print permission checks across text selection, word lookup, reading-order copy, and printing, aborted canceled print jobs before committing `painter.end()`, eliminated `RasterWorkerPool::shutdown()` hangs on active workers, stopped intercepting `WM_DPICHANGED` so multi-monitor HiDPI scaling works normally, and cached `PdfBridge::isEncrypted` by file metadata to avoid repeated disk opens during painting.
+- Fixed filtered search thumbnails appearing blank white by loading thumbnails for visible non-hidden rows and syncing item sizes when switching into search thumbnail mode.
+- Fixed search selection jumping unexpectedly when filtering thumbnails, pressing `Enter` during input debounce stepping through stale hits, and page numbers failing to update in continuous scroll mode after jumping to a search match; reduced search chunks to 1 page for smoother responsiveness on large PDFs.
 
 ## 1.43.1 - 2026-12-27
 

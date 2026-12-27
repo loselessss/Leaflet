@@ -1,5 +1,6 @@
 """Regression tests verifying native shell parity, i18n, search OCR offer, sidecar autosave, and policy guards."""
 
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -37,7 +38,8 @@ class NativeUiParityTests(unittest.TestCase):
             p0 = doc.new_page(width=400, height=560)
             p0.insert_text((40, 80), "Hello Parity Page 1")
             p1 = doc.new_page(width=400, height=560)
-            p1.insert_text((40, 80), "Unique Target Page 2")
+            for idx in range(30):
+                p1.insert_text((40, 40 + idx * 16), "Unique Target Page 2")
             doc.save(self.pdf_path)
 
         self.scan_pdf_path = self.root / "scan_only.pdf"
@@ -100,9 +102,11 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertEqual(data["tabsAfterClose"], 0)
         self.assertEqual(data["tabsAfterReopen"], 1)
 
-        # Search & thumbnail filter
-        self.assertGreaterEqual(data["searchHitCount"], 1)
+        # Search & thumbnail filter (multi-hit on single page)
+        self.assertGreaterEqual(data["searchHitCount"], 25)
+        self.assertEqual(data["searchCurrentPage"], 1)
         self.assertEqual(data["filteredThumbCount"], 1)
+        self.assertGreaterEqual(data["renderedFilteredThumbs"], 1)
         self.assertEqual(data["unfilteredThumbCount"], 2)
 
         # Scanned PDF OCR offer banner
@@ -176,6 +180,134 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("적용", editor_cpp)
         self.assertIn("미적용", editor_cpp)
         self.assertIn("취소", editor_cpp)
+
+    def _load_mupdf_bridge(self):
+        dll_path = ROOT / "native" / "bin" / "leaflet_mupdf_path.dll"
+        if not dll_path.is_file():
+            self.skipTest("leaflet_mupdf_path.dll is not built")
+        mupdf_dir = Path(pymupdf.__file__).parent
+        os.add_dll_directory(str(mupdf_dir))
+        dll = ctypes.CDLL(str(dll_path))
+        dll.leaflet_pdf_free.argtypes = [ctypes.c_void_p]
+        dll.leaflet_pdf_search_page.argtypes = [
+            ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_float), ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+        ]
+        dll.leaflet_pdf_search_page.restype = ctypes.c_int
+        dll.leaflet_pdf_search_open.argtypes = [ctypes.c_char_p]
+        dll.leaflet_pdf_search_open.restype = ctypes.c_void_p
+        dll.leaflet_pdf_search_chunk.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.POINTER(ctypes.c_char_p),
+        ]
+        dll.leaflet_pdf_search_chunk.restype = ctypes.c_int
+        dll.leaflet_pdf_search_close.argtypes = [ctypes.c_void_p]
+        dll.leaflet_pdf_has_permission.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        dll.leaflet_pdf_has_permission.restype = ctypes.c_int
+        dll.leaflet_pdf_select_text.argtypes = [
+            ctypes.c_char_p, ctypes.c_int, ctypes.c_float, ctypes.c_float,
+            ctypes.c_float, ctypes.c_float, ctypes.POINTER(ctypes.c_float),
+            ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_char_p),
+        ]
+        dll.leaflet_pdf_select_text.restype = ctypes.c_int
+        dll.leaflet_pdf_word_at.argtypes = [
+            ctypes.c_char_p, ctypes.c_int, ctypes.c_float, ctypes.c_float,
+            ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_char_p),
+        ]
+        dll.leaflet_pdf_word_at.restype = ctypes.c_int
+        dll.leaflet_pdf_reading_order_text.argtypes = [
+            ctypes.c_char_p, ctypes.c_int, ctypes.c_float, ctypes.c_float,
+            ctypes.c_float, ctypes.c_float, ctypes.POINTER(ctypes.c_char_p),
+        ]
+        dll.leaflet_pdf_reading_order_text.restype = ctypes.c_int
+        return dll
+
+    def test_search_multi_hit_dll_and_real_pdfs(self):
+        dll = self._load_mupdf_bridge()
+
+        # Synthetic single-page PDF with 40 hits for the same needle.
+        multi_pdf = self.root / "multi_hit.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=800)
+            for idx in range(40):
+                page.insert_text((36, 24 + idx * 18), f"alpha beta needle {idx}")
+            doc.save(multi_pdf)
+
+        targets = [multi_pdf]
+        for rel in [
+            ROOT / "test" / "crash" / "MENUAL (수정본)rev-01.pdf",
+            ROOT / "test" / "GPU renderer" / "87TENTGO4D46HDP.gzip.PDF",
+            ROOT / "test" / "GPU renderer" / "ACB 2019 포스터_신상규.pdf",
+        ]:
+            if rel.is_file():
+                targets.append(rel)
+
+        for target in targets:
+            path_bytes = str(target).encode("utf-8")
+            with self.subTest(pdf=target.name):
+                h = dll.leaflet_pdf_search_open(path_bytes)
+                self.assertTrue(h, f"Failed to open {target}")
+                try:
+                    for needle in (b"needle" if target == multi_pdf else b"a", b"1"):
+                        raw = ctypes.c_char_p()
+                        ok = dll.leaflet_pdf_search_chunk(h, needle, 0, 12, 1000, ctypes.byref(raw))
+                        self.assertEqual(ok, 1)
+                        payload = json.loads((raw.value or b"[]").decode("utf-8"))
+                        if raw.value:
+                            dll.leaflet_pdf_free(raw)
+                        self.assertIsInstance(payload, list)
+                        if target == multi_pdf and needle == b"needle":
+                            self.assertEqual(len(payload), 40)
+                finally:
+                    dll.leaflet_pdf_search_close(h)
+
+                buf = (ctypes.c_float * (256 * 4))()
+                count = ctypes.c_int(0)
+                needle_page = b"needle" if target == multi_pdf else b"a"
+                ok_page = dll.leaflet_pdf_search_page(path_bytes, 0, needle_page, buf, 256, ctypes.byref(count))
+                self.assertEqual(ok_page, 1)
+                if target == multi_pdf:
+                    self.assertEqual(count.value, 40)
+
+    def test_copy_and_print_permissions_enforced(self):
+        dll = self._load_mupdf_bridge()
+        locked_pdf = self.root / "locked_perms.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=400)
+            page.insert_text((40, 80), "Restricted Secret Text")
+            doc.save(
+                locked_pdf,
+                encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                owner_pw="owner",
+                user_pw="",
+                permissions=0,
+            )
+
+        path_bytes = str(locked_pdf).encode("utf-8")
+        self.assertEqual(dll.leaflet_pdf_has_permission(path_bytes, 0), 0)
+        self.assertEqual(dll.leaflet_pdf_has_permission(path_bytes, 1), 0)
+
+        rect_buf = (ctypes.c_float * (64 * 4))()
+        rect_count = ctypes.c_int(0)
+        text_ptr = ctypes.c_char_p()
+        self.assertEqual(
+            dll.leaflet_pdf_select_text(
+                path_bytes, 0, 0.0, 0.0, 400.0, 400.0, rect_buf, 64,
+                ctypes.byref(rect_count), ctypes.byref(text_ptr),
+            ),
+            0,
+        )
+        word_rect = (ctypes.c_float * 4)()
+        word_ptr = ctypes.c_char_p()
+        self.assertEqual(
+            dll.leaflet_pdf_word_at(path_bytes, 0, 60.0, 80.0, word_rect, ctypes.byref(word_ptr)),
+            0,
+        )
+        ro_ptr = ctypes.c_char_p()
+        self.assertEqual(
+            dll.leaflet_pdf_reading_order_text(path_bytes, 0, 0.0, 0.0, 0.0, 0.0, ctypes.byref(ro_ptr)),
+            0,
+        )
 
 
 if __name__ == "__main__":

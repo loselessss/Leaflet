@@ -205,7 +205,7 @@ public:
         QVector<Dx12Canvas::SearchHit> hits;
         const int pageCount = pageSizes_.size();
         constexpr int totalHitsCap = 1000;
-        constexpr int kChunkPages = 4;
+        constexpr int kChunkPages = 1;
 
         SearchDocGuard guard;
         guard.handle = PdfBridge::instance().openSearchDocument(path_);
@@ -244,7 +244,7 @@ public:
             }
             // Release mutex window so the GUI thread (hover links/selection/clicks) stays responsive.
             if (endP < pageCount && hits.size() < totalHitsCap) {
-                QThread::msleep(2);
+                QThread::msleep(1);
             }
         }
         if (isCancelled()) return;
@@ -376,6 +376,7 @@ public:
     }
 
     void setPageFilter(const QSet<int>& pages) {
+        const QSignalBlocker blocker(this);
         filterActive_ = true;
         filteredPages_ = pages;
         for (int row = 0; row < count(); ++row) {
@@ -386,12 +387,27 @@ public:
 
     void clearPageFilter() {
         if (!filterActive_) return;
+        const QSignalBlocker blocker(this);
         filterActive_ = false;
         filteredPages_.clear();
         for (int row = 0; row < count(); ++row) {
             setRowHidden(row, false);
         }
         doItemsLayout();
+    }
+
+    int renderedVisibleThumbnailCount() const {
+        int rendered = 0;
+        for (int row = 0; row < count(); ++row) {
+            if (!isRowHidden(row)) {
+                if (const QListWidgetItem* it = item(row)) {
+                    if (!it->data(Qt::UserRole).value<QImage>().isNull()) {
+                        ++rendered;
+                    }
+                }
+            }
+        }
+        return rendered;
     }
 
     int visibleThumbnailCount() const {
@@ -1490,30 +1506,55 @@ void ReaderTab::populateThumbnails() {
 void ReaderTab::requestVisibleThumbnails() {
     const int n = canvas_->pageCount();
     if (n <= 0 || renderPdfPath_.isEmpty() || !isVisible() ||
-        !sidebarContainer_->isVisible() || sidebarMode_ != QStringLiteral("thumbnails")) {
+        !sidebarContainer_->isVisible() || sidebarStack_->currentWidget() != thumbs_) {
         return;
     }
 
-    int firstRow = std::max(0, canvas_->currentPage() - 4);
-    int lastRow = std::min(n - 1, canvas_->currentPage() + 8);
+    QVector<int> rowsToRequest;
+    QVector<int> visibleRows;
+    for (int row = 0; row < n; ++row) {
+        if (!thumbs_->isRowHidden(row)) {
+            visibleRows.append(row);
+        }
+    }
+    if (visibleRows.isEmpty()) return;
 
+    int firstPos = 0;
+    int lastPos = std::min(static_cast<int>(visibleRows.size()) - 1, 12);
     if (thumbs_->isVisible() && thumbs_->viewport()->height() > 0) {
-        const int cx = std::max(8, thumbs_->viewport()->width() / 2);
-        const QModelIndex topIdx = thumbs_->indexAt(QPoint(cx, 8));
-        const QModelIndex botIdx = thumbs_->indexAt(QPoint(cx, thumbs_->viewport()->height() - 8));
-        if (topIdx.isValid()) {
-            firstRow = std::max(0, topIdx.row() - 4);
+        const QRect vp = thumbs_->viewport()->rect();
+        int firstVis = -1;
+        int lastVis = -1;
+        for (int idx = 0; idx < visibleRows.size(); ++idx) {
+            const int row = visibleRows[idx];
+            if (QListWidgetItem* it = thumbs_->item(row)) {
+                if (thumbs_->visualItemRect(it).intersects(vp)) {
+                    if (firstVis < 0) firstVis = idx;
+                    lastVis = idx;
+                } else if (firstVis >= 0) {
+                    break;
+                }
+            }
         }
-        if (botIdx.isValid()) {
-            lastRow = std::min(n - 1, botIdx.row() + 8);
+        if (firstVis >= 0) {
+            firstPos = std::max(0, firstVis - 6);
+            lastPos = std::min(static_cast<int>(visibleRows.size()) - 1, lastVis + 8);
         } else {
-            lastRow = std::min(n - 1, firstRow + 18);
+            const int curIdx = visibleRows.indexOf(canvas_->currentPage());
+            if (curIdx >= 0) {
+                firstPos = std::max(0, curIdx - 4);
+                lastPos = std::min(static_cast<int>(visibleRows.size()) - 1, curIdx + 8);
+            }
         }
+    }
+    rowsToRequest.reserve(lastPos - firstPos + 1);
+    for (int idx = firstPos; idx <= lastPos; ++idx) {
+        rowsToRequest.append(visibleRows[idx]);
     }
 
     const int maxDim = std::clamp(
         qRound(std::max(120, thumbs_->viewport()->width()) * devicePixelRatioF()), 240, 640);
-    for (int i = firstRow; i <= lastRow; ++i) {
+    for (int i : rowsToRequest) {
         if (!requestedThumbs_.contains(i)) {
             requestedThumbs_.insert(i);
             QPointer<ReaderTab> tab(this);
@@ -2548,6 +2589,7 @@ void ReaderTab::closeSearch() {
         searchGenToken_->store(searchGen_, std::memory_order_relaxed);
     }
     searchHits_.clear();
+    lastSearchedQuery_.clear();
     currentHitIndex_ = -1;
     searchCountLabel_->clear();
     searchResultList_->clear();
@@ -2573,6 +2615,7 @@ void ReaderTab::runSearch() {
         searchGenToken_->store(searchGen_, std::memory_order_relaxed);
     }
     const QString query = searchEdit_->text().trimmed();
+    lastSearchedQuery_ = query;
     searchResultList_->clear();
     if (searchOcrBanner_) searchOcrBanner_->setVisible(false);
     if (query.isEmpty() || renderPdfPath_.isEmpty() || canvas_->pageCount() <= 0) {
@@ -2644,6 +2687,13 @@ void ReaderTab::applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>
     updateSearchCountLabel();
     updateSearchThumbnailOverlay();
     applySearchThumbnailFilter();
+    if (sidebarStack_->currentWidget() == thumbs_ && hits[best].pageIndex >= 0 &&
+        hits[best].pageIndex < thumbs_->count()) {
+        const QSignalBlocker blocker(thumbs_);
+        thumbs_->setCurrentRow(hits[best].pageIndex);
+        thumbs_->scrollToItem(thumbs_->item(hits[best].pageIndex));
+    }
+    requestVisibleThumbnails();
     recordHistory(hits[best].pageIndex);
     canvas_->setSearchHighlights(searchHits_, currentHitIndex_);
     emit tabUpdated();
@@ -2677,6 +2727,7 @@ void ReaderTab::applySearchThumbnailFilter() {
         }
         thumbs_->setPageFilter(matched);
         sidebarStack_->setCurrentWidget(thumbs_);
+        thumbs_->updateItemSizes();
         requestVisibleThumbnails();
     } else {
         thumbs_->clearPageFilter();
@@ -2714,9 +2765,18 @@ int ReaderTab::visibleThumbnailCount() const {
     return thumbs_ ? thumbs_->visibleThumbnailCount() : 0;
 }
 
+int ReaderTab::renderedVisibleThumbnailCount() const {
+    return thumbs_ ? thumbs_->renderedVisibleThumbnailCount() : 0;
+}
+
 void ReaderTab::nextSearchHit() {
     if (sidebarMode_ != QStringLiteral("search")) {
         openSearch();
+        return;
+    }
+    if (searchDebounce_.isActive() || searchEdit_->text().trimmed() != lastSearchedQuery_) {
+        searchDebounce_.stop();
+        runSearch();
         return;
     }
     if (searchHits_.isEmpty()) {
@@ -2741,6 +2801,11 @@ void ReaderTab::nextSearchHit() {
 void ReaderTab::prevSearchHit() {
     if (sidebarMode_ != QStringLiteral("search")) {
         openSearch();
+        return;
+    }
+    if (searchDebounce_.isActive() || searchEdit_->text().trimmed() != lastSearchedQuery_) {
+        searchDebounce_.stop();
+        runSearch();
         return;
     }
     if (searchHits_.isEmpty()) {

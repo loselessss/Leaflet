@@ -385,18 +385,12 @@ bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr
              msg->wParam == 0x8013 /* PBT_POWERSETTINGCHANGE */)) {
             refreshPowerMode();
         }
-        if (msg && msg->message == 0x02E0 /* WM_DPICHANGED */ && msg->lParam != 0) {
-            const auto* suggested = reinterpret_cast<const RECT*>(msg->lParam);
-            SetWindowPos(reinterpret_cast<HWND>(winId()), nullptr,
-                         suggested->left, suggested->top,
-                         suggested->right - suggested->left,
-                         suggested->bottom - suggested->top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-            if (auto* tab = currentTab()) {
-                tab->canvas()->update();
-            }
-            if (result) *result = 0;
-            return true;
+        if (msg && msg->message == 0x02E0 /* WM_DPICHANGED */) {
+            QTimer::singleShot(0, this, [this]() {
+                if (auto* tab = currentTab()) {
+                    tab->canvas()->update();
+                }
+            });
         }
     }
     if (handleNativeFramelessEvent(this, eventType, message, result)) {
@@ -3007,6 +3001,8 @@ QJsonObject MainWindow::runParitySmoke(
     // 5. Search & thumbnail filtering
     int hitCount = 0;
     int filteredThumbCount = 0;
+    int renderedFilteredThumbs = 0;
+    int searchCurrentPage = -1;
     int unfilteredThumbCount = 0;
     if (tab) {
         // Rapidly supersede an earlier query to verify stale-search cancellation.
@@ -3016,15 +3012,21 @@ QJsonObject MainWindow::runParitySmoke(
             pump(50);
         }
         hitCount = tab->searchHitCount();
-        // Search defaults to filtered red-box thumbnail mode automatically.
-        pump(50);
+        searchCurrentPage = tab->canvas() ? tab->canvas()->currentPage() : -1;
+        // Search defaults to filtered red-box thumbnail mode automatically and renders them.
+        for (int i = 0; i < 60 && tab->renderedVisibleThumbnailCount() == 0; ++i) {
+            pump(50);
+        }
         filteredThumbCount = tab->visibleThumbnailCount();
+        renderedFilteredThumbs = tab->renderedVisibleThumbnailCount();
         tab->closeSearch();
         pump(50);
         unfilteredThumbCount = tab->visibleThumbnailCount();
     }
     out.insert(QStringLiteral("searchHitCount"), hitCount);
+    out.insert(QStringLiteral("searchCurrentPage"), searchCurrentPage);
     out.insert(QStringLiteral("filteredThumbCount"), filteredThumbCount);
+    out.insert(QStringLiteral("renderedFilteredThumbs"), renderedFilteredThumbs);
     out.insert(QStringLiteral("unfilteredThumbCount"), unfilteredThumbCount);
 
     // 6. Scanned PDF OCR offer banner

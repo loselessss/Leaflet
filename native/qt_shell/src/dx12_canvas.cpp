@@ -1088,6 +1088,10 @@ void Dx12Canvas::setScrollY(double y) {
 }
 
 void Dx12Canvas::copySelection() {
+    if (!pdfPath_.isEmpty() && !PdfBridge::instance().canCopy(pdfPath_)) {
+        emit statusMessage(trKo("이 문서는 텍스트 복사가 제한되어 있습니다."));
+        return;
+    }
     if (selectedText_.isEmpty()) {
         emit statusMessage(trKo("복사할 텍스트가 선택되지 않았습니다."));
         return;
@@ -1101,6 +1105,10 @@ void Dx12Canvas::copySelection() {
 void Dx12Canvas::copyReadingOrderSelection() {
     if (pdfPath_.isEmpty() || pageCount() <= 0) {
         emit statusMessage(trKo("열린 문서가 없습니다."));
+        return;
+    }
+    if (!PdfBridge::instance().canCopy(pdfPath_)) {
+        emit statusMessage(trKo("이 문서는 텍스트 복사가 제한되어 있습니다."));
         return;
     }
     if (selectionPage_ >= 0 && !selectionRects_.isEmpty()) {
@@ -1302,7 +1310,7 @@ void Dx12Canvas::scrollToSearchHit(int index) {
     const SearchHit& hit = searchHits_[index];
     if (hit.pageIndex < 0 || hit.pageIndex >= pageSizes_.size()) return;
 
-    if (!continuousScroll_ && currentPage_ != hit.pageIndex) {
+    if (currentPage_ != hit.pageIndex) {
         currentPage_ = hit.pageIndex;
         emit pageChanged(currentPage_);
     }
@@ -3009,10 +3017,10 @@ void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
                 const double y1 = std::clamp(pr.bottom(), 0.0, ps.height());
                 pr = QRectF(QPointF(x0, y0), QPointF(x1, y1)).normalized();
             }
-            setEditOverlayMode(EditOverlayMode::None);
             if (pr.width() >= 2.0 && pr.height() >= 2.0) {
                 emit stampRectSelected(page, pr);
             }
+            setEditOverlayMode(EditOverlayMode::None);
         } else {
             setEditOverlayMode(EditOverlayMode::None);
         }

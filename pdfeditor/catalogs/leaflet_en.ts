@@ -4802,6 +4802,18 @@ Click 'Enable Editing' on the top banner before adding annotations.</translation
         <source>검색 중... (%1 / %2쪽)</source>
         <translation>Searching… (%1 / %2)</translation>
     </message>
+    <message>
+        <source>이 문서는 텍스트 복사가 제한되어 있습니다.</source>
+        <translation>Text copying is restricted in this document.</translation>
+    </message>
+    <message>
+        <source>인쇄 제한</source>
+        <translation>Printing Restricted</translation>
+    </message>
+    <message>
+        <source>이 문서는 인쇄가 제한되어 있습니다.</source>
+        <translation>Printing is restricted in this document.</translation>
+    </message>
 </context>
   <context>
     <name>LeafletPattern</name>

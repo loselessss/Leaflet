@@ -1,6 +1,6 @@
 # Leaflet 설계 계획 및 로드맵
 
-최종 정리: 2026-12-27 · 기준 버전: `1.43.1` (개발 중: `1.43.2`)
+최종 정리: 2026-12-27 · 기준 버전: `1.43.2`
 
 이 문서는 Leaflet의 **불변 설계 원칙**, **버전별 주요 마일스톤 완료 이력**, **향후 개발 로드맵**, **세부 기능 설계 계획**을 하나로 통합해 관리합니다.
 현재 제공 기능 안내는 [README.md](../../README.md), 버전별 상세 변경 내역은 [CHANGELOG.md](../releases/CHANGELOG.md)를 기준으로 합니다.
@@ -37,8 +37,62 @@
 | `v1.42.0` | 암호화 PDF GPU 직접 렌더링 및 Windows CNG `AES-256-GCM` 암호화 디스크 캐시, 독립 네이티브 편집/도구 워커(`leaflet-editor.exe ~180 KB`, `--daemon`) 및 오프라인 OCR 워커(`leaflet-ocr.exe ~120 KB`, `onnxruntime.dll` C API) 전환, PyInstaller 제거 및 배포본 약 71% 경량화(`464 MiB → 135 MiB`), 리더 기반 Fluent 편집기(`EditorWindow`)·직접 캔버스 편집·스캔 배경 정리·Fluent OCR 미리보기 작업 공간(장별 밝기/대비 보정), 한국어 Windows MSVC/Ninja 증분 빌드 수정 |
 | `v1.43.0` | PDF 양식(AcroForm) 직접 입력·저장(한글 CJK 자동 글꼴 `LflKor` 등록·여러 줄 텍스트·체크박스·라디오·드롭다운·목록 상자, 양식 배너·강조 토글) 및 서명/도장 삽입(펜 직접 그리기·이미지 배경 자동 투명화/여백 자르기·보관함·실시간 GPU 배치 미리보기·리더/편집기 실행 취소 연동), 원래 GitHub 업데이터 복원(언어별 Markdown 릴리스 노트·SHA-256 검증·스트리밍 다운로드·진행률/속도/릴리스 페이지·백그라운드 다운로드 및 종료 시 무음 설치), PyQt5 잔여 기능 전면 복원(리더 비파괴 주석 세션 및 실행 취소/다시 실행/저장 확인, HWPX 본문·표 셀·메모 직접 편집, 편집기 인라인 텍스트/글꼴 파일/색상 편집, 기존 PDF 이미지 및 사각형·이미지 개체 배치·자석 정렬·mm 속성 패널, 한/영 도움말·`trKo` 209개 UI 문자열 및 `leaflet_ko.qm`/`leaflet_en.qm`·`SPDF_UI_LANGUAGE`, 스캔 PDF 검색 OCR 안내 배너·회전 보정 썸네일 필터, 실시간 렌더러/캐시 설정 메뉴, SHA-256 연동 주석 사이드카 자동저장, 리더↔편집기 핸드오프 확인 및 원본 경로 새로고침, 회전 페이지 `crop_pages` 역회전 버그 수정), `main_window.cpp` 모듈 분리(`reader_tab.h/.cpp`, `print_dialog.cpp`, `app_dialogs.cpp`), 편집 권한 기반 `/Encrypt` 판별 수정, 동일 창 탭 단위 편집기 전환(상단 탭 바 유지·닫기 시 적용/미적용/취소 3버튼 확인)·더블클릭 캔버스 인라인 텍스트 편집(무팝업)·아이콘 전용 편집기/구성기 리본 통일·구성기 카드 레이아웃 및 실제 파일명 표시 수정, PDF/A 규격 감지·슬림 읽기 전용 보호 배너(`편집 사용` 잠금 해제)·한국어 기본 로캘 감지 및 PDF/A-2b 저장(sRGB ICC 출력 의도·비압축 XMP 메타데이터·암호화 차단), 편집 제한 원인 상세 안내(소유자 암호 방식·허용/제한 권한), 전체 한/영 UI·워커 번역 완료(`trKo` 920+건·`leaflet_en.ts`/`leaflet_ko.ts` 보강·`QColorDialog`/`&` 표준 버튼·`test_native_i18n_coverage.py`), GPU 테스트 6종 `PyQt5` 의존성 제거·활성 복구 및 네이티브 회귀 테스트(`test_native_ui_parity.py`, `test_native_editor_cpp.py`, `test_embedded_mode.py`) 확장, CI 테스트 러너 UTF-8 출력 고정 |
 | `v1.43.1` | 비모달 **주석 관리 창** 전면 개편(검색·유형 필터·4열 정렬·상세 패널·4페이지 점진 로딩·작성자 `/T` 및 마크업 원문 `quote` 추출·마크업 코멘트 수정·실행 취소/다시 실행/저장), **읽기 순서로 복사** 확장(선택 없는 현재 페이지 전체 복사·재귀 XY-Cut 전폭 제목/초록 다단 정렬·`FZ_PERMISSION_COPY` 준수), **페이지 구성기** 확장(지연 썸네일·외부 PDF 드래그 앤 드롭 삽입 및 `insert_pdf at=0`·`duplicate_pages`·순서 뒤집기·선택 메뉴·우클릭 메뉴·단축키), 다페이지 검색 UI 프리징 수정(단일 문서 오픈 4페이지 청크 `leaflet_pdf_search_open/chunk/close`·단일 스레드 직렬화·원자적 취소·진행률) 및 **썸네일 붉은색(`#e22132`) 검색 박스 + 클릭한 박스 위치 이동** 복원 |
+| `v1.43.2` | 다중 적중 PDF 검색 시 즉시 종료되던 `fz_search_stext_page` `hit_mark` 스택 버퍼 오버플로우 수정, 검색 필터 썸네일 공백/선택 점프/디바운스 Enter/연속 스크롤 페이지 갱신/1페이지 청크 수정, 서명·도장 캔버스 배치 복구, 암호화 PDF 복사·인쇄 권한 차단, 인쇄 취소 부분 출력 방지, `RasterWorkerPool::shutdown()` 종료 대기 수정, `WM_DPICHANGED` HiDPI 복원 및 `PdfBridge::isEncrypted` 메타데이터 캐싱 |
 
 ## 3. 향후 개발 로드맵 (미완료 과제)
+
+### 최우선 안정화 — 네이티브 Qt 6 전수검사 결과 (1.43.2+)
+
+`v1.43.1` 기준 전수검사에서 확인된 버그·데이터 유실·프리징·패리티 누락·테스트 사각지대입니다(검색 썸네일 공백/필터 점프/Enter 스테일 적중/연속 스크롤 페이지 갱신/1페이지 청크 수정은 `1.43.2` 작업 트리에 선반영).
+
+#### P0 — 치명적 버그·데이터 유실·프리징·보안 (15건)
+
+- [x] **서명/도장 캔버스 배치 완전 먹통** (`dx12_canvas.cpp:3012-3015`, `native_editor.cpp:587-592, 1886-1890, 1925-1927`, `reader_tab.cpp:1067-1077`): `mouseReleaseEvent`가 `stampRectSelected`를 emit하기 전에 `setEditOverlayMode(None)`을 호출해 `hasPendingStamp`가 즉시 `false`로 초기화되던 문제를 emit 우선 순서로 수정함.
+- [ ] **리더 미저장 주석/사이드카 활성 시 작업 결과 유실** (`main_window.cpp:1528-1540`, `reader_tab.cpp:1022-1091, 1639-1690, 2131-2145, 2291, 2349, 2404-2459, 2490-2538`): 미저장 주석·사이드카 활성 시 `renderPdfPath_`가 임시 `annot_N.pdf`를 가리키는데, 이 상태에서 페이지 구성기·문서 OCR·양식 입력·서명·책갈피 편집을 실행하면 임시 파일에만 쓰인 뒤 `reloadFromDiskPreservingView()` 또는 다음 주석 리플레이·탭 닫기 시 100% 증발.
+- [ ] **`do_garbage = 3` Xref 재번호화로 인한 주석 수정/삭제·편집기 Undo(>20회)·복구·저장 폴백 깨짐** (`editor_pdf_ops.cpp:250, 275-282, 1787-1792, 2449-2499, 3056-3075, 3117-3126, 3830-3833`, `reader_tab.cpp:2094-2170`, `annotation_dialog.h:352, 455-486`, `native_editor.cpp:620-628, 675, 722-730, 1945-1990`): `annot_N.pdf`/`rev_N.pdf` 저장 시 `do_garbage = 3`으로 xref가 재번호화되어, 그 xref로 기록된 `edit_note`·`delete_annot`·양식·기존 이미지 이동/삭제 연산을 원본(`annotSourceCopy_`/`sourceCopy`)에 리플레이하면 매칭 실패하거나 엉뚱한 개체를 수정·삭제함.
+- [ ] **암호 보호 PDF 편집기·구성기·OCR·PDF 도구 전반 실패** (`pdf_bridge.cpp:192-196`, `native_editor.cpp:147-151, 616-628, 1668, 2131-2142`, `page_organizer_dialog.h:363, 576, 616, 714, 857, 900`, `ocr_dialog.cpp:181, 804`, `pdf_tools_dialogs.h:68-107`, `editor_pdf_ops.cpp:250, 3245, 3300`): 임시 경로(`original.pdf`/`source.pdf`/`rev_N.pdf`)로 암호가 전파되지 않고 `runEditorWorkerSync`가 `password`를 전달하지 않으며, `merge`·`pdf_to_images`는 `authenticateIfProvided()`를 호출하지 않음.
+- [ ] **GUI 스레드 `PdfBridge::mu_` 경합 및 `paintEvent` 내 비캐시 디스크 오픈 프리징** (`scene_service.cpp:229`, `mupdf_path.cpp:173-196`, `dx12_canvas.cpp:2357, 2402, 2837, 3105`, `annotation_dialog.h:352`, `print_dialog.cpp:365-456`, `reader_tab.cpp:1666`, `pdf_tools_dialogs.h:90`): `PdfBridge::isEncrypted` 파일 메타데이터 기반 캐시 + 별도 `encMu_`는 **수정 완료**(`1.43.2`). 잔여: 링크 호버(`pageLinks`), 주석 관리 로딩, 인쇄 전체 동기 래스터, `runEditorWorkerSync`(`waitForFinished`) 메인 스레드 차단.
+- [x] **`RasterWorkerPool::shutdown()` 종료 시 무한 대기(Hang)** (`raster_pool.cpp:577-604, 800-835`, `main.cpp:151-153`): `activeProcs_`로 실행 중 프로세스 핸들을 추적해 `shutdown()` 시 종료 신호를 보내고, `mutex_` 보유 중 `stopProcess()` 호출을 제거함.
+- [ ] **임베디드 편집기 단축키 충돌 및 숨겨진 리더 탭 오작동** (`main_window.cpp:558-560, 580-930, 990-1017, 2000-2031, 2719-2728`, `native_editor.cpp:1442-1444, 1478-1721, 2069`): `MainWindow::syncToolbar()`가 `inEditor`일 때 조기 반환하며 `WindowShortcut`을 비활성화하지 않아 `Ctrl+W`, `Ctrl+Shift+S`, `Ctrl+=/-`, `Ctrl+0/9/1`, `Ctrl+[/]`, `Ctrl+Shift+B`, `Esc`가 모호한 단축키 충돌을 일으키고 `PageUp/Down`·`Ctrl+F/H/M/B`는 숨은 `ReaderTab`을 조작함.
+- [x] **암호화 PDF 복사·인쇄 권한 우회** (`mupdf_path.cpp:646-700, 950-1052, 1384-1388`, `dx12_canvas.cpp:1090-1112`, `print_dialog.cpp:128-508`): `leaflet_pdf_select_text`/`word_at`에 `FZ_PERMISSION_COPY` 검사 추가, `leaflet_pdf_has_permission` export 및 `PdfBridge::canCopy`/`canPrint` 연동, `copyReadingOrderSelection()`의 `selectedText_` 폴백 제거, `printCurrentDocument()` `FZ_PERMISSION_PRINT` 차단 완료.
+- [x] **인쇄 취소 시 부분 인쇄물 그대로 출력** (`print_dialog.cpp:437-441`): `painter.end()` 전에 `targetPrinter->abort()`를 먼저 호출하도록 순서 수정 완료.
+- [ ] **`wrapExistingContentsWithSaveRestore`의 $O(N^2)$ 중첩 `q...Q` 폭증 및 PDF 손상** (`editor_pdf_ops.cpp:587-612, 626-636, 1665-1688, 2322-2338`): OCR 박스·오버레이마다 기존 모든 `/Contents` 스트림을 반복 `q...Q` 래핑해 $N$개 OCR 시 스트림 0이 $N$중 중첩(뷰어 그래픽스 스택 오버플로우 및 멀티 스트림 경계 블록 손상).
+- [ ] **편집기 내 페이지 구성기 리베이스 후 `saveInPlace` 폴백 유실 & 복구 로그 오염** (`native_editor.cpp:722-730, 1301-1317`): 구성기 적용 후 폴백 저장 시 원본 기준 리플레이로 구성기 변경 전면 유실 및 `recoveryPath` 미정리.
+- [ ] **페이지 구성기 `IconMode + Snap + InternalMove` 드래그 불일치 및 `rowsMoved` 내부 `list->clear()` 위험** (`page_organizer_dialog.h:496-507, 616-624, 830-845`): 모델 행 재배열 오동작 + 드래그 스택 중 동기 워커/`list->clear()` 호출 + 실패 시 UI 롤백 누락.
+- [ ] **HWPX 편집기 저장 손상 및 미적용 수정 유실** (`editor_pdf_ops.cpp:2684-2691, 2742-2837, 3677-3707`, `hwpx_editor_dialog.cpp:250-275, 302-396, 455-460`, `main_window.cpp:1915-1922`, `reader_tab.cpp:2490-2491`): 다문단 메모 저장 시 줄 중복, 메모 삭제 시 `<fieldEnd>` 고아 태그 잔존, `<hp:t>` 자식 태그(`<hp:tab/>` 등) 손상·숫자 엔티티 이중 이스케이프, 삭제+추가 시 `fieldid` 충돌, 항목별 적용 버튼 미클릭 시 수정 유실, 저장 후 `reloadFromDiskPreservingView`가 `isHwpx_`에서 조기 반환해 미리보기 미갱신.
+- [ ] **`setPageBleed`·`canvas_size`의 회전(`90°/270°`)·크롭 페이지 좌표 깨짐** (`editor_pdf_ops.cpp:1444-1467, 3049-3060`): 회전·비원점 CropBox를 무시하고 `[0,0,w,h]`로 강제 덮어쓰기.
+- [x] **`WM_DPICHANGED` 가로채기로 멀티 모니터 HiDPI 스케일링 깨짐** (`main_window.cpp:388-399`): `SetWindowPos` 및 `return true` 가로채기를 제거해 Qt 6 기본 DPI 스케일링으로 통과시키고 캔버스 갱신만 예약하도록 수정 완료.
+
+#### P1 — 기능·동기화·메모리·인프라·내장 모드 버그
+
+- **편집기 · 도구 · 양식 · 서명 · HWPX**
+  - [ ] 저장 옵션 `illustrator_compatible` 플래그 반전 수정 (`pdf_tools_dialogs.h:455, 510-512`, `editor_pdf_ops.cpp:3789-3792` — 체크 시 Illustrator `PieceInfo`가 제거되지 않음)
+  - [ ] 인라인 텍스트 편집 버그 수정 (`native_editor.cpp:870-873, 906, 2248-2253`, `editor_pdf_ops.cpp:3149-3152, 3169-3175, 3739-3750` — 크기/내장 글꼴만 변경 시 조기 반환 무시, 컬러 텍스트 검정 강제 덮어쓰기, 확대 시 기존 박스 너비 자동 축소 및 세로 텍스트 `4pt` 붕괴)
+  - [ ] 편집기 내 문서 OCR 일괄 적용 및 OCR 창 안전성 수정 (`native_editor.cpp:1668-1674`, `ocr_dialog.cpp:674-681, 702-703, 729-778, 813-818` — 페이지 수만큼 반복 저장/리로드/Undo 슬롯 소진, 실행 중 ESC/X 닫기 시 힙 누수/UAF, `stderr` 미수집, 편집 제한 문서 사전 차단 누락)
+  - [ ] 개체 배치·저장·종료·복제 버그 수정 (`native_editor.cpp:180-198, 537, 644, 740-772, 1463, 1581-1623, 2214-2228`, `dx12_canvas.cpp:1148, 2655`, `main_window.cpp:253-262`, `pdf_tools_dialogs.h:429-436, 498-524`, `editor_pdf_ops.cpp:3033-3039`, `page_organizer_dialog.h:894-909` — `ArrangeObjects` 추가 개체 선택/속성 미동기화 및 비현재 페이지 클릭 불가, `saveAs()` 후 `opts.pdfPath` 미변경·`dirty=false`/복구 삭제, PDF/A·옵션 저장·구성기 다른 이름으로 저장 원본 덮어쓰기 미차단, `busy` 중 메뉴/새로고침 재진입, 다중 탭 종료 취소 시 앞 탭 복구 파일 선삭제, `duplicate_pages` 비정렬 `std::binary_search`, 구성기 미저장 닫기 확인 누락)
+  - [ ] AcroForm 팝업·서명 창·HWPX 메모 목록 버그 수정 (`form_popup.cpp:36-41, 169-176, 216-279`, `editor_pdf_ops.cpp:1770`, `signature_dialog.cpp:544-550, 569-576, 592-600`, `hwpx_editor_dialog.cpp:302-396, 428` — `multiselect` 리스트박스 미구현, 편집 가능 콤보 포커스 아웃 유실, 여러 줄 `maxLen` 미검사, 동기 워커 중 팝업 지연, `ensureAcroFormCjkFont` 색상 연산자 손실; 서명 보관함 선택 후 새로 그리기/불러오기 시 이전 보관함 이미지 삽입; HWPX 메모 수정/삭제 후 선택 해제·버튼 무반응·배지 개수 미갱신·미저장 닫기 확인 누락)
+- **리더 · 캔버스 · 회전 · 줌 · 북마크 · 메모리**
+  - [ ] 키보드/스크롤/뷰포트 정합성 수정 (`main_window.cpp:895-929, 990-1017, 1833-1896`, `dx12_canvas.cpp:747-776, 941-961, 1068-1088, 1783-1791, 3209-3212` — `Esc` 메모/서명 배치 취소 불가, `PageUp/Down` `MainWindow` 가로채기, 연속 두 장 보기 우측 페이지(짝수)가 좌측 페이지로 스냅, `setZoom` 고정 `kPageGap` 스케일링으로 대용량 PDF 드리프트, 스크롤바 드래그 시 썸네일 뷰포트 미갱신, 프레젠테이션 중 `Ctrl+Tab` 시 크롬 영구 숨김, `Space` 팬 포커스 유실 시 영구 고정, 단면 모드 터치패드 누적 임계값 `120` 누락)
+  - [ ] 회전·읽기 순서 복사·GPU 프리페치 버그 수정 (`reader_tab.cpp:333-361, 654-690`, `dx12_canvas.cpp:1105-1108, 1738-1752, 2125-2135, 2198, 3146-3148`, `mupdf_path.cpp:1402-1408` — 회전 시 미회전 썸네일 위 검색 박스 위치 불일치, 우클릭 회전 시 `syncSearchHitRotation` 누락, 스냅 가이드 전치, `Ctrl+Shift+C` 드래그 선택 사각 바운딩 박스 잘림, GPU 프리페치 최대 64배 전체 컴파일로 영구 CPU 폴백 유발 위험)
+  - [ ] 북마크·HWPX 자동 새로고침·메모리 상한·상태 동기화 수정 (`reader_tab.cpp:1416, 1425, 1580-1589, 1620-1634, 2135, 2419-2446` — 계층 북마크 위/아래 이동 시 트리 손상, HWPX 자동 새로고침 시 활성 `preview.pdf` 선삭제 및 `QProcess` 누수, 썸네일 RAM 무제한 누적(48 MiB LRU 부재) 및 `annot_N.pdf` 구 리비전 미삭제, 리로드 시 검색 상태·탐색 기록 불일치, OCR 배너 조건 불일치, 읽기 전용/PDF-A에서 주석 관리 열람 차단, HWPX 세션/복원 보기 위치 누락)
+- **셸 · 업데이터 · 설정 · i18n · IPC · 홈 · 워커 풀 · 내장 모드**
+  - [ ] `ocr/leaflet-ocr.exe` 영어 번역(`.qm`) 로드 불가 수정 (`i18n.h:18-38` — `ocr/` 하위 경로 깊이 차이로 `leaflet_en.qm` 미탐색)
+  - [ ] 언어·디스크 캐시 설정 불일치 수정 (`settings_store.cpp:342-354, 369-384`, `updater.cpp:148-167`, `main_window.cpp:1428-1444`, `app_dialogs.cpp:219-228, 347`, `home_page.cpp:651-731` — `uiLanguage()`가 `HKCU\Software\Leaflet`만 읽어 설치 프로그램 `sPDF\UILanguage`와 불일치, `resolveEffectiveUpdateLanguage()`가 `SPDF_UI_LANGUAGE` 무시 및 `--embedded`에서 `~/.spdf.json` 직접 접근, 보기 메뉴 디스크 캐시 `256 MB`/`512 MB`가 허용 목록에 없어 무시됨, 환경설정 `disk_cache_mb` 오표기 및 홈 미리보기 폴더 무제한 누적)
+  - [ ] 업데이터 다중 창·취소 안전성 수정 (`main_window.cpp:248-316, 2316-2342` — 다른 Leaflet OS 프로세스가 열려 있어도 종료 시 무음 업데이트 실행, 대화형 업데이트 미저장 취소 시 인스톨러 선실행)
+  - [ ] 단일 인스턴스 IPC·CLI·탭 분리 버그 수정 (`main.cpp:100-110, 133-136, 183-198`, `main_window.cpp:409-427, 2096-2128, 2598-2645` — CLI 다중 파일 첫 파일 외 드롭, 파일 없는 2차 실행 시 파이프 충돌, IPC `readyRead` 분할 패킷 파싱 실패, `--scan-pdf` `fromLocal8Bit` 깨짐, `startup_workspace=editor`에 리더 `AppUserModelID` 적용, 탭 재정렬 후 분리 시 엉뚱한 탭 분리 및 `closedTabs_` 오염)
+  - [ ] 홈 화면 성능/갱신 및 `--embedded`/`--read-only` 정책 누수 수정 (`home_page.cpp:163, 585-589, 673, 683-691, 781-783, 894-898`, `main_window.cpp:949-958, 1225-1230, 1544-1563, 2810` — 홈 카드 `paint()` 프레임마다 `~/.spdf.json` 동기 파싱·`isEncrypted()` GUI 동기 오픈·편집 후 `previews_` 미무효화; 내장/읽기전용 모드에서 홈 `editorBtn_`·도구 메뉴 `compress/pdfToImages/imagesToPdf`·`recent/fav` 미비활성)
+  - [ ] 워커 풀·`SceneService`·`QThreadPool` 생명주기 수정 (`reader_tab.cpp:172-180`, `raster_pool.cpp:104-108, 212-221`, `scene_service.cpp:61, 134, 391-405, 444-456, 587, 628` — `static QThreadPool`이 `QApplication` 종료 후 파괴, `setPowerSaver` 실행 중 워커 누락, `runRasterWorker` `LEAFLET_MUPDF_DIR` 무조건 덮어쓰기, `SceneService` 파이프 프레이밍 오류 영구 멈춤·취소 시 `%TEMP%` 누수·`parseResultBlob` 부호 협소화·stderr 미비움)
+
+#### P2 — PyQt5 패리티 복구 및 UI 디테일
+
+- [ ] **편집기 패리티 복구**: 아트보드 전체 보기(`artboards.py`), HWPX 도킹 실시간 미리보기 + 메모 위치 점프(`hwpx_tab.py`), 캔버스/도련(현재 페이지 크기·개별 도련)·제본 안내선 미리보기·숫자 자르기 미리보기/범위, 개체 8핸들·비율잠금·스타일·호버·`Shift+방향키`, 저장 옵션 정책 연동·PDF/A 폰트 임베딩, OCR 기울기 보정 역회전
+- [ ] **리더 패리티 복구**: 썸네일 스크롤바 검색 적중 골드 틱(`SearchThumbnailScrollBar`), 캔버스 메모 호버 툴팁·클릭 열기·우클릭 메모 메뉴, 북마크 드래그 재배치·인라인 편집·현재 섹션 동기화, 두 장 보기 썸네일 2장 강조·회전 썸네일, 물리 DPI 100% 실제 크기, 비파괴 인메모리 검색 OCR, 미수정 PDF의 `다른 이름으로 저장...`, 주석 관리 HWPX 메모 지원
+- [ ] **UI 디테일 정리**: 도움말 이중 퍼센트(`1%%`/`100%%`/`3200%%`, `app_dialogs.cpp:365, 405`), 환경설정 기본값 복원 `sidecarCheck` 누락, `CaptionButton` 복원 아이콘 호버 배경 불일치, `ResizeHandle` 상단 6px 버튼 가림, 중복 탭 대소문자 구분, 홈 다크모드 별 아이콘 대비·컨텍스트 열기 누락 파일 프롬프트 우회·로캘 `ko_KR` 정규화
+
+#### 테스트 사각지대 보강
+
+- [ ] **레거시 Python 테스트의 C++ 런타임 회귀 테스트 전환**: `test_update_service.py`, `test_background_update.py`, `test_settings.py`, `test_raster_pool.py`, `test_embedded_mode.py`가 실제 `updater.cpp`·`settings_store.cpp`·`home_page.cpp`·`window_chrome.cpp`·`SceneService`·`RasterWorkerPool` 동작을 검증하도록 보강하고, 소스 문자열 정규식 검사 의존도를 줄임
+- [ ] **핵심 회귀 시나리오 추가**: 서명/도장 캔버스 배치, 미저장 주석 활성 중 구성기/OCR/양식 실행, 암호화 PDF 편집/도구/권한 차단, `RasterWorkerPool` 활성 작업 중 종료, 단일 인스턴스 다중 파일/분할 IPC/탭 분리, `leaflet-ocr.exe` 영어 i18n, 디스크 캐시 `256/512 MB` 왕복, `WM_DPICHANGED`, 내장 모드 홈/도구 메뉴 차단
 
 ### 우선 과제 — 실사용 핵심 리더·문서 기능
 
@@ -58,8 +112,8 @@
   - 외부 변환기나 웹 엔진 없이 내장 MuPDF 리플로우 문서 경로(`fz_layout_document`)로 `.epub`(EPUB 2/3)을 직접 열어 기존 리더 UI에서 표시합니다.
   - 글꼴 크기·페이지 여백·표시 테마 변경 시 동적 재페이지네이션과 읽기 위치 유지를 지원하고, 목차·내부 링크·텍스트 선택·검색·북마크·최근 파일·세션 복원·인쇄/PDF 변환을 통합합니다.
   - 검증: 한글·영문·이미지 포함 EPUB 2/3 열기, 글꼴·창 크기 변경 시 재페이지네이션과 위치 유지, 목차 이동·검색·복사, 대용량 EPUB 메모리 상한 확인.
-- [ ] **편집기 직접 조작 확장 (인라인 입력 · 이미지 삽입/교체 · 영구 리댁션)**
-  - 텍스트 클릭 수정 시 팝업 대신 캔버스 인라인 입력, 이미지 삽입·교체·크기 조절, 민감 정보의 텍스트 레이어와 픽셀을 완전히 지우는 영구 먹칠 리댁션을 지원합니다.
+- [ ] **편집기 직접 조작 확장 (이미지 교체·크기 조절 · 영구 리댁션)**
+  - 인라인 텍스트 편집과 사각형/이미지 추가·이동(`v1.43.0`)에 이어, 이미지 교체·크기 조절(8핸들)과 민감 정보의 텍스트 레이어·픽셀을 완전히 지우는 영구 먹칠 리댁션을 지원합니다.
   - 검증: 리댁션 후 텍스트 검색·복사 불가 확인, 실행 취소 및 안전 저장 호환.
 - [ ] **OCR 실전 확장 (일괄 폴더 OCR · DirectML GPU 가속 선택)**
   - 여러 스캔 PDF의 검색 가능 PDF 일괄 변환과 기존 `onnxruntime.dll` 경로의 선택적 Windows DirectML 가속 옵션을 추가합니다(오프라인 CPU 기본 경로 및 경량화 유지).
