@@ -50,10 +50,14 @@ call "%VS_ROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul || (
 )
 set "VSLANG=1033"
 
+set "PY_EXE=python"
+if exist "%CD%\.venv\Scripts\python.exe" set "PY_EXE=%CD%\.venv\Scripts\python.exe"
+
 set "MUPDF_SDK=%LEAFLET_MUPDF_SDK%"
 if not defined MUPDF_SDK (
     set "MUPDF_TMP=%TEMP%\leaflet_mupdf_sdk.txt"
-    python -c "import pathlib, pymupdf; print(pathlib.Path(pymupdf.__file__).parent / 'mupdf-devel')" >"!MUPDF_TMP!" 2>nul
+    "!PY_EXE!" -c "import pathlib, pymupdf; print(pathlib.Path(pymupdf.__file__).parent / 'mupdf-devel')" >"!MUPDF_TMP!" 2>nul
+    if errorlevel 1 python -c "import pathlib, pymupdf; print(pathlib.Path(pymupdf.__file__).parent / 'mupdf-devel')" >"!MUPDF_TMP!" 2>nul
     if errorlevel 1 if exist "%LOCALAPPDATA%\Python\bin\python.exe" (
         "%LOCALAPPDATA%\Python\bin\python.exe" -c "import pathlib, pymupdf; print(pathlib.Path(pymupdf.__file__).parent / 'mupdf-devel')" >"!MUPDF_TMP!" 2>nul
     )
@@ -87,7 +91,8 @@ if defined NINJA_EXE (
         -DCMAKE_DISABLE_FIND_PACKAGE_WrapVulkanHeaders=ON ^
         -DCMAKE_PREFIX_PATH="%QT_DIR%" ^
         -DLEAFLET_MUPDF_SDK="!MUPDF_SDK!" || (popd & exit /b 1)
-    python -m tools.build.fix_ninja_deps_prefix "%BUILD_DIR%\CMakeFiles\rules.ninja" 2>nul
+    "!PY_EXE!" -m tools.build.fix_ninja_deps_prefix "%BUILD_DIR%\CMakeFiles\rules.ninja" 2>nul
+    if errorlevel 1 python -m tools.build.fix_ninja_deps_prefix "%BUILD_DIR%\CMakeFiles\rules.ninja" 2>nul
     if errorlevel 1 if exist "%LOCALAPPDATA%\Python\bin\python.exe" (
         "%LOCALAPPDATA%\Python\bin\python.exe" -m tools.build.fix_ninja_deps_prefix "%BUILD_DIR%\CMakeFiles\rules.ninja" || (popd & exit /b 1)
     )

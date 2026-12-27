@@ -448,9 +448,12 @@ public:
         return QRectF(r.left() + ThumbnailDelegate::kPadX, r.top() + ThumbnailDelegate::kPadTop, imgW, imgH);
     }
 
-    void updateItemSizes() {
-        const int vpW = std::max(80, viewport()->width());
-        const int itemW = std::max(60, vpW - spacing() * 2);
+    void updateItemSizes(bool immediateLayout = false) {
+        if (updatingItemSizes_) return;
+        updatingItemSizes_ = true;
+        const int sbW = style() ? style()->pixelMetric(QStyle::PM_ScrollBarExtent) : 16;
+        const int stableW = std::max(80, width() - frameWidth() * 2 - sbW);
+        const int itemW = std::max(60, stableW - spacing() * 2);
         const int imgW = std::max(40, itemW - ThumbnailDelegate::kPadX * 2);
         bool changed = false;
         for (int row = 0; row < count(); ++row) {
@@ -466,14 +469,19 @@ public:
             }
         }
         if (changed) {
-            doItemsLayout();
+            if (immediateLayout) {
+                doItemsLayout();
+            } else {
+                scheduleDelayedItemsLayout();
+            }
         }
+        updatingItemSizes_ = false;
     }
 
 protected:
     void resizeEvent(QResizeEvent* event) override {
         QListWidget::resizeEvent(event);
-        updateItemSizes();
+        updateItemSizes(false);
     }
 
     void mousePressEvent(QMouseEvent* event) override {
@@ -619,6 +627,7 @@ private:
     int searchHitRotation_ = 0;
     QSet<int> filteredPages_;
     bool filterActive_ = false;
+    bool updatingItemSizes_ = false;
 };
 
 void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
