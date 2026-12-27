@@ -88,6 +88,9 @@ PdfBridge::PdfBridge() {
     fnRenderOverprint_ = reinterpret_cast<RenderFn>(GetProcAddress(mod, "leaflet_pdf_render_overprint_bgra"));
     fnRenderClip_ = reinterpret_cast<RenderClipFn>(GetProcAddress(mod, "leaflet_pdf_render_clip_bgra"));
     fnSearch_ = reinterpret_cast<SearchPageFn>(GetProcAddress(mod, "leaflet_pdf_search_page"));
+    fnSearchOpen_ = reinterpret_cast<SearchOpenFn>(GetProcAddress(mod, "leaflet_pdf_search_open"));
+    fnSearchChunk_ = reinterpret_cast<SearchChunkFn>(GetProcAddress(mod, "leaflet_pdf_search_chunk"));
+    fnSearchClose_ = reinterpret_cast<SearchCloseFn>(GetProcAddress(mod, "leaflet_pdf_search_close"));
     fnSelect_ = reinterpret_cast<SelectTextFn>(GetProcAddress(mod, "leaflet_pdf_select_text"));
     fnOutline_ = reinterpret_cast<OutlineFn>(GetProcAddress(mod, "leaflet_pdf_outline"));
     fnPageLinks_ = reinterpret_cast<PageJsonFn>(GetProcAddress(mod, "leaflet_pdf_page_links"));
@@ -303,6 +306,59 @@ QVector<QRectF> PdfBridge::searchPage(const QString& pdfPath, int pageIndex, con
     return out;
 }
 
+void* PdfBridge::openSearchDocument(const QString& pdfPath) const {
+    if (!loaded_ || !fnSearchOpen_ || pdfPath.isEmpty()) {
+        return nullptr;
+    }
+    const QByteArray pathUtf8 = QDir::toNativeSeparators(pdfPath).toUtf8();
+    QMutexLocker locker(&mu_);
+    return fnSearchOpen_(pathUtf8.constData());
+}
+
+QVector<PdfSearchHit> PdfBridge::searchChunk(
+    void* handle, const QString& query, int startPage, int endPage, int maxHits) const {
+    QVector<PdfSearchHit> out;
+    if (!loaded_ || !fnSearchChunk_ || !handle || query.isEmpty() || maxHits <= 0) {
+        return out;
+    }
+    const QByteArray queryUtf8 = query.toUtf8();
+    char* jsonRaw = nullptr;
+    int ok = 0;
+    {
+        QMutexLocker locker(&mu_);
+        ok = fnSearchChunk_(handle, queryUtf8.constData(), startPage, endPage, maxHits, &jsonRaw);
+    }
+    QByteArray jsonBytes;
+    if (jsonRaw) {
+        if (ok) jsonBytes = QByteArray(jsonRaw);
+        fnFree_(jsonRaw);
+    }
+    if (!ok || jsonBytes.isEmpty()) return out;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
+    if (!doc.isArray()) return out;
+    const QJsonArray arr = doc.array();
+    out.reserve(arr.size());
+    for (const QJsonValue& v : arr) {
+        if (!v.isObject()) continue;
+        const QJsonObject obj = v.toObject();
+        const QJsonArray r = obj.value(QStringLiteral("r")).toArray();
+        if (r.size() != 4) continue;
+        PdfSearchHit hit;
+        hit.pageIndex = obj.value(QStringLiteral("p")).toInt(-1);
+        hit.rect = QRectF(
+            QPointF(r[0].toDouble(), r[1].toDouble()),
+            QPointF(r[2].toDouble(), r[3].toDouble())).normalized();
+        if (hit.pageIndex >= 0) out.append(hit);
+    }
+    return out;
+}
+
+void PdfBridge::closeSearchDocument(void* handle) const {
+    if (!handle || !fnSearchClose_) return;
+    QMutexLocker locker(&mu_);
+    fnSearchClose_(handle);
+}
+
 PdfSelection PdfBridge::selectText(
     const QString& pdfPath, int pageIndex, QPointF a, QPointF b) const {
     PdfSelection sel;
@@ -471,6 +527,8 @@ QVector<PdfAnnot> PdfBridge::pageAnnots(const QString& pdfPath, int pageIndex) c
         a.rect = QRectF(QPointF(r[0].toDouble(), r[1].toDouble()),
                         QPointF(r[2].toDouble(), r[3].toDouble())).normalized();
         a.contents = obj.value(QStringLiteral("contents")).toString();
+        a.author = obj.value(QStringLiteral("author")).toString();
+        a.quote = obj.value(QStringLiteral("quote")).toString();
         const QJsonArray quads = obj.value(QStringLiteral("quads")).toArray();
         for (const QJsonValue& qv : quads) {
             const QJsonArray qr = qv.toArray();

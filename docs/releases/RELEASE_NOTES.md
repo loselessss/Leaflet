@@ -1,6 +1,11 @@
 # Leaflet Release Notes
 
-## Unreleased (1.43.1)
+## 1.43.1 - 2026-12-27
+
+- Upgraded the **Annotation Manager** into a modeless window with content/highlight-quote/author search, type filtering (All / Notes / Highlights / Other), sortable 4-column table, details preview pane, progressive page loading, comment editing for highlights/underlines/strikeouts/squiggly markups, built-in Undo/Redo/Save, context menu, and `Delete` shortcut.
+- Enhanced **Copy in reading order** (`Ctrl+Shift+C`) to copy the **entire current page** when nothing is selected, upgraded multi-column ordering to handle full-width titles and abstracts without interleaving columns, and enforced copy-permission restrictions on encrypted PDFs.
+- Enhanced **Page Organizer** with lazy viewport thumbnail loading, external PDF drag-and-drop insertion (with visual insertion guide and inserting before page 1), **Duplicate selected** (`Ctrl+D`), **Reverse order**, a **Select** menu (All / Odd / Even / Invert / Clear), a right-click context menu, and keyboard shortcuts (`Delete`, `Ctrl+Z/Y`, `Ctrl+A`, `Ctrl+S`).
+- Fixed UI freezing during multi-page PDF search by opening the document once and scanning in small cancellable chunks on a dedicated search thread with live progress updates, and restored **red match boxes** on filtered search thumbnails where clicking a specific box jumps directly to that exact match.
 
 ## 1.43.0 - 2026-12-27
 

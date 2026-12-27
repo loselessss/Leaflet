@@ -168,28 +168,87 @@ private:
     QString path_;
 };
 
+namespace {
+QThreadPool& searchThreadPool() {
+    static QThreadPool pool;
+    static const bool configured = []() {
+        pool.setMaxThreadCount(1);
+        pool.setExpiryTimeout(15000);
+        return true;
+    }();
+    (void)configured;
+    return pool;
+}
+
+struct SearchDocGuard {
+    void* handle = nullptr;
+    ~SearchDocGuard() {
+        if (handle) PdfBridge::instance().closeSearchDocument(handle);
+    }
+};
+} // namespace
+
 class SearchTask : public QRunnable {
 public:
-    SearchTask(QPointer<ReaderTab> tab, int gen, QString path, QVector<QSizeF> pageSizes,
-               int currentPage, QString query)
+    SearchTask(QPointer<ReaderTab> tab, int gen, std::shared_ptr<std::atomic<int>> genToken,
+               QString path, QVector<QSizeF> pageSizes, int currentPage, QString query)
         : tab_(std::move(tab))
         , gen_(gen)
+        , genToken_(std::move(genToken))
         , path_(std::move(path))
         , pageSizes_(std::move(pageSizes))
         , currentPage_(currentPage)
         , query_(std::move(query)) {}
 
     void run() override {
+        if (isCancelled()) return;
         QVector<Dx12Canvas::SearchHit> hits;
         const int pageCount = pageSizes_.size();
-        const int totalHitsCap = 1000;
-        for (int p = 0; p < pageCount && hits.size() < totalHitsCap; ++p) {
-            const QVector<QRectF> rects = PdfBridge::instance().searchPage(path_, p, query_);
-            for (const QRectF& r : rects) {
-                hits.append(Dx12Canvas::SearchHit{p, r});
-                if (hits.size() >= totalHitsCap) break;
+        constexpr int totalHitsCap = 1000;
+        constexpr int kChunkPages = 4;
+
+        SearchDocGuard guard;
+        guard.handle = PdfBridge::instance().openSearchDocument(path_);
+
+        int lastReportedPage = 0;
+        for (int p = 0; p < pageCount && hits.size() < totalHitsCap; p += kChunkPages) {
+            if (isCancelled()) return;
+            const int endP = std::min(pageCount, p + kChunkPages);
+            if (guard.handle) {
+                const QVector<PdfSearchHit> chunk = PdfBridge::instance().searchChunk(
+                    guard.handle, query_, p, endP, totalHitsCap - hits.size());
+                for (const PdfSearchHit& h : chunk) {
+                    hits.append(Dx12Canvas::SearchHit{h.pageIndex, h.rect});
+                    if (hits.size() >= totalHitsCap) break;
+                }
+            } else {
+                for (int sub = p; sub < endP && hits.size() < totalHitsCap; ++sub) {
+                    if (isCancelled()) return;
+                    const QVector<QRectF> rects = PdfBridge::instance().searchPage(path_, sub, query_);
+                    for (const QRectF& r : rects) {
+                        hits.append(Dx12Canvas::SearchHit{sub, r});
+                        if (hits.size() >= totalHitsCap) break;
+                    }
+                }
+            }
+            if (endP < pageCount && endP - lastReportedPage >= 16) {
+                lastReportedPage = endP;
+                QPointer<ReaderTab> tab = tab_;
+                const int gen = gen_;
+                QMetaObject::invokeMethod(
+                    qApp,
+                    [tab, gen, endP, pageCount]() {
+                        if (tab) tab->applySearchProgress(gen, endP, pageCount);
+                    },
+                    Qt::QueuedConnection);
+            }
+            // Release mutex window so the GUI thread (hover links/selection/clicks) stays responsive.
+            if (endP < pageCount && hits.size() < totalHitsCap) {
+                QThread::msleep(2);
             }
         }
+        if (isCancelled()) return;
+
         bool likelyScanned = false;
         if (hits.isEmpty() && pageCount > 0) {
             QVector<int> probePages;
@@ -204,6 +263,7 @@ public:
             addProbe(2);
             likelyScanned = !probePages.isEmpty();
             for (int p : probePages) {
+                if (isCancelled()) return;
                 const QSizeF sz = pageSizes_[p];
                 const PdfSelection sel = PdfBridge::instance().selectText(
                     path_, p, QPointF(0.0, 0.0),
@@ -214,6 +274,7 @@ public:
                 }
             }
         }
+        if (isCancelled()) return;
         QPointer<ReaderTab> tab = tab_;
         const int gen = gen_;
         QMetaObject::invokeMethod(
@@ -228,8 +289,13 @@ public:
     }
 
 private:
+    bool isCancelled() const {
+        return !genToken_ || genToken_->load(std::memory_order_relaxed) != gen_;
+    }
+
     QPointer<ReaderTab> tab_;
     int gen_;
+    std::shared_ptr<std::atomic<int>> genToken_;
     QString path_;
     QVector<QSizeF> pageSizes_;
     int currentPage_;
@@ -242,6 +308,7 @@ private:
 class ThumbnailList : public QListWidget {
 public:
     std::function<void(int, QPointF)> onNavigateFraction;
+    std::function<void(int, int)> onSearchHitClicked;
 
     explicit ThumbnailList(QWidget* parent = nullptr) : QListWidget(parent) {
         setObjectName(QStringLiteral("thumbnailRail"));
@@ -261,7 +328,37 @@ public:
     int viewportPage() const { return viewportPage_; }
     QRectF viewportRect() const { return viewportRect_; }
     int searchHitRotation() const { return searchHitRotation_; }
+    bool hasActiveSearchOverlay() const { return !searchHitsByPage_.isEmpty(); }
     QVector<QRectF> searchHitsForPage(int page) const { return searchHitsByPage_.value(page); }
+
+    QVector<QRectF> rotatedHitRectsInImage(int row) const {
+        QVector<QRectF> out;
+        const QVector<QRectF> normHits = searchHitsByPage_.value(row);
+        if (normHits.isEmpty()) return out;
+        const QRectF imgRect = imageRectForRow(row);
+        if (imgRect.isEmpty()) return out;
+        const int rot = searchHitRotation_;
+        auto rotPoint = [rot](double nx, double ny) -> QPointF {
+            switch (rot) {
+            case 90:  return QPointF(1.0 - ny, nx);
+            case 180: return QPointF(1.0 - nx, 1.0 - ny);
+            case 270: return QPointF(ny, 1.0 - nx);
+            default:  return QPointF(nx, ny);
+            }
+        };
+        out.reserve(normHits.size());
+        for (const QRectF& nr : normHits) {
+            const QPointF p1 = rotPoint(nr.left(), nr.top());
+            const QPointF p2 = rotPoint(nr.right(), nr.bottom());
+            const QRectF rn = QRectF(p1, p2).normalized();
+            out.append(QRectF(
+                imgRect.left() + rn.left() * imgRect.width(),
+                imgRect.top() + rn.top() * imgRect.height(),
+                std::max(3.0, rn.width() * imgRect.width()),
+                std::max(3.0, rn.height() * imgRect.height())));
+        }
+        return out;
+    }
 
     void setSearchHitOverlay(const QHash<int, QVector<QRectF>>& normHits, int viewRotation) {
         searchHitsByPage_ = normHits;
@@ -364,7 +461,45 @@ protected:
     }
 
     void mousePressEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && !viewportRect_.isEmpty() && viewportPage_ >= 0) {
+        if (event->button() == Qt::LeftButton && hasActiveSearchOverlay()) {
+            if (QListWidgetItem* it = itemAt(event->position().toPoint())) {
+                const int r = row(it);
+                const QVector<QRectF> rects = rotatedHitRectsInImage(r);
+                if (!rects.isEmpty()) {
+                    const QPointF pos = event->position();
+                    int bestHit = -1;
+                    for (int i = 0; i < rects.size(); ++i) {
+                        if (rects[i].adjusted(-4.0, -4.0, 4.0, 4.0).contains(pos)) {
+                            bestHit = i;
+                            break;
+                        }
+                    }
+                    if (bestHit < 0) {
+                        double bestDist = 1e30;
+                        bestHit = 0;
+                        for (int i = 0; i < rects.size(); ++i) {
+                            const QPointF d = pos - rects[i].center();
+                            const double dist = d.x() * d.x() + d.y() * d.y();
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                bestHit = i;
+                            }
+                        }
+                    }
+                    {
+                        const QSignalBlocker blocker(this);
+                        setCurrentRow(r);
+                    }
+                    if (onSearchHitClicked) {
+                        onSearchHitClicked(r, bestHit);
+                    }
+                    event->accept();
+                    return;
+                }
+            }
+        }
+        if (event->button() == Qt::LeftButton && !hasActiveSearchOverlay() &&
+            !viewportRect_.isEmpty() && viewportPage_ >= 0) {
             const QRectF marker = markerRect();
             const QRectF imgRect = imageRectForRow(viewportPage_);
             if (!marker.isEmpty() && !imgRect.isEmpty() && marker.contains(event->position())) {
@@ -391,6 +526,24 @@ protected:
     }
 
     void mouseMoveEvent(QMouseEvent* event) override {
+        if (hasActiveSearchOverlay()) {
+            bool overHit = false;
+            if (QListWidgetItem* it = itemAt(event->position().toPoint())) {
+                const int r = row(it);
+                const QVector<QRectF> rects = rotatedHitRectsInImage(r);
+                if (!rects.isEmpty()) {
+                    overHit = true;
+                }
+            }
+            if (overHit) {
+                setCursor(Qt::PointingHandCursor);
+            } else if (cursor().shape() == Qt::PointingHandCursor ||
+                       cursor().shape() == Qt::OpenHandCursor) {
+                unsetCursor();
+            }
+            QListWidget::mouseMoveEvent(event);
+            return;
+        }
         if (draggingMarker_ && viewportPage_ >= 0) {
             const QRectF imgRect = imageRectForRow(viewportPage_);
             if (!imgRect.isEmpty()) {
@@ -502,8 +655,8 @@ void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
             };
             painter->save();
             painter->setClipRect(imgRect);
-            painter->setBrush(QColor(255, 152, 0, 140));
-            painter->setPen(QPen(QColor(230, 81, 0, 220), 1.0));
+            painter->setBrush(QColor(226, 33, 50, 28));
+            painter->setPen(QPen(QColor(QStringLiteral("#e22132")), 1.5));
             for (const QRectF& nr : normHits) {
                 const QPointF p1 = rotPoint(nr.left(), nr.top());
                 const QPointF p2 = rotPoint(nr.right(), nr.bottom());
@@ -519,7 +672,8 @@ void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
         }
     }
 
-    if (list_ && list_->viewportPage() == index.row() && !list_->viewportRect().isEmpty()) {
+    if (list_ && !list_->hasActiveSearchOverlay() &&
+        list_->viewportPage() == index.row() && !list_->viewportRect().isEmpty()) {
         const QRectF vf = list_->viewportRect();
         const double mw = std::max(4.0, vf.width() * imgRect.width());
         const double mh = std::max(4.0, vf.height() * imgRect.height());
@@ -557,8 +711,10 @@ ReaderTab::ReaderTab(
     SceneService* service, int sidebarWidth, bool cpuDefault, bool darkTheme, bool docNight,
     QWidget* parent)
     : QWidget(parent)
+    , darkTheme_(darkTheme)
     , thumbGenToken_(std::make_shared<std::atomic<int>>(0))
-    , formGenToken_(std::make_shared<std::atomic<int>>(0)) {
+    , formGenToken_(std::make_shared<std::atomic<int>>(0))
+    , searchGenToken_(std::make_shared<std::atomic<int>>(0)) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -666,6 +822,7 @@ ReaderTab::ReaderTab(
     searchThumbFilterBtn_ = new QToolButton(searchBar_);
     searchThumbFilterBtn_->setText(trKo("썸네일"));
     searchThumbFilterBtn_->setCheckable(true);
+    searchThumbFilterBtn_->setChecked(true);
     searchThumbFilterBtn_->setToolTip(trKo("검색 결과가 있는 페이지만 썸네일로 보기"));
     searchPrevBtn_ = new QToolButton(searchBar_);
     searchPrevBtn_->setIcon(fluentIcon(QStringLiteral("chevron_up"), QColor(), 16));
@@ -812,7 +969,20 @@ ReaderTab::ReaderTab(
     });
 
     connect(thumbs_, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (row >= 0 && row < canvas_->pageCount() && row != canvas_->currentPage()) {
+        if (row < 0 || row >= canvas_->pageCount()) return;
+        if (!searchHits_.isEmpty()) {
+            for (int i = 0; i < searchHits_.size(); ++i) {
+                if (searchHits_[i].pageIndex == row) {
+                    currentHitIndex_ = i;
+                    updateSearchCountLabel();
+                    recordHistory(row);
+                    canvas_->scrollToSearchHit(i);
+                    emit tabUpdated();
+                    return;
+                }
+            }
+        }
+        if (row != canvas_->currentPage()) {
             goToPageWithHistory(row);
         }
     });
@@ -1006,6 +1176,21 @@ ReaderTab::ReaderTab(
         }
         canvas_->centerOnPageFraction(page, normCenter);
     };
+    thumbs_->onSearchHitClicked = [this](int page, int hitIdxInPage) {
+        QVector<int> pageHitIndices;
+        for (int i = 0; i < searchHits_.size(); ++i) {
+            if (searchHits_[i].pageIndex == page) {
+                pageHitIndices.append(i);
+            }
+        }
+        if (pageHitIndices.isEmpty()) return;
+        const int clamped = std::clamp(hitIdxInPage, 0, static_cast<int>(pageHitIndices.size()) - 1);
+        currentHitIndex_ = pageHitIndices[clamped];
+        updateSearchCountLabel();
+        recordHistory(page);
+        canvas_->scrollToSearchHit(currentHitIndex_);
+        emit tabUpdated();
+    };
 }
 
 ReaderTab::~ReaderTab() {
@@ -1015,6 +1200,13 @@ ReaderTab::~ReaderTab() {
     }
     ++outlineGen_;
     ++searchGen_;
+    if (searchGenToken_) {
+        searchGenToken_->store(searchGen_, std::memory_order_relaxed);
+    }
+    if (annotManager_) {
+        annotManager_->close();
+        delete annotManager_;
+    }
     if (rhwpProcess_ && rhwpProcess_->state() != QProcess::NotRunning) {
         rhwpProcess_->kill();
         rhwpProcess_->waitForFinished(1500);
@@ -1683,22 +1875,42 @@ void ReaderTab::applyFormWidgets(int gen, const QVector<PdfFormWidget>& widgets,
 
 void ReaderTab::openAnnotationManager() {
     if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty()) return;
-    showAnnotationManagerDialog(
-        this,
-        renderPdfPath_,
-        canvas_->pageCount(),
-        [this](int pageIndex, const QRectF& rect) {
+    if (!annotManager_) {
+        AnnotationManagerDialog::Callbacks cb;
+        cb.pdfPath = [this]() { return renderPdfPath_; };
+        cb.displayPath = [this]() { return displayPath_.isEmpty() ? renderPdfPath_ : displayPath_; };
+        cb.pageCount = [this]() { return canvas_ ? canvas_->pageCount() : 0; };
+        cb.state = [this]() {
+            AnnotationManagerDialog::State st;
+            st.editable = !isHwpx_ && !isPdfAProtected() && canvas_ && canvas_->hasDocument();
+            st.canUndo = canUndoReaderAnnotation();
+            st.canRedo = canRedoReaderAnnotation();
+            st.canSave = hasUnsavedAnnotations();
+            return st;
+        };
+        cb.onJump = [this](int pageIndex, const QRectF& rect) {
             goToPageWithHistory(pageIndex);
-            canvas_->setActiveAnnotationHighlight(pageIndex, rect);
-        },
-        [this](const QJsonArray& ops, const QString& msg) {
-            canvas_->clearActiveAnnotationHighlight();
+            if (canvas_) canvas_->setActiveAnnotationHighlight(pageIndex, rect);
+        };
+        cb.onEdit = [this](const QJsonArray& ops, const QString& msg) {
+            if (canvas_) canvas_->clearActiveAnnotationHighlight();
             if (ops.isEmpty()) return;
             for (const auto& ov : ops) {
                 applyReaderAnnotationOp(ov.toObject(), msg);
             }
-        });
-    canvas_->clearActiveAnnotationHighlight();
+        };
+        cb.onUndo = [this]() { undoReaderAnnotation(); };
+        cb.onRedo = [this]() { redoReaderAnnotation(); };
+        cb.onSave = [this]() { return saveReaderAnnotations(); };
+        cb.onClosed = [this]() {
+            if (canvas_) canvas_->clearActiveAnnotationHighlight();
+        };
+        annotManager_ = new AnnotationManagerDialog(std::move(cb), darkTheme_, this);
+    }
+    annotManager_->show();
+    annotManager_->raise();
+    annotManager_->activateWindow();
+    annotManager_->refresh();
 }
 
 QString ReaderTab::annotationSidecarPath() const {
@@ -1916,6 +2128,7 @@ bool ReaderTab::applyReaderAnnotationOp(const QJsonObject& op, const QString& su
     } else {
         emit canvas_->statusMessage(successStatus);
     }
+    if (annotManager_) annotManager_->syncExternalState();
     emit tabUpdated();
     return true;
 }
@@ -1957,6 +2170,7 @@ bool ReaderTab::undoReaderAnnotation() {
         }
     }
     emit canvas_->statusMessage(trKo("주석 작업을 실행 취소했습니다."));
+    if (annotManager_) annotManager_->syncExternalState();
     emit tabUpdated();
     return true;
 }
@@ -1995,6 +2209,7 @@ bool ReaderTab::redoReaderAnnotation() {
         }
     }
     emit canvas_->statusMessage(trKo("주석 작업을 다시 실행했습니다."));
+    if (annotManager_) annotManager_->syncExternalState();
     emit tabUpdated();
     return true;
 }
@@ -2020,6 +2235,7 @@ bool ReaderTab::saveReaderAnnotations() {
     }
     annotSavedCursor_ = annotCursor_;
     emit canvas_->statusMessage(trKo("주석 변경 사항을 저장했습니다."));
+    if (annotManager_) annotManager_->syncExternalState();
     emit tabUpdated();
     return true;
 }
@@ -2328,6 +2544,9 @@ void ReaderTab::openSearch() {
 
 void ReaderTab::closeSearch() {
     ++searchGen_;
+    if (searchGenToken_) {
+        searchGenToken_->store(searchGen_, std::memory_order_relaxed);
+    }
     searchHits_.clear();
     currentHitIndex_ = -1;
     searchCountLabel_->clear();
@@ -2335,7 +2554,7 @@ void ReaderTab::closeSearch() {
     if (searchOcrBanner_) searchOcrBanner_->setVisible(false);
     if (searchThumbFilterBtn_) {
         searchThumbFilterBtn_->blockSignals(true);
-        searchThumbFilterBtn_->setChecked(false);
+        searchThumbFilterBtn_->setChecked(true);
         searchThumbFilterBtn_->blockSignals(false);
     }
     thumbs_->clearPageFilter();
@@ -2350,6 +2569,9 @@ void ReaderTab::closeSearch() {
 
 void ReaderTab::runSearch() {
     ++searchGen_;
+    if (searchGenToken_) {
+        searchGenToken_->store(searchGen_, std::memory_order_relaxed);
+    }
     const QString query = searchEdit_->text().trimmed();
     searchResultList_->clear();
     if (searchOcrBanner_) searchOcrBanner_->setVisible(false);
@@ -2370,16 +2592,23 @@ void ReaderTab::runSearch() {
     for (int i = 0; i < pc; ++i) {
         sizes.append(canvas_->pageSize(i));
     }
-    QThreadPool::globalInstance()->start(
-        new SearchTask(QPointer<ReaderTab>(this), searchGen_, renderPdfPath_, std::move(sizes),
-                       canvas_->currentPage(), query));
+    searchThreadPool().start(
+        new SearchTask(QPointer<ReaderTab>(this), searchGen_, searchGenToken_, renderPdfPath_,
+                       std::move(sizes), canvas_->currentPage(), query));
+}
+
+void ReaderTab::applySearchProgress(int gen, int donePages, int totalPages) {
+    if (gen != searchGen_) return;
+    searchCountLabel_->setText(trKo("검색 중... (%1 / %2쪽)").arg(donePages).arg(totalPages));
 }
 
 void ReaderTab::applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>& hits, bool likelyScanned) {
     if (gen != searchGen_) return;
     searchHits_ = hits;
+    searchResultList_->setUpdatesEnabled(false);
     searchResultList_->clear();
     if (hits.isEmpty()) {
+        searchResultList_->setUpdatesEnabled(true);
         currentHitIndex_ = -1;
         searchCountLabel_->setText(trKo("결과 없음"));
         thumbs_->setSearchHitOverlay({}, canvas_->viewRotation());
@@ -2401,6 +2630,7 @@ void ReaderTab::applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>
         item->setData(Qt::UserRole, i);
         searchResultList_->addItem(item);
     }
+    searchResultList_->setUpdatesEnabled(true);
 
     const int curPage = canvas_->currentPage();
     int best = 0;
@@ -2496,6 +2726,14 @@ void ReaderTab::nextSearchHit() {
     currentHitIndex_ = (currentHitIndex_ + 1) % searchHits_.size();
     updateSearchCountLabel();
     recordHistory(searchHits_[currentHitIndex_].pageIndex);
+    if (sidebarMode_ == QStringLiteral("search") && thumbs_) {
+        const int hp = searchHits_[currentHitIndex_].pageIndex;
+        if (hp >= 0 && hp < thumbs_->count()) {
+            const QSignalBlocker blocker(thumbs_);
+            thumbs_->setCurrentRow(hp);
+            thumbs_->scrollToItem(thumbs_->item(hp));
+        }
+    }
     canvas_->scrollToSearchHit(currentHitIndex_);
     emit tabUpdated();
 }
@@ -2512,6 +2750,14 @@ void ReaderTab::prevSearchHit() {
     currentHitIndex_ = (currentHitIndex_ - 1 + searchHits_.size()) % searchHits_.size();
     updateSearchCountLabel();
     recordHistory(searchHits_[currentHitIndex_].pageIndex);
+    if (sidebarMode_ == QStringLiteral("search") && thumbs_) {
+        const int hp = searchHits_[currentHitIndex_].pageIndex;
+        if (hp >= 0 && hp < thumbs_->count()) {
+            const QSignalBlocker blocker(thumbs_);
+            thumbs_->setCurrentRow(hp);
+            thumbs_->scrollToItem(thumbs_->item(hp));
+        }
+    }
     canvas_->scrollToSearchHit(currentHitIndex_);
     emit tabUpdated();
 }
@@ -2677,7 +2923,9 @@ void ReaderTab::setPresentationChromeHidden(bool hidden) {
 }
 
 void ReaderTab::applyTheme(bool dark, bool docNight) {
+    darkTheme_ = dark;
     canvas_->setDarkTheme(dark);
     canvas_->setDocumentNight(docNight);
+    if (annotManager_) annotManager_->applyTheme(dark);
 }
 

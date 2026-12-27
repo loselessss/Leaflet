@@ -966,3 +966,41 @@ class NativeEditorCppTests(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("PDF/A", err.get("error", ""))
         self.assertFalse(enc_out.exists())
+
+    def test_duplicate_pages_and_insert_pdf_at_zero(self):
+        base = self.root / "org_base.pdf"
+        extra = self.root / "org_extra.pdf"
+        out_dup = self.root / "org_dup.pdf"
+        out_ins = self.root / "org_ins.pdf"
+        with pymupdf.open() as doc:
+            for label in ("PageA", "PageB", "PageC"):
+                p = doc.new_page(width=400, height=500)
+                p.insert_text((40, 80), label)
+            doc.save(base)
+        with pymupdf.open() as doc:
+            for label in ("Front1", "Front2"):
+                p = doc.new_page(width=400, height=500)
+                p.insert_text((40, 80), label)
+            doc.save(extra)
+
+        rc, res = run_editor(dict(
+            source=str(base),
+            output=str(out_dup),
+            operations=[dict(action="duplicate_pages", pages=[0, 2])],
+        ))
+        self.assertEqual(rc, 0, res)
+        self.assertEqual(res.get("pages"), 5)
+        with pymupdf.open(out_dup) as doc:
+            texts = [p.get_text().strip() for p in doc]
+        self.assertEqual(texts, ["PageA", "PageA", "PageB", "PageC", "PageC"])
+
+        rc, res = run_editor(dict(
+            source=str(base),
+            output=str(out_ins),
+            operations=[dict(action="insert_pdf", at=0, file=str(extra))],
+        ))
+        self.assertEqual(rc, 0, res)
+        self.assertEqual(res.get("pages"), 5)
+        with pymupdf.open(out_ins) as doc:
+            texts = [p.get_text().strip() for p in doc]
+        self.assertEqual(texts, ["Front1", "Front2", "PageA", "PageB", "PageC"])

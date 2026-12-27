@@ -845,6 +845,7 @@ const char* annotTypeName(enum pdf_annot_type t) {
     case PDF_ANNOT_TEXT: return "note";
     case PDF_ANNOT_UNDERLINE: return "underline";
     case PDF_ANNOT_STRIKE_OUT: return "strikeout";
+    case PDF_ANNOT_SQUIGGLY: return "squiggly";
     case PDF_ANNOT_FREE_TEXT: return "freetext";
     default: return nullptr;
     }
@@ -1022,6 +1023,348 @@ extern "C" __declspec(dllexport) int leaflet_pdf_word_at(
     }
 }
 
+namespace {
+struct ReadingSeg {
+    fz_rect bbox;
+    std::string text;
+    float height = 10.0f;
+};
+
+struct XSpan {
+    float x0 = 0.0f;
+    float x1 = 0.0f;
+};
+
+void emitSingleColumnLines(
+    const std::vector<ReadingSeg>& segs,
+    std::vector<size_t> indices,
+    float medH,
+    std::vector<std::string>& outBlocks
+) {
+    if (indices.empty()) return;
+    const float lineTol = (std::max)(2.5f, 0.45f * medH);
+    const float paraGap = (std::max)(12.0f, 1.35f * medH);
+    std::sort(indices.begin(), indices.end(), [&](size_t a, size_t b) {
+        const float ca = 0.5f * (segs[a].bbox.y0 + segs[a].bbox.y1);
+        const float cb = 0.5f * (segs[b].bbox.y0 + segs[b].bbox.y1);
+        if (std::fabs(ca - cb) > lineTol) return ca < cb;
+        return segs[a].bbox.x0 < segs[b].bbox.x0;
+    });
+
+    std::string block;
+    std::string lineText;
+    float lineCenterY = 0.0f;
+    float lineBottomY = 0.0f;
+    float prevLineBottom = 0.0f;
+    bool hasLine = false;
+    bool hasBlockLine = false;
+
+    auto flushLine = [&]() {
+        if (!hasLine) return;
+        if (hasBlockLine && (lineCenterY - 0.5f * medH) - prevLineBottom > paraGap) {
+            if (!block.empty()) {
+                outBlocks.push_back(std::move(block));
+                block.clear();
+            }
+            hasBlockLine = false;
+        }
+        if (!block.empty()) block.push_back('\n');
+        block.append(lineText);
+        prevLineBottom = lineBottomY;
+        hasBlockLine = true;
+        lineText.clear();
+        hasLine = false;
+    };
+
+    for (size_t idx : indices) {
+        const ReadingSeg& s = segs[idx];
+        const float cy = 0.5f * (s.bbox.y0 + s.bbox.y1);
+        if (!hasLine) {
+            lineText = s.text;
+            lineCenterY = cy;
+            lineBottomY = s.bbox.y1;
+            hasLine = true;
+        } else if (std::fabs(cy - lineCenterY) <= lineTol) {
+            if (!lineText.empty() && lineText.back() != ' ' && !s.text.empty() && s.text.front() != ' ') {
+                lineText.push_back(' ');
+            }
+            lineText.append(s.text);
+            lineCenterY = 0.5f * (lineCenterY + cy);
+            lineBottomY = (std::max)(lineBottomY, s.bbox.y1);
+        } else {
+            flushLine();
+            lineText = s.text;
+            lineCenterY = cy;
+            lineBottomY = s.bbox.y1;
+            hasLine = true;
+        }
+    }
+    flushLine();
+    if (!block.empty()) outBlocks.push_back(std::move(block));
+}
+
+std::vector<std::vector<size_t>> splitByXColumns(
+    const std::vector<ReadingSeg>& segs,
+    const std::vector<size_t>& indices,
+    float gutterMin
+) {
+    std::vector<XSpan> spans;
+    spans.reserve(indices.size());
+    for (size_t idx : indices) spans.push_back({segs[idx].bbox.x0, segs[idx].bbox.x1});
+    std::sort(spans.begin(), spans.end(), [](const XSpan& a, const XSpan& b) {
+        return a.x0 < b.x0;
+    });
+    std::vector<XSpan> merged;
+    for (const XSpan& sp : spans) {
+        if (merged.empty() || sp.x0 - merged.back().x1 > gutterMin) {
+            merged.push_back(sp);
+        } else {
+            merged.back().x1 = (std::max)(merged.back().x1, sp.x1);
+        }
+    }
+    if (merged.size() < 2) return {};
+    std::vector<std::vector<size_t>> groups(merged.size());
+    for (size_t idx : indices) {
+        const float cx = 0.5f * (segs[idx].bbox.x0 + segs[idx].bbox.x1);
+        size_t best = 0;
+        for (size_t gi = 0; gi < merged.size(); ++gi) {
+            if (cx >= merged[gi].x0 - gutterMin * 0.5f && cx <= merged[gi].x1 + gutterMin * 0.5f) {
+                best = gi;
+                break;
+            }
+            if (cx > merged[gi].x1) best = gi;
+        }
+        groups[best].push_back(idx);
+    }
+    std::vector<std::vector<size_t>> nonEmpty;
+    for (auto& g : groups) {
+        if (!g.empty()) nonEmpty.push_back(std::move(g));
+    }
+    return nonEmpty.size() >= 2 ? nonEmpty : std::vector<std::vector<size_t>>{};
+}
+
+std::vector<std::vector<size_t>> splitByYBands(
+    const std::vector<ReadingSeg>& segs,
+    const std::vector<size_t>& indices,
+    float yTol,
+    float yGapMin
+) {
+    struct YSpan {
+        float y0 = 0.0f;
+        float y1 = 0.0f;
+    };
+    std::vector<YSpan> spans;
+    spans.reserve(indices.size());
+    for (size_t idx : indices) {
+        const float shrink = (std::min)(yTol, 0.2f * segs[idx].height);
+        spans.push_back({segs[idx].bbox.y0 + shrink, segs[idx].bbox.y1 - shrink});
+    }
+    std::sort(spans.begin(), spans.end(), [](const YSpan& a, const YSpan& b) {
+        return a.y0 < b.y0;
+    });
+    std::vector<YSpan> merged;
+    for (const YSpan& sp : spans) {
+        if (merged.empty() || sp.y0 - merged.back().y1 > yGapMin) {
+            merged.push_back(sp);
+        } else {
+            merged.back().y1 = (std::max)(merged.back().y1, sp.y1);
+        }
+    }
+    if (merged.size() < 2) return {};
+    std::vector<std::vector<size_t>> groups(merged.size());
+    for (size_t idx : indices) {
+        const float cy = 0.5f * (segs[idx].bbox.y0 + segs[idx].bbox.y1);
+        size_t best = 0;
+        for (size_t gi = 0; gi < merged.size(); ++gi) {
+            if (cy >= merged[gi].y0 - yGapMin * 0.5f && cy <= merged[gi].y1 + yGapMin * 0.5f) {
+                best = gi;
+                break;
+            }
+            if (cy > merged[gi].y1) best = gi;
+        }
+        groups[best].push_back(idx);
+    }
+    std::vector<std::vector<size_t>> nonEmpty;
+    for (auto& g : groups) {
+        if (!g.empty()) nonEmpty.push_back(std::move(g));
+    }
+    return nonEmpty.size() >= 2 ? nonEmpty : std::vector<std::vector<size_t>>{};
+}
+
+void orderSegmentsXYCut(
+    const std::vector<ReadingSeg>& segs,
+    const std::vector<size_t>& indices,
+    float medH,
+    int depth,
+    std::vector<std::string>& outBlocks
+) {
+    if (indices.empty()) return;
+    if (indices.size() <= 1 || depth > 24) {
+        emitSingleColumnLines(segs, indices, medH, outBlocks);
+        return;
+    }
+
+    float minX = segs[indices[0]].bbox.x0;
+    float maxX = segs[indices[0]].bbox.x1;
+    for (size_t idx : indices) {
+        minX = (std::min)(minX, segs[idx].bbox.x0);
+        maxX = (std::max)(maxX, segs[idx].bbox.x1);
+    }
+    const float regionW = maxX - minX;
+    const float gutterMin = (std::max)(10.0f, 0.9f * medH);
+    const float yTol = 0.15f * medH;
+    const float yGapMin = (std::max)(2.0f, 0.35f * medH);
+
+    // 1. Only Y-cut around wide spanning bands (e.g., full-width titles/abstracts)
+    // so consecutive multi-column rows stay grouped together for X-column cutting.
+    const auto yBands = splitByYBands(segs, indices, yTol, yGapMin);
+    if (yBands.size() >= 2 && regionW > 180.0f) {
+        auto isWideBand = [&](const std::vector<size_t>& band) {
+            for (size_t idx : band) {
+                if (segs[idx].bbox.x1 - segs[idx].bbox.x0 > 0.55f * regionW) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        bool hasWideBand = false;
+        bool hasNarrowBand = false;
+        for (const auto& band : yBands) {
+            if (isWideBand(band)) hasWideBand = true;
+            else hasNarrowBand = true;
+        }
+        if (hasWideBand && hasNarrowBand) {
+            std::vector<size_t> pendingNarrow;
+            auto flushNarrow = [&]() {
+                if (pendingNarrow.empty()) return;
+                orderSegmentsXYCut(segs, pendingNarrow, medH, depth + 1, outBlocks);
+                pendingNarrow.clear();
+            };
+            for (const auto& band : yBands) {
+                if (isWideBand(band)) {
+                    flushNarrow();
+                    orderSegmentsXYCut(segs, band, medH, depth + 1, outBlocks);
+                } else {
+                    pendingNarrow.insert(pendingNarrow.end(), band.begin(), band.end());
+                }
+            }
+            flushNarrow();
+            return;
+        }
+    }
+
+    // 2. Otherwise split cleanly along vertical column gutters (left to right).
+    const auto xCols = splitByXColumns(segs, indices, gutterMin);
+    if (xCols.size() >= 2) {
+        for (const auto& col : xCols) {
+            orderSegmentsXYCut(segs, col, medH, depth + 1, outBlocks);
+        }
+        return;
+    }
+
+    // 3. Fallback when wide spanning titles/abstracts slightly overlap column Y-ranges.
+    if (regionW > 180.0f) {
+        std::vector<size_t> wide;
+        std::vector<size_t> narrow;
+        for (size_t idx : indices) {
+            if (segs[idx].bbox.x1 - segs[idx].bbox.x0 > 0.55f * regionW) {
+                wide.push_back(idx);
+            } else {
+                narrow.push_back(idx);
+            }
+        }
+        if (!wide.empty() && !splitByXColumns(segs, narrow, gutterMin).empty()) {
+            std::sort(wide.begin(), wide.end(), [&](size_t a, size_t b) {
+                return segs[a].bbox.y0 < segs[b].bbox.y0;
+            });
+            // Group wide segments into contiguous vertical bands to act as Y splitters.
+            struct WideBand {
+                float y0 = 0.0f;
+                float y1 = 0.0f;
+                std::vector<size_t> segsIdx;
+            };
+            std::vector<WideBand> wideBands;
+            for (size_t wi : wide) {
+                const fz_rect& r = segs[wi].bbox;
+                if (wideBands.empty() || r.y0 - wideBands.back().y1 > 1.8f * medH) {
+                    wideBands.push_back(WideBand{r.y0, r.y1, {wi}});
+                } else {
+                    wideBands.back().y1 = (std::max)(wideBands.back().y1, r.y1);
+                    wideBands.back().segsIdx.push_back(wi);
+                }
+            }
+            std::vector<std::vector<size_t>> narrowSlices(wideBands.size() + 1);
+            for (size_t ni : narrow) {
+                const float cy = 0.5f * (segs[ni].bbox.y0 + segs[ni].bbox.y1);
+                size_t bucket = 0;
+                while (bucket < wideBands.size() && cy > 0.5f * (wideBands[bucket].y0 + wideBands[bucket].y1)) {
+                    ++bucket;
+                }
+                narrowSlices[bucket].push_back(ni);
+            }
+            for (size_t bi = 0; bi < wideBands.size(); ++bi) {
+                if (!narrowSlices[bi].empty()) {
+                    orderSegmentsXYCut(segs, narrowSlices[bi], medH, depth + 1, outBlocks);
+                }
+                emitSingleColumnLines(segs, wideBands[bi].segsIdx, medH, outBlocks);
+            }
+            if (!narrowSlices.back().empty()) {
+                orderSegmentsXYCut(segs, narrowSlices.back(), medH, depth + 1, outBlocks);
+            }
+            return;
+        }
+    }
+
+    // 4. Base case: single column region.
+    emitSingleColumnLines(segs, indices, medH, outBlocks);
+}
+
+std::string extractAnnotQuote(
+    const fz_stext_page* stext,
+    const std::vector<fz_rect>& boxes
+) {
+    if (!stext || boxes.empty()) return {};
+    std::string out;
+    float prevCy = 0.0f;
+    float prevX1 = 0.0f;
+    float prevH = 10.0f;
+    bool hasPrev = false;
+    for (const fz_stext_block* blk = stext->first_block; blk; blk = blk->next) {
+        if (blk->type != FZ_STEXT_BLOCK_TEXT) continue;
+        for (const fz_stext_line* line = blk->u.t.first_line; line; line = line->next) {
+            for (const fz_stext_char* ch = line->first_char; ch; ch = ch->next) {
+                const fz_rect cr = mupdf::ll_fz_rect_from_quad(ch->quad);
+                const float cx = 0.5f * (cr.x0 + cr.x1);
+                const float cy = 0.5f * (cr.y0 + cr.y1);
+                bool inside = false;
+                for (const fz_rect& b : boxes) {
+                    if (cx >= b.x0 - 1.0f && cx <= b.x1 + 1.0f && cy >= b.y0 - 1.0f && cy <= b.y1 + 1.0f) {
+                        inside = true;
+                        break;
+                    }
+                }
+                if (!inside) continue;
+                const float h = (std::max)(4.0f, cr.y1 - cr.y0);
+                if (hasPrev) {
+                    if (std::fabs(cy - prevCy) > 0.55f * (std::max)(prevH, h)) {
+                        out.push_back('\n');
+                    } else if (cr.x0 - prevX1 > 0.25f * (std::max)(prevH, h) &&
+                               !out.empty() && out.back() != ' ' && out.back() != '\n') {
+                        out.push_back(' ');
+                    }
+                }
+                appendUtf8Codepoint(out, ch->c);
+                prevCy = cy;
+                prevX1 = cr.x1;
+                prevH = h;
+                hasPrev = true;
+            }
+        }
+    }
+    return trimAscii(std::move(out));
+}
+} // namespace
+
 extern "C" __declspec(dllexport) int leaflet_pdf_reading_order_text(
     const char* filename,
     int page_index,
@@ -1036,6 +1379,11 @@ extern "C" __declspec(dllexport) int leaflet_pdf_reading_order_text(
     try {
         std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
         if (!doc) return 0;
+        if (pdf_document* pdoc = mupdf::ll_pdf_specifics(doc.get())) {
+            if (!mupdf::ll_pdf_has_permission(pdoc, FZ_PERMISSION_COPY)) {
+                return 0;
+            }
+        }
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
         std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), page_index));
@@ -1055,11 +1403,8 @@ extern "C" __declspec(dllexport) int leaflet_pdf_reading_order_text(
             (std::max)(ay, by) + bounds.y0
         };
 
-        struct BlockText {
-            fz_rect bbox;
-            std::string text;
-        };
-        std::vector<BlockText> blocks;
+        std::vector<ReadingSeg> segs;
+        std::vector<float> heights;
         for (const fz_stext_block* blk = stext->first_block; blk; blk = blk->next) {
             if (blk->type != FZ_STEXT_BLOCK_TEXT) continue;
             if (!wholePage && !rectsIntersect(blk->bbox, selBox)) continue;
@@ -1072,7 +1417,9 @@ extern "C" __declspec(dllexport) int leaflet_pdf_reading_order_text(
                     if (!hasSeg) return;
                     std::string trimmed = trimAscii(segStr);
                     if (!trimmed.empty()) {
-                        blocks.push_back(BlockText{segBox, std::move(trimmed)});
+                        const float h = (std::max)(4.0f, segBox.y1 - segBox.y0);
+                        heights.push_back(h);
+                        segs.push_back(ReadingSeg{segBox, std::move(trimmed), h});
                     }
                     segStr.clear();
                     hasSeg = false;
@@ -1080,8 +1427,9 @@ extern "C" __declspec(dllexport) int leaflet_pdf_reading_order_text(
                 for (const fz_stext_char* ch = line->first_char; ch; ch = ch->next) {
                     const fz_rect cr = mupdf::ll_fz_rect_from_quad(ch->quad);
                     if (!wholePage && !rectsIntersect(cr, selBox)) continue;
-                    // Split wide horizontal gaps (> 24pt) into separate column segments.
-                    if (hasSeg && cr.x0 - segBox.x1 > 24.0f) {
+                    const float curH = hasSeg ? (std::max)(4.0f, segBox.y1 - segBox.y0) : (std::max)(4.0f, cr.y1 - cr.y0);
+                    const float splitGap = (std::max)(18.0f, 1.8f * curH);
+                    if (hasSeg && cr.x0 - segBox.x1 > splitGap) {
                         flushSeg();
                     }
                     if (!hasSeg) {
@@ -1099,54 +1447,24 @@ extern "C" __declspec(dllexport) int leaflet_pdf_reading_order_text(
             }
         }
 
-        // Group segments into columns by X-overlap (gap > 12pt starts a new column).
-        std::vector<size_t> order(blocks.size());
-        for (size_t i = 0; i < blocks.size(); ++i) order[i] = i;
-        std::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) {
-            return blocks[lhs].bbox.x0 < blocks[rhs].bbox.x0;
-        });
-        struct Column {
-            float x0 = 0.0f;
-            float x1 = 0.0f;
-            std::vector<size_t> indices;
-        };
-        std::vector<Column> columns;
-        for (size_t idx : order) {
-            const fz_rect& r = blocks[idx].bbox;
-            bool placed = false;
-            for (Column& col : columns) {
-                const float overlap = (std::min)(col.x1, r.x1) - (std::max)(col.x0, r.x0);
-                if (overlap >= -12.0f && ((overlap > 0.0f) || (r.x0 - col.x1 <= 12.0f))) {
-                    col.x0 = (std::min)(col.x0, r.x0);
-                    col.x1 = (std::max)(col.x1, r.x1);
-                    col.indices.push_back(idx);
-                    placed = true;
-                    break;
-                }
-            }
-            if (!placed) {
-                columns.push_back(Column{r.x0, r.x1, {idx}});
-            }
+        if (segs.empty()) {
+            *out_utf8_text = dupStringBuffer("");
+            return 1;
         }
-        std::sort(columns.begin(), columns.end(), [](const Column& a, const Column& b) {
-            return a.x0 < b.x0;
-        });
+        float medH = 10.0f;
+        if (!heights.empty()) {
+            std::sort(heights.begin(), heights.end());
+            medH = heights[heights.size() / 2];
+        }
+        std::vector<size_t> allIdx(segs.size());
+        for (size_t i = 0; i < segs.size(); ++i) allIdx[i] = i;
+        std::vector<std::string> blocks;
+        orderSegmentsXYCut(segs, allIdx, medH, 0, blocks);
         std::string result;
-        for (Column& col : columns) {
-            std::sort(col.indices.begin(), col.indices.end(), [&](size_t lhs, size_t rhs) {
-                const float dy = blocks[lhs].bbox.y0 - blocks[rhs].bbox.y0;
-                if (std::fabs(dy) > 2.0f) return dy < 0.0f;
-                return blocks[lhs].bbox.x0 < blocks[rhs].bbox.x0;
-            });
-            std::string colStr;
-            for (size_t idx : col.indices) {
-                if (!colStr.empty()) colStr.push_back('\n');
-                colStr.append(blocks[idx].text);
-            }
-            if (!colStr.empty()) {
-                if (!result.empty()) result.append("\n\n");
-                result.append(colStr);
-            }
+        for (const std::string& b : blocks) {
+            if (b.empty()) continue;
+            if (!result.empty()) result.append("\n\n");
+            result.append(b);
         }
         *out_utf8_text = dupStringBuffer(result);
         return 1;
@@ -1175,6 +1493,9 @@ extern "C" __declspec(dllexport) int leaflet_pdf_page_annots(
             *out_json_utf8 = dupStringBuffer("[]");
             return 1;
         }
+        std::unique_ptr<fz_stext_page, StextDrop> stext;
+        bool stextLoaded = false;
+
         std::string json = "[";
         bool first = true;
         int emitted = 0;
@@ -1191,6 +1512,50 @@ extern "C" __declspec(dllexport) int leaflet_pdf_page_annots(
             } catch (...) {
                 contents = nullptr;
             }
+            const char* author = nullptr;
+            if (obj) {
+                try {
+                    if (pdf_obj* tObj = mupdf::ll_pdf_dict_gets(obj, "T")) {
+                        author = mupdf::ll_pdf_to_text_string(tObj);
+                    }
+                } catch (...) {
+                    author = nullptr;
+                }
+            }
+            std::vector<fz_rect> quadBoxes;
+            const bool isMarkup = (type == PDF_ANNOT_HIGHLIGHT ||
+                                   type == PDF_ANNOT_UNDERLINE ||
+                                   type == PDF_ANNOT_STRIKE_OUT ||
+                                   type == PDF_ANNOT_SQUIGGLY);
+            if (isMarkup) {
+                try {
+                    const int qc = mupdf::ll_pdf_annot_quad_point_count(a);
+                    for (int qi = 0; qi < qc && qi < 128; ++qi) {
+                        quadBoxes.push_back(mupdf::ll_fz_rect_from_quad(mupdf::ll_pdf_annot_quad_point(a, qi)));
+                    }
+                } catch (...) {
+                }
+            }
+            std::string quote;
+            if (isMarkup) {
+                if (!stextLoaded) {
+                    stextLoaded = true;
+                    try {
+                        fz_stext_options sopts{};
+                        sopts.flags = FZ_STEXT_DEHYPHENATE | FZ_STEXT_MEDIABOX_CLIP;
+                        stext.reset(mupdf::ll_fz_new_stext_page_from_page(page.get(), &sopts));
+                    } catch (...) {
+                        stext.reset();
+                    }
+                }
+                if (stext) {
+                    if (!quadBoxes.empty()) {
+                        quote = extractAnnotQuote(stext.get(), quadBoxes);
+                    } else {
+                        quote = extractAnnotQuote(stext.get(), {r});
+                    }
+                }
+            }
             if (!first) json.push_back(',');
             first = false;
             json.append("{\"xref\":");
@@ -1200,22 +1565,16 @@ extern "C" __declspec(dllexport) int leaflet_pdf_page_annots(
             json.append(",\"rect\":");
             appendRectJson(json, r, bounds);
             json.append(",\"quads\":[");
-            const bool hasQuads = (type == PDF_ANNOT_HIGHLIGHT ||
-                                   type == PDF_ANNOT_UNDERLINE ||
-                                   type == PDF_ANNOT_STRIKE_OUT);
-            if (hasQuads) {
-                try {
-                    const int qc = mupdf::ll_pdf_annot_quad_point_count(a);
-                    for (int qi = 0; qi < qc && qi < 128; ++qi) {
-                        if (qi > 0) json.push_back(',');
-                        const fz_rect qr = mupdf::ll_fz_rect_from_quad(mupdf::ll_pdf_annot_quad_point(a, qi));
-                        appendRectJson(json, qr, bounds);
-                    }
-                } catch (...) {
-                }
+            for (size_t qi = 0; qi < quadBoxes.size(); ++qi) {
+                if (qi > 0) json.push_back(',');
+                appendRectJson(json, quadBoxes[qi], bounds);
             }
             json.append("],\"contents\":");
             appendJsonEscaped(json, contents ? contents : "");
+            json.append(",\"author\":");
+            appendJsonEscaped(json, author ? author : "");
+            json.append(",\"quote\":");
+            appendJsonEscaped(json, quote.c_str());
             json.push_back('}');
             ++emitted;
         }
@@ -1225,4 +1584,89 @@ extern "C" __declspec(dllexport) int leaflet_pdf_page_annots(
     } catch (...) {
         return 0;
     }
+}
+
+namespace {
+struct SearchDocHandle {
+    std::unique_ptr<fz_document, DocDrop> doc;
+    int pageCount = 0;
+};
+} // namespace
+
+extern "C" __declspec(dllexport) void* leaflet_pdf_search_open(const char* filename) noexcept {
+    if (!filename || filename[0] == '\0') return nullptr;
+    try {
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        if (!doc) return nullptr;
+        const int count = mupdf::ll_fz_count_pages(doc.get());
+        auto* h = new SearchDocHandle();
+        h->doc = std::move(doc);
+        h->pageCount = count;
+        return h;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" __declspec(dllexport) int leaflet_pdf_search_chunk(
+    void* handle,
+    const char* query_utf8,
+    int start_page,
+    int end_page,
+    int max_hits,
+    char** out_json_utf8
+) noexcept {
+    if (!handle || !query_utf8 || !out_json_utf8) return 0;
+    *out_json_utf8 = nullptr;
+    if (query_utf8[0] == '\0' || max_hits <= 0) {
+        *out_json_utf8 = dupStringBuffer("[]");
+        return 1;
+    }
+    try {
+        auto* h = static_cast<SearchDocHandle*>(handle);
+        const int fromP = (std::max)(0, start_page);
+        const int toP = (std::min)(h->pageCount, end_page);
+        std::string json = "[";
+        bool first = true;
+        int total = 0;
+        const int hitCap = (std::min)(max_hits, 2000);
+        for (int p = fromP; p < toP && total < hitCap; ++p) {
+            std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(h->doc.get(), p));
+            if (!page) continue;
+            const fz_rect bounds = mupdf::ll_fz_bound_page(page.get());
+            std::unique_ptr<fz_stext_page, StextDrop> stext(
+                mupdf::ll_fz_new_stext_page_from_page(page.get(), nullptr));
+            if (!stext) continue;
+            const int pageCap = std::clamp(hitCap - total, 1, 256);
+            std::vector<fz_quad> quads(static_cast<size_t>(pageCap));
+            int hitMark = 0;
+            const int found = mupdf::ll_fz_search_stext_page(
+                stext.get(), query_utf8, &hitMark, quads.data(), pageCap);
+            const int n = (found > 0) ? (std::min)(found, pageCap) : 0;
+            for (int i = 0; i < n && total < hitCap; ++i) {
+                const fz_rect r = mupdf::ll_fz_rect_from_quad(quads[static_cast<size_t>(i)]);
+                if (!first) json.push_back(',');
+                first = false;
+                json.append("{\"p\":");
+                json.append(std::to_string(p));
+                json.append(",\"r\":[");
+                char numBuf[128];
+                std::snprintf(
+                    numBuf, sizeof(numBuf), "%.2f,%.2f,%.2f,%.2f",
+                    r.x0 - bounds.x0, r.y0 - bounds.y0, r.x1 - bounds.x0, r.y1 - bounds.y0);
+                json.append(numBuf);
+                json.append("]}");
+                ++total;
+            }
+        }
+        json.push_back(']');
+        *out_json_utf8 = dupStringBuffer(json);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) void leaflet_pdf_search_close(void* handle) noexcept {
+    delete static_cast<SearchDocHandle*>(handle);
 }

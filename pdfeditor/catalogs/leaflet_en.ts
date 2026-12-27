@@ -4658,7 +4658,151 @@ Click 'Enable Editing' on the top banner before adding annotations.</translation
       <source>GitHub 릴리스 태그 형식이 올바르지 않습니다: %1</source>
       <translation>Invalid GitHub release tag format: %1</translation>
     </message>
-  </context>
+      <message>
+        <source> · 페이지 읽는 중 (%1 / %2)...</source>
+        <translation> · Reading page %1 / %2…</translation>
+    </message>
+    <message>
+        <source>%1 / %2개 주석</source>
+        <translation>%1 / %2 annotations</translation>
+    </message>
+    <message>
+        <source>%1 · 총 %2쪽%3 · 드래그로 순서 변경 · 외부 PDF 끌어 놓아 삽입</source>
+        <translation>%1 · %2 pages%3 · Drag to reorder · Drop PDFs to insert</translation>
+    </message>
+    <message>
+        <source>2쪽 이상 선택 시 선택 영역만, 아니면 전체 순서를 뒤집기</source>
+        <translation>Reverse selected pages when 2+ are selected, or reverse all pages</translation>
+    </message>
+    <message>
+        <source>기타 주석</source>
+        <translation>Other annotations</translation>
+    </message>
+    <message>
+        <source>내용 / 하이라이트 텍스트</source>
+        <translation>Content / highlighted text</translation>
+    </message>
+    <message>
+        <source>내용 수정...</source>
+        <translation>Edit comment…</translation>
+    </message>
+    <message>
+        <source>내용, 하이라이트 텍스트 또는 작성자 검색</source>
+        <translation>Search content, highlighted text or author</translation>
+    </message>
+    <message>
+        <source>물결 밑줄</source>
+        <translation>Squiggly underline</translation>
+    </message>
+    <message>
+        <source>복사할 텍스트가 없거나 복사가 제한되어 있습니다.</source>
+        <translation>No text available to copy or copying is restricted.</translation>
+    </message>
+    <message>
+        <source>새로고침</source>
+        <translation>Refresh</translation>
+    </message>
+    <message>
+        <source>선택</source>
+        <translation>Select</translation>
+    </message>
+    <message>
+        <source>선택 반전</source>
+        <translation>Invert selection</translation>
+    </message>
+    <message>
+        <source>선택 복제</source>
+        <translation>Duplicate selected</translation>
+    </message>
+    <message>
+        <source>선택 해제</source>
+        <translation>Clear selection</translation>
+    </message>
+    <message>
+        <source>선택한 텍스트를 읽기 순서로 복사했습니다.</source>
+        <translation>Copied selected text in reading order.</translation>
+    </message>
+    <message>
+        <source>선택한 페이지 삭제 (Delete)</source>
+        <translation>Delete selected pages (Delete)</translation>
+    </message>
+    <message>
+        <source>선택한 페이지를 바로 뒤에 복제 (Ctrl+D)</source>
+        <translation>Duplicate selected pages right after each page (Ctrl+D)</translation>
+    </message>
+    <message>
+        <source>순서 뒤집기</source>
+        <translation>Reverse order</translation>
+    </message>
+    <message>
+        <source>열린 문서가 없습니다.</source>
+        <translation>No document is open.</translation>
+    </message>
+    <message>
+        <source>유형</source>
+        <translation>Type</translation>
+    </message>
+    <message>
+        <source>이전 작업 취소 (Ctrl+Z)</source>
+        <translation>Undo previous action (Ctrl+Z)</translation>
+    </message>
+    <message>
+        <source>전체 선택 (Ctrl+A)</source>
+        <translation>Select all (Ctrl+A)</translation>
+    </message>
+    <message>
+        <source>전체 유형</source>
+        <translation>All types</translation>
+    </message>
+    <message>
+        <source>주석 내용 수정</source>
+        <translation>Edit annotation comment</translation>
+    </message>
+    <message>
+        <source>주석 내용을 수정했습니다.</source>
+        <translation>Annotation comment updated.</translation>
+    </message>
+    <message>
+        <source>주석을 선택하면 전체 내용이 표시됩니다.</source>
+        <translation>Select an annotation to see its full content.</translation>
+    </message>
+    <message>
+        <source>짝수 쪽 선택</source>
+        <translation>Select even pages</translation>
+    </message>
+    <message>
+        <source>취소한 작업 다시 실행 (Ctrl+Y)</source>
+        <translation>Redo undone action (Ctrl+Y)</translation>
+    </message>
+    <message>
+        <source>페이지</source>
+        <translation>Page</translation>
+    </message>
+    <message>
+        <source>페이지 선택 도구</source>
+        <translation>Page selection tools</translation>
+    </message>
+    <message>
+        <source>하이라이트된 텍스트:</source>
+        <translation>Highlighted text:</translation>
+    </message>
+    <message>
+        <source>현재 페이지(%1쪽)를 읽기 순서로 복사했습니다.</source>
+        <translation>Copied current page (%1) in reading order.</translation>
+    </message>
+    <message>
+        <source>현재 페이지에 복사할 텍스트가 없거나 복사가 제한되어 있습니다.</source>
+        <translation>No copyable text on the current page or copying is restricted.</translation>
+    </message>
+    <message>
+        <source>홀수 쪽 선택</source>
+        <translation>Select odd pages</translation>
+    </message>
+    <message>
+        <source>검색 중... (%1 / %2쪽)</source>
+        <translation>Searching… (%1 / %2)</translation>
+    </message>
+</context>
   <context>
     <name>LeafletPattern</name>
     <message>

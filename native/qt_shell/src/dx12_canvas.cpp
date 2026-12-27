@@ -1099,23 +1099,38 @@ void Dx12Canvas::copySelection() {
 }
 
 void Dx12Canvas::copyReadingOrderSelection() {
-    if (pdfPath_.isEmpty() || selectionPage_ < 0 || selectionRects_.isEmpty()) {
-        emit statusMessage(trKo("복사할 텍스트가 선택되지 않았습니다."));
+    if (pdfPath_.isEmpty() || pageCount() <= 0) {
+        emit statusMessage(trKo("열린 문서가 없습니다."));
         return;
     }
-    QString ordered = PdfBridge::instance().selectReadingOrderText(
-        pdfPath_, selectionPage_, selectAnchorPage_, selectEndPage_);
-    if (ordered.trimmed().isEmpty()) {
-        ordered = selectedText_;
+    if (selectionPage_ >= 0 && !selectionRects_.isEmpty()) {
+        QString ordered = PdfBridge::instance().selectReadingOrderText(
+            pdfPath_, selectionPage_, selectAnchorPage_, selectEndPage_);
+        if (ordered.trimmed().isEmpty()) {
+            ordered = selectedText_;
+        }
+        if (ordered.isEmpty()) {
+            emit statusMessage(trKo("복사할 텍스트가 없거나 복사가 제한되어 있습니다."));
+            return;
+        }
+        if (auto* cb = QApplication::clipboard()) {
+            cb->setText(ordered);
+        }
+        emit statusMessage(trKo("선택한 텍스트를 읽기 순서로 복사했습니다."));
+        return;
     }
-    if (ordered.isEmpty()) {
-        emit statusMessage(trKo("복사할 텍스트가 선택되지 않았습니다."));
+    const int page = currentPage();
+    if (page < 0) return;
+    const QString ordered = PdfBridge::instance().selectReadingOrderText(
+        pdfPath_, page, QPointF(0.0, 0.0), QPointF(0.0, 0.0));
+    if (ordered.trimmed().isEmpty()) {
+        emit statusMessage(trKo("현재 페이지에 복사할 텍스트가 없거나 복사가 제한되어 있습니다."));
         return;
     }
     if (auto* cb = QApplication::clipboard()) {
         cb->setText(ordered);
     }
-    emit statusMessage(trKo("읽기 순서로 텍스트를 복사했습니다."));
+    emit statusMessage(trKo("현재 페이지(%1쪽)를 읽기 순서로 복사했습니다.").arg(page + 1));
 }
 
 void Dx12Canvas::setNotePlacementMode(bool enabled) {

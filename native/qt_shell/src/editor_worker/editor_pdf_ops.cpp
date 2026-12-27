@@ -2885,6 +2885,32 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         mupdf::ll_pdf_insert_page(doc, at, pageObj.get());
         return;
     }
+    if (action == QLatin1String("insert_pdf")) {
+        const int at = qBound(0, op.value(QStringLiteral("at")).toInt(pageCount), pageCount);
+        const QString filePath = op.value(QStringLiteral("file")).toString();
+        const std::string utf8 = toUtf8(filePath);
+        DocGuard other(mupdf::ll_pdf_open_document(utf8.c_str()));
+        if (mupdf::ll_pdf_needs_password(other.get())) fail(trKo("암호화된 문서는 삽입할 수 없습니다."));
+        const int otherCount = mupdf::ll_pdf_count_pages(other.get());
+        GraftMapGuard gmap(mupdf::ll_pdf_new_graft_map(doc));
+        for (int i = 0; i < otherCount; ++i) {
+            mupdf::ll_pdf_graft_mapped_page(gmap.get(), at + i, other.get(), i);
+        }
+        return;
+    }
+    if (action == QLatin1String("duplicate_pages")) {
+        std::vector<int> dup = parsePageArray(op.value(QStringLiteral("pages")), pageCount);
+        std::vector<int> order;
+        order.reserve(static_cast<size_t>(pageCount) + dup.size());
+        for (int i = 0; i < pageCount; ++i) {
+            order.push_back(i);
+            if (std::binary_search(dup.begin(), dup.end(), i)) {
+                order.push_back(i);
+            }
+        }
+        mupdf::ll_pdf_rearrange_pages(doc, static_cast<int>(order.size()), order.data(), PDF_CLEAN_STRUCTURE_KEEP);
+        return;
+    }
     if (action == QLatin1String("crop_pages")) {
         const auto pages = parsePageArray(op.value(QStringLiteral("pages")), pageCount);
         const auto fr = op.value(QStringLiteral("fractions")).toArray();

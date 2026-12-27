@@ -7,9 +7,15 @@
 #include "raster_pool.h"
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QApplication>
 #include <QDialog>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -17,20 +23,198 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
+#include <QMimeData>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
+#include <QResizeEvent>
+#include <QScrollBar>
+#include <QSet>
+#include <QShowEvent>
 #include <QStyledItemDelegate>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <atomic>
 #include <functional>
 #include <memory>
+
+inline QIcon organizerReverseIcon(const QColor& color, int size = 18) {
+    QPixmap pm(size * 2, size * 2);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.scale((size * 2.0) / 24.0, (size * 2.0) / 24.0);
+    p.setPen(QPen(color, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    // Left arrow (up/down swap)
+    p.drawLine(QPointF(8.0, 5.0), QPointF(8.0, 19.0));
+    p.drawLine(QPointF(4.8, 8.2), QPointF(8.0, 5.0));
+    p.drawLine(QPointF(11.2, 8.2), QPointF(8.0, 5.0));
+    p.drawLine(QPointF(16.0, 5.0), QPointF(16.0, 19.0));
+    p.drawLine(QPointF(12.8, 15.8), QPointF(16.0, 19.0));
+    p.drawLine(QPointF(19.2, 15.8), QPointF(16.0, 19.0));
+    p.end();
+    pm.setDevicePixelRatio(2.0);
+    return QIcon(pm);
+}
+
+class OrganizerGridList : public QListWidget {
+public:
+    std::function<void()> onViewportChanged;
+    std::function<void(const QStringList& paths, int insertAt)> onExternalPdfsDropped;
+    std::function<void(const QPoint& pos)> onContextMenu;
+
+    explicit OrganizerGridList(bool darkTheme, QWidget* parent = nullptr)
+        : QListWidget(parent), darkTheme_(darkTheme) {
+        setAcceptDrops(true);
+        setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(this, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+            if (onContextMenu) onContextMenu(pos);
+        });
+    }
+
+    void setDarkTheme(bool dark) { darkTheme_ = dark; }
+
+    QList<int> visibleRowIndices() const {
+        QList<int> out;
+        const int n = count();
+        if (n == 0) return out;
+        const QRect vp = viewport()->rect();
+        if (vp.isEmpty()) {
+            const int lim = qMin(n, 16);
+            for (int i = 0; i < lim; ++i) out.append(i);
+            return out;
+        }
+        const int stepX = qMax(1, gridSize().width() / 2);
+        const int stepY = qMax(1, gridSize().height() / 2);
+        int minRow = n;
+        int maxRow = -1;
+        for (int y = 0; y <= vp.height(); y += stepY) {
+            for (int x = 0; x <= vp.width(); x += stepX) {
+                const int r = indexAt(QPoint(qMin(x, vp.right()), qMin(y, vp.bottom()))).row();
+                if (r >= 0) {
+                    minRow = qMin(minRow, r);
+                    maxRow = qMax(maxRow, r);
+                }
+            }
+        }
+        if (maxRow < 0) {
+            const int lim = qMin(n, 16);
+            for (int i = 0; i < lim; ++i) out.append(i);
+            return out;
+        }
+        const int cols = qMax(1, vp.width() / qMax(1, gridSize().width()));
+        const int start = qMax(0, minRow - cols);
+        const int end = qMin(n - 1, maxRow + cols);
+        for (int i = start; i <= end; ++i) out.append(i);
+        return out;
+    }
+
+protected:
+    void showEvent(QShowEvent* event) override {
+        QListWidget::showEvent(event);
+        if (onViewportChanged) onViewportChanged();
+    }
+
+    void resizeEvent(QResizeEvent* event) override {
+        QListWidget::resizeEvent(event);
+        if (onViewportChanged) onViewportChanged();
+    }
+
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (!extractPdfPaths(event->mimeData()).isEmpty()) {
+            event->acceptProposedAction();
+            return;
+        }
+        QListWidget::dragEnterEvent(event);
+    }
+
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        if (!extractPdfPaths(event->mimeData()).isEmpty()) {
+            dropInsertAt_ = insertionIndexAt(event->position().toPoint());
+            viewport()->update();
+            event->acceptProposedAction();
+            return;
+        }
+        dropInsertAt_ = -1;
+        QListWidget::dragMoveEvent(event);
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent* event) override {
+        dropInsertAt_ = -1;
+        viewport()->update();
+        QListWidget::dragLeaveEvent(event);
+    }
+
+    void dropEvent(QDropEvent* event) override {
+        const QStringList paths = extractPdfPaths(event->mimeData());
+        if (!paths.isEmpty()) {
+            const int at = insertionIndexAt(event->position().toPoint());
+            dropInsertAt_ = -1;
+            viewport()->update();
+            event->acceptProposedAction();
+            if (onExternalPdfsDropped) onExternalPdfsDropped(paths, at);
+            return;
+        }
+        dropInsertAt_ = -1;
+        QListWidget::dropEvent(event);
+    }
+
+    void paintEvent(QPaintEvent* event) override {
+        QListWidget::paintEvent(event);
+        if (dropInsertAt_ < 0 || count() == 0) return;
+        const int row = qMin(dropInsertAt_, count() - 1);
+        const QRect r = visualItemRect(item(row));
+        const int x = (dropInsertAt_ >= count()) ? (r.right() + 3) : (r.left() - 3);
+        QPainter p(viewport());
+        p.setPen(QPen(darkTheme_ ? QColor("#4cc2ff") : QColor("#0f6cbd"), 3));
+        p.drawLine(x, r.top() + 6, x, r.bottom() - 6);
+        p.end();
+    }
+
+private:
+    static QStringList extractPdfPaths(const QMimeData* mime) {
+        QStringList out;
+        if (!mime || !mime->hasUrls()) return out;
+        for (const QUrl& url : mime->urls()) {
+            if (!url.isLocalFile()) continue;
+            const QString local = url.toLocalFile();
+            if (local.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) && QFileInfo::exists(local)) {
+                out.append(local);
+            }
+        }
+        return out;
+    }
+
+    int insertionIndexAt(const QPoint& pos) const {
+        if (auto* it = itemAt(pos)) {
+            const int r = row(it);
+            const QRect rect = visualItemRect(it);
+            return pos.x() > rect.center().x() ? (r + 1) : r;
+        }
+        // Handle clicks/drops in horizontal gaps between cards in the same row.
+        for (int r : visibleRowIndices()) {
+            const QRect rect = visualItemRect(item(r));
+            if (pos.y() >= rect.top() && pos.y() <= rect.bottom()) {
+                if (pos.x() < rect.center().x()) return r;
+                if (pos.x() <= rect.right() + spacing() + 12) return r + 1;
+            }
+        }
+        return count();
+    }
+
+    bool darkTheme_ = false;
+    int dropInsertAt_ = -1;
+};
 
 class OrganizerCardDelegate : public QStyledItemDelegate {
 public:
@@ -196,6 +380,10 @@ inline bool showPageOrganizerDialog(
         QToolButton#organizerBtn:disabled {
             color: %8;
         }
+        QToolButton#organizerBtn::menu-indicator {
+            image: none;
+            width: 0;
+        }
         QListWidget#organizerGrid {
             background: %1;
             border: 0;
@@ -240,16 +428,19 @@ inline bool showPageOrganizerDialog(
     barLayout->setContentsMargins(14, 6, 14, 6);
     barLayout->setSpacing(2);
 
-    auto makeBtn = [&](const QString& iconName, const QString& label, const QString& tip) {
+    auto makeBtn = [&](const QIcon& icon, const QString& label, const QString& tip) {
         auto* btn = new QToolButton(bar);
         btn->setObjectName(QStringLiteral("organizerBtn"));
         btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        btn->setIcon(fluentIcon(iconName, iconColor, 18));
+        btn->setIcon(icon);
         btn->setIconSize(QSize(18, 18));
         btn->setAccessibleName(label);
         btn->setToolTip(label + QStringLiteral(" — ") + tip);
         barLayout->addWidget(btn);
         return btn;
+    };
+    auto makeNamedBtn = [&](const QString& iconName, const QString& label, const QString& tip) {
+        return makeBtn(fluentIcon(iconName, iconColor, 18), label, tip);
     };
     auto addSep = [&]() {
         auto* sep = new QFrame(bar);
@@ -258,21 +449,35 @@ inline bool showPageOrganizerDialog(
         barLayout->addWidget(sep);
     };
 
-    auto* rotLeftBtn = makeBtn(QStringLiteral("rotate_ccw"), trKo("왼쪽 회전"), trKo("선택한 페이지를 반시계 방향으로 90° 회전"));
-    auto* rotRightBtn = makeBtn(QStringLiteral("rotate_cw"), trKo("오른쪽 회전"), trKo("선택한 페이지를 시계 방향으로 90° 회전"));
+    auto* rotLeftBtn = makeNamedBtn(QStringLiteral("rotate_ccw"), trKo("왼쪽 회전"), trKo("선택한 페이지를 반시계 방향으로 90° 회전"));
+    auto* rotRightBtn = makeNamedBtn(QStringLiteral("rotate_cw"), trKo("오른쪽 회전"), trKo("선택한 페이지를 시계 방향으로 90° 회전"));
     addSep();
-    auto* blankBtn = makeBtn(QStringLiteral("plus"), trKo("빈 페이지"), trKo("선택한 페이지 뒤에 빈 페이지 추가"));
-    auto* insertBtn = makeBtn(QStringLiteral("open"), trKo("PDF 삽입(병합)..."), trKo("다른 PDF 파일 하나 또는 여러 개를 순서대로 삽입하여 병합"));
-    auto* extractBtn = makeBtn(QStringLiteral("download"), trKo("선택 추출..."), trKo("선택한 페이지들을 새 PDF 파일로 저장"));
-    auto* splitBtn = makeBtn(QStringLiteral("copy"), trKo("범위 분할..."), trKo("페이지 범위를 지정해 여러 PDF 파일로 분할"));
-    auto* deleteBtn = makeBtn(QStringLiteral("delete"), trKo("삭제"), trKo("선택한 페이지 삭제"));
+    auto* blankBtn = makeNamedBtn(QStringLiteral("plus"), trKo("빈 페이지"), trKo("선택한 페이지 뒤에 빈 페이지 추가"));
+    auto* dupBtn = makeNamedBtn(QStringLiteral("pages"), trKo("선택 복제"), trKo("선택한 페이지를 바로 뒤에 복제 (Ctrl+D)"));
+    auto* reverseBtn = makeBtn(organizerReverseIcon(iconColor, 18), trKo("순서 뒤집기"), trKo("2쪽 이상 선택 시 선택 영역만, 아니면 전체 순서를 뒤집기"));
+    auto* insertBtn = makeNamedBtn(QStringLiteral("open"), trKo("PDF 삽입(병합)..."), trKo("다른 PDF 파일 하나 또는 여러 개를 순서대로 삽입하여 병합"));
+    auto* extractBtn = makeNamedBtn(QStringLiteral("download"), trKo("선택 추출..."), trKo("선택한 페이지들을 새 PDF 파일로 저장"));
+    auto* splitBtn = makeNamedBtn(QStringLiteral("copy"), trKo("범위 분할..."), trKo("페이지 범위를 지정해 여러 PDF 파일로 분할"));
+    auto* deleteBtn = makeNamedBtn(QStringLiteral("delete"), trKo("삭제"), trKo("선택한 페이지 삭제 (Delete)"));
+    addSep();
+    auto* selectBtn = makeNamedBtn(QStringLiteral("select_all"), trKo("선택"), trKo("페이지 선택 도구"));
+    selectBtn->setPopupMode(QToolButton::InstantPopup);
+    auto* selectMenu = new QMenu(selectBtn);
+    auto* selAllAct = selectMenu->addAction(trKo("전체 선택 (Ctrl+A)"));
+    auto* selOddAct = selectMenu->addAction(trKo("홀수 쪽 선택"));
+    auto* selEvenAct = selectMenu->addAction(trKo("짝수 쪽 선택"));
+    auto* selInvertAct = selectMenu->addAction(trKo("선택 반전"));
+    selectMenu->addSeparator();
+    auto* selNoneAct = selectMenu->addAction(trKo("선택 해제"));
+    selectBtn->setMenu(selectMenu);
+
     barLayout->addStretch(1);
-    auto* undoBtn = makeBtn(QStringLiteral("undo"), trKo("실행 취소"), trKo("이전 작업 취소"));
-    auto* redoBtn = makeBtn(QStringLiteral("redo"), trKo("다시 실행"), trKo("취소한 작업 다시 실행"));
+    auto* undoBtn = makeNamedBtn(QStringLiteral("undo"), trKo("실행 취소"), trKo("이전 작업 취소 (Ctrl+Z)"));
+    auto* redoBtn = makeNamedBtn(QStringLiteral("redo"), trKo("다시 실행"), trKo("취소한 작업 다시 실행 (Ctrl+Y)"));
     rootLayout->addWidget(bar);
 
-    // 3. Thumbnail grid
-    auto* list = new QListWidget(&dialog);
+    // 3. Thumbnail grid (lazy visible rendering + external PDF drag-drop)
+    auto* list = new OrganizerGridList(darkTheme, &dialog);
     list->setObjectName(QStringLiteral("organizerGrid"));
     list->setViewMode(QListView::IconMode);
     list->setGridSize(QSize(172, 234));
@@ -314,6 +519,10 @@ inline bool showPageOrganizerDialog(
     QString currentPdf = sourceCopy;
     bool modifiedSaved = false;
     auto thumbToken = std::make_shared<std::atomic<int>>(1);
+    QSet<int> requestedThumbs;
+    auto* thumbTimer = new QTimer(&dialog);
+    thumbTimer->setSingleShot(true);
+    thumbTimer->setInterval(25);
 
     auto selectedPages = [&]() {
         QList<int> pages;
@@ -329,12 +538,14 @@ inline bool showPageOrganizerDialog(
         const QString selText = sel > 0
                                     ? trKo(" · %1쪽 선택됨").arg(sel)
                                     : QString();
-        subtitleLbl->setText(trKo("%1 · 총 %2쪽%3 · 드래그하여 순서를 바꿀 수 있습니다")
+        subtitleLbl->setText(trKo("%1 · 총 %2쪽%3 · 드래그로 순서 변경 · 외부 PDF 끌어 놓아 삽입")
                                  .arg(docFileName)
                                  .arg(currentPageCount)
                                  .arg(selText));
         rotLeftBtn->setEnabled(sel > 0);
         rotRightBtn->setEnabled(sel > 0);
+        dupBtn->setEnabled(sel > 0);
+        reverseBtn->setEnabled(currentPageCount >= 2);
         extractBtn->setEnabled(sel > 0);
         deleteBtn->setEnabled(sel > 0 && sel < currentPageCount);
         undoBtn->setEnabled(cursor > 0);
@@ -350,21 +561,13 @@ inline bool showPageOrganizerDialog(
         return out;
     };
 
-    auto reloadThumbs = [&]() {
-        const int gen = thumbToken->fetch_add(1, std::memory_order_relaxed) + 1;
-        list->blockSignals(true);
-        list->clear();
-        for (int p = 0; p < currentPageCount; ++p) {
-            auto* item = new QListWidgetItem(QString::number(p + 1), list);
-            item->setData(Qt::UserRole, p);
-            item->setSizeHint(QSize(164, 226));
-        }
-        list->blockSignals(false);
-        syncStatus();
-
+    auto requestVisibleThumbs = [&]() {
+        const int gen = thumbToken->load(std::memory_order_relaxed);
         QPointer<QListWidget> targetList(list);
         const QString pdfForThumbs = currentPdf;
-        for (int p = 0; p < currentPageCount; ++p) {
+        for (int p : list->visibleRowIndices()) {
+            if (p < 0 || p >= currentPageCount || requestedThumbs.contains(p)) continue;
+            requestedThumbs.insert(p);
             RasterWorkerPool::instance().enqueueRenderBgra(
                 2,
                 trKo("구성기 · p.%1").arg(p + 1),
@@ -390,6 +593,21 @@ inline bool showPageOrganizerDialog(
         }
     };
 
+    auto reloadThumbs = [&]() {
+        thumbToken->fetch_add(1, std::memory_order_relaxed);
+        requestedThumbs.clear();
+        list->blockSignals(true);
+        list->clear();
+        for (int p = 0; p < currentPageCount; ++p) {
+            auto* item = new QListWidgetItem(QString::number(p + 1), list);
+            item->setData(Qt::UserRole, p);
+            item->setSizeHint(QSize(164, 226));
+        }
+        list->blockSignals(false);
+        syncStatus();
+        thumbTimer->start();
+    };
+
     auto applyOps = [&](const QJsonArray& ops, bool append) {
         const QString output = tmp.filePath(QStringLiteral("rev_%1.pdf").arg(++revision));
         QJsonObject reply;
@@ -411,26 +629,25 @@ inline bool showPageOrganizerDialog(
         return true;
     };
 
-    QObject::connect(list, &QListWidget::itemSelectionChanged, &dialog, syncStatus);
-
-    QObject::connect(list->model(), &QAbstractItemModel::rowsMoved, &dialog, [&]() {
-        QJsonArray order;
-        bool changed = false;
-        for (int i = 0; i < list->count(); ++i) {
-            const int orig = list->item(i)->data(Qt::UserRole).toInt();
-            order.append(orig);
-            if (orig != i) changed = true;
+    auto doInsertFilesAt = [&](const QStringList& files, int insertAt) {
+        int at = qBound(0, insertAt, currentPageCount);
+        for (const QString& file : files) {
+            const QString copy = tmp.filePath(QStringLiteral("ins_%1.pdf").arg(++revision));
+            if (!QFile::copy(file, copy)) continue;
+            const int before = currentPageCount;
+            QJsonArray next = prefixOps(cursor);
+            next.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("insert_pdf")},
+                {QStringLiteral("at"), at},
+                {QStringLiteral("file"), copy},
+            });
+            if (!applyOps(next, true)) return;
+            const int added = currentPageCount - before;
+            if (added > 0) at += added;
         }
-        if (!changed) return;
-        QJsonArray next = prefixOps(cursor);
-        next.append(QJsonObject{
-            {QStringLiteral("action"), QStringLiteral("reorder_pages")},
-            {QStringLiteral("order"), order},
-        });
-        applyOps(next, true);
-    });
+    };
 
-    QObject::connect(rotLeftBtn, &QToolButton::clicked, &dialog, [&]() {
+    auto doRotate = [&](int deg) {
         const auto pages = selectedPages();
         if (pages.isEmpty()) return;
         QJsonArray arr;
@@ -439,24 +656,12 @@ inline bool showPageOrganizerDialog(
         next.append(QJsonObject{
             {QStringLiteral("action"), QStringLiteral("rotate_pages")},
             {QStringLiteral("pages"), arr},
-            {QStringLiteral("degrees"), -90},
+            {QStringLiteral("degrees"), deg},
         });
         applyOps(next, true);
-    });
-    QObject::connect(rotRightBtn, &QToolButton::clicked, &dialog, [&]() {
-        const auto pages = selectedPages();
-        if (pages.isEmpty()) return;
-        QJsonArray arr;
-        for (int p : pages) arr.append(p);
-        QJsonArray next = prefixOps(cursor);
-        next.append(QJsonObject{
-            {QStringLiteral("action"), QStringLiteral("rotate_pages")},
-            {QStringLiteral("pages"), arr},
-            {QStringLiteral("degrees"), 90},
-        });
-        applyOps(next, true);
-    });
-    QObject::connect(blankBtn, &QToolButton::clicked, &dialog, [&]() {
+    };
+
+    auto doBlank = [&]() {
         const auto pages = selectedPages();
         const int at = pages.isEmpty() ? currentPageCount : (pages.last() + 1);
         QJsonArray next = prefixOps(cursor);
@@ -465,31 +670,54 @@ inline bool showPageOrganizerDialog(
             {QStringLiteral("at"), at},
         });
         applyOps(next, true);
-    });
-    QObject::connect(insertBtn, &QToolButton::clicked, &dialog, [&]() {
+    };
+
+    auto doDuplicate = [&]() {
+        const auto pages = selectedPages();
+        if (pages.isEmpty()) return;
+        QJsonArray arr;
+        for (int p : pages) arr.append(p);
+        QJsonArray next = prefixOps(cursor);
+        next.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("duplicate_pages")},
+            {QStringLiteral("pages"), arr},
+        });
+        applyOps(next, true);
+    };
+
+    auto doReverse = [&]() {
+        if (currentPageCount < 2) return;
+        const auto pages = selectedPages();
+        QList<int> order;
+        order.reserve(currentPageCount);
+        for (int i = 0; i < currentPageCount; ++i) order.append(i);
+        if (pages.size() >= 2) {
+            for (int i = 0; i < pages.size(); ++i) {
+                order[pages[i]] = pages[pages.size() - 1 - i];
+            }
+        } else {
+            std::reverse(order.begin(), order.end());
+        }
+        QJsonArray arr;
+        for (int p : order) arr.append(p);
+        QJsonArray next = prefixOps(cursor);
+        next.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("reorder_pages")},
+            {QStringLiteral("order"), arr},
+        });
+        applyOps(next, true);
+    };
+
+    auto doInsertDialog = [&]() {
         const QStringList files = QFileDialog::getOpenFileNames(
             &dialog, trKo("삽입(병합)할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (files.isEmpty()) return;
         const auto pages = selectedPages();
-        int after = pages.isEmpty() ? (currentPageCount - 1) : pages.last();
-        QJsonArray next = prefixOps(cursor);
-        int insertedTotal = 0;
-        for (const QString& file : files) {
-            const QString copy = tmp.filePath(QStringLiteral("ins_%1.pdf").arg(++revision));
-            if (!QFile::copy(file, copy)) continue;
-            next.append(QJsonObject{
-                {QStringLiteral("action"), QStringLiteral("insert")},
-                {QStringLiteral("page"), after + insertedTotal},
-                {QStringLiteral("file"), copy},
-            });
-            // Subsequent multi-file inserts append cleanly to the end if we inspect page count via applyOps per file.
-            if (!applyOps(next, true)) return;
-            next = prefixOps(cursor);
-            after = currentPageCount - 1;
-            insertedTotal = 0;
-        }
-    });
-    QObject::connect(extractBtn, &QToolButton::clicked, &dialog, [&]() {
+        const int at = pages.isEmpty() ? currentPageCount : (pages.last() + 1);
+        doInsertFilesAt(files, at);
+    };
+
+    auto doExtract = [&]() {
         const auto pages = selectedPages();
         if (pages.isEmpty()) return;
         QString dest = QFileDialog::getSaveFileName(
@@ -510,11 +738,9 @@ inline bool showPageOrganizerDialog(
         }
         QMessageBox::information(&dialog, trKo("페이지 구성기"),
                                  trKo("%1쪽을 추출했습니다.").arg(pages.size()));
-    });
-    QObject::connect(splitBtn, &QToolButton::clicked, &dialog, [&]() {
-        showSplitPdfDialog(&dialog, currentPdf, currentPageCount);
-    });
-    QObject::connect(deleteBtn, &QToolButton::clicked, &dialog, [&]() {
+    };
+
+    auto doDelete = [&]() {
         const auto pages = selectedPages();
         if (pages.isEmpty()) return;
         if (pages.size() >= currentPageCount) {
@@ -529,31 +755,15 @@ inline bool showPageOrganizerDialog(
             {QStringLiteral("pages"), arr},
         });
         applyOps(next, true);
-    });
-    QObject::connect(undoBtn, &QToolButton::clicked, &dialog, [&]() {
+    };
+
+    auto doUndo = [&]() {
         if (cursor > 0) applyOps(prefixOps(cursor - 1), false);
-    });
-    QObject::connect(redoBtn, &QToolButton::clicked, &dialog, [&]() {
+    };
+    auto doRedo = [&]() {
         if (cursor < history.size()) applyOps(prefixOps(cursor + 1), false);
-    });
-    QObject::connect(saveAsBtn, &QPushButton::clicked, &dialog, [&]() {
-        QString dest = QFileDialog::getSaveFileName(
-            &dialog, trKo("다른 이름으로 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
-        if (dest.isEmpty()) return;
-        if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
-        QString err;
-        if (!runEditorWorkerSync(&dialog, QJsonObject{
-                {QStringLiteral("source"), sourceCopy},
-                {QStringLiteral("output"), dest},
-                {QStringLiteral("operations"), prefixOps(cursor)},
-            }, nullptr, &err)) {
-            QMessageBox::warning(&dialog, trKo("페이지 구성기"), err);
-            return;
-        }
-        QMessageBox::information(&dialog, trKo("페이지 구성기"), trKo("저장을 완료했습니다."));
-    });
-    QObject::connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
-    QObject::connect(applyBtn, &QPushButton::clicked, &dialog, [&]() {
+    };
+    auto doApplySave = [&]() {
         if (cursor == 0) {
             dialog.accept();
             return;
@@ -571,7 +781,142 @@ inline bool showPageOrganizerDialog(
         modifiedSaved = true;
         if (onSavedInPlace) onSavedInPlace();
         dialog.accept();
+    };
+
+    QObject::connect(thumbTimer, &QTimer::timeout, &dialog, requestVisibleThumbs);
+    QObject::connect(list->verticalScrollBar(), &QScrollBar::valueChanged, &dialog, [&](int) {
+        if (!thumbTimer->isActive()) thumbTimer->start();
     });
+    list->onViewportChanged = [&]() {
+        if (!thumbTimer->isActive()) thumbTimer->start();
+    };
+    list->onExternalPdfsDropped = [&](const QStringList& paths, int insertAt) {
+        doInsertFilesAt(paths, insertAt);
+    };
+    list->onContextMenu = [&](const QPoint& pos) {
+        if (auto* it = list->itemAt(pos)) {
+            if (!it->isSelected()) {
+                list->clearSelection();
+                it->setSelected(true);
+                list->setCurrentItem(it);
+            }
+        }
+        const auto pages = selectedPages();
+        const bool hasSel = !pages.isEmpty();
+        QMenu menu(&dialog);
+        auto* aL = menu.addAction(fluentIcon(QStringLiteral("rotate_ccw"), iconColor, 16), trKo("왼쪽 회전"));
+        auto* aR = menu.addAction(fluentIcon(QStringLiteral("rotate_cw"), iconColor, 16), trKo("오른쪽 회전"));
+        aL->setEnabled(hasSel);
+        aR->setEnabled(hasSel);
+        menu.addSeparator();
+        auto* aDup = menu.addAction(fluentIcon(QStringLiteral("pages"), iconColor, 16), trKo("선택 복제"));
+        aDup->setEnabled(hasSel);
+        auto* aRev = menu.addAction(organizerReverseIcon(iconColor, 16), trKo("순서 뒤집기"));
+        aRev->setEnabled(currentPageCount >= 2);
+        auto* aBlank = menu.addAction(fluentIcon(QStringLiteral("plus"), iconColor, 16), trKo("빈 페이지"));
+        auto* aIns = menu.addAction(fluentIcon(QStringLiteral("open"), iconColor, 16), trKo("PDF 삽입(병합)..."));
+        auto* aExt = menu.addAction(fluentIcon(QStringLiteral("download"), iconColor, 16), trKo("선택 추출..."));
+        aExt->setEnabled(hasSel);
+        menu.addSeparator();
+        auto* aDel = menu.addAction(fluentIcon(QStringLiteral("delete"), darkTheme ? QColor("#ff99a4") : QColor("#c42b1c"), 16), trKo("삭제"));
+        aDel->setEnabled(hasSel && pages.size() < currentPageCount);
+        QObject::connect(aL, &QAction::triggered, &dialog, [&]() { doRotate(-90); });
+        QObject::connect(aR, &QAction::triggered, &dialog, [&]() { doRotate(90); });
+        QObject::connect(aDup, &QAction::triggered, &dialog, doDuplicate);
+        QObject::connect(aRev, &QAction::triggered, &dialog, doReverse);
+        QObject::connect(aBlank, &QAction::triggered, &dialog, doBlank);
+        QObject::connect(aIns, &QAction::triggered, &dialog, doInsertDialog);
+        QObject::connect(aExt, &QAction::triggered, &dialog, doExtract);
+        QObject::connect(aDel, &QAction::triggered, &dialog, doDelete);
+        menu.exec(list->viewport()->mapToGlobal(pos));
+    };
+
+    QObject::connect(list, &QListWidget::itemSelectionChanged, &dialog, syncStatus);
+    QObject::connect(list->model(), &QAbstractItemModel::rowsMoved, &dialog, [&]() {
+        QJsonArray order;
+        bool changed = false;
+        for (int i = 0; i < list->count(); ++i) {
+            const int orig = list->item(i)->data(Qt::UserRole).toInt();
+            order.append(orig);
+            if (orig != i) changed = true;
+        }
+        if (!changed) return;
+        QJsonArray next = prefixOps(cursor);
+        next.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("reorder_pages")},
+            {QStringLiteral("order"), order},
+        });
+        applyOps(next, true);
+    });
+
+    QObject::connect(rotLeftBtn, &QToolButton::clicked, &dialog, [&]() { doRotate(-90); });
+    QObject::connect(rotRightBtn, &QToolButton::clicked, &dialog, [&]() { doRotate(90); });
+    QObject::connect(blankBtn, &QToolButton::clicked, &dialog, doBlank);
+    QObject::connect(dupBtn, &QToolButton::clicked, &dialog, doDuplicate);
+    QObject::connect(reverseBtn, &QToolButton::clicked, &dialog, doReverse);
+    QObject::connect(insertBtn, &QToolButton::clicked, &dialog, doInsertDialog);
+    QObject::connect(extractBtn, &QToolButton::clicked, &dialog, doExtract);
+    QObject::connect(splitBtn, &QToolButton::clicked, &dialog, [&]() {
+        showSplitPdfDialog(&dialog, currentPdf, currentPageCount);
+    });
+    QObject::connect(deleteBtn, &QToolButton::clicked, &dialog, doDelete);
+    QObject::connect(undoBtn, &QToolButton::clicked, &dialog, doUndo);
+    QObject::connect(redoBtn, &QToolButton::clicked, &dialog, doRedo);
+
+    QObject::connect(selAllAct, &QAction::triggered, &dialog, [&]() { list->selectAll(); });
+    QObject::connect(selNoneAct, &QAction::triggered, &dialog, [&]() { list->clearSelection(); });
+    QObject::connect(selOddAct, &QAction::triggered, &dialog, [&]() {
+        list->blockSignals(true);
+        for (int i = 0; i < list->count(); ++i) list->item(i)->setSelected((i % 2) == 0);
+        list->blockSignals(false);
+        syncStatus();
+    });
+    QObject::connect(selEvenAct, &QAction::triggered, &dialog, [&]() {
+        list->blockSignals(true);
+        for (int i = 0; i < list->count(); ++i) list->item(i)->setSelected((i % 2) == 1);
+        list->blockSignals(false);
+        syncStatus();
+    });
+    QObject::connect(selInvertAct, &QAction::triggered, &dialog, [&]() {
+        list->blockSignals(true);
+        for (int i = 0; i < list->count(); ++i) list->item(i)->setSelected(!list->item(i)->isSelected());
+        list->blockSignals(false);
+        syncStatus();
+    });
+
+    auto addShortcut = [&](const QKeySequence& seq, const std::function<void()>& fn) {
+        auto* act = new QAction(&dialog);
+        act->setShortcut(seq);
+        act->setShortcutContext(Qt::WindowShortcut);
+        QObject::connect(act, &QAction::triggered, &dialog, fn);
+        dialog.addAction(act);
+    };
+    addShortcut(QKeySequence::Delete, doDelete);
+    addShortcut(QKeySequence::Undo, doUndo);
+    addShortcut(QKeySequence::Redo, doRedo);
+    addShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z), doRedo);
+    addShortcut(QKeySequence::SelectAll, [&]() { list->selectAll(); });
+    addShortcut(QKeySequence(Qt::CTRL | Qt::Key_D), doDuplicate);
+    addShortcut(QKeySequence::Save, doApplySave);
+
+    QObject::connect(saveAsBtn, &QPushButton::clicked, &dialog, [&]() {
+        QString dest = QFileDialog::getSaveFileName(
+            &dialog, trKo("다른 이름으로 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
+        if (dest.isEmpty()) return;
+        if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
+        QString err;
+        if (!runEditorWorkerSync(&dialog, QJsonObject{
+                {QStringLiteral("source"), sourceCopy},
+                {QStringLiteral("output"), dest},
+                {QStringLiteral("operations"), prefixOps(cursor)},
+            }, nullptr, &err)) {
+            QMessageBox::warning(&dialog, trKo("페이지 구성기"), err);
+            return;
+        }
+        QMessageBox::information(&dialog, trKo("페이지 구성기"), trKo("저장을 완료했습니다."));
+    });
+    QObject::connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+    QObject::connect(applyBtn, &QPushButton::clicked, &dialog, doApplySave);
 
     reloadThumbs();
     dialog.exec();

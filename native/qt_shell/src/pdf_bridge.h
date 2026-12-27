@@ -49,6 +49,13 @@ struct PdfAnnot {
     QRectF rect;
     QVector<QRectF> quads;
     QString contents;
+    QString author;
+    QString quote;
+};
+
+struct PdfSearchHit {
+    int pageIndex = 0;
+    QRectF rect;
 };
 
 struct PdfClipRender {
@@ -76,6 +83,9 @@ public:
     PdfClipRender renderClipBgra(
         const QString& pdfPath, int pageIndex, float scale, const QRectF& pageClip, int maxDim) const;
     QVector<QRectF> searchPage(const QString& pdfPath, int pageIndex, const QString& query) const;
+    void* openSearchDocument(const QString& pdfPath) const;
+    QVector<PdfSearchHit> searchChunk(void* handle, const QString& query, int startPage, int endPage, int maxHits) const;
+    void closeSearchDocument(void* handle) const;
     PdfSelection selectText(const QString& pdfPath, int pageIndex, QPointF a, QPointF b) const;
     QVector<PdfLink> pageLinks(const QString& pdfPath, int pageIndex) const;
     PdfWordHit wordAt(const QString& pdfPath, int pageIndex, QPointF pt) const;
@@ -101,6 +111,9 @@ private:
         const char*, int, float, float, float, float, float, int,
         float*, int*, int*, int*, unsigned char**) noexcept;
     using SearchPageFn = int(*)(const char*, int, const char*, float*, int, int*) noexcept;
+    using SearchOpenFn = void*(*)(const char*) noexcept;
+    using SearchChunkFn = int(*)(void*, const char*, int, int, int, char**) noexcept;
+    using SearchCloseFn = void(*)(void*) noexcept;
     using SelectTextFn = int(*)(
         const char*, int, float, float, float, float, float*, int, int*, char**) noexcept;
     using OutlineFn = int(*)(const char*, char**) noexcept;
@@ -131,6 +144,9 @@ private:
     RenderFn fnRenderOverprint_ = nullptr;
     RenderClipFn fnRenderClip_ = nullptr;
     SearchPageFn fnSearch_ = nullptr;
+    SearchOpenFn fnSearchOpen_ = nullptr;
+    SearchChunkFn fnSearchChunk_ = nullptr;
+    SearchCloseFn fnSearchClose_ = nullptr;
     SelectTextFn fnSelect_ = nullptr;
     OutlineFn fnOutline_ = nullptr;
     PageJsonFn fnPageLinks_ = nullptr;

@@ -31,6 +31,7 @@ class QStackedWidget;
 class QToolButton;
 class QTreeWidget;
 class EditorWindow;
+class AnnotationManagerDialog;
 class SceneService;
 class ThumbnailList;
 
@@ -83,6 +84,7 @@ public:
     bool isPdfAProtected() const { return !pdfaLabel_.isEmpty() && !pdfaUnlocked_; }
     void unlockPdfAEditing();
     void applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>& hits, bool likelyScanned = false);
+    void applySearchProgress(int gen, int donePages, int totalPages);
     bool applyInPlaceEdit(const QJsonArray& ops, const QString& successStatus, bool reloadDocument = true);
     void highlightSelection();
     void startNotePlacement();
@@ -153,6 +155,8 @@ private:
     QStackedWidget* modeStack_ = nullptr;
     QWidget* readerPage_ = nullptr;
     QPointer<EditorWindow> embeddedEditor_;
+    QPointer<AnnotationManagerDialog> annotManager_;
+    bool darkTheme_ = false;
     QSplitter* splitter_ = nullptr;
     QFrame* infoBanner_ = nullptr;
     QLabel* infoBannerLabel_ = nullptr;
@@ -229,6 +233,7 @@ private:
     QImage seededPage0Thumb_;
     int outlineGen_ = 0;
     int searchGen_ = 0;
+    std::shared_ptr<std::atomic<int>> searchGenToken_;
     QVector<Dx12Canvas::SearchHit> searchHits_;
     int currentHitIndex_ = -1;
 };

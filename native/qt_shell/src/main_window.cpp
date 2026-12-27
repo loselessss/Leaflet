@@ -3009,12 +3009,14 @@ QJsonObject MainWindow::runParitySmoke(
     int filteredThumbCount = 0;
     int unfilteredThumbCount = 0;
     if (tab) {
+        // Rapidly supersede an earlier query to verify stale-search cancellation.
+        tab->runSearchForSmoke(QStringLiteral("Page 1"));
         tab->runSearchForSmoke(QStringLiteral("Page 2"));
         for (int i = 0; i < 60 && tab->searchHitCount() == 0; ++i) {
             pump(50);
         }
         hitCount = tab->searchHitCount();
-        tab->setSearchThumbnailFilter(true);
+        // Search defaults to filtered red-box thumbnail mode automatically.
         pump(50);
         filteredThumbCount = tab->visibleThumbnailCount();
         tab->closeSearch();

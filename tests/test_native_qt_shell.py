@@ -1151,3 +1151,161 @@ class NativeQtShellTests(unittest.TestCase):
             # Wrong password must fail cleanly (neither decrypting cache nor opening PDF).
             status3, res3 = query_pipe(3, "WrongPassword")
             self.assertNotEqual(status3, 0, "Wrong password must fail even when cache row exists")
+
+    def test_mupdf_bridge_xycut_reading_order_and_annot_metadata(self):
+        if not BRIDGE_DLL.is_file():
+            self.skipTest("leaflet_mupdf_path.dll not built")
+        import ctypes
+        import json
+
+        bridge = ctypes.CDLL(str(BRIDGE_DLL))
+        bridge.leaflet_pdf_reading_order_text.argtypes = [
+            ctypes.c_char_p, ctypes.c_int,
+            ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+            ctypes.POINTER(ctypes.c_char_p),
+        ]
+        bridge.leaflet_pdf_reading_order_text.restype = ctypes.c_int
+        bridge.leaflet_pdf_page_annots.argtypes = [
+            ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p),
+        ]
+        bridge.leaflet_pdf_page_annots.restype = ctypes.c_int
+        bridge.leaflet_pdf_free.argtypes = [ctypes.c_void_p]
+        bridge.leaflet_pdf_free.restype = None
+
+        def read_order(pdf_file, page_idx, ax=0.0, ay=0.0, bx=0.0, by=0.0):
+            out = ctypes.c_char_p()
+            ok = bridge.leaflet_pdf_reading_order_text(
+                str(pdf_file).encode("utf-8"), page_idx, ax, ay, bx, by, ctypes.byref(out)
+            )
+            if not ok or not out.value:
+                if out:
+                    bridge.leaflet_pdf_free(out)
+                return ""
+            try:
+                return out.value.decode("utf-8")
+            finally:
+                bridge.leaflet_pdf_free(out)
+
+        def page_annots(pdf_file, page_idx):
+            out = ctypes.c_char_p()
+            ok = bridge.leaflet_pdf_page_annots(
+                str(pdf_file).encode("utf-8"), page_idx, ctypes.byref(out)
+            )
+            self.assertEqual(ok, 1)
+            try:
+                return json.loads(out.value.decode("utf-8"))
+            finally:
+                bridge.leaflet_pdf_free(out)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            twocol_pdf = Path(tmp) / "twocol.pdf"
+            with pymupdf.open() as doc:
+                p = doc.new_page(width=595, height=842)
+                p.insert_text((45, 70), "Full Width Paper Title Spanning Both Columns", fontsize=14)
+                p.insert_text((45, 100), "Full width abstract line across the entire page width.", fontsize=10)
+                p.insert_text((45, 150), "LEFT_ONE alpha beta", fontsize=10)
+                p.insert_text((320, 150), "RIGHT_ONE gamma delta", fontsize=10)
+                p.insert_text((45, 175), "LEFT_TWO epsilon zeta", fontsize=10)
+                p.insert_text((320, 175), "RIGHT_TWO eta theta", fontsize=10)
+                p.insert_text((45, 200), "LEFT_THREE iota kappa", fontsize=10)
+                p.insert_text((320, 200), "RIGHT_THREE lambda mu", fontsize=10)
+                doc.save(twocol_pdf)
+
+            full_text = read_order(twocol_pdf, 0)
+            for token in ("Full Width Paper Title", "LEFT_ONE", "LEFT_THREE", "RIGHT_ONE", "RIGHT_THREE"):
+                self.assertIn(token, full_text, full_text)
+            self.assertLess(full_text.index("Full Width Paper Title"), full_text.index("LEFT_ONE"), full_text)
+            self.assertLess(full_text.index("LEFT_ONE"), full_text.index("LEFT_TWO"), full_text)
+            self.assertLess(full_text.index("LEFT_TWO"), full_text.index("LEFT_THREE"), full_text)
+            self.assertLess(full_text.index("LEFT_THREE"), full_text.index("RIGHT_ONE"), full_text)
+            self.assertLess(full_text.index("RIGHT_ONE"), full_text.index("RIGHT_TWO"), full_text)
+            self.assertLess(full_text.index("RIGHT_TWO"), full_text.index("RIGHT_THREE"), full_text)
+
+            sel_text = read_order(twocol_pdf, 0, 40.0, 135.0, 560.0, 215.0)
+            self.assertNotIn("Full Width Paper Title", sel_text, sel_text)
+            self.assertLess(sel_text.index("LEFT_THREE"), sel_text.index("RIGHT_ONE"), sel_text)
+
+            # Encrypted copy-restricted PDF must return empty/denied.
+            no_copy_pdf = Path(tmp) / "nocopy.pdf"
+            with pymupdf.open(twocol_pdf) as doc:
+                doc.save(
+                    no_copy_pdf,
+                    encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                    user_pw="",
+                    owner_pw="owner-secret",
+                    permissions=pymupdf.PDF_PERM_PRINT,
+                )
+            self.assertEqual(read_order(no_copy_pdf, 0), "")
+
+            # Highlight annotation must include author (/T) and underlying quote text.
+            annot_pdf = Path(tmp) / "annot_meta.pdf"
+            with pymupdf.open() as doc:
+                p = doc.new_page(width=500, height=600)
+                p.insert_text((50, 100), "Important highlighted phrase here", fontsize=12)
+                rects = p.search_for("highlighted phrase")
+                self.assertTrue(rects)
+                annot = p.add_highlight_annot(rects)
+                annot.set_info(title="Alice Reviewer", content="Please verify this")
+                annot.update()
+                doc.save(annot_pdf)
+            annots = page_annots(annot_pdf, 0)
+            self.assertEqual(len(annots), 1, annots)
+            self.assertEqual(annots[0]["type"], "highlight")
+            self.assertEqual(annots[0]["author"], "Alice Reviewer")
+            self.assertEqual(annots[0]["contents"], "Please verify this")
+            self.assertIn("highlighted phrase", annots[0]["quote"])
+
+    def test_mupdf_bridge_single_open_chunked_search_fast(self):
+        if not BRIDGE_DLL.is_file():
+            self.skipTest("leaflet_mupdf_path.dll not built")
+        import ctypes
+        import json
+        import time
+
+        bridge = ctypes.CDLL(str(BRIDGE_DLL))
+        bridge.leaflet_pdf_search_open.argtypes = [ctypes.c_char_p]
+        bridge.leaflet_pdf_search_open.restype = ctypes.c_void_p
+        bridge.leaflet_pdf_search_chunk.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_char_p),
+        ]
+        bridge.leaflet_pdf_search_chunk.restype = ctypes.c_int
+        bridge.leaflet_pdf_search_close.argtypes = [ctypes.c_void_p]
+        bridge.leaflet_pdf_search_close.restype = None
+        bridge.leaflet_pdf_free.argtypes = [ctypes.c_void_p]
+        bridge.leaflet_pdf_free.restype = None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            big_pdf = Path(tmp) / "search_60p.pdf"
+            target_pages = [0, 29, 59]
+            with pymupdf.open() as doc:
+                for pno in range(60):
+                    p = doc.new_page(width=400, height=550)
+                    p.insert_text((40, 80), f"Body text on page {pno + 1}")
+                    if pno in target_pages:
+                        p.insert_text((40, 140), "NEEDLE_TOKEN_XY")
+                doc.save(big_pdf)
+
+            t0 = time.perf_counter()
+            handle = bridge.leaflet_pdf_search_open(str(big_pdf).encode("utf-8"))
+            self.assertTrue(handle)
+            hits = []
+            try:
+                for start in range(0, 60, 4):
+                    out = ctypes.c_char_p()
+                    ok = bridge.leaflet_pdf_search_chunk(
+                        handle, b"NEEDLE_TOKEN_XY", start, start + 4, 1000, ctypes.byref(out)
+                    )
+                    self.assertEqual(ok, 1)
+                    try:
+                        chunk = json.loads(out.value.decode("utf-8")) if out.value else []
+                    finally:
+                        if out:
+                            bridge.leaflet_pdf_free(out)
+                    hits.extend(chunk)
+            finally:
+                bridge.leaflet_pdf_search_close(handle)
+            elapsed = time.perf_counter() - t0
+
+            self.assertEqual([h["p"] for h in hits], target_pages, hits)
+            self.assertLess(elapsed, 3.0, f"Chunked search took too long: {elapsed:.2f}s")
