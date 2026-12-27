@@ -6,11 +6,19 @@ use _path_packer::scene_compiler::{
     RustCompiledScene,
 };
 use std::{
+    cell::Cell,
     cmp::Reverse,
     collections::{BTreeMap, VecDeque},
     sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Condvar, Mutex, OnceLock},
     time::Duration,
 };
+
+thread_local! {
+    static CURRENT_POOL_WORKER: Cell<Option<usize>> = const { Cell::new(None) };
+}
+fn current_pool_worker() -> Option<usize> {
+    CURRENT_POOL_WORKER.with(Cell::get)
+}
 
 const MIB: usize = 1024 * 1024;
 const REQUEST: usize = 56;
@@ -50,18 +58,34 @@ fn memory_allowance() -> usize {
 type Work = Box<dyn FnOnce() + Send>;
 struct Queued {
     priority: u8,
+    preferred_worker: Option<usize>,
     foreground: Option<std::path::PathBuf>,
     work: Work,
 }
 struct State {
     queue: VecDeque<Queued>,
     reserved: usize,
+    worker_busy: Vec<bool>,
+    next_turn: usize,
 }
 struct Pool {
     state: Mutex<State>,
     changed: Condvar,
     capacity: usize,
     workers: usize,
+}
+struct BusyGuard {
+    pool: Arc<Pool>,
+    worker_idx: usize,
+}
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        let mut state = self.pool.state.lock().unwrap();
+        if let Some(busy) = state.worker_busy.get_mut(self.worker_idx) {
+            *busy = false;
+        }
+        self.pool.changed.notify_all();
+    }
 }
 struct Reservation {
     pool: Arc<Pool>,
@@ -75,11 +99,35 @@ impl Drop for Reservation {
     }
 }
 impl Pool {
+    fn is_foreground(job: &Queued) -> bool {
+        job.priority == 0 || job.foreground.as_ref().is_some_and(|path| path.exists())
+    }
+    fn pick_job_for(state: &State, index: usize) -> Option<usize> {
+        let can_steal = |pref: Option<usize>| match pref {
+            None => true,
+            Some(p) => p >= state.worker_busy.len() || state.worker_busy[p],
+        };
+        for want_fg in [true, false] {
+            if let Some(pos) = state.queue.iter().position(|job| {
+                Self::is_foreground(job) == want_fg && job.preferred_worker == Some(index)
+            }) {
+                return Some(pos);
+            }
+            if let Some(pos) = state.queue.iter().position(|job| {
+                Self::is_foreground(job) == want_fg && can_steal(job.preferred_worker)
+            }) {
+                return Some(pos);
+            }
+        }
+        None
+    }
     fn new(workers: usize, capacity: usize) -> Arc<Self> {
         let pool = Arc::new(Self {
             state: Mutex::new(State {
                 queue: VecDeque::new(),
                 reserved: 0,
+                worker_busy: vec![false; workers],
+                next_turn: 0,
             }),
             changed: Condvar::new(),
             capacity,
@@ -89,24 +137,29 @@ impl Pool {
             let shared = Arc::clone(&pool);
             std::thread::Builder::new()
                 .name(format!("scene-render-{index}"))
-                .spawn(move || loop {
-                    let work = {
-                        let mut state = shared.state.lock().unwrap();
-                        while state.queue.is_empty() {
-                            state = shared.changed.wait(state).unwrap();
-                        }
-                        let index = state
-                            .queue
-                            .iter()
-                            .position(|job| {
-                                job.priority == 0
-                                    || job.foreground.as_ref().is_some_and(|path| path.exists())
-                            })
-                            .unwrap_or(0);
-                        state.queue.remove(index).unwrap().work
-                    };
-                    // A request error must leave the shared pool available.
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                .spawn(move || {
+                    CURRENT_POOL_WORKER.with(|c| c.set(Some(index)));
+                    loop {
+                        let work = {
+                            let mut state = shared.state.lock().unwrap();
+                            let pos = loop {
+                                if let Some(pos) = Self::pick_job_for(&state, index) {
+                                    break pos;
+                                }
+                                state = shared.changed.wait(state).unwrap();
+                            };
+                            if let Some(busy) = state.worker_busy.get_mut(index) {
+                                *busy = true;
+                            }
+                            state.queue.remove(pos).unwrap().work
+                        };
+                        let _busy = BusyGuard {
+                            pool: Arc::clone(&shared),
+                            worker_idx: index,
+                        };
+                        // A request error must leave the shared pool available.
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                    }
                 })
                 .expect("cannot create renderer worker");
         }
@@ -125,12 +178,27 @@ impl Pool {
         })
     }
     fn submit(&self, priority: u8, foreground: Option<std::path::PathBuf>, work: Work) {
-        self.state.lock().unwrap().queue.push_back(Queued {
+        let mut state = self.state.lock().unwrap();
+        let count = state.worker_busy.len();
+        let mut preferred_worker = None;
+        if count > 0 {
+            let start = state.next_turn % count;
+            for off in 0..count {
+                let candidate = (start + off) % count;
+                if !state.worker_busy[candidate] {
+                    preferred_worker = Some(candidate);
+                    state.next_turn = (candidate + 1) % count;
+                    break;
+                }
+            }
+        }
+        state.queue.push_back(Queued {
             priority,
+            preferred_worker,
             foreground,
             work,
         });
-        self.changed.notify_one();
+        self.changed.notify_all();
     }
 }
 fn pool() -> &'static Arc<Pool> {
@@ -320,7 +388,7 @@ struct Completed {
     buffer: windows::Buffer,
     _reservation: Reservation,
     finished: Option<Instant>,
-    timing: Option<(u64, u64)>,
+    timing: Option<(usize, u64, u64)>,
 }
 
 fn next_reserved_task<T>(pending: &VecDeque<(usize, T)>, tasks: &[Task], imported: usize) -> usize {
@@ -455,8 +523,8 @@ pub fn compile(
     let mut seen_paths = std::collections::HashSet::new();
     let mut resource_budget = 32 * MIB;
     let trace_enabled = !args.memory_only && args.trace_lanes.is_some();
-    let mut lane_spans: Vec<(usize, &'static str, u64, u64)> = Vec::new();
-    let mut active_m_spans: Vec<Option<(u64, u64)>> = vec![None; count];
+    let mut lane_spans: Vec<(i32, &'static str, u64, u64)> = Vec::new();
+    let mut active_m_spans: BTreeMap<usize, (u64, u64)> = BTreeMap::new();
     let mut builder = NativeSceneBuilder::new(bounds_workers, args.pack_images);
     let result = (|| {
         while imported < tasks.len() {
@@ -522,12 +590,13 @@ pub fn compile(
                             if slot.is_none() {
                                 *slot = Some(page.source.as_ref().unwrap().clone_lane()?);
                             }
+                            let worker_idx = current_pool_worker().unwrap_or(lane);
                             let t0 = trace_enabled.then(clock::now_ns);
                             let buffer = slot
                                 .as_mut()
                                 .unwrap()
                                 .materialize(&plan[task.start..task.end])?;
-                            let timing = t0.map(|start_ns| (start_ns, clock::now_ns()));
+                            let timing = t0.map(|start_ns| (worker_idx, start_ns, clock::now_ns()));
                             Ok(Completed {
                                 buffer,
                                 _reservation: reservation,
@@ -547,18 +616,20 @@ pub fn compile(
                     active -= 1;
                     free.release(lane);
                     let completed = result?;
-                    if let Some((start_ns, end_ns)) = completed.timing {
+                    if let Some((worker_idx, start_ns, end_ns)) = completed.timing {
                         if end_ns > start_ns {
-                            if let Some((prev_start, prev_end)) = active_m_spans[lane] {
+                            if let Some((prev_start, prev_end)) = active_m_spans.get(&worker_idx).copied() {
                                 if start_ns.saturating_sub(prev_end) < 2_000_000 {
-                                    active_m_spans[lane] =
-                                        Some((prev_start.min(start_ns), prev_end.max(end_ns)));
+                                    active_m_spans.insert(
+                                        worker_idx,
+                                        (prev_start.min(start_ns), prev_end.max(end_ns)),
+                                    );
                                 } else {
-                                    lane_spans.push((lane, "M", prev_start, prev_end));
-                                    active_m_spans[lane] = Some((start_ns, end_ns));
+                                    lane_spans.push((worker_idx as i32, "M", prev_start, prev_end));
+                                    active_m_spans.insert(worker_idx, (start_ns, end_ns));
                                 }
                             } else {
-                                active_m_spans[lane] = Some((start_ns, end_ns));
+                                active_m_spans.insert(worker_idx, (start_ns, end_ns));
                             }
                         }
                     }
@@ -607,10 +678,8 @@ pub fn compile(
             let _ = builder.stage_groups(&mut groups, true, &mut resource_budget, writer);
         }
         drop(page);
-        for (lane, span) in active_m_spans.into_iter().enumerate() {
-            if let Some((start_ns, end_ns)) = span {
-                lane_spans.push((lane, "M", start_ns, end_ns));
-            }
+        for (worker_idx, (start_ns, end_ns)) in active_m_spans {
+            lane_spans.push((worker_idx as i32, "M", start_ns, end_ns));
         }
         if bounds_workers == 1 {
             let t0 = trace_enabled.then(clock::now_ns);
@@ -618,7 +687,7 @@ pub fn compile(
             if let Some(t0) = t0 {
                 let t1 = clock::now_ns();
                 if t1 > t0 {
-                    lane_spans.push((0, "B", t0, t1));
+                    lane_spans.push((-1, "B", t0, t1));
                 }
             }
             return finish_res;
@@ -643,8 +712,9 @@ pub fn compile(
                                     if let (Some(t0), Some(spans)) = (t0, &bounds_spans) {
                                         let t1 = clock::now_ns();
                                         if t1 > t0 {
+                                            let worker_idx = current_pool_worker().unwrap_or(lane);
                                             if let Ok(mut guard) = spans.lock() {
-                                                guard.push((lane, "B", t0, t1));
+                                                guard.push((worker_idx as i32, "B", t0, t1));
                                             }
                                         }
                                     }
@@ -815,6 +885,26 @@ mod tests {
         let estimate = estimate_scene(&plan, &metadata);
         assert_eq!(estimate.materialization_workers(8), 2);
         assert_eq!(estimate.bounds_workers(8), 1);
+    }
+
+    #[test]
+    fn pool_rotates_idle_workers_and_reports_thread_index() {
+        let shared = Pool::new(4, 16);
+        let (tx, rx) = mpsc::channel();
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let tx = tx.clone();
+            shared.submit(0, None, Box::new(move || {
+                tx.send(current_pool_worker()).unwrap();
+            }));
+            seen.push(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while shared.state.lock().unwrap().worker_busy.iter().any(|&b| b) {
+                assert!(Instant::now() < deadline, "pool worker stayed busy");
+                std::thread::yield_now();
+            }
+        }
+        assert_eq!(seen, vec![Some(0), Some(1), Some(2), Some(3), Some(0)]);
     }
 
     #[test]

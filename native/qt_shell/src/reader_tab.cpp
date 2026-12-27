@@ -845,7 +845,9 @@ ReaderTab::ReaderTab(
     searchCountLabel_ = new QLabel(QString(), searchBar_);
     searchCountLabel_->setProperty("role", QStringLiteral("secondary"));
     searchThumbFilterBtn_ = new QToolButton(searchBar_);
-    searchThumbFilterBtn_->setText(trKo("썸네일"));
+    searchThumbFilterBtn_->setIcon(fluentIcon(QStringLiteral("thumbnails"), QColor(), 16));
+    searchThumbFilterBtn_->setIconSize(QSize(16, 16));
+    searchThumbFilterBtn_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     searchThumbFilterBtn_->setCheckable(true);
     searchThumbFilterBtn_->setChecked(true);
     searchThumbFilterBtn_->setToolTip(trKo("검색 결과가 있는 페이지만 썸네일로 보기"));

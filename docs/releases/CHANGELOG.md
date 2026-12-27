@@ -1,201 +1,202 @@
 # Changelog
 
-## 미배포 (1.43.3)
+## Unreleased (1.43.3)
+
+### Improved
+
+- Unified the search panel's thumbnail filter toggle button from truncated text (`T...s`) to a 16px icon-only button (`thumbnails`) matching the previous/next buttons.
+- **Worker pool load balancing, power-saver concurrency, and profiler separation**: Added idle-worker round-robin assignment, `notify_all()` wake-ups, and active-worker `EcoQoS` propagation in `RasterWorkerPool` while keeping full worker concurrency in power-saver mode (relying on Windows `EcoQoS` rather than throttling worker count). Updated `leaflet-gpu-scene-worker` (`orchestrator.rs`) to rotate idle `Pool` threads (`scene-render-0..N`) and record actual executing worker indices in `.lanes`, and separated all scene-worker profiling rows as `GPU Scene Worker` / `GPU Scene Worker #N` distinct from `CPU Worker #N`.
 
 ## 1.43.2 - 2026-12-27
 
-### 버그 수정
+### Fixed
 
-- **다중 검색 적중 시 앱이 즉시 종료되던 치명적 스택 버퍼 오버플로우**를 수정했습니다(`fz_search_stext_page`의 `hit_mark` 배열 버퍼 크기를 결과 상한과 일치시킴).
-- **세로가 긴 PDF 페이지 검색/썸네일 표시 시 스크롤바 토글 무한 재귀로 스택 오버플로(`0xC00000FD`) 종료되던 문제**를 수정했습니다(`ThumbnailList` 안정 폭 계산·지연 레이아웃·재진입 가드 적용).
-- **서명/도장 캔버스 배치** 시 완료 이벤트보다 오버레이 모드 해제가 먼저 실행되어 삽입이 무시되던 문제를 수정했습니다.
-- **암호화 PDF 복사·인쇄 제한 우회**를 차단하고(텍스트 선택·단어 선택·읽기 순서 복사 폴백·인쇄), **인쇄 취소 시 부분 출력물**이 전송되던 문제(`painter.end()` 이전 `abort()` 호출), **앱 종료 시 `RasterWorkerPool::shutdown()` 무한 대기**, **멀티 모니터 `WM_DPICHANGED` HiDPI 스케일링 차단** 문제를 수정했습니다.
-- 화면 갱신 중 반복 호출되던 `PdfBridge::isEncrypted` 디스크 오픈을 파일 메타데이터 기반으로 캐싱하고 별도 잠금으로 분리해 `paintEvent` 경합 프리징을 완화했습니다.
-- 검색 결과 썸네일 모드에서 필터링된 페이지 그림이 흰 빈 칸으로 남던 문제를 수정했습니다(보이는 비숨김 썸네일 행 기준 지연 로딩 및 크기 동기화).
-- 검색 필터 전환 시 숨겨진 행 때문에 썸네일 선택이 다른 페이지로 튀던 문제, 디바운스(`180ms`) 중 `Enter` 입력 시 이전 검색 결과를 순회하던 문제, 연속 스크롤 모드에서 검색 이동 후 현재 페이지 번호가 갱신되지 않던 문제를 수정했습니다.
-- 검색 청크 단위를 4페이지에서 1페이지로 줄여 긴 다페이지 PDF 검색 중에도 클릭·스크롤·호버 반응성을 개선했습니다.
+- Fixed a **critical stack buffer overflow crash when searching PDFs with multiple hits on a page** (sized the `hit_mark` array buffer for `fz_search_stext_page` to match the result capacity).
+- Fixed a **stack overflow crash (`0xC00000FD`) caused by infinite scrollbar-toggle recursion on tall PDF pages during search/thumbnail display** (added stable width calculation, delayed layout, and a re-entrancy guard to `ThumbnailList`).
+- Fixed **canvas signature/stamp placement** being ignored because overlay mode cleared before the completion event fired.
+- Blocked **copy and print permission bypasses on encrypted PDFs** (text selection, word selection, reading-order copy fallback, and printing), fixed **partial output sent when canceling a print job** (calling `abort()` before `painter.end()`), fixed **`RasterWorkerPool::shutdown()` hanging on exit**, and fixed **multi-monitor `WM_DPICHANGED` HiDPI scaling being blocked**.
+- Cached `PdfBridge::isEncrypted` by file metadata under a separate lock to avoid repeated disk opens and `paintEvent` lock contention/freezing during repaints.
+- Fixed filtered search thumbnails appearing blank white by loading thumbnails for visible non-hidden rows and syncing item sizes.
+- Fixed thumbnail selection jumping to a different page due to hidden rows when toggling the search filter, pressing `Enter` during the `180ms` debounce stepping through stale hits, and the current page number failing to update after jumping to a match in continuous scroll mode.
+- Reduced the search chunk size from 4 pages to 1 page to keep clicks, scrolling, and hover responsive during searches in large multi-page PDFs.
 
 ## 1.43.1 - 2026-12-27
 
-### 개선
+### Improved
 
-- **주석 관리 창**을 독립 비모달 창으로 개편해 내용·하이라이트 원문·작성자 검색창, 유형 필터(전체/메모/하이라이트/기타), 4열 정렬 테이블(페이지·유형·내용/원문·작성자), 하단 상세 내용 분할창, 페이지 단위 점진 로딩, 마크업 주석(하이라이트·밑줄·취소선·물결 밑줄) 코멘트 수정, 창 내 실행 취소/다시 실행/저장, 우클릭 메뉴 및 `Delete` 삭제를 지원합니다.
-- **읽기 순서로 복사**(`Ctrl+Shift+C`)를 선택 영역뿐 아니라 선택 없는 상태의 **현재 페이지 전체 복사**까지 지원하도록 확장하고, 전폭 제목·초록이 포함된 다단 문서도 열 단위로 끊기지 않고 정확히 정렬하는 재귀 XY-Cut 알고리즘으로 개선했습니다(복사 제한 암호화 문서 차단 준수).
-- **페이지 구성기**에 지연 썸네일 로딩, 외부 PDF 파일 드래그 앤 드롭 삽입(파란 삽입선 표시 및 첫 페이지 앞 삽입 포함), **선택 복제**(`Ctrl+D`), **순서 뒤집기**, **선택 메뉴**(전체/홀수 쪽/짝수 쪽/반전/해제), 우클릭 메뉴 및 단축키(`Delete`, `Ctrl+Z/Y`, `Ctrl+A`, `Ctrl+S`)를 추가했습니다.
+- Upgraded the **Annotation Manager** into an independent modeless window with content/highlight-quote/author search, type filtering (All / Notes / Highlights / Other), a sortable 4-column table (Page, Type, Content/Quote, Author), a bottom details split pane, progressive page-by-page loading, comment editing for markup annotations (highlight, underline, strikeout, squiggly), in-window Undo/Redo/Save, a right-click context menu, and `Delete` shortcut.
+- Expanded **Copy in reading order** (`Ctrl+Shift+C`) to copy the **entire current page** when nothing is selected, and upgraded multi-column ordering to a recursive XY-Cut algorithm that keeps columns properly grouped even with full-width titles and abstracts (while enforcing copy-permission restrictions on encrypted PDFs).
+- Added lazy thumbnail loading, external PDF drag-and-drop insertion (with a blue insertion line including before page 1), **Duplicate selected** (`Ctrl+D`), **Reverse order**, a **Select** menu (All / Odd / Even / Invert / Clear), a right-click context menu, and keyboard shortcuts (`Delete`, `Ctrl+Z/Y`, `Ctrl+A`, `Ctrl+S`) to the **Page Organizer**.
 
-### 버그 수정
+### Fixed
 
-- 다페이지 PDF 검색 시 UI가 멈추던 문제를 수정했습니다. 문서를 한 번만 열어 4페이지 청크 단위로 검색하고, 연속 입력 시 이전 검색을 즉시 취소하며 단일 검색 스레드로 직렬화하고 진행률(`검색 중...`)을 표시합니다. 또한 검색 시 적중 페이지 썸네일에 **붉은색 박스**를 즉시 표시하고, 원하는 박스를 클릭하면 해당 위치로 바로 이동하도록 복원했습니다.
+- Fixed UI freezing during multi-page PDF search by opening the document once, scanning in 4-page chunks, immediately canceling prior searches on continued typing, serializing onto a single search thread, and showing progress (`Searching...`). Also restored **red match boxes** on hit-page thumbnails that jump directly to that match when clicked.
 
 ## 1.43.0 - 2026-12-27
 
-### 새 기능
+### Added
 
-- **PDF 양식(AcroForm) 직접 입력 · 저장**을 지원합니다. 텍스트(한글·여러 줄 포함)·체크박스·라디오 버튼·드롭다운·목록 상자 필드를 리더 및 편집기에서 클릭해 바로 채우고 저장할 수 있으며, 양식 안내 배너와 필드 강조 표시 토글을 제공합니다.
-- **서명 / 도장 삽입**(`Ctrl+Shift+S`, 편집기 명령 모음 **서명/도장**)을 추가했습니다. 마우스/펜 직접 그리기, 이미지 불러오기(배경 자동 투명화·민감도·여백 자르기), 최근 서명/도장 보관함, 투명도 조절, 실시간 미리보기 기반 클릭·드래그 배치(Shift 자유 비율) 및 서명 필드 원클릭 삽입을 지원하며, 편집기에서는 실행 취소/다시 실행과 복구 기록에 함께 포함됩니다.
-- **PDF/A 규격 감지 · 읽기 전용 보호 및 PDF/A-2b 저장**을 추가했습니다. PDF/A 문서(XMP `pdfaid` 및 `/OutputIntents` 기반 판별)를 열면 상단 안내 배너와 함께 읽기 전용으로 보호하고(**편집 사용** 버튼으로 잠금 해제 가능, 편집기 진입 시 확인 안내), 리더 **파일 → PDF/A로 저장...**, 편집기 **파일/저장 메뉴 → PDF/A로 저장...** 및 **옵션 저장**의 **PDF/A-2b 보존 표준으로 저장** 체크박스를 통해 sRGB ICC 출력 의도 및 비압축 XMP 메타데이터가 포함된 PDF/A-2b 사본을 저장할 수 있습니다(암호화 문서는 규격상 차단).
+- Added **direct PDF form (AcroForm) filling and saving**. Text fields (including Korean and multiline), checkboxes, radio buttons, dropdowns, and list boxes can be clicked and edited directly in Reader and Editor, with a form info banner and field highlight toggle.
+- Added **Signature / Stamp insertion** (`Ctrl+Shift+S`, **Signature/Stamp** in the Editor command bar). Supports pen/mouse drawing, image import (automatic background transparency, sensitivity, and margin trimming), a recent signature/stamp library, opacity adjustment, live-preview click/drag placement (hold `Shift` for free aspect ratio), and one-click signing for signature fields; in the Editor it integrates with Undo/Redo and recovery records.
+- Added **PDF/A detection, read-only protection, and PDF/A-2b export**. PDF/A documents (detected via XMP `pdfaid` and `/OutputIntents`) open read-only with a top info banner (**Enable Editing** button to unlock, with confirmation before entering the Editor). **File → Save as PDF/A...** in Reader, **File/Save menu → Save as PDF/A...** in Editor, and **Save as PDF/A-2b archival standard** in Save Options export a PDF/A-2b copy with an sRGB ICC output intent and uncompressed XMP metadata (encrypted PDFs are excluded per standard).
 
-### 개선
+### Improved
 
-- **GitHub 업데이트 창 및 백그라운드 무음 설치 기능을 복원했습니다.** 언어별(`ko`/`en`) 릴리스 노트만 추출해 Markdown으로 렌더링하고, GitHub 도메인·파일 크기·SHA-256 무결성 검증, 디스크 스트리밍 다운로드, 실제 파일 용량·속도(`MB/s`)·**릴리스 페이지** 버튼, 설치 범위(`HKCU`/`HKLM`) 감지 기반 백그라운드 다운로드 및 마지막 창 종료 시 무음 설치(`/VERYSILENT /LEAFLETPID`), 데이터 요금제 안내(실제 파일 용량 표시)를 제공합니다.
-- **리더 비파괴 주석 세션**, **HWPX 본문·표 셀·메모 직접 편집**, **편집기 인라인 텍스트 편집(글꼴·TTF/OTF·색상)**, **개체 배치 모드(기존 PDF 이미지 이동·삭제, 사각형/이미지 추가, 자석 정렬 안내선 및 mm 속성 패널)**, **한/영 상세 도움말 및 영어 UI 번역 연결**을 복원했습니다.
-- **스캔 PDF 검색 OCR 안내 및 검색 결과 썸네일 필터**를 추가했습니다. 텍스트 없는 스캔 문서에서 검색 결과가 없으면 문서 OCR 안내 배너를 표시하며, 검색 패널의 **썸네일** 토글로 검색 적중 페이지만 회전 보정된 강조 표시와 함께 걸러 볼 수 있습니다.
-- **실시간 렌더러 전환 및 캐시 설정 메뉴**(`보기 → 표시 및 렌더링 → 캐시 설정`)를 추가해 열려 있는 리더·편집기 창에 즉시 반영하고, GPU를 사용할 수 없는 환경에서는 CPU 모드로 안전하게 유지합니다.
-- **원본 PDF 비수정 주석 사이드카 자동저장**(`<파일>.spdf-annotations.json`, SHA-256 검증 및 재열기 자동 복원)과 **리더 → 편집기 전환 시 미저장 주석 처리 선택 창**(저장·버리기·취소) 및 저장 후 뷰 위치 유지 새로고침을 추가했습니다.
-- **전체 영어 UI 카탈로그 연결 및 한국어 표준 대화상자 버튼**(`저장`, `취소`, `저장 안 함` 등) 번역 로딩을 보완했습니다(`SPDF_UI_LANGUAGE` 환경 변수 우선 지원).
+- **Restored the GitHub updater dialog and silent background install.** Extracts only the matching language (`ko`/`en`) release notes rendered as Markdown, validates GitHub domain/file size/SHA-256 integrity, streams downloads to disk with real file size, speed (`MB/s`), and a **Release page** button, supports background downloads with silent install on last-window close (`/VERYSILENT /LEAFLETPID`) matched to install scope (`HKCU`/`HKLM`), and shows metered-connection notices with the actual file size.
+- Restored **non-destructive Reader annotation sessions**, **direct HWPX body/table cell/memo editing**, **in-page Editor inline text editing (fonts, TTF/OTF, color)**, **object arrangement mode (move/delete existing PDF images, add rectangles/images, magnetic alignment guides, and mm properties panel)**, and **full bilingual Help guide and English UI translation wiring**.
+- Added a **scanned PDF search OCR offer banner** and **search-result thumbnail filter**. When a textless scanned PDF returns no search hits, a Document OCR prompt banner is shown; the **Thumbnails** toggle in the search panel filters to matching pages with rotation-aware hit highlights.
+- Added **live renderer switching and cache settings** (**View → Display & Rendering → Cache Settings**) applying immediately to open Reader and Editor windows while safely staying in CPU mode when GPU rendering is unavailable.
+- Added **non-modifying annotation sidecar autosave** (`<file>.spdf-annotations.json`, with SHA-256 verification and automatic restore on reopen), a **Reader-to-Editor unsaved annotation handoff prompt** (Save / Discard / Cancel), and view-position-preserving reloads after saving.
+- Completed **English UI catalog wiring and Korean standard dialog button translations** (e.g., Save, Cancel, Don't Save), with `SPDF_UI_LANGUAGE` environment variable override support.
 
-### 버그 수정
+### Fixed
 
-- 회전된 PDF 페이지(`90°`/`180°`/`270°`)를 여백 자르기(`crop_pages`)할 때 표시 좌표를 PDF `CropBox` 좌표로 역회전하지 않아 잘림 영역이 벗어나던 문제를 수정했습니다.
-- 편집기 저장 후 리더가 다시 불러올 때 임시 작업 경로 대신 원본 파일 경로에서 새로고침하고, 미저장 주석이 있는 경우 다시 적용해 유실되지 않도록 수정했습니다.
-- 열람 암호가 없는 PDF에 `/Encrypt` 사전만 들어 있을 때 수정 권한(`FZ_PERMISSION_EDIT`)이 있음에도 편집이 거절되던 문제를 수정하고, 열람 암호 인증 시 편집 작업 프로세스에도 암호를 전달하도록 개선했습니다.
-- 편집기 도구 모음의 말줄임표 깨짐(`리더로...아가기`, `텍스...수정` 등)과 드롭다운 화살표 크기 불일치를 수정해 리더와 동일한 아이콘 전용 디자인 및 단일 `chevron_down` 벡터 화살표로 통일하고, **리더로 돌아가기** 버튼만 전체 문구를 유지하도록 했습니다.
-- 편집기를 열 때 별도 OS 창을 띄우지 않고 같은 창 안에서 전환하도록 변경했으며, 편집기에서 **페이지 구성기** 및 **문서 OCR**을 열 때 임시 파일명(`original.pdf`) 대신 실제 문서 파일명을 표시하고 페이지 구성기 썸네일 카드의 페이지 번호 겹침과 아이콘 전용 도구 모음을 수정했습니다.
-- **탭 단위 편집기 관리**로 전환해 편집기에서도 상단 탭 바를 그대로 유지하고 탭별로 독립된 리더/편집 상태를 오갈 수 있도록 개선했습니다(편집 중인 탭 닫기·앱 종료 시 **적용** / **미적용** / **취소** 3버튼 한국어 선택 창 제공).
-- **편집기 더블클릭 캔버스 인라인 텍스트 편집**을 추가해 별도 팝업 창 없이 글자를 더블클릭하면 페이지 위에서 바로 입력·서식 조절(글꼴·크기·색상·배경 정리)이 가능하도록 개선했습니다.
-- PDF/A 보호 배너와 편집 모드 배너가 세로로 크게 늘어나던 문제를 고정 슬림 높이(`최대 36px`)로 수정하고, 저장된 언어 설정이 없을 때 한국어 Windows 환경에서 기본 UI 언어가 영어로 떨어져 `Close`가 노출되던 문제를 수정했습니다.
-- 문서 수정이 거절될 때 단순 거절 문구 대신 **소유자 암호 암호화 방식(`128-bit RC4` 등), 허용된 권한, 제한된 권한**을 안내 창에 함께 표시하고, 편집 제한 문서는 편집기 진입 전 즉시 원인을 알리도록 개선했습니다.
-- **한/영 다국어 번역 완전 적용**: 리더·편집기·대화상자·작업 프로세스(편집/OCR) 전체 UI 문자열을 번역 카탈로그로 통합해 영어판에서 남던 한글과 한글판에서 남던 영문 오류 메시지·색상 선택 창·표준 버튼·입력창 우클릭 메뉴를 모두 정리했습니다.
+- Fixed **cropping rotated PDF pages** (`90°`/`180°`/`270°`) in `crop_pages` so display coordinates reverse-rotate accurately to PDF `CropBox` coordinates.
+- Fixed Reader reloading after Editor save so it refreshes from the original file path instead of a temporary working path and reapplies unsaved annotations so they are not lost.
+- Fixed false edit rejection on PDFs with no open password that still contained an `/Encrypt` dictionary despite granting `FZ_PERMISSION_EDIT`, and passed open-password credentials to the Editor worker process when authenticated.
+- Fixed truncated Editor toolbar labels and mismatched dropdown chevron sizes by unifying on the Reader's icon-only style and single `chevron_down` vector arrow, keeping the full text only on the **Back to Reader** button.
+- Changed the Editor to switch in-place within the same OS window instead of launching a separate window, showed the real document filename instead of `original.pdf` in **Page Organizer** and **Document OCR**, and fixed Page Organizer card page-number overlap and its icon-only toolbar.
+- Switched to **per-tab Editor management** so the top tab bar stays visible in the Editor and each tab maintains its own Reader/Editor state independently (with a 3-button close prompt: **Apply** / **Discard** / **Cancel** when closing an edited tab or exiting).
+- Added **double-click on-canvas inline text editing** in the Editor so users can edit text and adjust formatting (font, size, color, background cleanup) directly on the page without a popup dialog.
+- Fixed vertically stretched PDF/A protection and Edit mode banners by enforcing a slim fixed height (max `36px`), and fixed default UI language falling back to English on Korean Windows systems with no saved language setting.
+- Updated edit-rejection notices to show the **owner-password encryption algorithm (e.g., `128-bit RC4`), allowed permissions, and restricted permissions** instead of a generic refusal, and alerted users immediately before entering the Editor for edit-restricted PDFs.
+- **Completed full English/Korean localization**: unified UI strings across Reader, Editor, dialogs, and edit/OCR worker processes in the translation catalog, fixing untranslated Korean in English mode as well as English error messages, color pickers, standard buttons, and input context menus in Korean mode.
 
 ## 1.42.0 - 2026-12-25
 
-### 새 기능
+### Added
 
-- 암호로 보호된 PDF도 CPU 강제 전환 없이 **GPU 직접 렌더링**을 지원합니다. 암호와 장면 데이터는 익명 메모리 파이프로만 주고받아 `%TEMP%` 임시 파일과 홈 미리보기 PNG 캐시를 남기지 않으며, 열람 암호가 있는 문서는 Windows 내장 `AES-256-GCM`(`PBKDF2-HMAC-SHA256`)으로 암호화된 SQLite 디스크 캐시를 사용해 다시 열 때도 빠르게 표시됩니다.
+- Added **direct GPU rendering for password-protected PDFs** without forcing CPU fallback. Passwords and scene data travel only over anonymous memory pipes with no `%TEMP%` plaintext files or Home preview PNG caches, and user-password documents use a Windows CNG `AES-256-GCM` (`PBKDF2-HMAC-SHA256`) encrypted SQLite disk cache for faster reopening.
 
-### 개선
+### Improved
 
-- PDF 편집기를 리더와 동일한 Fluent 디자인의 독립 작업 창으로 개편했습니다(아이콘 명령 표시줄, 왼쪽 패널/미리보기, 페이지 이동·확대/축소 상태 표시줄, 다크/라이트 테마 실시간 동기화, 작업 모드 안내 배너, 비모달 실행 및 동일 문서 창 재사용).
-- 문서 OCR 창을 미리보기 기반 작업 공간으로 개편해 페이지별 실시간 미리보기·원본 비교와 장별 밝기/대비 보정(흐린 스캔·어두운 스캔 프리셋 및 선택 페이지 일괄 적용)을 지원합니다.
-- 편집기에서 페이지 위 텍스트를 직접 클릭해 수정·추가하고, 여백 자르기 영역을 마우스로 드래그해 미리 보며 자를 수 있도록 개선했으며, 스캔 PDF 텍스트 교체 시 주변 배경색을 자동 샘플링해 기존 이미지 글자를 덮는 배경 정리를 지원합니다.
+- Redesigned the PDF Editor as an independent Fluent workspace matching the Reader (icon command bar, left thumbnail/outline panel, status bar with page jump and zoom box, live dark/light theme sync, mode info banner, modeless execution, and single-window reuse per document).
+- Redesigned Document OCR into a preview-based studio with real-time per-page preview, original comparison toggle, and per-page brightness/contrast adjustments (including Faint Scan and Dark Scan presets and bulk apply to selected pages).
+- Improved the Editor with direct on-canvas click-to-edit and click-to-add text, live drag-to-crop dimming preview, and automatic local background-color sampling/cleanup when replacing text on scanned PDFs.
 
-### 성능 개선
+### Performance
 
-- 편집기에 상주 작업 프로세스(`--daemon`), 직전 결과 기반 증분 편집, 스냅샷 기반 즉시 실행 취소/다시 실행, 텍스트 영역 조회 캐시, 편집된 페이지 썸네일 부분 갱신 및 리더 장면 서비스 공유를 적용해 편집 체감 속도를 크게 개선했습니다.
-- PDF 편집·도구 백엔드를 독립 네이티브 실행 파일로 전환해 편집 및 압축·병합·분할 기동 속도를 개선했습니다.
-- 오프라인 OCR 워커를 독립 네이티브 실행 파일로 전환해 인식 속도와 배포 용량을 크게 개선하고, 내장 OCR을 기본 오프라인 엔진으로 단순화했습니다.
-- PyInstaller 번들과 Python/OpenCV 런타임을 배포본에서 완전히 제거해 배포 폴더 용량을 약 71%(464 MiB → 135 MiB) 절감했습니다.
+- Added a persistent Editor worker daemon (`--daemon`), incremental edits based on the previous result, snapshot-based instant Undo/Redo, cached text-span lookup, partial thumbnail refresh for edited pages, and shared Reader scene service for noticeably faster editing.
+- Replaced the PDF editing/tools backend with a standalone native executable to speed up editing, compression, merging, and splitting startup.
+- Replaced the offline OCR worker with a standalone native executable for faster recognition and smaller footprint, simplifying the built-in OCR engine as the default offline path.
+- Removed the PyInstaller bundle and Python/OpenCV runtimes from the distribution, reducing package size by ~71% (`464 MiB` → `135 MiB`).
 
 ## 1.41.8 - 2026-12-24
 
-### 개선
+### Improved
 
-- Windows 배터리 절약 모드와 배터리 구동 상태를 자동 감지하도록 개선했습니다(배터리/절약 모드에서 저전력 GPU 우선 선택, 백그라운드 워커 EcoQoS 및 동시성 축소, VSync 고정, 다음 페이지 선제 프리페치 생략, 스크롤/줌 안정화 지연 완화, 창 최소화 시 홈 미리보기 일시 정지). 데스크탑 및 전원 연결 노트북의 동작과 성능은 기존과 동일합니다.
-- 데이터 요금제(종량제·테더링) 연결 시 자동 업데이트 확인과 업데이트 안내 창 표시를 건너뛰도록 개선했습니다(**도움말 → 업데이트 확인...** 수동 확인은 그대로 사용할 수 있습니다).
-- 정밀 터치패드 2손가락 부드러운 스크롤·핀치 확대/축소, 마우스 뒤로/앞으로 버튼 보기 기록 이동, `Ctrl+Tab`/`Ctrl+Shift+Tab` 탭 순환 및 탭 휠 클릭 닫기, 진단 표시줄 절전 모드 표기, 데이터 요금제 중 수동 업데이트 안내 문구를 추가했습니다.
-- 첫 화면 즐겨찾기 카드를 마우스로 드래그해 순서를 변경하고 저장할 수 있도록 지원하며, 즐겨찾기 메뉴에도 같은 순서를 반영합니다.
-- Windows 11 **최고의 전원 효율성** 전원 모드 감지 및 실시간 전원 상태 전환(`전원 · 성능` / `전원 · 절전` / `배터리 · 성능` / `배터리 · 절전` 및 절전 원인 툴팁), 상태 표시줄 확대/축소 `[ − ] [ % ] [ + ]` 벡터 아이콘 버튼 및 하단 그림자 없는 평면 입력창, 회색조 탭 닫기(`×`) 버튼, 화면에서 가장 많이 보이는 페이지 기준 단일 페이지 표기, 정상 창 종료 시 열려 있던 탭 정리(문서별 읽기 위치·비정상 종료/업데이트 복원은 유지)를 개선했습니다.
+- Added automatic detection of Windows battery saver and battery power states (preferring low-power GPUs, applying EcoQoS and lower concurrency to background workers, locking VSync, skipping next-page prefetch, relaxing scroll/zoom settle delays, and pausing Home previews when minimized). Behavior and performance on desktops and plugged-in laptops remain unchanged.
+- Skipped automatic update checks and update popup dialogs on metered or tethering connections (manual **Help → Check for Updates...** remains available).
+- Added Precision Touchpad two-finger smooth scrolling and pinch zoom, mouse Back/Forward history navigation, `Ctrl+Tab`/`Ctrl+Shift+Tab` tab cycling, middle-click tab closing, power-saver indicators in the diagnostics bar, and a manual-update notice on metered connections.
+- Added drag-and-drop reordering and persistence for Home Favorites cards, synced with the Favorites menu.
+- Added Windows 11 **Best Power Efficiency** mode detection and live 4-state power status transitions (AC/Battery × Performance/Power Saver with cause tooltips), flat vector `[ − ] [ % ] [ + ]` status-bar zoom controls without drop shadows, grayscale tab close (`×`) buttons, single most-visible-page numbering, and clearing open tabs on normal window close (preserving per-document reading positions and crash/update recovery).
 
-### 버그 수정
+### Fixed
 
-- 문서에서 찾기 입력창의 돋보기·지우기 아이콘이 아래로 치우치던 문제와 사이드바 헤더 정렬을 수정했습니다.
+- Fixed downward-shifted magnifying glass and clear icons inside the Find in Document input box and sidebar header alignment.
 
-### 성능 개선
+### Performance
 
-- Direct2D 렌더러 내부 `SceneCommand` 구조체의 멤버 정렬과 패딩을 정리해 메모리 배치 효율을 개선했습니다.
+- Reordered members and padding of the Direct2D renderer's internal `SceneCommand` struct for better memory layout efficiency.
 
 ## 1.41.7 - 2026-12-24
 
-### 개선
+### Improved
 
-- 첫 화면의 즐겨찾기·최근 파일 썸네일 카드에 마우스를 올릴 때 전체 파일 경로 툴팁이 표시되지 않도록 제거했습니다.
+- Removed full-path hover tooltips from Home screen Favorites and Recent Files thumbnail cards.
 
-### 버그 수정
+### Fixed
 
-- 확대 후 축소하거나 화면을 이동할 때 일부 영역만 먼저 표시되고 나머지가 잠시 비어 보이던 문제를 수정했습니다(백그라운드 선명화 아틀라스 요청 시점 수정, 부분 덧그리기 순서 수정, 전체 페이지 베이스 장면 유지 및 이동 여유 영역 확대).
+- Fixed partial blank areas temporarily appearing when panning or zooming out after zooming in (adjusted background sharp-atlas request timing, partial overlay ordering, full-page base scene retention, and larger pan margins).
 
 ## 1.41.6 - 2026-12-23
 
-### 새 기능
+### Added
 
-- 종료 시 열어 둔 탭·활성 탭·창 크기/위치와 문서별 마지막 읽은 페이지·배율·스크롤 위치·회전·두 장 보기 상태를 자동 저장하고 다음 실행에서 복원합니다. 닫은 탭 다시 열기(`Ctrl+Shift+T`)도 마지막 보기 상태를 함께 복원합니다.
-- 탐색기에서 문서를 더블클릭하면 이미 열려 있는 Leaflet 창에 새 탭으로 추가되며, **파일 → 새 창(`Ctrl+Shift+N`)**, 탭 우클릭 **새 창으로 탭 이동**, 탭을 바 밖으로 끌어 분리하기를 지원합니다.
-- 암호로 보호된 PDF 문서를 열 때 암호 입력 창을 띄워 열람할 수 있도록 지원합니다.
-- `.ai`·`.eps` 파일 열기와 **파일 열기** 다중 선택을 다시 지원합니다.
-- **도움말**에 **오픈소스 라이선스...**·**업데이트 확인...**·스크롤 가능한 상세 사용법(`F1`)을 추가하고, **환경설정**에 **PDF 기본 앱 / 브라우저 설정...** 대화상자를 복원했습니다(독립 실행판은 24시간 간격 자동 업데이트 확인 지원).
-- PDF 문서 내 페이지 이동 링크와 외부 웹/메일 링크 열기(`Ctrl+Click` 또는 손 도구 클릭), 더블클릭 단어 선택, 다단 문서를 지원하는 **읽기 순서로 복사(`Ctrl+Shift+C`)**를 추가했습니다.
-- 리더에서 바로 **선택 영역 하이라이트(`Ctrl+H`)**, **메모 추가(`Ctrl+M`)**, **주석 관리(`Ctrl+Shift+M`)**와 **책갈피 편집**(`Ctrl+B` 추가, 우클릭 이름 바꾸기·삭제·순서 이동·TXT 가져오기)을 지원합니다.
-- **도구** 메뉴에 **페이지 구성기(`Ctrl+Shift+P`, Fluent UI · 다중 PDF 병합·범위 분할 통합)**, **문서 OCR(`Ctrl+Shift+R`, 진행률·취소·엔진 선택)**, **PDF 압축**, **PDF → 이미지**, **이미지 → PDF**, **옵션 저장 / 이미지 PDF**를 추가했습니다.
-- PDF 편집기에 **저장(`Ctrl+S`)**, **여백 자르기**, **캔버스 크기/도련 설정**, **제본/접지 안내선**, **워터마크**, **글자 크기 포함 텍스트 수정**, **비정상 종료 시 편집본 복구**를 추가했습니다.
-- HWP/HWPX 열람 시 **파일 → PDF로 내보내기...**와 원본 파일 변경 자동 새로고침을 지원합니다.
+- Restored automatic persistence and reload of open tabs, active tab, window geometry, and per-document last read page, zoom, scroll position, rotation, and two-page view; Reopen Closed Tab (`Ctrl+Shift+T`) also restores the last view state.
+- Opening documents from File Explorer now adds a tab to the existing Leaflet window; added **File → New Window (`Ctrl+Shift+N`)**, **Move Tab to New Window** from the tab context menu, and dragging tabs outside the bar to tear them off.
+- Added password prompt support for opening password-protected PDF documents.
+- Restored `.ai` and `.eps` file opening and multi-file selection in **Open File**.
+- Added **Open Source Licenses...**, **Check for Updates...**, and a scrollable detailed user guide (`F1`) under **Help**, and restored **Default PDF App / Browser Settings...** under **Preferences** (standalone builds check for updates automatically every 24 hours).
+- Added internal PDF page links and external web/mailto links (`Ctrl+Click` or Hand tool), double-click word selection, and multi-column **Copy in reading order (`Ctrl+Shift+C`)**.
+- Added in-reader **Highlight selection (`Ctrl+H`)**, **Add note (`Ctrl+M`)**, **Annotation Manager (`Ctrl+Shift+M`)**, and **Bookmark editing** (`Ctrl+B` to add; right-click rename, delete, reorder, and TXT import).
+- Added **Page Organizer (`Ctrl+Shift+P`, Fluent UI with multi-PDF merge and range split)**, **Document OCR (`Ctrl+Shift+R`, progress, cancel, and engine choice)**, **Compress PDF**, **PDF → Images**, **Images → PDF**, and **Save Options / Image PDF** under **Tools**.
+- Added **Save (`Ctrl+S`)**, **Crop Margins**, **Canvas Size / Bleed**, **Binding / Fold Guides**, **Watermark**, **text editing with font size**, and **crash recovery for unsaved edits** in the PDF Editor.
+- Added **File → Export as PDF...** and automatic reload on source file change for HWP/HWPX viewing.
 
-### 버그 수정
+### Fixed
 
-- 실행 파일에 앱 아이콘 및 버전 리소스를 내장하고 설치 경로(`_internal/assets`)에서도 아이콘·라이선스 파일을 정확히 찾도록 수정해 작업 표시줄과 Alt+Tab에 기본 아이콘이 표시되던 문제를 해결했습니다.
-- 창 제목, 홈 화면 버전 표기, 정보 대화상자 등에서 내부 기술 문구를 제거해 깔끔한 제품명과 버전만 표시하도록 정리했습니다.
-- 홈 화면 미리보기와 GPU 장면 디스크 캐시를 실제로 저장·재사용하도록 연결했습니다.
-- 고해상도 포스터·문서에서 확대 후 프레젠테이션 모드(`F5`)에 진입하거나 나올 때 장면이 잘려 깨지거나 창 상태·배율·스크롤 위치가 어긋나던 문제를 수정했습니다.
+- Embedded the app icon and version resources into the executable and resolved icon/license paths under `_internal/assets`, fixing the default icon appearing on the taskbar and Alt+Tab.
+- Removed internal technical phrasing from the window title, Home version label, and About dialog to show clean product name and version only.
+- Wired Home preview and GPU scene disk cache persistence and reuse.
+- Fixed clipped/corrupted scenes and shifted window state, zoom, or scroll position when entering and exiting Presentation mode (`F5`) on high-resolution posters/documents.
 
-### 개선
+### Improved
 
-- 최근 파일 메뉴(최대 30개, 상위 폴더명 표시·목록 지우기), 즐겨찾기 메뉴(현재 파일 추가/제거), 탭 우클릭 메뉴(인쇄·오른쪽 탭 닫기·새 창으로 이동), `Alt+휠` 1% 미세 확대/축소, 홈 화면 없는 파일 제거 안내, 내장 모드 홈 기록 숨김을 복원했습니다.
-- 런타임에 사용하지 않는 `dxcompiler.dll`·`dxil.dll`, 미사용 레이아웃 ONNX 모델, 중복 패키지(`_path_packer`, 편집기 측 `numpy`)를 배포에서 제외해 설치 파일 용량을 대폭 줄였습니다.
-- 표시 언어 설정(한국어/English), Firefox PDF 기본 뷰어 정책 토글, 왼쪽 패널 **페이지 번호 목록**, **렌더링 진단 정보 복사**, 모니터 간 DPI 전환(`WM_DPICHANGED`) 개선을 추가했습니다.
-- **보기** 메뉴를 하위 그룹(**확대 / 축소**, **페이지 이동**, **페이지 배치 · 회전**, **마우스 도구**, **표시 및 렌더링**)으로 정리하고, **표시 색상** 메뉴 아이콘 추가 및 **도움말** 메뉴의 중복 **환경설정** 항목 제거, 첫 화면 카드의 별 아이콘 클릭 즐겨찾기 추가/해제를 지원합니다.
-- 다중 페이지 PDF에서 GPU 장면 디스크 캐시 키에 페이지 번호가 누락되던 문제를 수정했습니다.
+- Restored Recent Files menu (up to 30 items with parent folder display and clear list), Favorites menu (add/remove current file), tab context menu (print, close tabs to the right, move to new window), `Alt+Wheel` 1% fine zoom, missing-file removal prompt on Home, and hiding Home history in embedded mode.
+- Significantly reduced installer size by excluding unused `dxcompiler.dll`/`dxil.dll`, unused layout ONNX models, and duplicate packages (`_path_packer`, Editor-side `numpy`).
+- Added UI language setting (Korean/English), Firefox PDF default-viewer policy toggle, left-panel **Page Number List**, **Copy Render Diagnostics**, and improved cross-monitor DPI transitions (`WM_DPICHANGED`).
+- Reorganized **View** into submenus (**Zoom**, **Navigation**, **Page Layout & Rotation**, **Mouse Tools**, **Display & Rendering**), added a **Display Color** menu icon, removed duplicate **Preferences** from **Help**, and added clickable favorite stars on Home cards.
+- Fixed missing page numbers in the GPU scene disk cache key for multi-page PDFs.
 
 ## 1.41.5 - 2026-12-21
 
-### 새 기능
+### Added
 
-- Qt 6 보기 메뉴에 표시 색상 설정을 추가했습니다. 기본값은 문서에 따라이며 CMYK와 RGB를 직접 선택할 수도 있습니다.
-- Qt 6에서 PDF 페이지 관리, 텍스트 수정, 메모, 책갈피, 워터마크, 현재 페이지 OCR과 다른 이름으로 저장을 지원합니다. 실행 취소와 다시 실행은 원본 복사본을 기준으로 동작합니다.
-- 개발용 함수 검사기를 별도 Qt 6 프로세스로 실행하고 0.5초마다 측정 이벤트를 전달합니다. 실시간·누적 탭에서 모듈별 호출 트리, 함수별 통계, 타임라인과 메모리 사용량을 확인할 수 있습니다. 외부 연동용 AppWindow는 독립 Qt 6 창을 실행하며 기존 위젯 삽입 방식과 호환되지 않습니다.
-- 구형 바이너리 **한글(`.hwp`, HWP 5.x)** 문서 열람을 추가했습니다. 네이티브 Qt 6 GPU 리더 셸과 PyQt5 셸 모두에서 내장 `rhwp.exe` 엔진으로 `.hwp` 문서를 열어 읽기·검색·복사·인쇄·PDF 저장할 수 있습니다(원본 `.hwp` 파일은 변경되지 않는 읽기 전용).
+- Added Display Color settings to the Qt 6 View menu (default follows the document, with manual CMYK and RGB overrides).
+- Added PDF page management, text editing, notes, bookmarks, watermarks, current-page OCR, and Save As in Qt 6, with Undo/Redo operating from a copy of the original document.
+- Ran the development Function Inspector as a separate Qt 6 process updating every 0.5 seconds, with live/cumulative module call trees, per-function stats, timeline, and memory usage; external `AppWindow` integration launches a standalone Qt 6 window and is incompatible with legacy widget embedding.
+- Added read-only viewing for legacy binary **Hangul (`.hwp`, HWP 5.x)** documents via the bundled `rhwp.exe` engine across both the Native Qt 6 GPU reader shell and the PyQt5 shell (reading, search, copy, print, and PDF export without modifying the source `.hwp`).
 
-### 성능 개선
+### Performance
 
-- 네이티브 Qt 6 리더 셸에 독립 `mupdfcpp64.dll` 컨텍스트를 사용하는 **멀티 프로세스 CPU 래스터 워커 풀(`--raster-worker`, 기본 2~4개)**을 복원해 단일 뮤텍스 직렬화 병목을 제거하고, GPU 장면 컴파일의 병렬 전송·준비 워커(`--transfer-workers 2`)를 다시 활성화했습니다. 함수 검사기에는 `CPU Worker #0`, `CPU Worker #1`처럼 워커별 모듈과 타임라인 레인으로 분리 표시합니다.
-- 단일 페이지 CPU 래스터 및 선명 확대 렌더링을 워커 수만큼 가로 4밴드로 분할해 병렬 처리하고, 홈 화면 미리보기와 CPU 렌더 결과를 사이드바 1페이지 썸네일로 재사용해 중복 `썸네일 · p.1` 렌더링을 제거했으며, 홈 미리보기 큐를 파일 크기 내림차순(LPT)으로 정렬했습니다.
-- GPU 모드에서 첫 화면을 열 때 `장면 준비`와 함께 불필요하게 실행되던 `CPU 래스터` 요청을 제거했습니다(GPU 실패/폴백 시에만 실행).
+- Restored the **multi-process CPU raster worker pool (`--raster-worker`, default 2–4 workers)** with independent `mupdfcpp64.dll` contexts in the Native Qt 6 reader shell to remove the single-mutex serialization bottleneck, and re-enabled parallel GPU scene transfer/preparation workers (`--transfer-workers 2`). Function Inspector shows per-worker modules and timeline lanes (e.g., `CPU Worker #0`, `CPU Worker #1`).
+- Split single-page CPU rasterization and crisp-zoom rendering into 4 horizontal bands across workers, reused Home previews and CPU renders as the sidebar page-1 thumbnail to avoid duplicate page-1 rendering, and scheduled the Home preview queue largest-first (LPT).
+- Removed unnecessary initial CPU raster requests running alongside scene preparation in GPU mode (now triggered only on GPU failure/fallback).
 
-### 오류 수정
+### Fixed
 
-- 네이티브 Qt 6 리더 셸의 왼쪽 썸네일 목록 항목 간 여백(`4px`)과 내부 패딩을 기존 디자인과 동일하게 맞췄습니다.
-- 프로그램 설치·업데이트 또는 Windows 세션 종료 과정에 Leaflet이 닫힐 때 GPU 세션 잠금이 남아 다음 실행에서 GPU 렌더링 실패로 오인하던 문제를 수정했습니다.
+- Matched sidebar thumbnail item spacing (`4px`) and internal padding in the Native Qt 6 reader shell to the previous design.
+- Fixed a stale GPU session lock remaining after Leaflet closed during installation, updates, or Windows session shutdown, which previously caused false GPU rendering failure notices on the next launch.
 
 ## 1.41.4 - 2026-12-17
 
-### 새 기능
+### Added
 
-- **다른 이름으로 저장**의 저장 옵션에 **그림으로 저장 (텍스트·개체 편집 불가)** 옵션을 추가했습니다. 150·200·300 DPI 해상도를 선택해 모든 페이지를 평면 이미지 PDF로 저장할 수 있으며, 새 파일로 저장하면 열려 있는 편집 가능한 문서는 그대로 유지됩니다.
-- 네이티브 Qt 6 GPU 리더 셸에 **환경설정(`Ctrl+,`)** 대화상자, **연속 스크롤 / 페이지별 보기 전환(`보기 → 페이지 넘김 방식` 및 리본 전환 버튼)**, **오버프린트(Overprint) 미리보기 포함 통합 인쇄(`Ctrl+P`)** 대화상자, **PDF 편집기 바로 전환(`Ctrl+E` · 홈 `편집기 열기`)**, 상태 표시줄 **페이지 번호 직접 입력 이동(`Ctrl+G`)** 및 백그라운드 비활성 스모크 실행 지원을 추가했습니다.
+- Added **Save as Image PDF (non-editable)** to Save Options in **Save As**, with 150/200/300 DPI choices to export all pages as flat image PDFs while keeping the open editable document intact when saving to a new file.
+- Added **Preferences (`Ctrl+,`)**, **Continuous scroll / Single-page view switching** (`View → Page Display` and ribbon toggle), **Integrated Print Preview with Overprint preview (`Ctrl+P`)**, **direct PDF Editor switching (`Ctrl+E` / Home "Open Editor")**, status-bar **direct page jump (`Ctrl+G`)**, and background headless smoke-launch support to the Native Qt 6 GPU reader shell.
 
-### 오류 수정
+### Fixed
 
-- DX12 GPU 장면 임포트의 경로 세그먼트 상한(524,288)과 페이지 이미지 메모리 상한(64 MiB)을 확대하고 초과 단색 채우기를 자동 분할하며, 고배율 확대 시 가시 영역(`--viewport`)을 부분 재컴파일해 선명화하도록 개선했습니다.
-- 네이티브 Qt 6 GPU 셸(`native/qt_shell`)의 GPU 장면 임포트와 CPU 폴백·확대 렌더링 오류를 수정했습니다.
-  - GPU 장면 워커 결과 파서의 64바이트 `LFSW` 헤더 오프셋(`Invalid LFDC header`) 및 `LFZ1` 청크·LZ4 압축 이미지 임포트(`spdf_d2d_import_packed_rust_scene`)를 지원하고, 실패 시 정확한 HRESULT/DX12 미지원 사유를 표시합니다.
-  - CMYK/ICC 색상 관리 문서와 휘도(Luminosity) 소프트 마스크가 포함된 PDF도 DX12 GPU 장면으로 바로 임포트되도록 색상·CMYK 환경 변수(`LEAFLET_DX12_COLOR_IMPORT`·`LEAFLET_DX12_CMYK`·`LEAFLET_CMYK_PAGE`)와 65×65×65 3D LUT(`spdf_d2d_set_luminosity_lut`) 업로드를 적용했습니다.
-  - 페이지가 CPU 폴백으로 전환되거나 보이는 페이지에 CPU 폴백이 포함될 때 탭 제목 배지(`CPU` / `CPU+GPU`)가 실제 렌더링 경로와 일치하도록 동기화했습니다.
-  - CPU 렌더링 및 CPU 폴백 페이지에서 확대 시 전체 페이지 저해상도 비트맵에 머무르지 않고, `leaflet_pdf_render_clip_bgra`로 화면에 보이는 영역만 최대 3200% 배율까지 고해상도로 다시 렌더링하도록 개선했습니다.
-  - 여러 탭을 빠르게 오갈 때 숨겨진 탭의 DX12 표면과 대기 작업을 세대별로 즉시 정리해 화면 멈춤 현상을 수정했고, 확대 시 왼쪽 썸네일 패널에 파란색 현재 보기 영역 상자(클릭·드래그 이동 지원)를 복원했습니다.
-- 고해상도 화면에서 3200% 확대 시 DX12 배율 제한으로 CPU 렌더링으로 전환되는 문제를 수정했습니다. GPU 오류로 CPU 렌더링으로 전환할 때 화면을 다시 구성해 확대·축소 결과가 표시되도록 했습니다.
-- DX12에서 큰 내부 좌표를 사용하는 PDF의 선을 페이지 좌표로 변환한 뒤 검사하도록 수정했습니다.
-- 인쇄 미리보기 및 실제 인쇄 시 `QPrinter::pageRect` 여백 오프셋이 `QPainter` 원점에 이중 적용되어 페이지가 우측 하단으로 밀리던 문제를 수정했습니다.
+- Raised DX12 GPU scene import limits for path segments (`524,288`) and page image memory (`64 MiB`) with automatic splitting of oversized solid fills, and added partial viewport recompilation (`--viewport`) for crisp high-zoom rendering.
+- Fixed GPU scene import, CPU fallback, and zoom rendering issues in the Native Qt 6 GPU shell (`native/qt_shell`):
+  - Supported the 64-byte `LFSW` header offset (`Invalid LFDC header`) and `LFZ1` chunk / LZ4-compressed image imports (`spdf_d2d_import_packed_rust_scene`) in the GPU scene worker parser, showing exact HRESULT / DX12 unsupported reasons on failure.
+  - Applied color/CMYK environment settings (`LEAFLET_DX12_COLOR_IMPORT`, `LEAFLET_DX12_CMYK`, `LEAFLET_CMYK_PAGE`) and 65×65×65 3D LUT upload (`spdf_d2d_set_luminosity_lut`) so CMYK/ICC color-managed PDFs and Luminosity soft masks import directly into DX12 GPU scenes.
+  - Synced tab title badges (`CPU` / `CPU+GPU`) with the actual rendering path whenever a page falls back to CPU or visible pages include CPU fallback.
+  - Upgraded CPU rendering and CPU fallback zoom rendering to re-render only the visible viewport up to 3200% via `leaflet_pdf_render_clip_bgra` instead of staying on a low-resolution full-page bitmap.
+  - Immediately released DX12 surfaces and pending work per generation for hidden tabs during rapid tab switching to stop freezes, and restored the blue viewport indicator box on the left thumbnail panel (supporting click/drag navigation).
+- Fixed 3200% zooming on high-resolution displays triggering CPU fallback due to the DX12 scale limit, and forced a relayout when falling back from GPU to CPU so zoom results display properly.
+- Fixed DX12 line inspection on PDFs with large internal coordinates to transform lines into page coordinates first.
+- Fixed `QPrinter::pageRect` margin offsets being double-applied to the `QPainter` origin during print preview and actual printing, which shifted pages toward the bottom right.
 
-### 개선
+### Improved
 
-- HWPX 미리보기 엔진(`rhwp.exe`)을 `native-skia`와 `pdf-import` 등 미사용 기능을 제외한 슬림 빌드로 전환해 실행 파일 용량을 `74.2 MB → 20.5 MB`로 줄이고, 설치 파일에서 미사용 PyQt5 모듈·플러그인과 디버그 심볼(`.pdb`)을 제외해 배포 용량을 절감했습니다.
-- 개발 실행기(`run.py`, `run.pyw`, `run_profile.pyw`, `--native-qt`)에 PyQt와 Python UI 레이어 없이 동작하는 네이티브 C++ Qt 6 + DirectX 12 GPU 리더 셸(`native/qt_shell`)을 추가하고 기본 실행으로 연결했습니다(`--pyqt`로 기존 UI 전환 가능).
-  - 프레임리스 창 + 통합 캡션 탭바(`WindowChrome`) 및 상단 메뉴바(`파일`·`편집`·`보기`·`도움말`), 컴팩트 리본 툴바(`다크 모드` 토글·좌/우 회전·찾기·즐겨찾기·왼쪽 패널 드롭다운·확대/축소·폭 맞춤·쪽 맞춤·두 장 보기·프레젠테이션·전체화면), 폭 맞춤·상하 여백 최소화 썸네일 패널과 사이드바 헤더/검색 패널(`페이지 미리보기`·`책갈피`·`문서에서 찾기`), 홈 화면(`~/.spdf.json` 첫 페이지 미리보기 카드·여유로운 카드 간격·최근 파일·즐겨찾기), 고해상도 순수 벡터 Fluent 아이콘과 라이트/다크 4종 테마(문서 포함/제외), 상태바 배율 스핀박스(`25%`~`3200%`) 및 렌더링 진단(경로·폴백 사유 툴팁), 첫 화면 자동 폭 맞춤, 일원화된 창 단축키(`Ctrl+O/F/W/C/A/=/−/0/9/1`, `Ctrl+[/]`, `F3/F5/F11`, `PgUp/PgDown`), GPU 문서 야간 모드, HWPX 미리보기(`rhwp.exe`) 등 기존 PyQt5 리더의 UI/UX를 동일하게 지원합니다.
-- 개발 실행기에 PyQt 없이 PDF를 열고 페이지를 이동하거나 확대할 수 있는 Qt Quick 읽기 모드(`--qt`)를 추가했습니다.
+- Switched the HWPX preview engine (`rhwp.exe`) to a slim build excluding unused `native-skia` and `pdf-import` features (`74.2 MB → 20.5 MB`), and excluded unused PyQt5 modules, plugins, and debug symbols (`.pdb`) from the installer to save distribution space.
+- Added the Native C++ Qt 6 + DirectX 12 GPU reader shell (`native/qt_shell`) without PyQt or a Python UI layer and wired it as the default launcher (`run.py`, `run.pyw`, `run_profile.pyw`, `--native-qt`; `--pyqt` switches back to the legacy UI).
+  - Matches the legacy PyQt5 reader UI/UX: frameless window with unified caption tab bar (`WindowChrome`), menu bar (`File`, `Edit`, `View`, `Help`), compact ribbon toolbar (dark mode toggle, rotate left/right, Find, Favorites, left-panel dropdown, zoom, fit width, fit page, two-page view, presentation, fullscreen), fit-width tightly spaced thumbnail panel with sidebar header and search panel (Page Previews, Bookmarks, Find in Document), Home screen (`~/.spdf.json` first-page preview cards, generous card spacing, recent files, favorites), high-DPI pure-vector Fluent icons, 4 light/dark themes (with or without documents), zoom spinbox (`25%`–`3200%`) and rendering diagnostics (path and fallback-reason tooltips) in the status bar, automatic initial fit-width, unified shortcuts (`Ctrl+O/F/W/C/A/=/−/0/9/1`, `Ctrl+[/]`, `F3/F5/F11`, `PgUp/PgDown`), GPU document night mode, and HWPX preview (`rhwp.exe`).
+- Added a Qt Quick reading mode (`--qt`) to the dev launcher to open PDFs, navigate pages, and zoom without PyQt.
 
-### 성능 개선
+### Performance
 
-- 변경되지 않은 PDF의 비공개 복사본을 벡터 워커가 재사용합니다. 같은 페이지를 확대하는 동안 새 화면이 준비될 때까지 이전 화면을 유지합니다.
+- Reused private copies of unchanged PDFs in the vector worker, keeping the previous view visible while zooming the same page until the new view is ready.
+- Moved final DX12 command submission, presentation, and GPU completion waits to a dedicated thread, coalescing queued repaint requests into one.
+- Temporarily paused thumbnail and nearby-page prefetching while zooming, prioritizing visible tiles and refinement work first.
+- Moved last reading position and update recovery writes out of process, reducing redundant position saves and Home refreshes when closing the last tab.
+- Deferred PDF engine and Editor loading when opening an empty window, and loaded HWPX and OCR modules only when used.
 
-- DX12 화면의 최종 명령 제출과 화면 표시, GPU 완료 대기를 별도 스레드로 옮겼습니다. 처리 중 들어온 화면 갱신 요청은 하나로 합칩니다.
+### Other
 
-- 확대·축소 중에는 썸네일과 주변 페이지 미리 읽기를 잠시 보류하고, 현재 화면에 필요한 타일과 선명화 작업을 우선 처리합니다.
-
-- 마지막 읽기 위치와 업데이트 복구 파일을 별도 프로세스에서 저장합니다. 마지막 탭을 닫을 때 중복된 위치 저장과 홈 화면 갱신을 줄였습니다.
-
-- 빈 창을 열 때 PDF 엔진과 편집기 로딩을 미루고, HWPX와 OCR 관련 모듈은 해당 기능을 사용할 때 불러오도록 변경했습니다.
-
-### 기타
-
-- 개발용 실행기에 `--adaptive-lod` 옵션을 추가했습니다. DX12에서 화면 이동 중 작은 직사각형의 그리기를 생략하고 정지 후 원본 정밀도로 복원하는 실험입니다. 기본 설정은 꺼짐입니다.
+- Added an experimental `--adaptive-lod` option to the dev launcher to skip drawing small rectangles in DX12 while panning and restore full detail when stopped (off by default).
 
 ## 1.41.3 - 2026-12-14
 
@@ -210,10 +211,10 @@
 
 ## 1.41.2 - 2026-12-13
 
-### 버그 수정
+### Fixed
 
-- 설치 바로가기에서 지정한 읽기·편집 모드를 Qt 6에서 올바르게 인식하도록 수정했습니다.
-- OCR에서 한 줄의 단어 간격을 두 단으로 오인해 글자가 중복되거나 두 단 문서 하단이 누락되는 문제를 수정했습니다.
+- Fixed Qt 6 recognizing reading/edit mode requested by installer shortcuts.
+- Fixed OCR misinterpreting wide word spaces within a line as two columns, duplicating text or dropping the bottom of two-column documents.
 
 - Fixed a crash during GPU refinement when zooming into complex PDFs.
 - Added transparent taskbar icons for light and dark themes in the Store package.
@@ -221,7 +222,7 @@
 
 ## 1.41.1 - 2026-12-10
 
-### 개선
+### Improved
 
 - Probe optional DirectStorage support on startup and restore cached GPU vectors and sharp tiles directly to GPU resources when available.
 - Run reader page layout, pointer mapping, zoom animation, and visible tile planning in Rust.
@@ -231,7 +232,7 @@
 - Complete the native DX12 compute pipeline with two-pass compact atomic binning, page-resident GPU scene reuse, spatial cell grids with analytic antialiasing, strokes, hairlines (including dashed hairlines), rotated/affine views, gradient meshes, patterns, premultiplied/backdrop bitmaps, non-separable blend modes (12..15), opacity groups, alpha masks, Luminosity 3D LUT soft masks, and backdrop-recovery blend groups (`COVERAGE`), while skipping upfront D2D COM resource creation on DX12 hardware.
 - Replace the `Reader`/`Edit` tab prefix with the PDF's detected native color space and renderer badge by default (`[RGB/GPU]`, `[CMYK/GPU]`), with configurable `Tab status label` choices in View and Preferences.
 
-### 버그 수정
+### Fixed
 
 - Show module, function and timeline views inside the existing live and cumulative profiler tabs, including elapsed time for pending and completed sharp rendering.
 - Keep the selected profiler sort column and direction when new measurements arrive.
@@ -244,7 +245,7 @@
 - Expose internal native scene worker lanes (`CPU Worker #0..#3` scene preparation and path bounds) in the development profiler without double-counting.
 - Fix D3D12 graphics/copy queue synchronization and in-flight tile/atlas lifetime hazards that caused `DXGI_ERROR_DEVICE_REMOVED` freezes during repeated zoom.
 
-### 성능 개선
+### Performance
 
 - Reuse sharp GPU tiles when returning to the same zoom and location within the reader's retention budget.
 - Use one application-wide Qt event filter for translation, title bars, and reader input across all windows.
@@ -257,11 +258,11 @@
 
 ## 1.41.0 - 2026-12-07
 
-### 새 기능
+### Added
 
 - Add an overprint tab to print preview and an RGB or CMYK proof setting for the CPU renderer.
 
-### 개선
+### Improved
 
 - Click Leaflet next to the tabs to go home while keeping documents open.
 - Use distinct thumbnail badge colors for PDF, AI, EPS, and HWPX in Windows Explorer.
@@ -269,7 +270,7 @@
 - Mark pages containing matches in yellow on the search thumbnail scrollbar. Offer OCR search when a PDF has no searchable text.
 - Start new disk caches at 1 GiB and index the cache schema and eviction order.
 
-### 성능 개선
+### Performance
 
 - Plan nearby page prefetch in Rust and size the background worker pool by CPU availability and RAM.
 - Skip distant strokes and glyphs before compiling the high-zoom region.
@@ -277,40 +278,40 @@
 - Save the worker limit on first launch so subsequent sessions reuse the same ceiling.
 - Bypass the document render disk cache when running Leaflet from source.
 
-### 버그 수정
+### Fixed
 
 - Restore the renderer and cache options in the Microsoft Store build.
 
-### 기타
+### Other
 
 - Show the shortest and longest calls in the development function inspector.
 
 ## 1.40.4 - 2026-12-05
 
-### 개선
+### Improved
 
 - Label the RAM and disk cache settings by storage type in the renderer menu.
 - Turn off the optional CPU preview before the first GPU frame by default.
 
-### 성능 개선
+### Performance
 
 - When panning at the same zoom, render a newly exposed strip in one pass when it fits within the GPU tile budget, reducing repeated blending.
 - Let GPU work for newly visible areas take priority over preparing the area outside the screen.
 
-### 기타
+### Other
 
 - The development function inspector shows one-second samples and cumulative timings on separate tabs.
 - The development function inspector shows the current RAM and GPU memory usage of the Leaflet process.
 
 ## 1.40.3 - 2026-12-05
 
-### 개선
+### Improved
 
 - Keep file history and reading positions private to the standalone app. The thumbnail panel scrolls with the mouse wheel and has no visible scrollbar.
 - PDF thumbnails show a red Leaflet badge. GPU zoom prioritizes visible tiles and applies completed work while panning.
 - Open search with Ctrl+F or from the ribbon’s Left Panel menu. Matching page thumbnails show red outlines around the results.
 
-### 성능 개선
+### Performance
 
 - Panning at the same zoom reuses sharp overlapping GPU pixels while newly exposed areas fill in.
 - Render search thumbnails at a smaller size and reuse the same CPU worker for the document.
@@ -324,7 +325,7 @@
 
 ## 1.40.2 - 2026-12-03
 
-### 성능 개선
+### Performance
 
 - Check for unsaved recovery copies only in the editor to reduce reader startup delays.
 - Render sidebar thumbnails for unchanged PDFs in a background process so they do not interrupt scrolling or zooming.
@@ -333,30 +334,30 @@
 - Start preparing higher-resolution images for the visible area as soon as zoom settles. When panning at the same zoom, copy overlapping areas of the previous GPU frame in larger blocks.
 - Reduce GPU preparation time for grouped artwork by preparing fill geometry only for paths drawn with a solid fill.
 
-### 개선
+### Improved
 
 - Show PDF thumbnails on the Windows desktop and in File Explorer, with a small Leaflet icon in the lower-right corner.
 - Let Windows 11 choose from multiple sizes for Store document icons, including the original 256×256 images.
 
-### 버그 수정
+### Fixed
 
 - Keep the renderer status current after switching back to GPU rendering following zoom or panning.
 
 ## 1.40.1 - 2026-12-02
 
-### 새 기능
+### Added
 
 - Open HWPX documents in the standard Reader view and save body or table-cell text changes in Editor mode.
 - Report pages that could not be rendered on the GPU from the renderer menu.
 
-### 개선
+### Improved
 
 - Use larger Store file-association icons for clearer PDF, AI, EPS and HWPX icons on high-DPI screens.
 - Open Annotation Manager automatically for HWPX files containing memos. Edit existing memos or add a memo to selected text in Reader and Editor modes.
 - Show a short progress message and a small spinner at the bottom left when opening a document or preparing a newly selected page for GPU rendering.
 - Keep the rendering label stable when switching away from a PDF tab.
 
-### 성능 개선
+### Performance
 
 - Save changes to existing HWPX memo text without rebuilding the document preview.
 - Keep text and lines sharp while zooming PDFs with GPU rendering, using direct vector drawing on larger pages when recent frames show enough headroom.
@@ -367,7 +368,7 @@
 - Prepare zoomed pages with complex transparency faster by reducing temporary GPU copies.
 - Apply curved clip boundaries directly on the GPU during zoom updates, reducing temporary surfaces.
 
-### 버그 수정
+### Fixed
 
 - Locate HWPX memos attached to empty table cells or repeated text.
 - Preserve stored line layout for HWPX text when adding memos and show memo pages and attached text in Annotation Manager.
@@ -376,23 +377,23 @@
 
 ## 1.39.6 - 2026-11-30
 
-### 개선
+### Improved
 
 - Remove the reader system tray option so the app exits when its last window closes.
 
-### 성능 개선
+### Performance
 
 - Display zoomed illustrations with overlapping transparency effects faster while preserving their edge colors.
 
 ## 1.39.5 - 2026-11-30
 
-### 버그 수정
+### Fixed
 
 - Keep dense transparency groups on the GPU instead of rasterizing them on the CPU.
 
 - Keep the GPU preview during wide zoom changes and switch to a complete sharp frame to prevent flashes of white or purple in some PDFs with transparency.
 
-### 성능 개선
+### Performance
 
 - Add opt-in early GPU uploads and geometry group preparation, overlapping resource creation with scene preparation.
 
@@ -413,11 +414,11 @@
 
 ## 1.39.3 - 2026-11-20
 
-### 개선
+### Improved
 
 - Click the left panel title to switch between page thumbnails and a compact page list.
 
-### 성능 개선
+### Performance
 
 - Reuse a finished GPU view when returning to a recent zoomed area, preventing a color shift from a temporary CPU frame.
 - Keep previously viewed zoomed areas in compressed memory so revisiting them can reuse the prepared drawing data.
@@ -430,7 +431,7 @@
 - Keep useful GPU refinement running while scrolling and display completed tiles at their new positions to reduce blurry updates in complex documents.
 - Prepare a wider margin around zoomed viewports and refresh it before scrolling exposes a gap. Reuse partially covered tiles and redraw only newly exposed strips, retaining the existing GPU cache memory limit.
 
-### 버그 수정
+### Fixed
 
 - Fix clipped highlights and rings in PDFs that extend radial gradients past their outer edge.
 - Preserve the original transparency color space when preparing pages for GPU rendering.
@@ -438,41 +439,41 @@
 
 ## 1.39.2 - 2026-11-17
 
-### 개선
+### Improved
 
 - Show first-page PDF preview cards on the home screen, with columns adapting to window width. Stack Favorites and Recent in one scroll area; show up to two favorite rows (one on short windows) with an expansion button. Keep the latest 30 recent files.
 - Reuse home thumbnails across launches within the shared disk-cache budget. Scene-cache Off still retains up to 16 MB of thumbnails. Remove thumbnails when files leave both Recent and Favorites; prepare visible previews outside the GUI process with bounded RAM.
 - Label GPU scenes containing ordinary images or masks as GPU rendering. Reserve CPU+GPU rendering for actual CPU-rasterized regions, and clarify GPU image drawing, color conversion, and mask composition in the responsibility tooltip.
 
-### 성능 개선
+### Performance
 
 - Restore saved home thumbnails together without launching the PDF engine, reducing delayed, sequential card updates after restarting.
 - Use GPU preparation for supported ICC/CMYK image color conversion and alpha masks. Render independent vector patterns with a retained GPU pattern instead of duplicating cell commands. Keep bounded decoding and regional fallbacks.
 - Keep eligible JPEG images, including small previews, compressed through page preparation and caching, and use GPU-assisted YCbCr display. Reuse native-resolution scenes across zoom levels without preparing them again.
 - Prepare up to four nearby vector pages concurrently with short-lived native workers. Cache completed scenes in RAM, prioritize the visible page, and limit ongoing work by available memory.
 
-### 기타
+### Other
 
 - Add `run_cpu.py` for local comparisons. Open a fresh Reader process using CPU rendering without changing saved renderer preferences or joining the resident tray process.
 
 ## 1.39.1 - 2026-11-08
 
-### 개선
+### Improved
 
 - Increase recent-file history from 10 to 50 entries on the home screen and in the Recent Files menu.
 
-### 성능 개선
+### Performance
 
 - Plan mask backdrop inputs only at scope closure, avoiding simultaneous reservation across nested masks and reducing unused temporary GPU storage.
 - Reduce repeated GPU preparation and transparency-effect setup while zooming and panning complex pages. Skip larger off-screen vector ranges during sharp rendering. Release idle pixel buffers and scene resources when no longer needed.
 
 ## 1.39.0 - 2026-11-06
 
-### 새 기능
+### Added
 
 - Offer include/exclude document choices directly under View → Dark mode. Document colors follow the app theme and the ribbon moon remembers inclusion. Darken bright paper and lighten text while preserving pictures and already-dark areas when possible, without changing the PDF file.
 
-### 개선
+### Improved
 
 - Prepare nearby vector pages according to scene sizes and available memory, without fixed page-count limits. Keep recent scenes ready and archive displaced scenes with background LZ4 compression in RAM, restoring them without disk access or PDF recompilation. Clear stale scenes on edits, close and memory pressure.
 - Right-click the moon to choose document inclusion. Remove accidental command-bar hiding from the default context menu; toggle the command bar with its checkbox in View.
@@ -484,11 +485,11 @@
 
 ## 1.38.0 - 2026-11-05
 
-### 새 기능
+### Added
 
 - Copy selected text or the current page in AI-assisted reading order (Ctrl+Shift+C). Analysis runs locally and releases its model memory when finished.
 
-### 개선
+### Improved
 
 - Switch CPU/GPU display immediately from the View menu, preserving the current document, zoom, reading position and unsaved changes.
 - Add display renderer selection and a vector page cache limit to the View menu. Retain recently viewed GPU drawing resources and prepare nearby pages without creating page-image caches.
@@ -509,7 +510,7 @@
 
 - Update the PDF engine, image processing, OCR and packaging libraries.
 
-### 버그 수정
+### Fixed
 
 - Avoid rendering complex illustrations twice after zooming while higher-resolution images are still being prepared.
 - Fix release packaging tests on Windows accounts with short temporary-directory paths.
@@ -520,31 +521,31 @@
 
 ## 1.37.5 - 2026-11-03
 
-### 개선
+### Improved
 
 - Simplify the rendering status tooltip to show only the work handled by the CPU and GPU.
 
-### 기타
+### Other
 
 - Organize repository tools and detailed documentation by purpose, and simplify the English and Korean landing pages.
 
 ## 1.37.4 - 2026-11-02
 
-### 개선
+### Improved
 
 - Raise the document zoom limit to 3200%, including percentage input and saved reading positions, while keeping high-zoom rendering memory bounded.
 
-### 성능 개선
+### Performance
 
 - Keep the document view responsive while receiving prepared GPU pages, and reduce temporary pixel memory when displaying CPU-rendered tiles.
 
-### 버그 수정
+### Fixed
 
 - Fix two-finger touchpad scrolling losing diagonal movement in document and artboard views, and prevent diagonal movement at page edges from turning pages unexpectedly.
 
 ## 1.37.3 - 2026-11-01
 
-### 성능 개선
+### Performance
 
 - Prepare complex PDF pages faster when opening documents and switching pages.
 - Reduce memory use when viewing PDFs, including page previews and thumbnails.
@@ -552,7 +553,7 @@
 
 Some illustrations may show slight differences in colors or edges. Use CPU mode when you need to check the exact appearance.
 
-### 버그 수정
+### Fixed
 
 - Fix GPU-rendered pages containing ordinary images being incorrectly labeled CPU+GPU.
 - Fix GPU display falling back to CPU when a development launch uses another Python environment's PDF libraries.
@@ -561,19 +562,19 @@ Some illustrations may show slight differences in colors or edges. Use CPU mode 
 
 ## 1.37.2 - 2026-10-28
 
-### 개선
+### Improved
 
 - Use a dedicated left-sidebar icon for the panel button so its purpose stays clear, including when the panel is hidden.
 
 ## 1.37.1 - 2026-10-26
 
-### 개선
+### Improved
 
 - Pan the reader and editor document views horizontally and vertically by holding the middle mouse button and dragging, while keeping the selected tool and existing selection.
 - Exclude files in temporary folders, including Outlook attachment caches, from Recent Files and filter existing temporary entries from the home page and menu.
 - Name the main Start menu and desktop shortcuts simply Leaflet.
 
-### 성능 개선
+### Performance
 
 - Keep high-zoom GPU image storage bounded by preparing only the visible image regions and up to one screen of margin on each side. Text and paths remain vector; approaching the prepared boundary starts replacement early, with a bounded area on large displays.
 - Release intermediate color/mask images as each alpha scope is combined during extraction, lowering preparation memory and keeping more source densities within the existing GPU image budget.
@@ -585,48 +586,48 @@ Some illustrations may show slight differences in colors or edges. Use CPU mode 
 
 ## 1.37.0 - 2026-10-21
 
-### 새 기능
+### Added
 
 - Manage document annotations in a separate window: search notes, highlighted text and authors, filter by type, navigate to their locations, edit comments and delete annotations. Keep saving and undo/redo connected to the original document.
 - Add magnetic image/object placement against page and peer edges/centers, with visible alignment guides and a toolbar/property toggle. Hold Ctrl to move freely while retaining guides; keep Shift axis locking and single-step undo.
 
-### 성능 개선
+### Performance
 
 - Improve GPU rendering of complex PDF pages by reducing intermediate transparency, clipping and mask composition work. Keep text and vectors at full display resolution; antialiased effect edges may differ slightly.
 - Reduce GPU scene preparation overhead and memory use on complex pages.
 
-### 개선
+### Improved
 
 - Close the left thumbnail/bookmark panel directly with its header's X button.
 
 ## 1.36.0 - 2026-10-15
 
-### 새 기능
+### Added
 
 - Add an editor artboard overview with multiple PDF pages on one canvas, zooming, panning and view-only page arrangement. Double-click a page to return to precise editing; keep PDF coordinates and page order unchanged.
 
-### 개선
+### Improved
 
 - Enable highlights and notes in reader mode, with Save writing them into the original PDF and Save As creating a PDF copy. Preserve annotation undo/redo and prompt before closing or switching to the editor with unsaved changes.
 
-### 버그 수정
+### Fixed
 
 - Add an Illustrator-compatible PDF save checkbox, enabled by default, to remove outdated Illustrator editing data and prevent old pages or content from returning. Uncheck it to preserve existing Illustrator data; original AI layer/effect editing is not reproduced.
 
 ## 1.35.1 - 2026-10-09
 
-### 성능 개선
+### Performance
 
 - Improve zoom responsiveness on complex GPU-rendered pages and progressively restore sharp detail after zooming stops.
 - Reuse rendered results across zoom levels and pans, adjusting the GPU cache to available memory to reduce repeated rendering.
 
-### 기타
+### Other
 
 - Recommend Microsoft Store for the stable version in both READMEs.
 
 ## 1.35.0 - 2026-10-08
 
-### 개선
+### Improved
 
 - Choose whether to remove document metadata and Leaflet object re-editing information when saving as PDF. Both options are off by default and preserve visible content.
 - Bundle source, dependency-source directions and checksums into one release-files ZIP, and stop creating sPDF-named installer and executable aliases.
@@ -635,31 +636,31 @@ Some illustrations may show slight differences in colors or edges. Use CPU mode 
 - Highlight editable objects on hover and resize selections with eight handles, image aspect locking and Shift-constrained movement. Organize position and size controls in the right properties panel.
 - Delete selected objects with Delete, move them with arrow keys, cancel or clear selections with Esc, and hold Space to pan temporarily while keeping the editing state.
 
-### 성능 개선
+### Performance
 
 - Open files faster when the reader is resident by forwarding launches before GUI initialization and reducing repeated interface translation during tab creation.
 - Reduce installer and MSIX size by omitting unused video libraries, AVIF codecs, Qt web-display components and unused Qt translations while preserving GPU rendering, supported image imports and OCR process isolation.
 
 ## 1.34.8 - 2026-10-07
 
-### 개선
+### Improved
 
 - Select multiple files in the Open dialog and open each in its own tab, reusing existing tabs for already-open files.
 
-### 버그 수정
+### Fixed
 
 - Ask before removing files that cannot be opened from Recent Files and Favorites, without deleting the original file.
 - Refresh the entire window, including the title bar and child surfaces, after monitor scaling changes and window dragging ends.
 
 ## 1.34.7 - 2026-10-06
 
-### 새 기능
+### Added
 
 - Reopen closed documents with Ctrl+Shift+T, restoring their page and zoom.
 - Move a tab to a new window from its context menu while preserving edits.
 - Drag tabs out into new windows or into another window's tab strip, with insertion markers and Escape cancellation.
 
-### 버그 수정
+### Fixed
 
 - Remove temporary backups after successful saves and automatically remove Windows save-lock files when saving ends.
 - Fix false text-box overflow errors when replacing text that fits the original line box.
@@ -670,26 +671,26 @@ Some illustrations may show slight differences in colors or edges. Use CPU mode 
 
 ## 1.34.5 - 2026-09-30
 
-### 버그 수정
+### Fixed
 
 - Keep filled text without font outlines on the GPU by rendering the original text to transparent images and refreshing their resolution when zooming.
 
 ## 1.34.4 - 2026-09-29
 
-### 버그 수정
+### Fixed
 
 - Keep pages with empty font glyphs on the GPU, preserving empty text clipping and visible text.
 
 ## 1.34.3 - 2026-09-29
 
-### 성능 개선
+### Performance
 
 - Prepare nearby pages in the direction of travel and pause background work when the current page or available memory needs priority.
 - Reuse prepared vector scenes across zoom changes while refining image resolution separately.
 
 ## 1.34.2 - 2026-09-29
 
-### 성능 개선
+### Performance
 
 - Adjust rendering caches to available RAM and GPU memory, and prepare nearby pages in a low-priority background process while idle.
 - Reuse GPU-rendered complex pages at the same scale to reduce repeated mask and transparency processing while scrolling. Very large or rotated pages retain direct rendering.
@@ -697,19 +698,19 @@ Some illustrations may show slight differences in colors or edges. Use CPU mode 
 
 ## 1.34.1 - 2026-09-28
 
-### 개선
+### Improved
 
 - Render more overlapping transparency and masked images on the GPU instead of rasterizing their regions on the CPU.
 - Fix missing artwork in nested GPU transparency groups.
 
 ## 1.34.0 - 2026-09-27
 
-### 새 기능
+### Added
 
 - Open EPS files with an installed Ghostscript interpreter. Save edited results as PDF while preserving the EPS source.
 - Ghostscript is not bundled. Install it separately to use EPS files.
 
-### 개선
+### Improved
 
 - Smooth enlarged photos and bitmap images on the GPU to reduce blocky pixels.
 - Remove unnecessary pixel copies before GPU upload, redundant RGBA buffers for opaque images, and repeated hashing of shared image pixels.
@@ -717,7 +718,7 @@ Some illustrations may show slight differences in colors or edges. Use CPU mode 
 
 ## 1.33.12 - 2026-09-27
 
-### 개선
+### Improved
 
 - Replace app and installer icons with a paper-and-leaf Leaflet mark and match the PDF file icon color.
 
@@ -731,21 +732,21 @@ English | [한국어](CHANGELOG.ko.md)
 
 ## 1.33.10 - 2026-09-26
 
-### 성능 개선
+### Performance
 
 - Start uncached GPU scene preparation in a separate process after the first preview has been painted.
 - Reuse prepared scenes immediately in automatic and GPU modes, and persist worker results in the background.
 
 ## 1.33.9 - 2026-09-26
 
-### 성능 개선
+### Performance
 
 - Calculate whole-file GPU cache hashes in the background without blocking rendering or GPU preparation.
 - Defer cache writes until hashing completes and cancel pending work when a document changes or closes.
 
 ## 1.33.8 - 2026-09-24
 
-### 성능 개선
+### Performance
 
 - Reuse immutable document snapshots during GPU preparation to avoid copying and recompressing large pages.
 - Open worker input directly from disk to reduce temporary memory use.
@@ -753,7 +754,7 @@ English | [한국어](CHANGELOG.ko.md)
 
 ## 1.33.7 - 2026-09-24
 
-### 개선
+### Improved
 
 - Use Leaflet names for installers, executables, MSIX packages, and source release files.
 - Preserve automatic updates from older versions and existing user settings.

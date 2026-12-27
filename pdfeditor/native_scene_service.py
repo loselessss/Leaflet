@@ -214,7 +214,8 @@ class SceneService:
                 f"{kind_label} · p.{job.page_num}"
                 if job.page_num is not None else kind_label
             )
-            record_worker_span(f"CPU Worker #{lane}", label, start_ns, end_ns)
+            module = f"GPU Scene Worker #{lane}" if lane >= 0 else "GPU Scene Worker"
+            record_worker_span(module, label, start_ns, end_ns)
         return True
 
     def _complete(self, job, code):

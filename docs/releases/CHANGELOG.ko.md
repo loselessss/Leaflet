@@ -2,6 +2,11 @@
 
 ## 미배포 (1.43.3)
 
+### 개선
+
+- 검색 패널의 썸네일 필터 토글 버튼을 텍스트(`T...s` 잘림) 대신 이전/다음 버튼과 동일한 16px 아이콘 전용 버튼(`thumbnails`)으로 통일했습니다.
+- **워커 풀 부하 분산·절전 동시성 유지 및 프로파일 분리**: `RasterWorkerPool`에 유휴 워커 라운드 로빈 배정, `notify_all()` 깨우기, 실행 중 워커 `EcoQoS` 반영을 적용하고 절전 모드에서도 워커 수를 줄이지 않고 Windows `EcoQoS` 기반으로 전체 동시성을 유지하도록 개선했습니다. `leaflet-gpu-scene-worker`(`orchestrator.rs`)도 유휴 `Pool` 스레드(`scene-render-0..N`) 라운드 로빈 배정과 실제 실행 스레드 인덱스 `.lanes` 기록을 지원하도록 수정했으며, 장면 워커 프로파일 행을 `CPU Worker #N`과 구분되는 `GPU Scene Worker` / `GPU Scene Worker #N`으로 분리했습니다.
+
 ## 1.43.2 - 2026-12-27
 
 ### 버그 수정

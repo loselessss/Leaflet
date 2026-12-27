@@ -480,7 +480,7 @@ void SceneService::onPipeReadyRead() {
         const qint64 finishedUs = NativeProfile::now();
         if (NativeProfile::running.load(std::memory_order_relaxed)) {
             NativeProfile::recordWorker(
-                QStringLiteral("CPU Worker #0"),
+                QStringLiteral("GPU Scene Worker"),
                 trKo("암호 장면 컴파일 · p.%1").arg(job.pageIndex + 1),
                 job.submitUs,
                 std::max<qint64>(1, finishedUs - job.submitUs),
@@ -600,8 +600,11 @@ void SceneService::pollRequests() {
                         const QString label = QStringLiteral("%1 · p.%2")
                                                   .arg(sp.prep ? trKo("장면 준비") : trKo("경로 경계"))
                                                   .arg(job.pageIndex + 1);
+                        const QString workerModule = (sp.lane >= 0)
+                                                         ? QStringLiteral("GPU Scene Worker #%1").arg(sp.lane)
+                                                         : QStringLiteral("GPU Scene Worker");
                         NativeProfile::recordWorker(
-                            QStringLiteral("CPU Worker #%1").arg(sp.lane), label, startUs, elapsedUs, 0);
+                            workerModule, label, startUs, elapsedUs, 0);
                     }
                 }
             }
@@ -609,7 +612,7 @@ void SceneService::pollRequests() {
         QFile::remove(lanesPath);
         if (!recordedLanes && NativeProfile::running.load(std::memory_order_relaxed)) {
             NativeProfile::recordWorker(
-                QStringLiteral("CPU Worker #0"),
+                QStringLiteral("GPU Scene Worker"),
                 trKo("장면 컴파일 · p.%1").arg(job.pageIndex + 1),
                 job.submitUs,
                 std::max<qint64>(1, finishedUs - job.submitUs),

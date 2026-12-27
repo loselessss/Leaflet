@@ -631,6 +631,12 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         mtn.lineTo(16.0, 12.8);
         mtn.lineTo(19.8, 17.5);
         painter->drawPath(mtn);
+    } else if (name == QLatin1String("thumbnails")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(3.5, 3.5, 7.2, 7.2), 1.4, 1.4);
+        painter->drawRoundedRect(QRectF(13.3, 3.5, 7.2, 7.2), 1.4, 1.4);
+        painter->drawRoundedRect(QRectF(3.5, 13.3, 7.2, 7.2), 1.4, 1.4);
+        painter->drawRoundedRect(QRectF(13.3, 13.3, 7.2, 7.2), 1.4, 1.4);
     } else if (name == QLatin1String("magnet")) {
         QPainterPath mag;
         mag.moveTo(6.0, 5.5);

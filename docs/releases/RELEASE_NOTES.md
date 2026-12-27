@@ -2,6 +2,9 @@
 
 ## Unreleased (1.43.3)
 
+- Replaced the truncated search thumbnail filter label with a matching 16px icon-only toggle button.
+- Improved worker pool load balancing with idle round-robin assignment, wake-all signaling, active-worker EcoQoS propagation, and full `RasterWorkerPool` concurrency in power-saver mode (relying on Windows EcoQoS instead of throttling worker count); updated `leaflet-gpu-scene-worker` to rotate idle pool threads and report actual executing worker indices under `GPU Scene Worker` / `GPU Scene Worker #N`, separate from `CPU Worker #N`.
+
 ## 1.43.2 - 2026-12-27
 
 - Fixed a critical stack buffer overflow crash when searching PDFs with multiple matches on a page (sized `fz_search_stext_page` `hit_mark` buffer to match the hit capacity).

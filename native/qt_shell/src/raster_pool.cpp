@@ -217,12 +217,49 @@ RasterWorkerPool::RasterWorkerPool()
     : workerCount_(resolveWorkerCount())
     , powerSaver_(spdf_power::is_battery_saver_active()) {}
 
+int RasterWorkerPool::pickJobIndexLocked(int workerIdx) const {
+    if (queue_.empty()) return -1;
+    const int topPriority = queue_.front().priority;
+    for (size_t i = 0; i < queue_.size() && queue_[i].priority == topPriority; ++i) {
+        if (queue_[i].preferredWorker == workerIdx) {
+            return static_cast<int>(i);
+        }
+    }
+    for (size_t i = 0; i < queue_.size() && queue_[i].priority == topPriority; ++i) {
+        const int pref = queue_[i].preferredWorker;
+        if (pref < 0 || pref >= workerCount_ ||
+            static_cast<size_t>(pref) >= workerBusy_.size() ||
+            workerBusy_[static_cast<size_t>(pref)]) {
+            return static_cast<int>(i);
+        }
+    }
+    for (size_t i = 0; i < queue_.size(); ++i) {
+        if (queue_[i].preferredWorker == workerIdx) {
+            return static_cast<int>(i);
+        }
+    }
+    for (size_t i = 0; i < queue_.size(); ++i) {
+        const int pref = queue_[i].preferredWorker;
+        if (pref < 0 || pref >= workerCount_ ||
+            static_cast<size_t>(pref) >= workerBusy_.size() ||
+            workerBusy_[static_cast<size_t>(pref)]) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
 void RasterWorkerPool::setPowerSaver(bool enabled) {
     powerSaver_.store(enabled, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(mutex_);
     for (const WorkerHandle& h : handles_) {
         if (h.process) {
             spdf_power::apply_process_eco_qos(static_cast<HANDLE>(h.process), enabled);
+        }
+    }
+    for (void* p : activeProcs_) {
+        if (p) {
+            spdf_power::apply_process_eco_qos(static_cast<HANDLE>(p), enabled);
         }
     }
     cv_.notify_all();
@@ -235,6 +272,8 @@ RasterWorkerPool::~RasterWorkerPool() {
 void RasterWorkerPool::ensureStarted() {
     if (started_ || stopping_) return;
     started_ = true;
+    workerBusy_.assign(static_cast<size_t>(workerCount_), false);
+    nextWorkerTurn_ = 0;
     handles_.resize(static_cast<size_t>(workerCount_));
     activeProcs_.assign(static_cast<size_t>(workerCount_), nullptr);
     threads_.reserve(static_cast<size_t>(workerCount_));
@@ -564,6 +603,19 @@ void RasterWorkerPool::enqueue(Job job) {
         if (stopping_) return;
         ensureStarted();
         job.seq = nextSeq_++;
+        const int activeLimit = workerCount_;
+        int preferred = -1;
+        if (activeLimit > 0 && static_cast<int>(workerBusy_.size()) >= activeLimit) {
+            for (int off = 0; off < activeLimit; ++off) {
+                const int cand = (nextWorkerTurn_ + off) % activeLimit;
+                if (!workerBusy_[static_cast<size_t>(cand)]) {
+                    preferred = cand;
+                    nextWorkerTurn_ = (cand + 1) % activeLimit;
+                    break;
+                }
+            }
+        }
+        job.preferredWorker = preferred;
         auto pos = queue_.end();
         for (auto it = queue_.begin(); it != queue_.end(); ++it) {
             if (job.priority < it->priority) {
@@ -573,7 +625,7 @@ void RasterWorkerPool::enqueue(Job job) {
         }
         queue_.insert(pos, std::move(job));
     }
-    cv_.notify_one();
+    cv_.notify_all();
 }
 
 void RasterWorkerPool::shutdown() {
@@ -795,6 +847,19 @@ bool RasterWorkerPool::executeJobOnProcess(
 
 void RasterWorkerPool::workerLoop(int workerIdx) {
     const QString moduleName = QStringLiteral("CPU Worker #%1").arg(workerIdx);
+    struct BusyGuard {
+        RasterWorkerPool* self;
+        int idx;
+        ~BusyGuard() {
+            {
+                std::lock_guard<std::mutex> lock(self->mutex_);
+                if (idx >= 0 && static_cast<size_t>(idx) < self->workerBusy_.size()) {
+                    self->workerBusy_[static_cast<size_t>(idx)] = false;
+                }
+            }
+            self->cv_.notify_all();
+        }
+    };
     while (true) {
         Job job;
         {
@@ -802,13 +867,18 @@ void RasterWorkerPool::workerLoop(int workerIdx) {
             cv_.wait(lock, [this, workerIdx]() {
                 if (stopping_) return true;
                 if (queue_.empty()) return false;
-                const int limit = powerSaver_.load(std::memory_order_relaxed) ? 1 : workerCount_;
-                return workerIdx < limit;
+                return pickJobIndexLocked(workerIdx) >= 0;
             });
             if (stopping_) break;
-            job = std::move(queue_.front());
-            queue_.pop_front();
+            const int pick = pickJobIndexLocked(workerIdx);
+            if (pick < 0) continue;
+            job = std::move(queue_[static_cast<size_t>(pick)]);
+            queue_.erase(queue_.begin() + pick);
+            if (workerIdx >= 0 && static_cast<size_t>(workerIdx) < workerBusy_.size()) {
+                workerBusy_[static_cast<size_t>(workerIdx)] = true;
+            }
         }
+        BusyGuard busyGuard{this, workerIdx};
         if (job.isCancelled && job.isCancelled()) {
             continue;
         }

@@ -82,6 +82,7 @@ private:
     struct Job {
         int priority = 0;
         quint64 seq = 0;
+        int preferredWorker = -1;
         bool isClip = false;
         QString label;
         QString pdfPath;
@@ -101,6 +102,7 @@ private:
         void* stdoutRead = nullptr;
     };
 
+    int pickJobIndexLocked(int workerIdx) const;
     void ensureStarted();
     void enqueue(Job job);
     void workerLoop(int workerIdx);
@@ -116,8 +118,10 @@ private:
     std::condition_variable cv_;
     std::deque<Job> queue_;
     quint64 nextSeq_ = 1;
+    int nextWorkerTurn_ = 0;
     bool started_ = false;
     bool stopping_ = false;
+    std::vector<bool> workerBusy_;
     std::vector<WorkerHandle> handles_;
     std::vector<void*> activeProcs_;
     std::vector<std::thread> threads_;

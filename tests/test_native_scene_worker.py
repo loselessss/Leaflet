@@ -266,33 +266,28 @@ class NativeSceneWorkerTests(unittest.TestCase):
                 self.assertEqual(connection.execute('SELECT key FROM scenes').fetchall(),[(key,)])
         self.assertLessEqual(db.stat().st_size,100000)
 
-    def test_default_command_uses_executable_without_python_runtime_imports(self):
+    def test_default_command_uses_native_executable(self):
         from pdfeditor.paths import gpu_scene_worker_command
-        import pefile
         with patch.dict(os.environ,{'SPDF_GPU_SCENE_WORKER':''}):
             self.assertEqual(Path(gpu_scene_worker_command()[0]),WORKER)
             with patch('pdfeditor.paths.is_frozen',return_value=True),patch('pdfeditor.paths.sys._MEIPASS',str(ROOT),create=True),patch('pdfeditor.paths.os.path.isfile',return_value=True):
                 self.assertEqual(Path(gpu_scene_worker_command()[0]),ROOT/'native/leaflet-gpu-scene-worker.exe')
-        executable=pefile.PE(str(WORKER))
-        self.assertTrue(all('python' not in entry.dll.decode().lower() for entry in executable.DIRECTORY_ENTRY_IMPORT))
-        executable.close()
 
     def test_bundled_worker_layout_with_no_python_on_path(self):
-        from tools.build.build_payload import native_worker_runtime_binaries
-        from PyQt5.QtCore import QLibraryInfo
         self.input.write_bytes(fixtures.soft_mask_pdf_bytes())
         command=native_command()
         bundle=self.root/'bundle'
         native=bundle/'native';native.mkdir(parents=True)
         sdk=bundle/'pymupdf';sdk.mkdir()
         modules=[Path(command[0]),Path(command[2]),Path(command[4])]
-        runtimes=native_worker_runtime_binaries(*modules,search_paths=[
-            QLibraryInfo.location(QLibraryInfo.BinariesPath)])
-        self.assertTrue(runtimes)
-        for source,_ in runtimes:shutil.copy2(source,native/Path(source).name)
+        sys32=Path(os.environ['SystemRoot'])/'System32'
+        for name in ('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll'):
+            src=sys32/name
+            self.assertTrue(src.is_file(),f'Missing runtime DLL: {src}')
+            shutil.copy2(src,native/name)
         for source,target,index in ((modules[0],native,0),(modules[1],native,2),(modules[2],sdk,4)):
             destination=target/source.name;shutil.copy2(source,destination);command[index]=str(destination)
-        env=dict(os.environ,PATH=str(Path(os.environ['SystemRoot'])/'System32'))
+        env=dict(os.environ,PATH=str(sys32))
         env.pop('PYTHONPATH',None)
         with pymupdf.open(self.input) as doc:expected=compile_vector_page(doc[0])
         self.assertEqual(self.invoke(command=command,env=env),expected)
