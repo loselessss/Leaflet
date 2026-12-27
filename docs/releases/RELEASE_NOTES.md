@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.43.2)
+
 ## 1.43.1 - 2026-12-27
 
 - Upgraded the **Annotation Manager** into a modeless window with content/highlight-quote/author search, type filtering (All / Notes / Highlights / Other), sortable 4-column table, details preview pane, progressive page loading, comment editing for highlights/underlines/strikeouts/squiggly markups, built-in Undo/Redo/Save, context menu, and `Delete` shortcut.
