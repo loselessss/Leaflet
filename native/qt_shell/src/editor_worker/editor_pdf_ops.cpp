@@ -2,12 +2,16 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonValue>
+#include <QRectF>
 #include <QRegularExpression>
 #include <QSet>
 #include <QString>
@@ -1238,8 +1242,59 @@ void addWatermark(pdf_document* doc, const std::vector<int>& pages, const QStrin
     }
 }
 
+// --- Custom fonts for inline text editing -----------------------------------
+
+QByteArray ensurePageFontEx(pdf_document* doc, pdf_obj* pageObj, const QString& fontKey,
+                            const QString& fontFile, const QString& text, bool* outUseHex) {
+    if (outUseHex) *outUseHex = false;
+    if (!fontFile.isEmpty() && QFileInfo::exists(fontFile)) {
+        const QByteArray hash = QCryptographicHash::hash(fontFile.toLower().toUtf8(), QCryptographicHash::Sha256).toHex().left(8);
+        const QByteArray name = "LflU" + hash;
+        pdf_obj* res = mupdf::ll_pdf_dict_gets(pageObj, "Resources");
+        if (!res || !mupdf::ll_pdf_is_dict(res)) res = mupdf::ll_pdf_dict_puts_dict(pageObj, "Resources", 4);
+        pdf_obj* fonts = mupdf::ll_pdf_dict_gets(res, "Font");
+        if (!fonts || !mupdf::ll_pdf_is_dict(fonts)) fonts = mupdf::ll_pdf_dict_puts_dict(res, "Font", 4);
+        if (!mupdf::ll_pdf_dict_gets(fonts, name.constData())) {
+            const std::string utf8 = toUtf8(fontFile);
+            FontGuard f(mupdf::ll_fz_new_font_from_file(nullptr, utf8.c_str(), 0, 0));
+            ObjGuard fontObj(mupdf::ll_pdf_add_cid_font(doc, f.get()));
+            mupdf::ll_pdf_dict_puts(fonts, name.constData(), fontObj.get());
+        }
+        if (outUseHex) *outUseHex = true;
+        return name;
+    }
+
+    const bool useCjk = !isAsciiOnly(text);
+    if (useCjk || fontKey.isEmpty() || fontKey == QLatin1String("korea")) {
+        if (outUseHex) *outUseHex = useCjk;
+        return ensurePageFont(doc, pageObj, useCjk);
+    }
+
+    const char* base14 = "Helvetica";
+    const char* resName = "LflHelv";
+    if (fontKey == QLatin1String("tiro")) {
+        base14 = "Times-Roman";
+        resName = "LflTiro";
+    } else if (fontKey == QLatin1String("cour")) {
+        base14 = "Courier";
+        resName = "LflCour";
+    }
+    pdf_obj* res = mupdf::ll_pdf_dict_gets(pageObj, "Resources");
+    if (!res || !mupdf::ll_pdf_is_dict(res)) res = mupdf::ll_pdf_dict_puts_dict(pageObj, "Resources", 4);
+    pdf_obj* fonts = mupdf::ll_pdf_dict_gets(res, "Font");
+    if (!fonts || !mupdf::ll_pdf_is_dict(fonts)) fonts = mupdf::ll_pdf_dict_puts_dict(res, "Font", 4);
+    if (!mupdf::ll_pdf_dict_gets(fonts, resName)) {
+        FontGuard f(mupdf::ll_fz_new_base14_font(base14));
+        ObjGuard fontObj(mupdf::ll_pdf_add_simple_font(doc, f.get(), PDF_SIMPLE_ENCODING_LATIN));
+        mupdf::ll_pdf_dict_puts(fonts, resName, fontObj.get());
+    }
+    return QByteArray(resName);
+}
+
 void drawTextOverlay(pdf_document* doc, int pageIndex, fz_point dispOrigin, const QString& text,
-                     double fontSize, double r, double g, double b, double horizScale = 1.0, bool invisible = false) {
+                     double fontSize, double r, double g, double b, double horizScale = 1.0,
+                     bool invisible = false, const QString& fontKey = QString(),
+                     const QString& fontFile = QString()) {
     if (text.isEmpty()) return;
     validatePageIndex(doc, pageIndex);
     PageGuard page(mupdf::ll_pdf_load_page(doc, pageIndex));
@@ -1247,8 +1302,8 @@ void drawTextOverlay(pdf_document* doc, int pageIndex, fz_point dispOrigin, cons
     page.reset();
 
     pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIndex);
-    const bool useCjk = !isAsciiOnly(text);
-    const QByteArray fontRes = ensurePageFont(doc, pageObj, useCjk);
+    bool useHex = false;
+    const QByteArray fontRes = ensurePageFontEx(doc, pageObj, fontKey, fontFile, text, &useHex);
 
     // Map baseline unit vectors so rotated pages orient text properly.
     const fz_point p0 = xformPt(dispOrigin, inv);
@@ -1266,7 +1321,7 @@ void drawTextOverlay(pdf_document* doc, int pageIndex, fz_point dispOrigin, cons
     stream += "/" + fontRes + " " + formatDouble(fontSize) + " Tf\n";
     stream += formatDouble(a) + " " + formatDouble(bb) + " " + formatDouble(cc) + " " + formatDouble(d) + " " +
               formatDouble(p0.x) + " " + formatDouble(p0.y) + " Tm\n";
-    stream += encodeTextForFont(text, useCjk) + " Tj\nET\n";
+    stream += encodeTextForFont(text, useHex) + " Tj\nET\n";
     appendOverlayStream(doc, pageObj, stream);
 }
 
@@ -1616,6 +1671,780 @@ void stampImageOverlay(pdf_document* doc, const QJsonObject& op) {
     appendOverlayStream(doc, pageObj, stream);
 }
 
+// --- Existing direct PDF images & Leaflet SPDFObjects ---------------------
+
+struct PdfToken {
+    QByteArray bytes;
+    int start = 0;
+    int end = 0;
+};
+
+bool tokenizeContentStream(const QByteArray& data, std::vector<PdfToken>& out, int& totalTokens) {
+    int i = 0;
+    const int n = data.size();
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(data[i]);
+        if (c == 0 || c == '\t' || c == '\n' || c == '\f' || c == '\r' || c == ' ') {
+            ++i;
+            continue;
+        }
+        if (c == '%') {
+            while (i < n && data[i] != '\r' && data[i] != '\n') ++i;
+            continue;
+        }
+        const int start = i;
+        if (c == '(') {
+            int depth = 1;
+            ++i;
+            while (i < n && depth > 0) {
+                if (data[i] == '\\') { i += 2; continue; }
+                if (data[i] == '(') ++depth;
+                else if (data[i] == ')') --depth;
+                ++i;
+            }
+            if (depth != 0) return false;
+        } else if (c == '<' && (i + 1 >= n || data[i + 1] != '<')) {
+            const int end = data.indexOf('>', i + 1);
+            if (end < 0) return false;
+            i = end + 1;
+        } else if (i + 1 < n && ((c == '<' && data[i + 1] == '<') || (c == '>' && data[i + 1] == '>'))) {
+            i += 2;
+        } else if (c == '[' || c == ']' || c == '{' || c == '}') {
+            ++i;
+        } else {
+            ++i;
+            while (i < n) {
+                const unsigned char ch = static_cast<unsigned char>(data[i]);
+                if (ch == 0 || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r' || ch == ' ' ||
+                    ch == '(' || ch == ')' || ch == '<' || ch == '>' || ch == '[' || ch == ']' ||
+                    ch == '{' || ch == '}' || ch == '/' || ch == '%') break;
+                ++i;
+            }
+        }
+        if (++totalTokens > 500000) return false;
+        out.push_back({data.mid(start, i - start), start, i});
+    }
+    return true;
+}
+
+bool isPdfNumberToken(const QByteArray& tok, double* outVal = nullptr) {
+    if (tok.isEmpty()) return false;
+    bool ok = false;
+    const double v = tok.toDouble(&ok);
+    if (!ok || !std::isfinite(v)) return false;
+    const char first = tok[0];
+    if (!((first >= '0' && first <= '9') || first == '+' || first == '-' || first == '.')) return false;
+    if (outVal) *outVal = v;
+    return true;
+}
+
+QSet<QByteArray> directImageXObjectNames(pdf_obj* pageObj) {
+    QSet<QByteArray> names;
+    pdf_obj* res = mupdf::ll_pdf_dict_gets(pageObj, "Resources");
+    pdf_obj* xobj = res ? mupdf::ll_pdf_dict_gets(res, "XObject") : nullptr;
+    if (!xobj || !mupdf::ll_pdf_is_dict(xobj)) return names;
+    const int len = mupdf::ll_pdf_dict_len(xobj);
+    for (int i = 0; i < len; ++i) {
+        pdf_obj* k = mupdf::ll_pdf_dict_get_key(xobj, i);
+        pdf_obj* v = mupdf::ll_pdf_dict_get_val(xobj, i);
+        if (!k || !v) continue;
+        pdf_obj* sub = mupdf::ll_pdf_dict_gets(v, "Subtype");
+        const char* subName = sub ? mupdf::ll_pdf_to_name(sub) : nullptr;
+        if (subName && std::strcmp(subName, "Image") == 0) {
+            const char* kn = mupdf::ll_pdf_to_name(k);
+            if (kn && kn[0] != '\0') names.insert(QByteArray(kn));
+        }
+    }
+    return names;
+}
+
+QByteArray decodePdfNameToken(const QByteArray& tok) {
+    QByteArray raw = tok.startsWith('/') ? tok.mid(1) : tok;
+    QByteArray out;
+    out.reserve(raw.size());
+    for (int i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '#' && i + 2 < raw.size()) {
+            bool ok = false;
+            const int val = raw.mid(i + 1, 2).toInt(&ok, 16);
+            if (ok) {
+                out.append(static_cast<char>(val));
+                i += 2;
+                continue;
+            }
+        }
+        out.append(raw[i]);
+    }
+    return out;
+}
+
+QJsonArray loadSpdfObjects(pdf_obj* pageObj) {
+    pdf_obj* o = mupdf::ll_pdf_dict_gets(pageObj, "SPDFObjects");
+    if (!o || !mupdf::ll_pdf_is_string(o)) return {};
+    const char* s = mupdf::ll_pdf_to_str_buf(o);
+    if (!s) return {};
+    const QJsonDocument d = QJsonDocument::fromJson(QByteArray(s));
+    return d.isArray() ? d.array() : QJsonArray{};
+}
+
+void saveSpdfObjects(pdf_obj* pageObj, const QJsonArray& arr) {
+    if (arr.isEmpty()) {
+        mupdf::ll_pdf_dict_dels(pageObj, "SPDFObjects");
+        return;
+    }
+    const QByteArray bytes = QJsonDocument(arr).toJson(QJsonDocument::Compact);
+    mupdf::ll_pdf_dict_puts_drop(
+        pageObj, "SPDFObjects",
+        mupdf::ll_pdf_new_string(bytes.constData(), static_cast<size_t>(bytes.size())));
+}
+
+QSet<int> spdfObjectStreamXrefs(const QJsonArray& objs) {
+    QSet<int> out;
+    for (const auto& v : objs) {
+        const int sr = v.toObject().value(QStringLiteral("stream_ref")).toInt(0);
+        if (sr > 0) out.insert(sr);
+    }
+    return out;
+}
+
+struct ExistingImageHit {
+    int contentXref = 0;
+    int ordinal = 0;
+    int spanStart = 0;
+    int spanEnd = 0;
+    QByteArray nameToken;
+    fz_matrix ctm{};
+    fz_rect displayRect{};
+};
+
+std::vector<ExistingImageHit> scanExistingImagesOnPage(pdf_document* doc, int pageIndex) {
+    std::vector<ExistingImageHit> hits;
+    pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIndex);
+    const QSet<QByteArray> imgNames = directImageXObjectNames(pageObj);
+    if (imgNames.isEmpty()) return hits;
+
+    const QSet<int> excluded = spdfObjectStreamXrefs(loadSpdfObjects(pageObj));
+    PageGuard page(mupdf::ll_pdf_load_page(doc, pageIndex));
+    fz_rect dispBox{};
+    fz_matrix pageMatrix{};
+    mupdf::ll_pdf_page_transform(page.get(), &dispBox, &pageMatrix);
+    page.reset();
+
+    pdf_obj* contents = mupdf::ll_pdf_dict_gets(pageObj, "Contents");
+    if (!contents) return hits;
+    std::vector<pdf_obj*> contentRefs;
+    QHash<int, int> counts;
+    if (mupdf::ll_pdf_is_array(contents)) {
+        const int len = mupdf::ll_pdf_array_len(contents);
+        for (int i = 0; i < len; ++i) {
+            pdf_obj* item = mupdf::ll_pdf_array_get(contents, i);
+            if (item && mupdf::ll_pdf_is_indirect(item)) {
+                contentRefs.push_back(item);
+                counts[mupdf::ll_pdf_to_num(item)] += 1;
+            }
+        }
+    } else if (mupdf::ll_pdf_is_indirect(contents)) {
+        contentRefs.push_back(contents);
+        counts[mupdf::ll_pdf_to_num(contents)] += 1;
+    }
+
+    int totalBytes = 0;
+    int totalTokens = 0;
+    for (pdf_obj* ref : contentRefs) {
+        const int xref = mupdf::ll_pdf_to_num(ref);
+        BufGuard buf(mupdf::ll_pdf_load_stream(ref));
+        unsigned char* raw = nullptr;
+        const size_t len = mupdf::ll_fz_buffer_storage(buf.get(), &raw);
+        totalBytes += static_cast<int>(len);
+        if (totalBytes > 16 * 1024 * 1024) return hits;
+        const QByteArray data(reinterpret_cast<const char*>(raw), static_cast<int>(len));
+        std::vector<PdfToken> tokens;
+        if (!tokenizeContentStream(data, tokens, totalTokens)) return hits;
+
+        fz_matrix matrix = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+        bool clipped = false;
+        std::vector<std::pair<fz_matrix, bool>> stack;
+        std::vector<PdfToken> operands;
+        int compound = 0;
+        int ordinal = 0;
+        for (const auto& tok : tokens) {
+            if (tok.bytes == "BI") return hits;
+            if (tok.bytes == "[" || tok.bytes == "<<") { ++compound; operands.clear(); continue; }
+            if (tok.bytes == "]" || tok.bytes == ">>") {
+                if (--compound < 0) return hits;
+                operands.clear();
+                continue;
+            }
+            if (compound > 0) continue;
+            if (tok.bytes.startsWith('/') || tok.bytes.startsWith('(') || tok.bytes.startsWith('<') ||
+                isPdfNumberToken(tok.bytes)) {
+                operands.push_back(tok);
+                if (operands.size() > 6) operands.erase(operands.begin());
+                continue;
+            }
+            if (tok.bytes == "q") {
+                stack.push_back({matrix, clipped});
+            } else if (tok.bytes == "Q") {
+                if (stack.empty()) return hits;
+                matrix = stack.back().first;
+                clipped = stack.back().second;
+                stack.pop_back();
+            } else if (tok.bytes == "cm") {
+                if (operands.size() != 6) return hits;
+                double v[6] = {};
+                for (int k = 0; k < 6; ++k) if (!isPdfNumberToken(operands[k].bytes, &v[k])) return hits;
+                const fz_matrix m{static_cast<float>(v[0]), static_cast<float>(v[1]),
+                                  static_cast<float>(v[2]), static_cast<float>(v[3]),
+                                  static_cast<float>(v[4]), static_cast<float>(v[5])};
+                matrix = mupdf::ll_fz_concat(m, matrix);
+            } else if (tok.bytes == "W" || tok.bytes == "W*" || tok.bytes == "gs") {
+                clipped = true;
+            } else if (tok.bytes == "Tr" && !operands.empty()) {
+                double mode = 0.0;
+                if (isPdfNumberToken(operands.back().bytes, &mode) && mode >= 4.0) clipped = true;
+            } else if (tok.bytes == "Do") {
+                if (operands.size() == 1 && operands[0].bytes.startsWith('/')) {
+                    const QByteArray name = decodePdfNameToken(operands[0].bytes);
+                    const double det = static_cast<double>(matrix.a) * matrix.d - static_cast<double>(matrix.b) * matrix.c;
+                    if (!excluded.contains(xref) && counts.value(xref) == 1 &&
+                        imgNames.contains(name) && !clipped && std::fabs(det) > 1e-10) {
+                        const fz_matrix full = mupdf::ll_fz_concat(matrix, pageMatrix);
+                        const fz_rect unit{0.0f, 0.0f, 1.0f, 1.0f};
+                        const fz_rect r = xformRect(unit, full);
+                        if (std::isfinite(r.x0) && std::isfinite(r.y0) && std::isfinite(r.x1) && std::isfinite(r.y1) &&
+                            (r.x1 - r.x0) > 0.1f && (r.y1 - r.y0) > 0.1f) {
+                            hits.push_back({xref, ordinal, operands[0].start, tok.end, operands[0].bytes, matrix, r});
+                        }
+                    }
+                    ++ordinal;
+                }
+            }
+            operands.clear();
+        }
+    }
+    return hits;
+}
+
+QByteArray buildRectStream(pdf_document* doc, int pageIndex, const QRectF& dispRect,
+                           const double stroke[3], bool hasFill, const double fill[3], double lineWidth) {
+    PageGuard page(mupdf::ll_pdf_load_page(doc, pageIndex));
+    const fz_matrix inv = displayToPdfMatrix(page.get());
+    page.reset();
+    const fz_point p0 = xformPt({static_cast<float>(dispRect.left()), static_cast<float>(dispRect.top())}, inv);
+    const fz_point p1 = xformPt({static_cast<float>(dispRect.right()), static_cast<float>(dispRect.top())}, inv);
+    const fz_point p2 = xformPt({static_cast<float>(dispRect.right()), static_cast<float>(dispRect.bottom())}, inv);
+    const fz_point p3 = xformPt({static_cast<float>(dispRect.left()), static_cast<float>(dispRect.bottom())}, inv);
+    QByteArray s = "q\n";
+    s += formatDouble(lineWidth) + " w ";
+    s += formatDouble(stroke[0]) + " " + formatDouble(stroke[1]) + " " + formatDouble(stroke[2]) + " RG ";
+    if (hasFill) {
+        s += formatDouble(fill[0]) + " " + formatDouble(fill[1]) + " " + formatDouble(fill[2]) + " rg ";
+    }
+    s += formatDouble(p0.x) + " " + formatDouble(p0.y) + " m " +
+         formatDouble(p1.x) + " " + formatDouble(p1.y) + " l " +
+         formatDouble(p2.x) + " " + formatDouble(p2.y) + " l " +
+         formatDouble(p3.x) + " " + formatDouble(p3.y) + " l h ";
+    s += hasFill ? "B\nQ\n" : "S\nQ\n";
+    return s;
+}
+
+QByteArray buildImageObjectStream(pdf_document* doc, int pageIndex, const QRectF& dispRect, const QByteArray& resName) {
+    PageGuard page(mupdf::ll_pdf_load_page(doc, pageIndex));
+    const fz_matrix inv = displayToPdfMatrix(page.get());
+    page.reset();
+    const fz_point pLL = xformPt({static_cast<float>(dispRect.left()), static_cast<float>(dispRect.bottom())}, inv);
+    const fz_point pLR = xformPt({static_cast<float>(dispRect.right()), static_cast<float>(dispRect.bottom())}, inv);
+    const fz_point pUL = xformPt({static_cast<float>(dispRect.left()), static_cast<float>(dispRect.top())}, inv);
+    return "q\n" + formatDouble(pLR.x - pLL.x) + " " + formatDouble(pLR.y - pLL.y) + " " +
+           formatDouble(pUL.x - pLL.x) + " " + formatDouble(pUL.y - pLL.y) + " " +
+           formatDouble(pLL.x) + " " + formatDouble(pLL.y) + " cm\n/" + resName + " Do\nQ\n";
+}
+
+pdf_obj* appendDedicatedStreamRef(pdf_document* doc, pdf_obj* pageObj, const QByteArray& data) {
+    BufGuard buf(mupdf::ll_fz_new_buffer(static_cast<size_t>(data.size()) + 4));
+    mupdf::ll_fz_append_data(buf.get(), data.constData(), static_cast<size_t>(data.size()));
+    ObjGuard dict(mupdf::ll_pdf_new_dict(doc, 1));
+    pdf_obj* streamRef = mupdf::ll_pdf_add_stream(doc, buf.get(), dict.get(), 0);
+    pdf_obj* contents = mupdf::ll_pdf_dict_gets(pageObj, "Contents");
+    if (!contents) {
+        mupdf::ll_pdf_dict_puts(pageObj, "Contents", streamRef);
+    } else if (mupdf::ll_pdf_is_array(contents)) {
+        wrapExistingContentsWithSaveRestore(doc, pageObj, "q\n", "\nQ\n");
+        mupdf::ll_pdf_array_push(contents, streamRef);
+    } else {
+        wrapExistingContentsWithSaveRestore(doc, pageObj, "q\n", "\nQ\n");
+        ObjGuard arr(mupdf::ll_pdf_new_array(doc, 2));
+        mupdf::ll_pdf_array_push(arr.get(), contents);
+        mupdf::ll_pdf_array_push(arr.get(), streamRef);
+        mupdf::ll_pdf_dict_puts(pageObj, "Contents", arr.get());
+    }
+    return streamRef;
+}
+
+void updateStreamBytesByXref(pdf_document* doc, int xref, const QByteArray& data) {
+    ObjGuard ref(mupdf::ll_pdf_new_indirect(doc, xref, 0));
+    BufGuard buf(mupdf::ll_fz_new_buffer(static_cast<size_t>(data.size()) + 1));
+    if (!data.isEmpty()) {
+        mupdf::ll_fz_append_data(buf.get(), data.constData(), static_cast<size_t>(data.size()));
+    }
+    mupdf::ll_pdf_update_stream(doc, ref.get(), buf.get(), 0);
+}
+
+void applyAddRectObject(pdf_document* doc, const QJsonObject& op) {
+    const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
+    validatePageIndex(doc, pageIdx);
+    const auto rArr = op.value(QStringLiteral("rect")).toArray();
+    if (rArr.size() < 4) fail(QStringLiteral("Invalid rectangle."));
+    const QRectF rect = QRectF(QPointF(rArr[0].toDouble(), rArr[1].toDouble()),
+                               QPointF(rArr[2].toDouble(), rArr[3].toDouble())).normalized();
+    const QString id = op.value(QStringLiteral("id")).toString(
+        QStringLiteral("rect-%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8)));
+    double stroke[3] = {0.15, 0.39, 0.92};
+    if (op.value(QStringLiteral("stroke")).isArray()) {
+        const auto a = op.value(QStringLiteral("stroke")).toArray();
+        if (a.size() >= 3) { stroke[0] = a[0].toDouble(); stroke[1] = a[1].toDouble(); stroke[2] = a[2].toDouble(); }
+    }
+    bool hasFill = false;
+    double fill[3] = {1.0, 1.0, 1.0};
+    if (op.value(QStringLiteral("fill")).isArray()) {
+        const auto a = op.value(QStringLiteral("fill")).toArray();
+        if (a.size() >= 3) { hasFill = true; fill[0] = a[0].toDouble(); fill[1] = a[1].toDouble(); fill[2] = a[2].toDouble(); }
+    }
+    const double lw = op.value(QStringLiteral("line_width")).toDouble(1.5);
+    pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIdx);
+    const QByteArray streamData = buildRectStream(doc, pageIdx, rect, stroke, hasFill, fill, lw);
+    ObjGuard streamRef(appendDedicatedStreamRef(doc, pageObj, streamData));
+    QJsonArray objs = loadSpdfObjects(pageObj);
+    QJsonObject meta{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("kind"), QStringLiteral("rectangle")},
+        {QStringLiteral("rect"), QJsonArray{rect.left(), rect.top(), rect.right(), rect.bottom()}},
+        {QStringLiteral("stream_ref"), mupdf::ll_pdf_to_num(streamRef.get())},
+        {QStringLiteral("stroke"), QJsonArray{stroke[0], stroke[1], stroke[2]}},
+        {QStringLiteral("line_width"), lw},
+    };
+    if (hasFill) meta.insert(QStringLiteral("fill"), QJsonArray{fill[0], fill[1], fill[2]});
+    objs.append(meta);
+    saveSpdfObjects(pageObj, objs);
+}
+
+void applyAddImageObject(pdf_document* doc, const QJsonObject& op) {
+    const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
+    validatePageIndex(doc, pageIdx);
+    const auto rArr = op.value(QStringLiteral("rect")).toArray();
+    if (rArr.size() < 4) fail(QStringLiteral("Invalid image rectangle."));
+    const QRectF rect = QRectF(QPointF(rArr[0].toDouble(), rArr[1].toDouble()),
+                               QPointF(rArr[2].toDouble(), rArr[3].toDouble())).normalized();
+    QImage img;
+    const QString b64 = op.value(QStringLiteral("image_base64")).toString();
+    if (!b64.isEmpty()) {
+        if (!img.loadFromData(QByteArray::fromBase64(b64.toLatin1()))) {
+            fail(QStringLiteral("이미지 데이터를 읽을 수 없습니다."));
+        }
+    } else if (!img.load(op.value(QStringLiteral("image_path")).toString())) {
+        fail(QStringLiteral("이미지 파일을 열 수 없습니다."));
+    }
+    QByteArray pngBytes;
+    QBuffer qbuf(&pngBytes);
+    qbuf.open(QIODevice::WriteOnly);
+    img.convertToFormat(QImage::Format_RGBA8888).save(&qbuf, "PNG");
+    BufGuard buf(mupdf::ll_fz_new_buffer_from_copied_data(
+        reinterpret_cast<const unsigned char*>(pngBytes.constData()),
+        static_cast<size_t>(pngBytes.size())));
+    ImageGuard fzImg(mupdf::ll_fz_new_image_from_buffer(buf.get()));
+    ObjGuard imgRef(mupdf::ll_pdf_add_image(doc, fzImg.get()));
+
+    pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIdx);
+    pdf_obj* res = mupdf::ll_pdf_dict_gets(pageObj, "Resources");
+    if (!res || !mupdf::ll_pdf_is_dict(res)) res = mupdf::ll_pdf_dict_puts_dict(pageObj, "Resources", 4);
+    pdf_obj* xobj = mupdf::ll_pdf_dict_gets(res, "XObject");
+    if (!xobj || !mupdf::ll_pdf_is_dict(xobj)) xobj = mupdf::ll_pdf_dict_puts_dict(res, "XObject", 4);
+    const QByteArray resName = allocateUniqueXObjectName(xobj, "LflObj");
+    mupdf::ll_pdf_dict_puts(xobj, resName.constData(), imgRef.get());
+
+    const QByteArray streamData = buildImageObjectStream(doc, pageIdx, rect, resName);
+    ObjGuard streamRef(appendDedicatedStreamRef(doc, pageObj, streamData));
+    const QString id = op.value(QStringLiteral("id")).toString(
+        QStringLiteral("img-%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8)));
+    QJsonArray objs = loadSpdfObjects(pageObj);
+    objs.append(QJsonObject{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("kind"), QStringLiteral("image")},
+        {QStringLiteral("rect"), QJsonArray{rect.left(), rect.top(), rect.right(), rect.bottom()}},
+        {QStringLiteral("stream_ref"), mupdf::ll_pdf_to_num(streamRef.get())},
+        {QStringLiteral("res_name"), QString::fromLatin1(resName)},
+    });
+    saveSpdfObjects(pageObj, objs);
+}
+
+void applyMoveObject(pdf_document* doc, const QJsonObject& op) {
+    const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
+    validatePageIndex(doc, pageIdx);
+    const QString id = op.value(QStringLiteral("id")).toString();
+    const auto rArr = op.value(QStringLiteral("rect")).toArray();
+    if (rArr.size() < 4) fail(QStringLiteral("Invalid target rectangle."));
+    const QRectF newRect = QRectF(QPointF(rArr[0].toDouble(), rArr[1].toDouble()),
+                                  QPointF(rArr[2].toDouble(), rArr[3].toDouble())).normalized();
+    if (newRect.width() < 1.0 || newRect.height() < 1.0) fail(QStringLiteral("Object size is too small."));
+
+    pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIdx);
+    QJsonArray objs = loadSpdfObjects(pageObj);
+    for (int i = 0; i < objs.size(); ++i) {
+        QJsonObject meta = objs[i].toObject();
+        if (meta.value(QStringLiteral("id")).toString() != id) continue;
+        const int sr = meta.value(QStringLiteral("stream_ref")).toInt(0);
+        if (sr <= 0) fail(QStringLiteral("개체 스트림 참조가 유효하지 않습니다."));
+        if (meta.value(QStringLiteral("kind")).toString() == QLatin1String("rectangle")) {
+            double stroke[3] = {0.15, 0.39, 0.92};
+            const auto sa = meta.value(QStringLiteral("stroke")).toArray();
+            if (sa.size() >= 3) { stroke[0] = sa[0].toDouble(); stroke[1] = sa[1].toDouble(); stroke[2] = sa[2].toDouble(); }
+            bool hasFill = false;
+            double fill[3] = {1.0, 1.0, 1.0};
+            if (meta.value(QStringLiteral("fill")).isArray()) {
+                const auto fa = meta.value(QStringLiteral("fill")).toArray();
+                if (fa.size() >= 3) { hasFill = true; fill[0] = fa[0].toDouble(); fill[1] = fa[1].toDouble(); fill[2] = fa[2].toDouble(); }
+            }
+            updateStreamBytesByXref(doc, sr, buildRectStream(doc, pageIdx, newRect, stroke, hasFill, fill,
+                                                             meta.value(QStringLiteral("line_width")).toDouble(1.5)));
+        } else {
+            const QByteArray resName = meta.value(QStringLiteral("res_name")).toString().toLatin1();
+            updateStreamBytesByXref(doc, sr, buildImageObjectStream(doc, pageIdx, newRect, resName));
+        }
+        meta.insert(QStringLiteral("rect"), QJsonArray{newRect.left(), newRect.top(), newRect.right(), newRect.bottom()});
+        objs[i] = meta;
+        saveSpdfObjects(pageObj, objs);
+        return;
+    }
+
+    // Existing direct image placement: rewrite only that single /ImX Do span!
+    const auto hits = scanExistingImagesOnPage(doc, pageIdx);
+    for (const auto& h : hits) {
+        const QString hitId = QStringLiteral("existing-image:%1:%2").arg(h.contentXref).arg(h.ordinal);
+        if (hitId != id) continue;
+        PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
+        const fz_matrix invPage = displayToPdfMatrix(page.get());
+        page.reset();
+
+        const fz_rect oldPdf = xformRect(h.displayRect, invPage);
+        const fz_rect newPdf = xformRect({static_cast<float>(newRect.left()), static_cast<float>(newRect.top()),
+                                          static_cast<float>(newRect.right()), static_cast<float>(newRect.bottom())}, invPage);
+        const double ow = std::max(0.01, static_cast<double>(oldPdf.x1 - oldPdf.x0));
+        const double oh = std::max(0.01, static_cast<double>(oldPdf.y1 - oldPdf.y0));
+        const double sx = static_cast<double>(newPdf.x1 - newPdf.x0) / ow;
+        const double sy = static_cast<double>(newPdf.y1 - newPdf.y0) / oh;
+
+        const fz_matrix t1{1.0f, 0.0f, 0.0f, 1.0f, -oldPdf.x0, -oldPdf.y0};
+        const fz_matrix sc{static_cast<float>(sx), 0.0f, 0.0f, static_cast<float>(sy), 0.0f, 0.0f};
+        const fz_matrix t2{1.0f, 0.0f, 0.0f, 1.0f, newPdf.x0, newPdf.y0};
+        const fz_matrix deltaPdf = mupdf::ll_fz_concat(mupdf::ll_fz_concat(t1, sc), t2);
+        const fz_matrix invCtm = mupdf::ll_fz_invert_matrix(h.ctm);
+        const fz_matrix localDelta = mupdf::ll_fz_concat(mupdf::ll_fz_concat(h.ctm, deltaPdf), invCtm);
+
+        ObjGuard ref(mupdf::ll_pdf_new_indirect(doc, h.contentXref, 0));
+        BufGuard buf(mupdf::ll_pdf_load_stream(ref.get()));
+        unsigned char* raw = nullptr;
+        const size_t len = mupdf::ll_fz_buffer_storage(buf.get(), &raw);
+        QByteArray data(reinterpret_cast<const char*>(raw), static_cast<int>(len));
+        const QByteArray repl = "q " + formatDouble(localDelta.a) + " " + formatDouble(localDelta.b) + " " +
+                                formatDouble(localDelta.c) + " " + formatDouble(localDelta.d) + " " +
+                                formatDouble(localDelta.e) + " " + formatDouble(localDelta.f) + " cm " +
+                                h.nameToken + " Do Q";
+        data.replace(h.spanStart, h.spanEnd - h.spanStart, repl);
+        updateStreamBytesByXref(doc, h.contentXref, data);
+        return;
+    }
+    fail(QStringLiteral("이동할 개체를 찾을 수 없습니다."));
+}
+
+void applyDeleteObject(pdf_document* doc, const QJsonObject& op) {
+    const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
+    validatePageIndex(doc, pageIdx);
+    const QString id = op.value(QStringLiteral("id")).toString();
+
+    pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIdx);
+    QJsonArray objs = loadSpdfObjects(pageObj);
+    for (int i = 0; i < objs.size(); ++i) {
+        const QJsonObject meta = objs[i].toObject();
+        if (meta.value(QStringLiteral("id")).toString() != id) continue;
+        const int sr = meta.value(QStringLiteral("stream_ref")).toInt(0);
+        if (sr > 0) updateStreamBytesByXref(doc, sr, QByteArray(" "));
+        objs.removeAt(i);
+        saveSpdfObjects(pageObj, objs);
+        return;
+    }
+
+    const auto hits = scanExistingImagesOnPage(doc, pageIdx);
+    for (const auto& h : hits) {
+        const QString hitId = QStringLiteral("existing-image:%1:%2").arg(h.contentXref).arg(h.ordinal);
+        if (hitId != id) continue;
+        ObjGuard ref(mupdf::ll_pdf_new_indirect(doc, h.contentXref, 0));
+        BufGuard buf(mupdf::ll_pdf_load_stream(ref.get()));
+        unsigned char* raw = nullptr;
+        const size_t len = mupdf::ll_fz_buffer_storage(buf.get(), &raw);
+        QByteArray data(reinterpret_cast<const char*>(raw), static_cast<int>(len));
+        data.replace(h.spanStart, h.spanEnd - h.spanStart, QByteArray(" "));
+        updateStreamBytesByXref(doc, h.contentXref, data);
+        return;
+    }
+    fail(QStringLiteral("삭제할 개체를 찾을 수 없습니다."));
+}
+
+// --- HWPX native ZIP + XML plain-text & memo editor -------------------------
+
+struct ArchiveGuard {
+    fz_archive* ptr = nullptr;
+    explicit ArchiveGuard(fz_archive* p = nullptr) noexcept : ptr(p) {}
+    ~ArchiveGuard() { reset(); }
+    void reset(fz_archive* p = nullptr) noexcept {
+        if (ptr) { try { mupdf::ll_fz_drop_archive(ptr); } catch (...) {} ptr = nullptr; }
+        ptr = p;
+    }
+    fz_archive* get() const noexcept { return ptr; }
+};
+
+struct ZipWriterGuard {
+    fz_zip_writer* ptr = nullptr;
+    explicit ZipWriterGuard(fz_zip_writer* p = nullptr) noexcept : ptr(p) {}
+    ~ZipWriterGuard() { reset(); }
+    void reset(fz_zip_writer* p = nullptr) noexcept {
+        if (ptr) { try { mupdf::ll_fz_drop_zip_writer(ptr); } catch (...) {} ptr = nullptr; }
+        ptr = p;
+    }
+    fz_zip_writer* get() const noexcept { return ptr; }
+};
+
+constexpr qint64 kHwpxSectionLimit = 32LL * 1024LL * 1024LL;
+constexpr qint64 kHwpxPackageLimit = 512LL * 1024LL * 1024LL;
+
+bool isLegacyHwpFile(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    static const QByteArray kOle2 = QByteArray::fromHex("d0cf11e0a1b11ae1");
+    return f.read(8) == kOle2;
+}
+
+QString xmlUnescape(const QString& s) {
+    QString out = s;
+    out.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
+    out.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
+    out.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+    out.replace(QStringLiteral("&apos;"), QStringLiteral("'"));
+    out.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+    return out;
+}
+
+QByteArray xmlEscapeBytes(const QString& s) {
+    QString out;
+    out.reserve(s.size() + 16);
+    for (const QChar ch : s) {
+        if (ch == QLatin1Char('&')) out += QStringLiteral("&amp;");
+        else if (ch == QLatin1Char('<')) out += QStringLiteral("&lt;");
+        else if (ch == QLatin1Char('>')) out += QStringLiteral("&gt;");
+        else if (ch == QLatin1Char('"')) out += QStringLiteral("&quot;");
+        else out += ch;
+    }
+    return out.toUtf8();
+}
+
+struct HwpxRunParsed {
+    int index = 0;
+    QString section;
+    int paragraph = 0;
+    bool cell = false;
+    QString text;
+    int startByte = 0;
+    int endByte = 0;
+    int runCloseByte = 0;
+    QByteArray nsPrefix;
+};
+
+struct HwpxMemoParsed {
+    int index = 0;
+    QString section;
+    QString author;
+    QString text;
+    int fieldBeginByte = 0;
+    int fieldEndByte = 0;
+    int subListStartByte = 0;
+    int subListEndByte = 0;
+    int firstTextStart = -1;
+    int firstTextEnd = -1;
+    QByteArray nsPrefix;
+    bool editable = false;
+};
+
+void parseHwpxSectionXml(const QString& sectionName, const QByteArray& xml,
+                         std::vector<HwpxRunParsed>& runs, std::vector<HwpxMemoParsed>& memos) {
+    if (xml.size() > kHwpxSectionLimit) fail(QStringLiteral("HWPX 섹션 크기가 허용 한도를 초과했습니다."));
+    int pos = 0;
+    const int total = xml.size();
+    int cellDepth = 0;
+    int paraIndex = -1;
+    int memoDepth = 0;
+    int activeMemoIdx = -1;
+    int subListDepth = 0;
+    bool inTextTag = false;
+    int textContentStart = 0;
+    QByteArray curNsPrefix;
+    int lastRunIdxInSection = -1;
+
+    while (pos < total) {
+        const int lt = xml.indexOf('<', pos);
+        if (lt < 0) break;
+        const int gt = xml.indexOf('>', lt + 1);
+        if (gt < 0) break;
+        const QByteArray rawTag = xml.mid(lt, gt - lt + 1);
+        pos = gt + 1;
+
+        if (rawTag.startsWith("<?") || rawTag.startsWith("<!")) continue;
+        const bool isClose = rawTag.startsWith("</");
+        const bool selfClose = !isClose && rawTag.endsWith("/>");
+        int nameStart = isClose ? 2 : 1;
+        int nameEnd = nameStart;
+        while (nameEnd < rawTag.size()) {
+            const char ch = rawTag[nameEnd];
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '/' || ch == '>') break;
+            ++nameEnd;
+        }
+        const QByteArray fullName = rawTag.mid(nameStart, nameEnd - nameStart);
+        const int colon = fullName.indexOf(':');
+        const QByteArray localName = (colon >= 0) ? fullName.mid(colon + 1) : fullName;
+        const QByteArray nsPrefix = (colon >= 0) ? fullName.left(colon + 1) : QByteArray();
+
+        if (!isClose && localName == "tc" && !selfClose) {
+            ++cellDepth;
+        } else if (isClose && localName == "tc" && cellDepth > 0) {
+            --cellDepth;
+        } else if (!isClose && localName == "p" && memoDepth == 0) {
+            ++paraIndex;
+        } else if (!isClose && localName == "fieldBegin" && rawTag.contains("type=\"MEMO\"")) {
+            ++memoDepth;
+            HwpxMemoParsed m;
+            m.index = static_cast<int>(memos.size());
+            m.section = sectionName;
+            m.fieldBeginByte = lt;
+            m.nsPrefix = nsPrefix;
+            // Walk back to enclosing <ctrl> if immediately adjacent.
+            const int prevCtrl = xml.lastIndexOf("<" + nsPrefix + "ctrl", lt);
+            if (prevCtrl >= 0 && lt - prevCtrl < 120) {
+                const int prevGt = xml.indexOf('>', prevCtrl);
+                if (prevGt >= 0 && prevGt + 1 == lt) m.fieldBeginByte = prevCtrl;
+            }
+            activeMemoIdx = static_cast<int>(memos.size());
+            memos.push_back(m);
+        } else if (isClose && localName == "fieldBegin" && memoDepth > 0) {
+            if (activeMemoIdx >= 0) {
+                int endByte = pos;
+                const QByteArray ctrlClose = "</" + memos[activeMemoIdx].nsPrefix + "ctrl>";
+                if (xml.mid(pos, ctrlClose.size()) == ctrlClose) endByte = pos + ctrlClose.size();
+                memos[activeMemoIdx].fieldEndByte = endByte;
+                memos[activeMemoIdx].editable = (memos[activeMemoIdx].firstTextStart >= 0);
+                // Extract author parameter inside fieldBegin..fieldEnd.
+                const QByteArray fieldXml = xml.mid(memos[activeMemoIdx].fieldBeginByte,
+                                                    endByte - memos[activeMemoIdx].fieldBeginByte);
+                static const QRegularExpression authorRe(
+                    QStringLiteral(R"(name="Author">([^<]*)</)"));
+                const auto am = authorRe.match(QString::fromUtf8(fieldXml));
+                if (am.hasMatch()) memos[activeMemoIdx].author = xmlUnescape(am.captured(1));
+                activeMemoIdx = -1;
+            }
+            --memoDepth;
+        } else if (!isClose && localName == "subList" && activeMemoIdx >= 0 && !selfClose) {
+            ++subListDepth;
+            memos[activeMemoIdx].subListStartByte = lt;
+        } else if (isClose && localName == "subList" && activeMemoIdx >= 0 && subListDepth > 0) {
+            --subListDepth;
+            memos[activeMemoIdx].subListEndByte = pos;
+        } else if (!isClose && localName == "t" && !selfClose) {
+            inTextTag = true;
+            textContentStart = pos;
+            curNsPrefix = nsPrefix;
+        } else if (isClose && localName == "t" && inTextTag) {
+            inTextTag = false;
+            const QString content = xmlUnescape(QString::fromUtf8(xml.mid(textContentStart, lt - textContentStart)));
+            if (activeMemoIdx >= 0 && subListDepth > 0) {
+                auto& m = memos[activeMemoIdx];
+                if (m.firstTextStart < 0) {
+                    m.firstTextStart = textContentStart;
+                    m.firstTextEnd = lt;
+                }
+                if (!m.text.isEmpty() && !content.isEmpty()) m.text += QLatin1Char('\n');
+                m.text += content;
+            } else if (memoDepth == 0) {
+                HwpxRunParsed r;
+                r.index = static_cast<int>(runs.size());
+                r.section = sectionName;
+                r.paragraph = std::max(0, paraIndex);
+                r.cell = (cellDepth > 0);
+                r.text = content;
+                r.startByte = textContentStart;
+                r.endByte = lt;
+                r.runCloseByte = pos;
+                r.nsPrefix = curNsPrefix;
+                lastRunIdxInSection = static_cast<int>(runs.size());
+                runs.push_back(r);
+            }
+        } else if (isClose && localName == "run" && memoDepth == 0 && lastRunIdxInSection >= 0) {
+            runs[lastRunIdxInSection].runCloseByte = lt;
+            lastRunIdxInSection = -1;
+        }
+    }
+}
+
+QStringList listHwpxSections(fz_archive* arch) {
+    static const QRegularExpression secRe(QStringLiteral(R"(^Contents/section([0-9]+)\.xml$)"));
+    QVector<QPair<int, QString>> found;
+    const int n = mupdf::ll_fz_count_archive_entries(arch);
+    for (int i = 0; i < n; ++i) {
+        const char* ename = mupdf::ll_fz_list_archive_entry(arch, i);
+        if (!ename) continue;
+        const QString name = QString::fromUtf8(ename);
+        const auto m = secRe.match(name);
+        if (m.hasMatch()) found.append({m.captured(1).toInt(), name});
+    }
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    QStringList out;
+    for (const auto& p : found) out.append(p.second);
+    return out;
+}
+
+QByteArray readArchiveEntryBytes(fz_archive* arch, const QString& name) {
+    const std::string u = toUtf8(name);
+    BufGuard buf(mupdf::ll_fz_read_archive_entry(arch, u.c_str()));
+    unsigned char* raw = nullptr;
+    const size_t len = mupdf::ll_fz_buffer_storage(buf.get(), &raw);
+    return QByteArray(reinterpret_cast<const char*>(raw), static_cast<int>(len));
+}
+
+QByteArray buildNewHwpxMemoXml(const QByteArray& nsPrefix, int number, quint32 fieldId,
+                               const QString& author, const QString& text) {
+    const QString ns = QString::fromLatin1(nsPrefix);
+    const QString nsAttr = ns.isEmpty() ? QString() : (QLatin1Char(':') + ns.left(ns.size() - 1));
+    const QString created = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-ddTHH:mm:ssZ"));
+    const QString escapedAuthor = QString::fromUtf8(xmlEscapeBytes(author));
+    const QString escapedText = QString::fromUtf8(xmlEscapeBytes(text));
+    const QString cmd = QStringLiteral("MEMO/65535/%1/0/0/%2/\\;;").arg(number).arg(escapedAuthor);
+    return QStringLiteral(
+        "<%1ctrl xmlns%2=\"http://www.hancom.co.kr/hwpml/2011/paragraph\">"
+        "<%1fieldBegin id=\"%3\" type=\"MEMO\" name=\"\" editable=\"1\" dirty=\"0\" zorder=\"-1\" fieldid=\"%3\" metaTag=\"\">"
+        "<%1parameters cnt=\"7\" name=\"\">"
+        "<%1integerParam name=\"Prop\">0</%1integerParam>"
+        "<%1stringParam name=\"Command\">%4</%1stringParam>"
+        "<%1stringParam name=\"ID\">memo%5</%1stringParam>"
+        "<%1integerParam name=\"Number\">%5</%1integerParam>"
+        "<%1stringParam name=\"Author\">%6</%1stringParam>"
+        "<%1integerParam name=\"MemoShapeIDRef\">65535</%1integerParam>"
+        "<%1stringParam name=\"CreateDateTime\">%7</%1stringParam>"
+        "</%1parameters>"
+        "<%1subList id=\"\" textDirection=\"HORIZONTAL\" lineWrap=\"BREAK\" vertAlign=\"TOP\" "
+        "linkListIDRef=\"0\" linkListNextIDRef=\"0\" textWidth=\"0\" textHeight=\"0\" hasTextRef=\"0\" hasNumRef=\"0\">"
+        "<%1p><%1run><%1t>%8</%1t></%1run></%1p>"
+        "</%1subList></%1fieldBegin></%1ctrl>"
+        "<%1ctrl xmlns%2=\"http://www.hancom.co.kr/hwpml/2011/paragraph\">"
+        "<%1fieldEnd beginIDRef=\"%3\" fieldid=\"%3\"/></%1ctrl>")
+        .arg(ns, nsAttr, QString::number(fieldId), cmd, QString::number(number), escapedAuthor, created, escapedText)
+        .toUtf8();
+}
+
 void applyOperation(pdf_document* doc, const QJsonObject& op) {
     const QString action = op.value(QStringLiteral("action")).toString();
     const int pageCount = mupdf::ll_pdf_count_pages(doc);
@@ -1784,6 +2613,22 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         stampImageOverlay(doc, op);
         return;
     }
+    if (action == QLatin1String("add_rect")) {
+        applyAddRectObject(doc, op);
+        return;
+    }
+    if (action == QLatin1String("add_image_object")) {
+        applyAddImageObject(doc, op);
+        return;
+    }
+    if (action == QLatin1String("move_object")) {
+        applyMoveObject(doc, op);
+        return;
+    }
+    if (action == QLatin1String("delete_object")) {
+        applyDeleteObject(doc, op);
+        return;
+    }
 
     // Per-page actions
     const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
@@ -1876,6 +2721,13 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const float y = static_cast<float>(op.value(QStringLiteral("y")).toDouble());
         const QString text = op.value(QStringLiteral("text")).toString();
         const double size = op.value(QStringLiteral("size")).toDouble(11.0);
+        const QString fontKey = op.value(QStringLiteral("font")).toString();
+        const QString fontFile = op.value(QStringLiteral("fontfile")).toString();
+        double fg[3] = {0.0, 0.0, 0.0};
+        if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
+            const auto ca = op.value(QStringLiteral("color")).toArray();
+            if (ca.size() >= 3) { fg[0] = ca[0].toDouble(); fg[1] = ca[1].toDouble(); fg[2] = ca[2].toDouble(); }
+        }
         if (op.contains(QStringLiteral("bg")) && op.value(QStringLiteral("bg")).isArray()) {
             const auto bgArr = op.value(QStringLiteral("bg")).toArray();
             if (bgArr.size() >= 3) {
@@ -1891,7 +2743,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
                                       bgArr[0].toDouble(1.0), bgArr[1].toDouble(1.0), bgArr[2].toDouble(1.0));
             }
         }
-        drawTextOverlay(doc, pageIdx, {x, y}, text, size, 0.0, 0.0, 0.0);
+        drawTextOverlay(doc, pageIdx, {x, y}, text, size, fg[0], fg[1], fg[2], 1.0, false, fontKey, fontFile);
     } else if (action == QLatin1String("replace")) {
         const auto spans = extractSpans(doc, pageIdx);
         const int idx = op.value(QStringLiteral("index")).toInt(-1);
@@ -1904,6 +2756,8 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         }
         const QString newText = op.value(QStringLiteral("text")).toString();
         double size = op.contains(QStringLiteral("size")) ? op.value(QStringLiteral("size")).toDouble(sp.size) : sp.size;
+        const QString fontKey = op.value(QStringLiteral("font")).toString();
+        const QString fontFile = op.value(QStringLiteral("fontfile")).toString();
         const bool cleanBg = op.value(QStringLiteral("clean_background")).toBool(false);
         double bg[3] = {1.0, 1.0, 1.0};
         double fg[3] = {sp.r, sp.g, sp.b};
@@ -1917,6 +2771,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
                 const auto a = op.value(QStringLiteral("fg")).toArray();
                 if (a.size() >= 3) { fg[0] = a[0].toDouble(); fg[1] = a[1].toDouble(); fg[2] = a[2].toDouble(); }
             }
+        }
+        if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
+            const auto ca = op.value(QStringLiteral("color")).toArray();
+            if (ca.size() >= 3) { fg[0] = ca[0].toDouble(); fg[1] = ca[1].toDouble(); fg[2] = ca[2].toDouble(); }
         }
         {
             PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
@@ -1942,7 +2800,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
             if (maxW > 0.0 && measured > maxW) {
                 size = std::max(4.0, size * maxW / measured);
             }
-            drawTextOverlay(doc, pageIdx, sp.origin, newText, size, fg[0], fg[1], fg[2]);
+            drawTextOverlay(doc, pageIdx, sp.origin, newText, size, fg[0], fg[1], fg[2], 1.0, false, fontKey, fontFile);
         }
     } else if (action == QLatin1String("bookmark")) {
         const QString title = op.value(QStringLiteral("text")).toString().trimmed();
@@ -2247,6 +3105,199 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
             {QStringLiteral("has_widgets"), !arr.isEmpty()},
             {QStringLiteral("editable"), editable},
             {QStringLiteral("encrypted"), false},
+        };
+    }
+
+    if (tool == QLatin1String("inspect_objects")) {
+        const QString source = req.value(QStringLiteral("source")).toString();
+        const int pageIdx = req.value(QStringLiteral("page")).toInt(0);
+        const std::string utf8Src = toUtf8(source);
+        DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        if (isDocEncrypted(doc.get())) {
+            return QJsonObject{{QStringLiteral("objects"), QJsonArray{}}, {QStringLiteral("encrypted"), true}};
+        }
+        const QJsonArray ops = req.value(QStringLiteral("operations")).toArray();
+        if (!ops.isEmpty()) {
+            ensureEditable(doc.get());
+            for (const auto& opVal : ops) applyOperation(doc.get(), opVal.toObject());
+        }
+        validatePageIndex(doc.get(), pageIdx);
+        QJsonArray arr;
+        pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc.get(), pageIdx);
+        for (const auto& v : loadSpdfObjects(pageObj)) {
+            QJsonObject o = v.toObject();
+            o.insert(QStringLiteral("existing"), false);
+            arr.append(o);
+        }
+        for (const auto& h : scanExistingImagesOnPage(doc.get(), pageIdx)) {
+            arr.append(QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("existing-image:%1:%2").arg(h.contentXref).arg(h.ordinal)},
+                {QStringLiteral("kind"), QStringLiteral("image")},
+                {QStringLiteral("rect"), QJsonArray{h.displayRect.x0, h.displayRect.y0, h.displayRect.x1, h.displayRect.y1}},
+                {QStringLiteral("existing"), true},
+                {QStringLiteral("content"), h.contentXref},
+                {QStringLiteral("ordinal"), h.ordinal},
+            });
+        }
+        return QJsonObject{{QStringLiteral("objects"), arr}, {QStringLiteral("encrypted"), false}};
+    }
+
+    if (tool == QLatin1String("hwpx_inspect")) {
+        const QString source = req.value(QStringLiteral("source")).toString();
+        if (isLegacyHwpFile(source)) {
+            fail(QStringLiteral("구형 바이너리 .hwp 파일은 읽기 전용입니다. .hwpx 파일만 직접 편집할 수 있습니다."));
+        }
+        const std::string utf8Src = toUtf8(source);
+        ArchiveGuard arch(mupdf::ll_fz_open_zip_archive(utf8Src.c_str()));
+        std::vector<HwpxRunParsed> runs;
+        std::vector<HwpxMemoParsed> memos;
+        qint64 totalSize = 0;
+        for (const QString& sec : listHwpxSections(arch.get())) {
+            const QByteArray xml = readArchiveEntryBytes(arch.get(), sec);
+            totalSize += xml.size();
+            if (totalSize > kHwpxPackageLimit) fail(QStringLiteral("HWPX 패키지 크기가 허용 한도를 초과했습니다."));
+            parseHwpxSectionXml(sec, xml, runs, memos);
+        }
+        QJsonArray rArr, mArr;
+        for (const auto& r : runs) {
+            rArr.append(QJsonObject{
+                {QStringLiteral("index"), r.index},
+                {QStringLiteral("section"), r.section},
+                {QStringLiteral("paragraph"), r.paragraph},
+                {QStringLiteral("cell"), r.cell},
+                {QStringLiteral("text"), r.text},
+            });
+        }
+        for (const auto& m : memos) {
+            mArr.append(QJsonObject{
+                {QStringLiteral("index"), m.index},
+                {QStringLiteral("section"), m.section},
+                {QStringLiteral("author"), m.author},
+                {QStringLiteral("text"), m.text},
+                {QStringLiteral("editable"), m.editable},
+            });
+        }
+        return QJsonObject{{QStringLiteral("runs"), rArr}, {QStringLiteral("memos"), mArr}};
+    }
+
+    if (tool == QLatin1String("hwpx_save")) {
+        const QString source = req.value(QStringLiteral("source")).toString();
+        if (isLegacyHwpFile(source)) {
+            fail(QStringLiteral("구형 바이너리 .hwp 파일은 읽기 전용입니다. .hwpx 파일만 직접 편집할 수 있습니다."));
+        }
+        const QString dest = req.value(QStringLiteral("output")).toString(source);
+        const std::string utf8Src = toUtf8(source);
+        ArchiveGuard arch(mupdf::ll_fz_open_zip_archive(utf8Src.c_str()));
+
+        std::vector<HwpxRunParsed> runs;
+        std::vector<HwpxMemoParsed> memos;
+        QHash<QString, QByteArray> sectionXmls;
+        for (const QString& sec : listHwpxSections(arch.get())) {
+            const QByteArray xml = readArchiveEntryBytes(arch.get(), sec);
+            sectionXmls.insert(sec, xml);
+            parseHwpxSectionXml(sec, xml, runs, memos);
+        }
+
+        struct SpanPatch { int start; int end; QByteArray repl; };
+        QHash<QString, std::vector<SpanPatch>> patches;
+        int updatedRuns = 0;
+        int updatedMemos = 0;
+
+        for (const auto& v : req.value(QStringLiteral("text_edits")).toArray()) {
+            const QJsonObject o = v.toObject();
+            const int idx = o.value(QStringLiteral("index")).toInt(-1);
+            if (idx < 0 || idx >= static_cast<int>(runs.size())) fail(QStringLiteral("잘못된 텍스트 인덱스입니다."));
+            const QString val = o.value(QStringLiteral("text")).toString();
+            for (const QChar ch : val) {
+                if (ch.unicode() < 32) fail(QStringLiteral("텍스트는 줄바꿈이나 제어 문자 없이 입력하세요."));
+            }
+            const auto& r = runs[idx];
+            patches[r.section].push_back({r.startByte, r.endByte, xmlEscapeBytes(val)});
+            ++updatedRuns;
+        }
+
+        QSet<int> deletedMemoSet;
+        for (const auto& v : req.value(QStringLiteral("memo_deletes")).toArray()) {
+            const int idx = v.toInt(-1);
+            if (idx < 0 || idx >= static_cast<int>(memos.size())) continue;
+            const auto& m = memos[idx];
+            if (!m.editable || m.fieldEndByte <= m.fieldBeginByte) continue;
+            patches[m.section].push_back({m.fieldBeginByte, m.fieldEndByte, QByteArray()});
+            deletedMemoSet.insert(idx);
+            ++updatedMemos;
+        }
+
+        for (const auto& v : req.value(QStringLiteral("memo_edits")).toArray()) {
+            const QJsonObject o = v.toObject();
+            const int idx = o.value(QStringLiteral("index")).toInt(-1);
+            if (idx < 0 || idx >= static_cast<int>(memos.size()) || deletedMemoSet.contains(idx)) continue;
+            const auto& m = memos[idx];
+            if (!m.editable || m.firstTextStart < 0) continue;
+            const QString val = o.value(QStringLiteral("text")).toString();
+            patches[m.section].push_back({m.firstTextStart, m.firstTextEnd, xmlEscapeBytes(val)});
+            ++updatedMemos;
+        }
+
+        int nextMemoNum = static_cast<int>(memos.size()) + 1;
+        quint32 nextFieldId = static_cast<quint32>(100000 + memos.size());
+        for (const auto& v : req.value(QStringLiteral("memo_adds")).toArray()) {
+            const QJsonObject o = v.toObject();
+            const int rIdx = o.value(QStringLiteral("run_index")).toInt(-1);
+            if (rIdx < 0 || rIdx >= static_cast<int>(runs.size())) continue;
+            const auto& r = runs[rIdx];
+            const QString author = o.value(QStringLiteral("author")).toString(QStringLiteral("Leaflet"));
+            const QString text = o.value(QStringLiteral("text")).toString();
+            const QByteArray memoXml = buildNewHwpxMemoXml(r.nsPrefix, nextMemoNum++, nextFieldId++, author, text);
+            patches[r.section].push_back({r.runCloseByte, r.runCloseByte, memoXml});
+            ++updatedMemos;
+        }
+
+        for (auto it = patches.begin(); it != patches.end(); ++it) {
+            auto& list = it.value();
+            std::sort(list.begin(), list.end(), [](const SpanPatch& a, const SpanPatch& b) {
+                if (a.start != b.start) return a.start > b.start;
+                return a.end > b.end;
+            });
+            QByteArray xml = sectionXmls.value(it.key());
+            for (const auto& p : list) {
+                xml.replace(p.start, p.end - p.start, p.repl);
+            }
+            sectionXmls.insert(it.key(), xml);
+        }
+
+        const QString tmp = makeTempSibling(dest, QStringLiteral("tmp"));
+        TempFileGuard guard(tmp);
+        const std::string utf8Tmp = toUtf8(tmp);
+        ZipWriterGuard zw(mupdf::ll_fz_new_zip_writer(utf8Tmp.c_str()));
+
+        const int entryCount = mupdf::ll_fz_count_archive_entries(arch.get());
+        // Write "mimetype" uncompressed first per OCF/HWPX spec if present.
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int i = 0; i < entryCount; ++i) {
+                const char* ename = mupdf::ll_fz_list_archive_entry(arch.get(), i);
+                if (!ename) continue;
+                const QString name = QString::fromUtf8(ename);
+                const bool isMime = (name == QLatin1String("mimetype"));
+                if ((pass == 0 && !isMime) || (pass == 1 && isMime)) continue;
+                const QByteArray data = sectionXmls.contains(name)
+                                            ? sectionXmls.value(name)
+                                            : readArchiveEntryBytes(arch.get(), name);
+                BufGuard b(mupdf::ll_fz_new_buffer_from_copied_data(
+                    reinterpret_cast<const unsigned char*>(data.constData()),
+                    static_cast<size_t>(data.size())));
+                mupdf::ll_fz_write_zip_entry(zw.get(), ename, b.get(), isMime ? 0 : 1);
+            }
+        }
+        mupdf::ll_fz_close_zip_writer(zw.get());
+        zw.reset();
+        arch.reset();
+        atomicReplaceFile(tmp, dest);
+        guard.keep = true;
+
+        return QJsonObject{
+            {QStringLiteral("saved"), dest},
+            {QStringLiteral("updated_runs"), updatedRuns},
+            {QStringLiteral("updated_memos"), updatedMemos},
         };
     }
 

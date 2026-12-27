@@ -1,4 +1,6 @@
 #include "annotation_dialog.h"
+#include "hwpx_editor_dialog.h"
+#include "i18n.h"
 #include "page_organizer_dialog.h"
 #include "pdf_tools_dialogs.h"
 #include "native_editor.h"
@@ -752,15 +754,14 @@ ReaderTab::ReaderTab(
         const QString text = QInputDialog::getMultiLineText(
             this, QStringLiteral("메모 추가"), QStringLiteral("메모 내용"), QString(), &ok);
         if (!ok || text.trimmed().isEmpty()) return;
-        QJsonArray ops;
-        ops.append(QJsonObject{
+        QJsonObject op{
             {QStringLiteral("action"), QStringLiteral("note")},
             {QStringLiteral("page"), pageIndex},
             {QStringLiteral("x"), pagePt.x()},
             {QStringLiteral("y"), pagePt.y()},
             {QStringLiteral("text"), text},
-        });
-        applyInPlaceEdit(ops, QStringLiteral("메모를 추가했습니다."));
+        };
+        applyReaderAnnotationOp(op, QStringLiteral("메모를 추가했습니다 (Ctrl+S로 저장)."));
     });
     connect(canvas_, &Dx12Canvas::highlightSelectionRequested, this, &ReaderTab::highlightSelection);
     connect(infoBannerToggleBtn_, &QToolButton::toggled, this, [this](bool on) {
@@ -1366,13 +1367,12 @@ void ReaderTab::highlightSelection() {
     for (const QRectF& r : rects) {
         jsonRects.append(QJsonArray{r.left(), r.top(), r.right(), r.bottom()});
     }
-    QJsonArray ops;
-    ops.append(QJsonObject{
+    QJsonObject op{
         {QStringLiteral("action"), QStringLiteral("highlight")},
         {QStringLiteral("page"), page},
         {QStringLiteral("rects"), jsonRects},
-    });
-    if (applyInPlaceEdit(ops, QStringLiteral("하이라이트를 추가했습니다."))) {
+    };
+    if (applyReaderAnnotationOp(op, QStringLiteral("하이라이트를 추가했습니다 (Ctrl+S로 저장)."))) {
         canvas_->clearSelection();
     }
 }
@@ -1520,9 +1520,193 @@ void ReaderTab::openAnnotationManager() {
         },
         [this](const QJsonArray& ops, const QString& msg) {
             canvas_->clearActiveAnnotationHighlight();
-            applyInPlaceEdit(ops, msg);
+            if (ops.isEmpty()) return;
+            for (const auto& ov : ops) {
+                applyReaderAnnotationOp(ov.toObject(), msg);
+            }
         });
     canvas_->clearActiveAnnotationHighlight();
+}
+
+bool ReaderTab::applyReaderAnnotationOp(const QJsonObject& op, const QString& successStatus) {
+    if (renderPdfPath_.isEmpty() || op.isEmpty()) return false;
+    if (isHwpx_) {
+        QMessageBox::information(this, QStringLiteral("Leaflet"),
+                                 QStringLiteral("한글 문서는 PDF 주석을 직접 추가할 수 없습니다."));
+        return false;
+    }
+    if (PdfBridge::instance().isEncrypted(renderPdfPath_)) {
+        QMessageBox::information(this, QStringLiteral("Leaflet"),
+                                 QStringLiteral("암호화된 문서는 현재 주석을 추가할 수 없습니다."));
+        return false;
+    }
+    if (!annotTmpDir_ || !annotTmpDir_->isValid()) {
+        annotTmpDir_ = std::make_unique<QTemporaryDir>();
+        if (!annotTmpDir_->isValid()) {
+            QMessageBox::warning(this, QStringLiteral("Leaflet"),
+                                 QStringLiteral("주석 임시 폴더를 만들 수 없습니다."));
+            return false;
+        }
+        annotSourceCopy_ = annotTmpDir_->filePath(QStringLiteral("base.pdf"));
+        if (!QFile::copy(renderPdfPath_, annotSourceCopy_)) {
+            annotTmpDir_.reset();
+            QMessageBox::warning(this, QStringLiteral("Leaflet"),
+                                 QStringLiteral("주석 작업 사본을 만들 수 없습니다."));
+            return false;
+        }
+        annotWorkingPdf_ = annotSourceCopy_;
+        annotHistory_ = QJsonArray{};
+        annotCursor_ = 0;
+        annotSavedCursor_ = 0;
+    }
+    QJsonArray nextOps;
+    for (int i = 0; i < annotCursor_ && i < annotHistory_.size(); ++i) {
+        nextOps.append(annotHistory_.at(i));
+    }
+    nextOps.append(op);
+    const QString outPdf = annotTmpDir_->filePath(QStringLiteral("annot_%1.pdf").arg(++annotRev_));
+    QJsonObject reply;
+    QString err;
+    if (!runEditorWorkerSync(
+            this,
+            QJsonObject{
+                {QStringLiteral("source"), annotSourceCopy_},
+                {QStringLiteral("operations"), nextOps},
+                {QStringLiteral("output"), outPdf},
+            },
+            &reply, &err, 30000)) {
+        QMessageBox::warning(this, QStringLiteral("Leaflet"),
+                             err.isEmpty() ? QStringLiteral("주석 적용에 실패했습니다.") : err);
+        return false;
+    }
+    const ReadingPosition savedPos = captureViewState();
+    QString reloadErr;
+    if (!reloadEditedPdf(outPdf, op.value(QStringLiteral("page")).toInt(-1), &reloadErr)) {
+        QFile::remove(outPdf);
+        QMessageBox::warning(this, QStringLiteral("Leaflet"), reloadErr);
+        return false;
+    }
+    applyViewState(savedPos);
+    annotHistory_ = nextOps;
+    annotCursor_ = static_cast<int>(annotHistory_.size());
+    annotWorkingPdf_ = outPdf;
+    emit canvas_->statusMessage(successStatus);
+    emit tabUpdated();
+    return true;
+}
+
+bool ReaderTab::undoReaderAnnotation() {
+    if (!canUndoReaderAnnotation() || !annotTmpDir_ || annotSourceCopy_.isEmpty()) return false;
+    const int nextCursor = annotCursor_ - 1;
+    QString targetPdf = annotSourceCopy_;
+    if (nextCursor > 0) {
+        QJsonArray ops;
+        for (int i = 0; i < nextCursor; ++i) ops.append(annotHistory_.at(i));
+        targetPdf = annotTmpDir_->filePath(QStringLiteral("annot_%1.pdf").arg(++annotRev_));
+        QJsonObject reply;
+        QString err;
+        if (!runEditorWorkerSync(
+                this,
+                QJsonObject{
+                    {QStringLiteral("source"), annotSourceCopy_},
+                    {QStringLiteral("operations"), ops},
+                    {QStringLiteral("output"), targetPdf},
+                },
+                &reply, &err, 30000)) {
+            QMessageBox::warning(this, QStringLiteral("Leaflet"), err);
+            return false;
+        }
+    }
+    const ReadingPosition savedPos = captureViewState();
+    QString reloadErr;
+    if (!reloadEditedPdf(targetPdf, -1, &reloadErr)) return false;
+    applyViewState(savedPos);
+    annotCursor_ = nextCursor;
+    annotWorkingPdf_ = targetPdf;
+    emit canvas_->statusMessage(QStringLiteral("주석 작업을 실행 취소했습니다."));
+    emit tabUpdated();
+    return true;
+}
+
+bool ReaderTab::redoReaderAnnotation() {
+    if (!canRedoReaderAnnotation() || !annotTmpDir_ || annotSourceCopy_.isEmpty()) return false;
+    const int nextCursor = annotCursor_ + 1;
+    QJsonArray ops;
+    for (int i = 0; i < nextCursor; ++i) ops.append(annotHistory_.at(i));
+    const QString targetPdf = annotTmpDir_->filePath(QStringLiteral("annot_%1.pdf").arg(++annotRev_));
+    QJsonObject reply;
+    QString err;
+    if (!runEditorWorkerSync(
+            this,
+            QJsonObject{
+                {QStringLiteral("source"), annotSourceCopy_},
+                {QStringLiteral("operations"), ops},
+                {QStringLiteral("output"), targetPdf},
+            },
+            &reply, &err, 30000)) {
+        QMessageBox::warning(this, QStringLiteral("Leaflet"), err);
+        return false;
+    }
+    const ReadingPosition savedPos = captureViewState();
+    QString reloadErr;
+    if (!reloadEditedPdf(targetPdf, -1, &reloadErr)) return false;
+    applyViewState(savedPos);
+    annotCursor_ = nextCursor;
+    annotWorkingPdf_ = targetPdf;
+    emit canvas_->statusMessage(QStringLiteral("주석 작업을 다시 실행했습니다."));
+    emit tabUpdated();
+    return true;
+}
+
+bool ReaderTab::saveReaderAnnotations() {
+    if (!hasUnsavedAnnotations() || annotWorkingPdf_.isEmpty() || displayPath_.isEmpty()) return true;
+    QFile src(annotWorkingPdf_);
+    QSaveFile dst(displayPath_);
+    if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, QStringLiteral("저장 실패"), QStringLiteral("원본 파일을 열 수 없습니다."));
+        return false;
+    }
+    while (!src.atEnd()) {
+        const QByteArray chunk = src.read(1048576);
+        if (chunk.isEmpty() || dst.write(chunk) != chunk.size()) {
+            QMessageBox::warning(this, QStringLiteral("저장 실패"), dst.errorString());
+            return false;
+        }
+    }
+    if (!dst.commit()) {
+        QMessageBox::warning(this, QStringLiteral("저장 실패"), dst.errorString());
+        return false;
+    }
+    annotSavedCursor_ = annotCursor_;
+    emit canvas_->statusMessage(QStringLiteral("주석 변경 사항을 저장했습니다."));
+    emit tabUpdated();
+    return true;
+}
+
+bool ReaderTab::saveReaderAnnotationsAs() {
+    if (annotWorkingPdf_.isEmpty()) return false;
+    const QString dest = QFileDialog::getSaveFileName(
+        this, QStringLiteral("주석 사본을 다른 이름으로 저장"), displayPath_, QStringLiteral("PDF (*.pdf)"));
+    if (dest.isEmpty()) return false;
+    QFile src(annotWorkingPdf_);
+    QSaveFile dst(dest);
+    if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, QStringLiteral("저장 실패"), QStringLiteral("대상 파일을 열 수 없습니다."));
+        return false;
+    }
+    while (!src.atEnd()) {
+        const QByteArray chunk = src.read(1048576);
+        if (chunk.isEmpty() || dst.write(chunk) != chunk.size()) {
+            QMessageBox::warning(this, QStringLiteral("저장 실패"), dst.errorString());
+            return false;
+        }
+    }
+    if (!dst.commit()) {
+        QMessageBox::warning(this, QStringLiteral("저장 실패"), dst.errorString());
+        return false;
+    }
+    emit canvas_->statusMessage(QStringLiteral("주석 사본을 저장했습니다: %1").arg(QFileInfo(dest).fileName()));
+    return true;
 }
 
 void ReaderTab::addBookmarkAtCurrentPage() {
@@ -1885,7 +2069,8 @@ void ReaderTab::syncScrollbars(int maxX, int valX, int pageX, int maxY, int valY
 }
 
 QString ReaderTab::tabTitle(const QString& badgeMode) const {
-    const QString name = displayPath_.isEmpty() ? QStringLiteral("새 탭") : QFileInfo(displayPath_).fileName();
+    const QString baseName = displayPath_.isEmpty() ? QStringLiteral("새 탭") : QFileInfo(displayPath_).fileName();
+    const QString name = hasUnsavedAnnotations() ? (QStringLiteral("* ") + baseName) : baseName;
     const QString docLabel = hancomLabel_.isEmpty() ? QStringLiteral("HWPX") : hancomLabel_;
     if (preparing_) {
         return QStringLiteral("%1 [%2 준비 중]").arg(name, docLabel);
@@ -2054,6 +2239,27 @@ void MainWindow::showEvent(QShowEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    if (!smokeMode_ && !embeddedMode_ && tabs_) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i));
+            if (tab && tab->hasUnsavedAnnotations()) {
+                tabs_->setCurrentIndex(i);
+                const auto btn = QMessageBox::question(
+                    this, QStringLiteral("저장하지 않은 주석"),
+                    QStringLiteral("'%1'에 저장하지 않은 주석 변경 사항이 있습니다.\n저장할까요?")
+                        .arg(QFileInfo(tab->displayPath()).fileName()),
+                    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+                if (btn == QMessageBox::Cancel) {
+                    event->ignore();
+                    return;
+                }
+                if (btn == QMessageBox::Save && !tab->saveReaderAnnotations()) {
+                    event->ignore();
+                    return;
+                }
+            }
+        }
+    }
     for (int i = editorWindows_.size() - 1; i >= 0; --i) {
         if (EditorWindow* ew = editorWindows_.at(i).data()) {
             if (!ew->close()) {
@@ -2381,6 +2587,32 @@ void MainWindow::setupUi() {
         if (auto* tab = currentTab()) {
             tab->canvas()->copyReadingOrderSelection();
         }
+    });
+
+    annotUndoAct_ = new QAction(fluentIcon(QStringLiteral("undo")), trKo("실행 취소"), this);
+    annotUndoAct_->setShortcut(QKeySequence::Undo);
+    annotUndoAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(annotUndoAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) tab->undoReaderAnnotation();
+    });
+
+    annotRedoAct_ = new QAction(fluentIcon(QStringLiteral("redo")), trKo("다시 실행"), this);
+    annotRedoAct_->setShortcut(QKeySequence::Redo);
+    annotRedoAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(annotRedoAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) tab->redoReaderAnnotation();
+    });
+
+    annotSaveAct_ = new QAction(fluentIcon(QStringLiteral("save")), trKo("저장"), this);
+    annotSaveAct_->setShortcut(QKeySequence::Save);
+    annotSaveAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(annotSaveAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) tab->saveReaderAnnotations();
+    });
+
+    annotSaveAsAct_ = new QAction(fluentIcon(QStringLiteral("save")), trKo("다른 이름으로 저장..."), this);
+    connect(annotSaveAsAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) tab->saveReaderAnnotationsAs();
     });
 
     highlightAct_ = new QAction(fluentIcon(QStringLiteral("notes")), QStringLiteral("선택 영역 하이라이트"), this);
@@ -2942,11 +3174,13 @@ void MainWindow::setupUi() {
 void MainWindow::buildMenus() {
     menuBar_ = new QMenuBar(chrome_);
 
-    QMenu* fileMenu = menuBar_->addMenu(QStringLiteral("파일(&F)"));
+    QMenu* fileMenu = menuBar_->addMenu(trKo("파일(&F)"));
     fileMenu->addAction(reopenTabAct_);
     fileMenu->addAction(openAct_);
     fileMenu->addAction(newTabAct_);
     fileMenu->addAction(newWindowAct_);
+    fileMenu->addAction(annotSaveAct_);
+    fileMenu->addAction(annotSaveAsAct_);
     fileMenu->addAction(printAct_);
     exportPdfAct_ = fileMenu->addAction(fluentIcon(QStringLiteral("save")), QStringLiteral("PDF로 내보내기..."));
     connect(exportPdfAct_, &QAction::triggered, this, [this]() {
@@ -2968,8 +3202,11 @@ void MainWindow::buildMenus() {
     fileMenu->addAction(closeTabAct_);
     fileMenu->addAction(quitAct_);
 
-    QMenu* editMenu = menuBar_->addMenu(QStringLiteral("편집(&E)"));
+    QMenu* editMenu = menuBar_->addMenu(trKo("편집(&E)"));
     editMenu->addAction(openEditorAct_);
+    editMenu->addSeparator();
+    editMenu->addAction(annotUndoAct_);
+    editMenu->addAction(annotRedoAct_);
     editMenu->addSeparator();
     editMenu->addAction(copyAct_);
     editMenu->addAction(copyReadingOrderAct_);
@@ -2986,7 +3223,7 @@ void MainWindow::buildMenus() {
     editMenu->addAction(findNextAct_);
     editMenu->addAction(findPrevAct_);
 
-    QMenu* viewMenu = menuBar_->addMenu(QStringLiteral("보기(&V)"));
+    QMenu* viewMenu = menuBar_->addMenu(trKo("보기(&V)"));
 
     QMenu* zoomMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("zoom_in")), QStringLiteral("확대 / 축소"));
     zoomMenu->addAction(zoomInAct_);
@@ -4126,6 +4363,26 @@ void MainWindow::printCurrentDocument() {
 void MainWindow::openEditor(const QString& pdfPath) {
     if (QCoreApplication::arguments().contains("--read-only")) return;
     QString path = pdfPath;
+    if (auto* active = currentTab(); path.isEmpty() && active && !active->displayPath().isEmpty()) {
+        path = active->displayPath();
+    }
+    if (path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)) {
+        if (showHwpxEditorDialog(this, path, darkTheme_)) {
+            for (int i = 0; i < tabs_->count(); ++i) {
+                auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i));
+                if (tab && QFileInfo(tab->displayPath()) == QFileInfo(path)) {
+                    tab->reloadFromDiskPreservingView();
+                }
+            }
+            statusBar()->showMessage(QStringLiteral("HWPX 문서를 저장하고 다시 불러왔습니다."), 4000);
+        }
+        return;
+    }
+    if (path.endsWith(QStringLiteral(".hwp"), Qt::CaseInsensitive)) {
+        QMessageBox::information(this, QStringLiteral("Leaflet"),
+                                 QStringLiteral("구형 바이너리 .hwp 파일은 읽기 전용입니다. .hwpx 파일만 직접 편집할 수 있습니다."));
+        return;
+    }
     if (!path.endsWith(".pdf", Qt::CaseInsensitive))
         path = QFileDialog::getOpenFileName(this, "PDF 편집", {}, "PDF (*.pdf)");
     if (path.isEmpty()) return;
@@ -4183,41 +4440,88 @@ void MainWindow::openEditor(const QString& pdfPath) {
 }
 
 void MainWindow::showHelpDialog() {
+    const bool korean = (resolveEffectiveUpdateLanguage(settings_) == QLatin1String("ko"));
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("Leaflet 사용법"));
-    dlg.resize(620, 520);
+    dlg.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    dlg.setWindowTitle(korean ? QStringLiteral("Leaflet 사용법") : QStringLiteral("Leaflet User Guide"));
+    dlg.resize(680, 620);
     auto* layout = new QVBoxLayout(&dlg);
     auto* browser = new QTextBrowser(&dlg);
     browser->setOpenExternalLinks(true);
-    browser->setHtml(QStringLiteral(
-        "<h2>Leaflet v%1 사용 안내</h2>"
-        "<h3>문서 열기 및 탭</h3>"
-        "<ul>"
-        "<li><b>Ctrl+O</b>: PDF·AI·EPS·HWP·HWPX 열기 (다중 선택 가능)</li>"
-        "<li><b>Ctrl+T / Ctrl+W / Ctrl+Shift+T</b>: 새 탭 / 탭 닫기 / 닫은 탭 다시 열기</li>"
-        "<li><b>Ctrl+Shift+N</b>: 새 창 열기 (탭을 위로/아래로 끌어 분리 가능)</li>"
-        "<li><b>Ctrl+E</b>: PDF 편집 창에서 열기</li>"
-        "</ul>"
-        "<h3>이동 및 확대/축소</h3>"
-        "<ul>"
-        "<li><b>Ctrl+= / Ctrl+-</b> 또는 <b>Ctrl+휠</b>: 확대 / 축소</li>"
-        "<li><b>Alt+= / Alt+-</b> 또는 <b>Alt+휠</b>: 1%% 미세 확대 / 축소</li>"
-        "<li><b>Ctrl+0 / Ctrl+9 / Ctrl+1</b>: 폭 맞춤 / 쪽 맞춤 / 100%%</li>"
-        "<li><b>Ctrl+Shift+2</b>: 두 장 보기 &nbsp;/&nbsp; <b>Ctrl+[ / Ctrl+]</b>: 보기 회전</li>"
-        "<li><b>Ctrl+G</b>: 페이지 번호로 바로 이동</li>"
-        "<li><b>PgUp / PgDown, 방향키, Space+드래그</b>: 화면 이동</li>"
-        "<li><b>Alt+Left / Alt+Right</b>: 이전 / 다음 보기 위치</li>"
-        "</ul>"
-        "<h3>검색 · 출력 · 보기</h3>"
-        "<ul>"
-        "<li><b>Ctrl+F / F3 / Shift+F3</b>: 문서 내 찾기 및 이동</li>"
-        "<li><b>Ctrl+P</b>: 인쇄 미리보기 및 오버프린트(Overprint) 확인</li>"
-        "<li><b>Ctrl+Shift+B</b>: 왼쪽 패널 전환 (미리보기 / 책갈피 / 찾기)</li>"
-        "<li><b>F5 / F11</b>: 프레젠테이션 / 전체화면</li>"
-        "<li><b>Ctrl+,</b>: 환경설정</li>"
-        "</ul>"
-        "<p style='color:#666'>열어 둔 탭, 창 크기·위치, 문서별 마지막 읽은 페이지와 배율은 종료 시 자동 저장되어 다음 실행에서 복원됩니다.</p>"
-    ).arg(QStringLiteral(LEAFLET_APP_VERSION)));
+    if (korean) {
+        browser->setHtml(QStringLiteral(
+            "<h2>Leaflet v%1 사용법</h2>"
+            "<p style='color:#666'>가벼운 PDF·AI·EPS·HWP/HWPX 보기 · 양식 입력 · 서명 · 주석 · OCR · 편집 도구</p>"
+            "<h3>파일 · 탭 · 업데이트</h3>"
+            "<ul>"
+            "<li><b>Ctrl+O / Ctrl+T / Ctrl+W</b>: 열기(다중 선택) / 새 탭 / 탭 닫기</li>"
+            "<li><b>Ctrl+Shift+T / Ctrl+Shift+N</b>: 닫은 탭 다시 열기 / 새 창 (탭 드래그로 분리)</li>"
+            "<li><b>Ctrl+S</b>: 리더의 미저장 주석 또는 편집기 변경 사항을 안전하게 저장</li>"
+            "<li><b>Ctrl+P</b>: 통합 인쇄 미리보기 (프린터·범위·방향·역순·매수·양면·오버프린트 확인)</li>"
+            "<li><b>Ctrl+E</b>: PDF 편집 창 열기 / HWPX 본문·표 셀·메모 직접 편집</li>"
+            "<li>GitHub판은 24시간마다 업데이트를 확인하며(종량제·테더링 제외), SHA-256 검증 후 설치합니다.</li>"
+            "</ul>"
+            "<h3>보기 · 이동 · 검색</h3>"
+            "<ul>"
+            "<li><b>Ctrl+= / Ctrl+- / Ctrl+휠</b>: 확대·축소 &nbsp;|&nbsp; <b>Alt+= / Alt+- / Alt+휠</b>: 1%% 미세 조절</li>"
+            "<li><b>Ctrl+0 / Ctrl+9 / Ctrl+1</b>: 폭 맞춤 / 쪽 맞춤 / 100%% (최대 3200%%)</li>"
+            "<li><b>Ctrl+Shift+2</b>: 두 장 보기 &nbsp;|&nbsp; <b>Ctrl+[ / Ctrl+]</b>: 보기 회전</li>"
+            "<li><b>Ctrl+G</b>: 페이지 이동 &nbsp;|&nbsp; <b>Alt+← / Alt+→</b> (마우스 뒤로/앞으로): 보기 기록</li>"
+            "<li><b>Ctrl+F / F3 / Shift+F3</b>: 문서 찾기 &nbsp;|&nbsp; <b>Ctrl+Shift+C</b>: 읽기 순서 복사</li>"
+            "<li><b>Ctrl+Shift+B</b>: 왼쪽 패널 전환 &nbsp;|&nbsp; <b>F5 / F11</b>: 프레젠테이션 / 전체화면</li>"
+            "</ul>"
+            "<h3>양식(AcroForm) · 서명/도장 · 주석</h3>"
+            "<ul>"
+            "<li><b>양식 입력</b>: 입력 가능한 PDF 양식 필드를 클릭해 바로 입력(한글·여러 줄·체크박스·라디오·드롭다운·목록)하고 저장</li>"
+            "<li><b>Ctrl+Shift+S</b>: 서명/도장 삽입 (펜 그리기, 이미지 배경 자동 투명화, 보관함, 실시간 미리보기 배치)</li>"
+            "<li><b>Ctrl+H / Ctrl+M / Ctrl+Shift+M</b>: 하이라이트 / 메모 추가 / 주석 관리</li>"
+            "<li><b>Ctrl+Z / Ctrl+Y</b>: 리더 주석 및 편집기 작업 실행 취소 / 다시 실행 (저장 전 원본 미변경)</li>"
+            "</ul>"
+            "<h3>편집기 · 개체 배치 · OCR</h3>"
+            "<ul>"
+            "<li><b>인라인 텍스트 수정/추가</b>: 글자 위 클릭 시 페이지 위에서 바로 입력(글꼴·TTF/OTF·크기·색상·스캔 배경 정리)</li>"
+            "<li><b>개체 배치</b>: 사각형·이미지 추가 및 기존 PDF 이미지 선택·이동·크기 조절·삭제, <b>자석 정렬</b> 안내선(Ctrl: 안내선만, Shift: 축 고정)</li>"
+            "<li><b>Ctrl+Shift+P</b>: 페이지 구성기 &nbsp;|&nbsp; <b>Ctrl+Shift+R</b>: 문서 OCR (장별 미리보기·밝기/대비 보정)</li>"
+            "<li>상태 표시줄에 실시간 전원 상태(전원·배터리 / 성능·절전)와 절전 원인을 표시합니다.</li>"
+            "</ul>"
+        ).arg(QStringLiteral(LEAFLET_APP_VERSION)));
+    } else {
+        browser->setHtml(QStringLiteral(
+            "<h2>Leaflet v%1 User Guide</h2>"
+            "<p style='color:#666'>Lightweight PDF, AI, EPS, HWP/HWPX reader, forms, signatures, annotations, OCR, and editor</p>"
+            "<h3>Files, Tabs, and Updates</h3>"
+            "<ul>"
+            "<li><b>Ctrl+O / Ctrl+T / Ctrl+W</b>: Open (multi-select) / New tab / Close tab</li>"
+            "<li><b>Ctrl+Shift+T / Ctrl+Shift+N</b>: Reopen closed tab / New window (drag tab to detach)</li>"
+            "<li><b>Ctrl+S</b>: Safely save unsaved reader annotations or editor changes</li>"
+            "<li><b>Ctrl+P</b>: Integrated print preview with range, duplex, orientation, and overprint check</li>"
+            "<li><b>Ctrl+E</b>: Open PDF Editor / edit HWPX body, table-cell text, and memos</li>"
+            "<li>GitHub builds verify updates with SHA-256 and skip auto-checks on metered connections.</li>"
+            "</ul>"
+            "<h3>View, Navigation, and Search</h3>"
+            "<ul>"
+            "<li><b>Ctrl+= / Ctrl+- / Ctrl+Wheel</b>: Zoom &nbsp;|&nbsp; <b>Alt+= / Alt+- / Alt+Wheel</b>: 1%% step</li>"
+            "<li><b>Ctrl+0 / Ctrl+9 / Ctrl+1</b>: Fit width / Fit page / 100%% (up to 3200%%)</li>"
+            "<li><b>Ctrl+Shift+2</b>: Two-page view &nbsp;|&nbsp; <b>Ctrl+[ / Ctrl+]</b>: Rotate view</li>"
+            "<li><b>Ctrl+G</b>: Go to page &nbsp;|&nbsp; <b>Alt+Left / Alt+Right</b>: History navigation</li>"
+            "<li><b>Ctrl+F / F3 / Shift+F3</b>: Find &nbsp;|&nbsp; <b>Ctrl+Shift+C</b>: Copy in reading order</li>"
+            "<li><b>Ctrl+Shift+B</b>: Cycle sidebar &nbsp;|&nbsp; <b>F5 / F11</b>: Presentation / Full screen</li>"
+            "</ul>"
+            "<h3>Forms (AcroForm), Signatures, and Annotations</h3>"
+            "<ul>"
+            "<li>Click form fields directly to fill Korean/multiline text, checkboxes, radios, combo and list boxes.</li>"
+            "<li><b>Ctrl+Shift+S</b>: Insert signature/stamp (pen pad, white-bg removal, saved library, live preview)</li>"
+            "<li><b>Ctrl+H / Ctrl+M / Ctrl+Shift+M</b>: Highlight / Add note / Annotation Manager</li>"
+            "<li><b>Ctrl+Z / Ctrl+Y</b>: Undo / Redo reader annotations (non-destructive until saved)</li>"
+            "</ul>"
+            "<h3>Editor, Object Arrange, and OCR</h3>"
+            "<ul>"
+            "<li><b>Inline text edit/add</b>: Edit directly on the page with font/TTF/size/color/scan cleanup controls</li>"
+            "<li><b>Arrange objects</b>: Add rectangles/images, move/resize/delete existing PDF images with magnetic alignment guides</li>"
+            "<li><b>Ctrl+Shift+P</b>: Page Organizer &nbsp;|&nbsp; <b>Ctrl+Shift+R</b>: Document OCR Studio</li>"
+            "</ul>"
+        ).arg(QStringLiteral(LEAFLET_APP_VERSION)));
+    }
     layout->addWidget(browser, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
@@ -4880,6 +5184,16 @@ void MainWindow::onOpenDialog() {
 
 void MainWindow::onCloseTab(int index) {
     if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(index))) {
+        if (!smokeMode_ && !embeddedMode_ && tab->hasUnsavedAnnotations()) {
+            tabs_->setCurrentIndex(index);
+            const auto btn = QMessageBox::question(
+                this, QStringLiteral("저장하지 않은 주석"),
+                QStringLiteral("'%1'에 저장하지 않은 주석 변경 사항이 있습니다.\n저장할까요?")
+                    .arg(QFileInfo(tab->displayPath()).fileName()),
+                QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+            if (btn == QMessageBox::Cancel) return;
+            if (btn == QMessageBox::Save && !tab->saveReaderAnnotations()) return;
+        }
         const QString p = tab->displayPath();
         if (!p.isEmpty()) {
             const ReadingPosition pos = tab->captureViewState();
@@ -4994,6 +5308,10 @@ void MainWindow::syncToolbar() {
     if (copyReadingOrderAct_) copyReadingOrderAct_->setEnabled(hasDoc);
     if (highlightAct_) highlightAct_->setEnabled(hasDoc);
     if (noteAct_) noteAct_->setEnabled(hasDoc);
+    if (annotUndoAct_) annotUndoAct_->setEnabled(hasDoc && tab->canUndoReaderAnnotation());
+    if (annotRedoAct_) annotRedoAct_->setEnabled(hasDoc && tab->canRedoReaderAnnotation());
+    if (annotSaveAct_) annotSaveAct_->setEnabled(hasDoc && tab->hasUnsavedAnnotations());
+    if (annotSaveAsAct_) annotSaveAsAct_->setEnabled(hasDoc && tab->canUndoReaderAnnotation());
     if (signStampAct_) signStampAct_->setEnabled(editablePdf);
     if (formHighlightAct_) {
         formHighlightAct_->setEnabled(editablePdf);

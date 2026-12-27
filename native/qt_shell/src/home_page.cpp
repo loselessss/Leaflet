@@ -2,6 +2,7 @@
 
 #include "fluent_icons.h"
 #include "fluent_theme.h"
+#include "i18n.h"
 #include "pdf_bridge.h"
 #include "power_mode.h"
 #include "raster_pool.h"
@@ -534,7 +535,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     rootLayout_->addWidget(purpose);
     rootLayout_->addSpacing(8);
 
-    openBtn_ = new QPushButton(QStringLiteral("파일 열기..."), this);
+    openBtn_ = new QPushButton(trKo("파일 열기..."), this);
     openBtn_->setProperty("accent", true);
     openBtn_->setIcon(fluentIcon(QStringLiteral("open"), QColor(QStringLiteral("#ffffff")), 18));
     openBtn_->setIconSize(QSize(18, 18));
@@ -619,7 +620,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     filesLayout->addWidget(favList_);
 
     filesLayout->addSpacing(18);
-    auto* recentTitle = new QLabel(QStringLiteral("최근 파일"), files);
+    auto* recentTitle = new QLabel(trKo("최근 파일"), files);
     recentTitle->setProperty("role", QStringLiteral("cardTitle"));
     recentTitle->setFont(hf);
     filesLayout->addWidget(recentTitle);

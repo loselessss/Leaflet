@@ -1121,9 +1121,13 @@ void Dx12Canvas::setEditOverlayMode(EditOverlayMode mode) {
     } else if (mode == EditOverlayMode::AddText || mode == EditOverlayMode::DragCrop ||
                mode == EditOverlayMode::PlaceStamp) {
         setCursor(Qt::CrossCursor);
+    } else if (mode == EditOverlayMode::ArrangeObjects) {
+        setCursor(Qt::ArrowCursor);
     } else {
         setCursor((toolMode_ == ToolMode::HandPan || spacePressed_) ? Qt::OpenHandCursor : Qt::IBeamCursor);
     }
+    objDragMode_ = 0;
+    snapGuides_.clear();
     emit editOverlayModeChanged(mode);
     update();
 }
@@ -1185,6 +1189,35 @@ void Dx12Canvas::clearStampPreview() {
     stampDragging_ = false;
     stampDragPage_ = -1;
     update();
+}
+
+void Dx12Canvas::setEditorObjects(int pageIndex, const QVector<CanvasEditorObject>& objects) {
+    editorObjectsPage_ = pageIndex;
+    editorObjects_ = objects;
+    objDragMode_ = 0;
+    snapGuides_.clear();
+    update();
+}
+
+void Dx12Canvas::setSelectedObjectId(const QString& id) {
+    if (selectedObjectId_ == id) return;
+    selectedObjectId_ = id;
+    update();
+}
+
+void Dx12Canvas::setObjectSnapping(bool enabled) {
+    objectSnapping_ = enabled;
+}
+
+QRect Dx12Canvas::pageRectToGlobalRect(int pageIndex, const QRectF& pageRect) const {
+    for (const PageRect& r : computeLayout()) {
+        if (r.index != pageIndex) continue;
+        const QRectF vr = pageRectToViewport(r, pageRect);
+        return QRect(mapToGlobal(vr.topLeft().toPoint()),
+                     QSize(std::max(24, static_cast<int>(std::lround(vr.width()))),
+                           std::max(20, static_cast<int>(std::lround(vr.height())))));
+    }
+    return QRect(mapToGlobal(rect().center()), QSize(180, 28));
 }
 
 void Dx12Canvas::setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect) {
@@ -2103,6 +2136,50 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
             }
         }
 
+        // Draw editor object arrangement overlays, corner handles, and magnetic snap guides.
+        if (editOverlayMode_ == EditOverlayMode::ArrangeObjects && editorObjectsPage_ >= 0) {
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            for (const PageRect& r : visibleRects) {
+                if (r.index != editorObjectsPage_) continue;
+                for (const auto& obj : editorObjects_) {
+                    const bool isSel = (obj.id == selectedObjectId_);
+                    const QRectF displayR = (isSel && objDragMode_ != 0) ? objDragCurRect_ : obj.rect;
+                    const QRectF vr = pageRectToViewport(r, displayR);
+                    const float x0 = static_cast<float>(vr.left());
+                    const float y0 = static_cast<float>(vr.top());
+                    const float x1 = static_cast<float>(vr.right());
+                    const float y1 = static_cast<float>(vr.bottom());
+                    if (isSel) {
+                        api.fill_rect(surface_, x0, y0, x1, y1, 0x1A2563EBu);
+                        if (api.stroke_rect) api.stroke_rect(surface_, x0, y0, x1, y1, 0xFF2563EBu, 1.8f);
+                        const float hs = 4.0f;
+                        for (const QPointF hp : {vr.topLeft(), vr.topRight(), vr.bottomLeft(), vr.bottomRight()}) {
+                            api.fill_rect(surface_, static_cast<float>(hp.x()) - hs, static_cast<float>(hp.y()) - hs,
+                                          static_cast<float>(hp.x()) + hs, static_cast<float>(hp.y()) + hs, 0xFFFFFFFFu);
+                            if (api.stroke_rect) {
+                                api.stroke_rect(surface_, static_cast<float>(hp.x()) - hs, static_cast<float>(hp.y()) - hs,
+                                                static_cast<float>(hp.x()) + hs, static_cast<float>(hp.y()) + hs, 0xFF2563EBu, 1.4f);
+                            }
+                        }
+                    } else if (api.stroke_rect) {
+                        api.stroke_rect(surface_, x0, y0, x1, y1, 0x662563EBu, 1.0f);
+                    }
+                }
+                for (const auto& g : snapGuides_) {
+                    if (g.first) {
+                        const QPointF gp = pageToViewport(r, QPointF(g.second, 0.0));
+                        api.fill_rect(surface_, static_cast<float>(gp.x()) - 0.7f, static_cast<float>(r.top),
+                                      static_cast<float>(gp.x()) + 0.7f, static_cast<float>(r.top + r.height), 0xFFE11D48u);
+                    } else {
+                        const QPointF gp = pageToViewport(r, QPointF(0.0, g.second));
+                        api.fill_rect(surface_, static_cast<float>(r.left), static_cast<float>(gp.y()) - 0.7f,
+                                      static_cast<float>(r.left + r.width), static_cast<float>(gp.y()) + 0.7f, 0xFFE11D48u);
+                    }
+                }
+                break;
+            }
+        }
+
         // Draw live signature / stamp preview under page transform.
         if (editOverlayMode_ == EditOverlayMode::PlaceStamp && !stampPreviewImg_.isNull() &&
             api.create_bitmap && api.draw_bitmap) {
@@ -2533,6 +2610,48 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
                 stampHoverPage_ = pageIdx;
                 stampHoverPagePt_ = pagePt;
                 update();
+            } else if (editOverlayMode_ == EditOverlayMode::ArrangeObjects && pageIdx == editorObjectsPage_) {
+                const double handleTol = 7.0 / std::max(0.1, zoom_);
+                int hitMode = 0;
+                int hitIdx = -1;
+                // Check selected object's corner handles first.
+                for (int i = editorObjects_.size() - 1; i >= 0; --i) {
+                    if (editorObjects_[i].id != selectedObjectId_) continue;
+                    const QRectF& rr = editorObjects_[i].rect;
+                    const QPointF corners[4] = {rr.topLeft(), rr.topRight(), rr.bottomLeft(), rr.bottomRight()};
+                    for (int c = 0; c < 4; ++c) {
+                        if ((corners[c] - pagePt).manhattanLength() <= handleTol) {
+                            hitIdx = i;
+                            hitMode = c + 2;
+                            break;
+                        }
+                    }
+                    break;
+                }
+                if (hitIdx < 0) {
+                    for (int i = editorObjects_.size() - 1; i >= 0; --i) {
+                        if (editorObjects_[i].rect.adjusted(-2, -2, 2, 2).contains(pagePt)) {
+                            hitIdx = i;
+                            hitMode = 1;
+                            break;
+                        }
+                    }
+                }
+                if (hitIdx >= 0) {
+                    selectedObjectId_ = editorObjects_[hitIdx].id;
+                    objDragMode_ = hitMode;
+                    objDragStartPt_ = pagePt;
+                    objDragOrigRect_ = editorObjects_[hitIdx].rect;
+                    objDragCurRect_ = objDragOrigRect_;
+                    snapGuides_.clear();
+                    emit objectSelected(pageIdx, editorObjects_[hitIdx]);
+                } else {
+                    selectedObjectId_.clear();
+                    objDragMode_ = 0;
+                    snapGuides_.clear();
+                    emit objectSelected(pageIdx, CanvasEditorObject{});
+                }
+                update();
             }
         }
         event->accept();
@@ -2607,6 +2726,78 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
 }
 
 void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
+    if (editOverlayMode_ == EditOverlayMode::ArrangeObjects && objDragMode_ != 0 && editorObjectsPage_ >= 0) {
+        for (const PageRect& r : computeLayout()) {
+            if (r.index != editorObjectsPage_) continue;
+            const QPointF p = viewportToPage(r, event->position());
+            double dx = p.x() - objDragStartPt_.x();
+            double dy = p.y() - objDragStartPt_.y();
+            if (objDragMode_ == 1 && (event->modifiers() & Qt::ShiftModifier)) {
+                if (std::fabs(dx) >= std::fabs(dy)) dy = 0.0;
+                else dx = 0.0;
+            }
+            QRectF next = objDragOrigRect_;
+            if (objDragMode_ == 1) {
+                next.translate(dx, dy);
+            } else if (objDragMode_ == 2) {
+                next.setTopLeft(QPointF(std::min(next.right() - 4.0, next.left() + dx),
+                                        std::min(next.bottom() - 4.0, next.top() + dy)));
+            } else if (objDragMode_ == 3) {
+                next.setTopRight(QPointF(std::max(next.left() + 4.0, next.right() + dx),
+                                         std::min(next.bottom() - 4.0, next.top() + dy)));
+            } else if (objDragMode_ == 4) {
+                next.setBottomLeft(QPointF(std::min(next.right() - 4.0, next.left() + dx),
+                                           std::max(next.top() + 4.0, next.bottom() + dy)));
+            } else if (objDragMode_ == 5) {
+                next.setBottomRight(QPointF(std::max(next.left() + 4.0, next.right() + dx),
+                                            std::max(next.top() + 4.0, next.bottom() + dy)));
+            }
+            snapGuides_.clear();
+            const bool snapActive = objectSnapping_ && !(event->modifiers() & Qt::ControlModifier);
+            const double tol = 6.0 / std::max(0.1, zoom_);
+            const QSizeF ps = pageSize(editorObjectsPage_);
+            QVector<double> vTargets = {0.0, ps.width() * 0.5, ps.width()};
+            QVector<double> hTargets = {0.0, ps.height() * 0.5, ps.height()};
+            for (const auto& o : editorObjects_) {
+                if (o.id == selectedObjectId_) continue;
+                vTargets << o.rect.left() << o.rect.center().x() << o.rect.right();
+                hTargets << o.rect.top() << o.rect.center().y() << o.rect.bottom();
+            }
+            if (objDragMode_ == 1) {
+                double bestDx = tol + 1.0, snapX = 0.0, guideX = 0.0;
+                double bestDy = tol + 1.0, snapY = 0.0, guideY = 0.0;
+                for (const double srcX : {next.left(), next.center().x(), next.right()}) {
+                    for (const double t : vTargets) {
+                        const double d = t - srcX;
+                        if (std::fabs(d) <= tol && std::fabs(d) < std::fabs(bestDx)) {
+                            bestDx = d; snapX = d; guideX = t;
+                        }
+                    }
+                }
+                for (const double srcY : {next.top(), next.center().y(), next.bottom()}) {
+                    for (const double t : hTargets) {
+                        const double d = t - srcY;
+                        if (std::fabs(d) <= tol && std::fabs(d) < std::fabs(bestDy)) {
+                            bestDy = d; snapY = d; guideY = t;
+                        }
+                    }
+                }
+                if (std::fabs(bestDx) <= tol) {
+                    if (snapActive) next.translate(snapX, 0.0);
+                    snapGuides_.append({true, guideX});
+                }
+                if (std::fabs(bestDy) <= tol) {
+                    if (snapActive) next.translate(0.0, snapY);
+                    snapGuides_.append({false, guideY});
+                }
+            }
+            objDragCurRect_ = next;
+            update();
+            break;
+        }
+        event->accept();
+        return;
+    }
     if (editOverlayMode_ == EditOverlayMode::PlaceStamp) {
         if (stampDragging_ && stampDragPage_ >= 0) {
             stampDragFreeform_ = (event->modifiers() & Qt::ShiftModifier) != 0;
@@ -2728,6 +2919,18 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
+    if (objDragMode_ != 0 && event->button() == Qt::LeftButton) {
+        objDragMode_ = 0;
+        snapGuides_.clear();
+        const QRectF finalRect = objDragCurRect_.normalized();
+        if (!selectedObjectId_.isEmpty() && finalRect != objDragOrigRect_ &&
+            finalRect.width() >= 2.0 && finalRect.height() >= 2.0) {
+            emit objectGeometryCommitted(editorObjectsPage_, selectedObjectId_, finalRect);
+        }
+        update();
+        event->accept();
+        return;
+    }
     if (stampDragging_ && event->button() == Qt::LeftButton) {
         stampDragging_ = false;
         const int page = stampDragPage_;
@@ -2909,6 +3112,29 @@ void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
 }
 
 void Dx12Canvas::keyPressEvent(QKeyEvent* event) {
+    if (editOverlayMode_ == EditOverlayMode::ArrangeObjects && !selectedObjectId_.isEmpty()) {
+        if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
+            emit objectDeleteRequested(editorObjectsPage_, selectedObjectId_);
+            event->accept();
+            return;
+        }
+        constexpr double kNudgePt = 72.0 / 25.4; // 1 mm
+        double dx = 0.0, dy = 0.0;
+        if (event->key() == Qt::Key_Left) dx = -kNudgePt;
+        else if (event->key() == Qt::Key_Right) dx = kNudgePt;
+        else if (event->key() == Qt::Key_Up) dy = -kNudgePt;
+        else if (event->key() == Qt::Key_Down) dy = kNudgePt;
+        if (dx != 0.0 || dy != 0.0) {
+            for (const auto& o : editorObjects_) {
+                if (o.id == selectedObjectId_) {
+                    emit objectGeometryCommitted(editorObjectsPage_, selectedObjectId_, o.rect.translated(dx, dy));
+                    break;
+                }
+            }
+            event->accept();
+            return;
+        }
+    }
     if (editOverlayMode_ != EditOverlayMode::None && event->key() == Qt::Key_Escape) {
         setEditOverlayMode(EditOverlayMode::None);
         event->accept();

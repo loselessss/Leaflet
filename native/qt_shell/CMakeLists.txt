@@ -37,6 +37,9 @@ add_executable(leaflet-qt WIN32
     src/annotation_dialog.h
     src/form_popup.h
     src/form_popup.cpp
+    src/hwpx_editor_dialog.h
+    src/hwpx_editor_dialog.cpp
+    src/i18n.h
     src/signature_dialog.h
     src/signature_dialog.cpp
     src/pdf_tools_dialogs.h

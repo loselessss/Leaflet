@@ -560,3 +560,148 @@ class NativeEditorCppTests(unittest.TestCase):
             center_u = pix_u.pixel(110, 110)
             self.assertGreater(center_u[1], 170, f"Expected clean green stripe after undo, got {center_u}")
             self.assertLess(center_u[0], 60, f"Expected no red stamp after undo, got {center_u}")
+
+    def test_hwpx_inspect_and_save_text_and_memos(self):
+        import zipfile
+
+        hwpx_path = self.root / "sample.hwpx"
+        out_path = self.root / "sample_edited.hwpx"
+        section_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" '
+            'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">'
+            '<hp:p><hp:run><hp:t>원본 본문 문장</hp:t>'
+            '<hp:ctrl><hp:fieldBegin id="42" type="MEMO" name="" editable="1" dirty="0" zorder="-1" fieldid="42" metaTag="">'
+            '<hp:parameters cnt="1" name=""><hp:stringParam name="Author">테스터</hp:stringParam></hp:parameters>'
+            '<hp:subList id=""><hp:p><hp:run><hp:t>기존 메모</hp:t></hp:run></hp:p></hp:subList>'
+            '</hp:fieldBegin></hp:ctrl>'
+            '<hp:ctrl><hp:fieldEnd beginIDRef="42" fieldid="42"/></hp:ctrl>'
+            '</hp:run></hp:p>'
+            '<hp:tbl><hp:tr><hp:tc><hp:p><hp:run><hp:t>표 셀 텍스트</hp:t></hp:run></hp:p></hp:tc></hp:tr></hp:tbl>'
+            '</hs:sec>'
+        ).encode("utf-8")
+        with zipfile.ZipFile(hwpx_path, "w") as zf:
+            zf.writestr("mimetype", "application/hwp+zip", compress_type=zipfile.ZIP_STORED)
+            zf.writestr("Contents/section0.xml", section_xml, compress_type=zipfile.ZIP_DEFLATED)
+            zf.writestr("META-INF/keep.txt", "unchanged", compress_type=zipfile.ZIP_DEFLATED)
+
+        _, insp = run_editor(dict(tool="hwpx_inspect", source=str(hwpx_path)))
+        self.assertEqual(len(insp["runs"]), 2)
+        self.assertEqual(insp["runs"][0]["text"], "원본 본문 문장")
+        self.assertFalse(insp["runs"][0]["cell"])
+        self.assertEqual(insp["runs"][1]["text"], "표 셀 텍스트")
+        self.assertTrue(insp["runs"][1]["cell"])
+        self.assertEqual(len(insp["memos"]), 1)
+        self.assertEqual(insp["memos"][0]["author"], "테스터")
+        self.assertEqual(insp["memos"][0]["text"], "기존 메모")
+
+        run_editor(dict(
+            tool="hwpx_save",
+            source=str(hwpx_path),
+            output=str(out_path),
+            text_edits=[
+                dict(index=0, text="수정된 본문 <확인>"),
+                dict(index=1, text="수정된 표 셀"),
+            ],
+            memo_edits=[dict(index=0, text="수정된 메모")],
+            memo_adds=[dict(run_index=1, author="Leaflet", text="새로 추가한 메모")],
+        ))
+
+        with zipfile.ZipFile(out_path, "r") as zf:
+            self.assertEqual(zf.namelist()[0], "mimetype")
+            self.assertEqual(zf.getinfo("mimetype").compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(zf.read("META-INF/keep.txt"), b"unchanged")
+
+        _, after = run_editor(dict(tool="hwpx_inspect", source=str(out_path)))
+        self.assertEqual(after["runs"][0]["text"], "수정된 본문 <확인>")
+        self.assertEqual(after["runs"][1]["text"], "수정된 표 셀")
+        self.assertEqual(len(after["memos"]), 2)
+        self.assertEqual(after["memos"][0]["text"], "수정된 메모")
+        self.assertEqual(after["memos"][1]["author"], "Leaflet")
+        self.assertEqual(after["memos"][1]["text"], "새로 추가한 메모")
+
+        # Delete memo 0
+        del_out = self.root / "sample_del.hwpx"
+        run_editor(dict(tool="hwpx_save", source=str(out_path), output=str(del_out), memo_deletes=[0]))
+        _, after_del = run_editor(dict(tool="hwpx_inspect", source=str(del_out)))
+        self.assertEqual(len(after_del["memos"]), 1)
+        self.assertEqual(after_del["memos"][0]["author"], "Leaflet")
+
+        # Reject legacy binary OLE2 .hwp file cleanly
+        hwp_fake = self.root / "legacy.hwp"
+        hwp_fake.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64)
+        rc, err = run_editor(dict(tool="hwpx_inspect", source=str(hwp_fake)), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", err)
+
+    def test_existing_image_and_object_arrange_ops(self):
+        src_pdf = self.root / "obj_src.pdf"
+        out_pdf = self.root / "obj_out.pdf"
+        moved_pdf = self.root / "obj_moved.pdf"
+        del_pdf = self.root / "obj_del.pdf"
+
+        # Solid blue 40x40 image placed at top-left (30, 30, 90, 90)
+        blue_samples = bytes((20, 40, 220)) * (40 * 40)
+        blue_png = pymupdf.Pixmap(pymupdf.csRGB, 40, 40, blue_samples, False).tobytes("png")
+        with pymupdf.open() as doc:
+            p = doc.new_page(width=400, height=300)
+            p.insert_image(pymupdf.Rect(30, 30, 90, 90), stream=blue_png)
+            doc.save(src_pdf)
+
+        _, insp0 = run_editor(dict(tool="inspect_objects", source=str(src_pdf), page=0))
+        existing_imgs = [o for o in insp0["objects"] if o["existing"] and o["kind"] == "image"]
+        self.assertEqual(len(existing_imgs), 1, insp0)
+        img_id = existing_imgs[0]["id"]
+
+        # Add a red rectangle + custom font text ("tiro") + move existing image rightwards
+        run_editor(dict(
+            source=str(src_pdf),
+            output=str(out_pdf),
+            operations=[
+                dict(action="add_rect", page=0, id="r1", rect=[200, 150, 300, 220],
+                     stroke=[0.9, 0.1, 0.1], fill=[1.0, 0.85, 0.85], line_width=2.0),
+                dict(action="text", page=0, x=30, y=260, text="Times Sample",
+                     size=16, font="tiro", color=[0.1, 0.5, 0.1]),
+            ],
+        ))
+        _, insp1 = run_editor(dict(tool="inspect_objects", source=str(out_pdf), page=0))
+        ids = {o["id"] for o in insp1["objects"]}
+        self.assertIn("r1", ids)
+        self.assertTrue(any(o["existing"] for o in insp1["objects"]))
+
+        # Move existing image to (180, 30, 240, 90) and rectangle r1 to (50, 160, 150, 220)
+        run_editor(dict(
+            source=str(out_pdf),
+            output=str(moved_pdf),
+            operations=[
+                dict(action="move_object", page=0, id=img_id, rect=[180, 30, 240, 90]),
+                dict(action="move_object", page=0, id="r1", rect=[50, 160, 150, 220]),
+            ],
+        ))
+        with pymupdf.open(moved_pdf) as doc:
+            pix = doc[0].get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+            # Old blue image spot must now be white; new spot must be blue!
+            old_px = pix.pixel(60, 60)
+            new_px = pix.pixel(210, 60)
+            self.assertGreater(old_px[0], 230, f"Expected white at old image spot, got {old_px}")
+            self.assertGreater(new_px[2], 170, f"Expected blue at moved image spot, got {new_px}")
+            self.assertLess(new_px[0], 60, f"Expected blue at moved image spot, got {new_px}")
+            # Moved rectangle fill check at (100, 190)
+            rect_px = pix.pixel(100, 190)
+            self.assertGreater(rect_px[0], 230, f"Expected pink fill in moved rect, got {rect_px}")
+            self.assertLess(rect_px[1], 230, f"Expected pink fill in moved rect, got {rect_px}")
+            self.assertIn("Times Sample", doc[0].get_text())
+
+        # Delete rectangle r1 and existing image
+        run_editor(dict(
+            source=str(moved_pdf),
+            output=str(del_pdf),
+            operations=[
+                dict(action="delete_object", page=0, id="r1"),
+                dict(action="delete_object", page=0, id=img_id),
+            ],
+        ))
+        with pymupdf.open(del_pdf) as doc:
+            pix_d = doc[0].get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+            self.assertGreater(pix_d.pixel(210, 60)[0], 240)
+            self.assertGreater(pix_d.pixel(100, 190)[1], 240)

@@ -16,6 +16,7 @@
 #include <QBuffer>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -320,6 +321,17 @@ struct EditorWindow::Impl {
     QAction* clickTextAct = nullptr;
     QAction* addTextAct = nullptr;
     QAction* dragCropAct = nullptr;
+    QAction* arrangeObjAct = nullptr;
+    QAction* addRectObjAct = nullptr;
+    QAction* addImgObjAct = nullptr;
+    QAction* snapToggleAct = nullptr;
+    QFrame* objectPanel = nullptr;
+    QLabel* objInfoLabel = nullptr;
+    QCheckBox* objSnapCheck = nullptr;
+    QDoubleSpinBox* objSpins[4]{}; // X, Y, W, H in mm
+    QPushButton* objDeleteBtn = nullptr;
+    Dx12Canvas::CanvasEditorObject selectedObj;
+    bool updatingObjSpins = false;
     QAction* stampAct = nullptr;
     bool hasPendingStamp = false;
     SignatureResult pendingStamp;
@@ -426,7 +438,9 @@ struct EditorWindow::Impl {
         if (clickTextAct) clickTextAct->setChecked(mode == Dx12Canvas::EditOverlayMode::ClickText);
         if (addTextAct) addTextAct->setChecked(mode == Dx12Canvas::EditOverlayMode::AddText);
         if (dragCropAct) dragCropAct->setChecked(mode == Dx12Canvas::EditOverlayMode::DragCrop);
+        if (arrangeObjAct) arrangeObjAct->setChecked(mode == Dx12Canvas::EditOverlayMode::ArrangeObjects);
         if (stampAct) stampAct->setChecked(mode == Dx12Canvas::EditOverlayMode::PlaceStamp);
+        if (objectPanel) objectPanel->setVisible(mode == Dx12Canvas::EditOverlayMode::ArrangeObjects);
         if (selectToolAct) {
             selectToolAct->setChecked(mode == Dx12Canvas::EditOverlayMode::None &&
                                       reader->canvas()->toolMode() == Dx12Canvas::ToolMode::TextSelect);
@@ -444,6 +458,10 @@ struct EditorWindow::Impl {
         } else if (mode == Dx12Canvas::EditOverlayMode::DragCrop) {
             modeBannerLabel->setText(QStringLiteral("드래그 자르기 모드 · 남길 영역을 마우스로 드래그하세요 (ESC로 해제)"));
             modeBanner->setVisible(true);
+        } else if (mode == Dx12Canvas::EditOverlayMode::ArrangeObjects) {
+            modeBannerLabel->setText(QStringLiteral("개체 배치 모드 · 이미지·사각형을 드래그해 이동/크기 조절하세요 (Ctrl: 안내선만 · Shift: 축 고정 · Delete: 삭제)"));
+            modeBanner->setVisible(true);
+            refreshEditorObjects();
         } else if (mode == Dx12Canvas::EditOverlayMode::PlaceStamp) {
             modeBannerLabel->setText(QStringLiteral("서명/도장 배치 모드 · 클릭하거나 드래그해 배치하세요 (Shift 자유 비율 · ESC로 취소)"));
             modeBanner->setVisible(true);
@@ -514,6 +532,9 @@ struct EditorWindow::Impl {
         pruneSnapshots();
         spanCache.clear();
         commitRecoveryAndDirty(prefix(cursor));
+        if (reader->canvas()->editOverlayMode() == Dx12Canvas::EditOverlayMode::ArrangeObjects) {
+            refreshEditorObjects();
+        }
     }
 
     void applyBatchFromSource(const QJsonArray& ops, int targetPage, bool replaceHistory) {
@@ -571,6 +592,9 @@ struct EditorWindow::Impl {
                     nextCursor == 0 ? QStringLiteral("원본 상태로 되돌렸습니다.")
                                     : QStringLiteral("작업 %1/%2").arg(cursor).arg(history.size()),
                     2000);
+                if (reader->canvas()->editOverlayMode() == Dx12Canvas::EditOverlayMode::ArrangeObjects) {
+                    refreshEditorObjects();
+                }
                 return;
             }
         }
@@ -721,6 +745,170 @@ struct EditorWindow::Impl {
             {QStringLiteral("pages"), targetPagesFor(page, reader->canvas()->pageCount(), allChk->isChecked())},
             {QStringLiteral("fractions"), QJsonArray{f0, f1, f2, f3}},
         }, page);
+    }
+
+    void syncObjectPanel(const Dx12Canvas::CanvasEditorObject& obj) {
+        selectedObj = obj;
+        const bool hasSel = !obj.id.isEmpty();
+        updatingObjSpins = true;
+        if (objInfoLabel) {
+            if (!hasSel) {
+                objInfoLabel->setText(QStringLiteral("페이지 위의 이미지나 사각형을 선택하세요."));
+            } else {
+                const QString kindLbl = (obj.kind == QLatin1String("rectangle"))
+                                            ? QStringLiteral("사각형 개체")
+                                            : (obj.existing ? QStringLiteral("기존 PDF 이미지") : QStringLiteral("이미지 개체"));
+                objInfoLabel->setText(kindLbl);
+            }
+        }
+        const double vals[4] = {
+            obj.rect.left() / kMmToPt,
+            obj.rect.top() / kMmToPt,
+            obj.rect.width() / kMmToPt,
+            obj.rect.height() / kMmToPt,
+        };
+        for (int i = 0; i < 4; ++i) {
+            if (!objSpins[i]) continue;
+            objSpins[i]->setEnabled(hasSel);
+            objSpins[i]->setValue(hasSel ? vals[i] : 0.0);
+        }
+        if (objDeleteBtn) objDeleteBtn->setEnabled(hasSel);
+        updatingObjSpins = false;
+    }
+
+    void refreshEditorObjects() {
+        if (!reader || !reader->canvas() || !reader->canvas()->hasDocument() || currentPdf.isEmpty()) return;
+        const int page = reader->canvas()->currentPage();
+        QJsonObject reply;
+        QString err;
+        if (!worker.request(self, QJsonObject{
+                {QStringLiteral("tool"), QStringLiteral("inspect_objects")},
+                {QStringLiteral("source"), currentPdf},
+                {QStringLiteral("page"), page},
+            }, &reply, &err)) {
+            return;
+        }
+        QVector<Dx12Canvas::CanvasEditorObject> list;
+        Dx12Canvas::CanvasEditorObject matchSel;
+        for (const auto& v : reply.value(QStringLiteral("objects")).toArray()) {
+            const QJsonObject o = v.toObject();
+            const auto ra = o.value(QStringLiteral("rect")).toArray();
+            if (ra.size() < 4) continue;
+            Dx12Canvas::CanvasEditorObject item;
+            item.id = o.value(QStringLiteral("id")).toString();
+            item.kind = o.value(QStringLiteral("kind")).toString();
+            item.rect = QRectF(QPointF(ra[0].toDouble(), ra[1].toDouble()),
+                               QPointF(ra[2].toDouble(), ra[3].toDouble())).normalized();
+            item.existing = o.value(QStringLiteral("existing")).toBool(false);
+            if (item.id == selectedObj.id) matchSel = item;
+            list.append(item);
+        }
+        reader->canvas()->setEditorObjects(page, list);
+        reader->canvas()->setSelectedObjectId(matchSel.id);
+        syncObjectPanel(matchSel);
+    }
+
+    void openInlineTextSession(int page, const QPointF& originPt, const QRectF& bbox, int spanIdx,
+                               const QString& initialText, double initialSize, bool isScanned) {
+        const bool isReplace = (spanIdx >= 0);
+        const QRect globalRect = reader->canvas()->pageRectToGlobalRect(page, bbox);
+
+        QDialog palette(self, Qt::Tool);
+        palette.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        palette.setWindowTitle(isReplace ? QStringLiteral("인라인 텍스트 수정") : QStringLiteral("인라인 텍스트 추가"));
+        palette.setMinimumWidth(310);
+        applyWindowDarkTitleBar(&palette, darkTheme);
+
+        auto* pLayout = new QVBoxLayout(&palette);
+        pLayout->setContentsMargins(12, 10, 12, 10);
+        pLayout->setSpacing(8);
+
+        auto* textEdit = new QLineEdit(initialText, &palette);
+        textEdit->setPlaceholderText(QStringLiteral("내용 입력 (Enter: 적용, Esc: 취소)"));
+        textEdit->selectAll();
+        pLayout->addWidget(textEdit);
+
+        auto* form = new QFormLayout();
+        form->setSpacing(6);
+        auto* fontCombo = new QComboBox(&palette);
+        fontCombo->addItem(QStringLiteral("기본 (한국어)"), QStringLiteral("korea"));
+        fontCombo->addItem(QStringLiteral("Helvetica"), QStringLiteral("helv"));
+        fontCombo->addItem(QStringLiteral("Times"), QStringLiteral("tiro"));
+        fontCombo->addItem(QStringLiteral("Courier"), QStringLiteral("cour"));
+        QString customFontFile;
+        auto* fontFileBtn = new QPushButton(QStringLiteral("글꼴 파일 선택 (.ttf/.otf)…"), &palette);
+        QObject::connect(fontFileBtn, &QPushButton::clicked, &palette, [&]() {
+            const QString fp = QFileDialog::getOpenFileName(
+                &palette, QStringLiteral("글꼴 파일 선택"), QString(), QStringLiteral("Fonts (*.ttf *.otf)"));
+            if (!fp.isEmpty()) {
+                customFontFile = fp;
+                fontFileBtn->setText(QFileInfo(fp).fileName());
+            }
+        });
+        auto* sizeSpin = new QDoubleSpinBox(&palette);
+        sizeSpin->setRange(4.0, 200.0);
+        sizeSpin->setDecimals(1);
+        sizeSpin->setSuffix(QStringLiteral(" pt"));
+        sizeSpin->setValue(std::clamp(initialSize, 4.0, 200.0));
+
+        QColor chosenColor(0, 0, 0);
+        auto* colorBtn = new QPushButton(chosenColor.name(), &palette);
+        QObject::connect(colorBtn, &QPushButton::clicked, &palette, [&]() {
+            const QColor c = QColorDialog::getColor(chosenColor, &palette, QStringLiteral("글자 색상 선택"));
+            if (c.isValid()) {
+                chosenColor = c;
+                colorBtn->setText(c.name());
+            }
+        });
+        auto* cleanBgChk = new QCheckBox(
+            isReplace ? QStringLiteral("스캔본 배경 정리") : QStringLiteral("흰색 배경 덮기"),
+            &palette);
+        cleanBgChk->setChecked(isScanned);
+
+        form->addRow(QStringLiteral("글꼴"), fontCombo);
+        form->addRow(QString(), fontFileBtn);
+        form->addRow(QStringLiteral("크기"), sizeSpin);
+        form->addRow(QStringLiteral("색상"), colorBtn);
+        form->addRow(cleanBgChk);
+        pLayout->addLayout(form);
+        pLayout->addWidget(makeAccentButtons(palette, isReplace ? QStringLiteral("적용") : QStringLiteral("추가")));
+
+        QObject::connect(textEdit, &QLineEdit::returnPressed, &palette, &QDialog::accept);
+        palette.move(globalRect.left(), globalRect.bottom() + 6);
+        textEdit->setFocus();
+        if (palette.exec() != QDialog::Accepted) return;
+        if (!isReplace && textEdit->text().isEmpty()) return;
+
+        const QJsonArray colorArr{chosenColor.redF(), chosenColor.greenF(), chosenColor.blueF()};
+        if (isReplace) {
+            QJsonObject op{
+                {QStringLiteral("action"), QStringLiteral("replace")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("index"), spanIdx},
+                {QStringLiteral("original"), initialText},
+                {QStringLiteral("text"), textEdit->text()},
+                {QStringLiteral("size"), sizeSpin->value()},
+                {QStringLiteral("color"), colorArr},
+                {QStringLiteral("clean_background"), cleanBgChk->isChecked()},
+            };
+            if (!customFontFile.isEmpty()) op.insert(QStringLiteral("fontfile"), customFontFile);
+            else op.insert(QStringLiteral("font"), fontCombo->currentData().toString());
+            applySingleOp(op, page);
+        } else {
+            QJsonObject op{
+                {QStringLiteral("action"), QStringLiteral("text")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("x"), originPt.x()},
+                {QStringLiteral("y"), originPt.y()},
+                {QStringLiteral("text"), textEdit->text()},
+                {QStringLiteral("size"), sizeSpin->value()},
+                {QStringLiteral("color"), colorArr},
+            };
+            if (cleanBgChk->isChecked()) op.insert(QStringLiteral("bg"), QJsonArray{1.0, 1.0, 1.0});
+            if (!customFontFile.isEmpty()) op.insert(QStringLiteral("fontfile"), customFontFile);
+            else op.insert(QStringLiteral("font"), fontCombo->currentData().toString());
+            applySingleOp(op, page);
+        }
     }
 
     void openReplaceDialog(int page, int idx, const QJsonObject& obj) {
@@ -1005,11 +1193,91 @@ struct EditorWindow::Impl {
         bannerLayout->addWidget(modeBannerClose);
         layout->addWidget(modeBanner);
 
-        // 2. Shared ReaderTab canvas (reuses MainWindow's SceneService!)
+        // 2. Shared ReaderTab canvas + collapsible right object properties panel
+        auto* workspaceRow = new QHBoxLayout();
+        workspaceRow->setContentsMargins(0, 0, 0, 0);
+        workspaceRow->setSpacing(0);
         reader = new ReaderTab(opts.sceneService, opts.sidebarWidth, opts.cpuDefault,
                                darkTheme, docNight, central);
         reader->setEmbeddedInEditor(true);
-        layout->addWidget(reader, 1);
+        workspaceRow->addWidget(reader, 1);
+
+        objectPanel = new QFrame(central);
+        objectPanel->setObjectName(QStringLiteral("editorObjectProperties"));
+        objectPanel->setFixedWidth(250);
+        objectPanel->setVisible(false);
+        auto* opLayout = new QVBoxLayout(objectPanel);
+        opLayout->setContentsMargins(12, 12, 12, 12);
+        opLayout->setSpacing(8);
+        auto* opTitle = new QLabel(QStringLiteral("<b>개체 속성</b>"), objectPanel);
+        objInfoLabel = new QLabel(QStringLiteral("페이지 위의 이미지나 사각형을 선택하세요."), objectPanel);
+        objInfoLabel->setWordWrap(true);
+        objInfoLabel->setProperty("role", QStringLiteral("secondary"));
+        objSnapCheck = new QCheckBox(QStringLiteral("자석 정렬 안내선"), objectPanel);
+        objSnapCheck->setChecked(true);
+        QObject::connect(objSnapCheck, &QCheckBox::toggled, self, [this](bool on) {
+            reader->canvas()->setObjectSnapping(on);
+            if (snapToggleAct) {
+                snapToggleAct->blockSignals(true);
+                snapToggleAct->setChecked(on);
+                snapToggleAct->blockSignals(false);
+            }
+        });
+        auto* geomForm = new QFormLayout();
+        geomForm->setSpacing(6);
+        const char* labels[4] = {"X (mm)", "Y (mm)", "너비 (mm)", "높이 (mm)"};
+        for (int i = 0; i < 4; ++i) {
+            objSpins[i] = new QDoubleSpinBox(objectPanel);
+            objSpins[i]->setDecimals(2);
+            objSpins[i]->setRange(i >= 2 ? 1.0 : -10000.0, 10000.0);
+            objSpins[i]->setKeyboardTracking(false);
+            objSpins[i]->setEnabled(false);
+            geomForm->addRow(QString::fromUtf8(labels[i]), objSpins[i]);
+            QObject::connect(objSpins[i], qOverload<double>(&QDoubleSpinBox::valueChanged), self, [this](double) {
+                if (updatingObjSpins || selectedObj.id.isEmpty()) return;
+                const QRectF r(objSpins[0]->value() * kMmToPt,
+                               objSpins[1]->value() * kMmToPt,
+                               objSpins[2]->value() * kMmToPt,
+                               objSpins[3]->value() * kMmToPt);
+                applySingleOp(QJsonObject{
+                    {QStringLiteral("action"), QStringLiteral("move_object")},
+                    {QStringLiteral("page"), reader->canvas()->currentPage()},
+                    {QStringLiteral("id"), selectedObj.id},
+                    {QStringLiteral("rect"), QJsonArray{r.left(), r.top(), r.right(), r.bottom()}},
+                }, reader->canvas()->currentPage());
+            });
+        }
+        auto* btnAddRect = new QPushButton(fluentIcon(QStringLiteral("rectangle")), QStringLiteral("사각형 추가"), objectPanel);
+        auto* btnAddImg = new QPushButton(fluentIcon(QStringLiteral("image")), QStringLiteral("이미지 배치…"), objectPanel);
+        objDeleteBtn = new QPushButton(fluentIcon(QStringLiteral("delete")), QStringLiteral("선택 개체 삭제"), objectPanel);
+        objDeleteBtn->setEnabled(false);
+        QObject::connect(btnAddRect, &QPushButton::clicked, self, [this]() {
+            if (addRectObjAct) addRectObjAct->trigger();
+        });
+        QObject::connect(btnAddImg, &QPushButton::clicked, self, [this]() {
+            if (addImgObjAct) addImgObjAct->trigger();
+        });
+        QObject::connect(objDeleteBtn, &QPushButton::clicked, self, [this]() {
+            if (selectedObj.id.isEmpty()) return;
+            applySingleOp(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("delete_object")},
+                {QStringLiteral("page"), reader->canvas()->currentPage()},
+                {QStringLiteral("id"), selectedObj.id},
+            }, reader->canvas()->currentPage());
+            selectedObj = {};
+            syncObjectPanel({});
+        });
+        opLayout->addWidget(opTitle);
+        opLayout->addWidget(objInfoLabel);
+        opLayout->addWidget(objSnapCheck);
+        opLayout->addLayout(geomForm);
+        opLayout->addSpacing(6);
+        opLayout->addWidget(btnAddRect);
+        opLayout->addWidget(btnAddImg);
+        opLayout->addWidget(objDeleteBtn);
+        opLayout->addStretch(1);
+        workspaceRow->addWidget(objectPanel);
+        layout->addLayout(workspaceRow, 1);
         self->setCentralWidget(central);
 
         // 3. Actions
@@ -1077,6 +1345,77 @@ struct EditorWindow::Impl {
         QObject::connect(dragCropAct, &QAction::triggered, self, [this](bool on) {
             reader->canvas()->setEditOverlayMode(
                 on ? Dx12Canvas::EditOverlayMode::DragCrop : Dx12Canvas::EditOverlayMode::None);
+        });
+
+        arrangeObjAct = new QAction(fluentIcon(QStringLiteral("object_select")), QStringLiteral("개체 배치"), self);
+        arrangeObjAct->setCheckable(true);
+        arrangeObjAct->setToolTip(QStringLiteral("기존 PDF 이미지·추가한 개체 선택, 이동, 크기 조절 및 자석 정렬"));
+        QObject::connect(arrangeObjAct, &QAction::triggered, self, [this](bool on) {
+            reader->canvas()->setEditOverlayMode(
+                on ? Dx12Canvas::EditOverlayMode::ArrangeObjects : Dx12Canvas::EditOverlayMode::None);
+        });
+
+        addRectObjAct = new QAction(fluentIcon(QStringLiteral("rectangle")), QStringLiteral("사각형 추가"), self);
+        QObject::connect(addRectObjAct, &QAction::triggered, self, [this]() {
+            const int page = reader->canvas()->currentPage();
+            const QSizeF ps = reader->canvas()->pageSize(page);
+            const double w = 140.0, h = 90.0;
+            const double x = std::max(24.0, (ps.width() - w) * 0.5);
+            const double y = std::max(24.0, (ps.height() - h) * 0.5);
+            const QString id = QStringLiteral("rect-%1").arg(++revision);
+            applySingleOp(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("add_rect")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("id"), id},
+                {QStringLiteral("rect"), QJsonArray{x, y, x + w, y + h}},
+                {QStringLiteral("stroke"), QJsonArray{0.15, 0.39, 0.92}},
+                {QStringLiteral("line_width"), 1.5},
+            }, page);
+            selectedObj.id = id;
+            reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::ArrangeObjects);
+        });
+
+        addImgObjAct = new QAction(fluentIcon(QStringLiteral("image")), QStringLiteral("이미지 배치…"), self);
+        QObject::connect(addImgObjAct, &QAction::triggered, self, [this]() {
+            const QString fp = QFileDialog::getOpenFileName(
+                self, QStringLiteral("배치할 이미지 선택"), QString(),
+                QStringLiteral("이미지 파일 (*.png *.jpg *.jpeg *.bmp *.webp);;모든 파일 (*.*)"));
+            if (fp.isEmpty()) return;
+            QImage img(fp);
+            if (img.isNull()) { warn(QStringLiteral("이미지를 열 수 없습니다.")); return; }
+            QByteArray pngBytes;
+            QBuffer buf(&pngBytes);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "PNG");
+            const int page = reader->canvas()->currentPage();
+            const QSizeF ps = reader->canvas()->pageSize(page);
+            const double aspect = static_cast<double>(img.width()) / std::max(1, img.height());
+            const double w = std::min(220.0, ps.width() * 0.5);
+            const double h = w / std::max(0.1, aspect);
+            const double x = std::max(24.0, (ps.width() - w) * 0.5);
+            const double y = std::max(24.0, (ps.height() - h) * 0.5);
+            const QString id = QStringLiteral("img-%1").arg(++revision);
+            applySingleOp(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("add_image_object")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("id"), id},
+                {QStringLiteral("rect"), QJsonArray{x, y, x + w, y + h}},
+                {QStringLiteral("image_base64"), QString::fromLatin1(pngBytes.toBase64())},
+            }, page);
+            selectedObj.id = id;
+            reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::ArrangeObjects);
+        });
+
+        snapToggleAct = new QAction(fluentIcon(QStringLiteral("magnet")), QStringLiteral("자석 정렬"), self);
+        snapToggleAct->setCheckable(true);
+        snapToggleAct->setChecked(true);
+        QObject::connect(snapToggleAct, &QAction::toggled, self, [this](bool on) {
+            reader->canvas()->setObjectSnapping(on);
+            if (objSnapCheck) {
+                objSnapCheck->blockSignals(true);
+                objSnapCheck->setChecked(on);
+                objSnapCheck->blockSignals(false);
+            }
         });
 
         stampAct = new QAction(fluentIcon(QStringLiteral("signature")), QStringLiteral("서명/도장"), self);
@@ -1189,6 +1528,10 @@ struct EditorWindow::Impl {
         editMenu->addAction(clickTextAct);
         editMenu->addAction(addTextAct);
         editMenu->addAction(dragCropAct);
+        editMenu->addAction(arrangeObjAct);
+        editMenu->addAction(addRectObjAct);
+        editMenu->addAction(addImgObjAct);
+        editMenu->addAction(snapToggleAct);
         editMenu->addAction(stampAct);
 
         auto* toolsMenu = self->menuBar()->addMenu(QStringLiteral("도구(&T)"));
@@ -1273,6 +1616,7 @@ struct EditorWindow::Impl {
         addLabeledAction(clickTextAct);
         addLabeledAction(addTextAct);
         addLabeledAction(dragCropAct);
+        addLabeledAction(arrangeObjAct);
         addLabeledAction(stampAct);
         commandBar->addSeparator();
 
@@ -1416,11 +1760,42 @@ struct EditorWindow::Impl {
                                  modeBanner->setVisible(true);
                                  return;
                              }
-                             openReplaceDialog(page, bestIdx, spans.at(bestIdx).toObject());
+                             const QJsonObject sp = spans.at(bestIdx).toObject();
+                             const auto ba = sp.value(QStringLiteral("bbox")).toArray();
+                             const QRectF sRect = (ba.size() >= 4)
+                                                      ? QRectF(QPointF(ba[0].toDouble(), ba[1].toDouble()),
+                                                               QPointF(ba[2].toDouble(), ba[3].toDouble())).normalized()
+                                                      : QRectF(pt.x(), pt.y() - 12.0, 140.0, 18.0);
+                             openInlineTextSession(page, sRect.bottomLeft(), sRect, bestIdx,
+                                                   sp.value(QStringLiteral("text")).toString(),
+                                                   sp.value(QStringLiteral("size")).toDouble(12.0),
+                                                   sp.value(QStringLiteral("is_scanned")).toBool(false));
                          });
         QObject::connect(reader->canvas(), &Dx12Canvas::editAddTextRequested, self,
                          [this](int page, const QPointF& pt) {
-                             openAddTextDialog(page, pt.x(), pt.y(), false);
+                             openInlineTextSession(page, pt, QRectF(pt.x(), pt.y() - 12.0, 160.0, 18.0),
+                                                   -1, QString(), 12.0, false);
+                         });
+        QObject::connect(reader->canvas(), &Dx12Canvas::objectSelected, self,
+                         [this](int, const Dx12Canvas::CanvasEditorObject& obj) { syncObjectPanel(obj); });
+        QObject::connect(reader->canvas(), &Dx12Canvas::objectGeometryCommitted, self,
+                         [this](int page, const QString& id, const QRectF& rect) {
+                             applySingleOp(QJsonObject{
+                                 {QStringLiteral("action"), QStringLiteral("move_object")},
+                                 {QStringLiteral("page"), page},
+                                 {QStringLiteral("id"), id},
+                                 {QStringLiteral("rect"), QJsonArray{rect.left(), rect.top(), rect.right(), rect.bottom()}},
+                             }, page);
+                         });
+        QObject::connect(reader->canvas(), &Dx12Canvas::objectDeleteRequested, self,
+                         [this](int page, const QString& id) {
+                             applySingleOp(QJsonObject{
+                                 {QStringLiteral("action"), QStringLiteral("delete_object")},
+                                 {QStringLiteral("page"), page},
+                                 {QStringLiteral("id"), id},
+                             }, page);
+                             selectedObj = {};
+                             syncObjectPanel({});
                          });
         QObject::connect(reader->canvas(), &Dx12Canvas::editCropRectSelected, self,
                          [this](int page, const QRectF& norm) {
@@ -1496,6 +1871,9 @@ struct EditorWindow::Impl {
                          });
         QObject::connect(reader->canvas(), &Dx12Canvas::pageChanged, self, [this](int) {
             updateTitleAndState();
+            if (reader->canvas()->editOverlayMode() == Dx12Canvas::EditOverlayMode::ArrangeObjects) {
+                refreshEditorObjects();
+            }
         });
         QObject::connect(reader->canvas(), &Dx12Canvas::zoomChanged, self, [this](double) {
             updateTitleAndState();

@@ -606,6 +606,40 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         tray.quadTo(19.8, 19.8, 19.8, 18.6);
         tray.lineTo(19.8, 16.0);
         painter->drawPath(tray);
+    } else if (name == QLatin1String("object_select")) {
+        QPolygonF arrow;
+        arrow << QPointF(5.5, 4.0) << QPointF(5.5, 19.2) << QPointF(9.8, 15.2)
+              << QPointF(13.0, 20.4) << QPointF(15.2, 19.2) << QPointF(12.2, 14.2)
+              << QPointF(17.8, 14.2);
+        painter->setBrush(softFill);
+        painter->drawPolygon(arrow);
+    } else if (name == QLatin1String("rectangle")) {
+        QPainterPath r;
+        r.addRoundedRect(QRectF(4.0, 5.5, 16.0, 13.0), 1.8, 1.8);
+        painter->fillPath(r, softFill);
+        painter->drawPath(r);
+    } else if (name == QLatin1String("image")) {
+        QPainterPath frame;
+        frame.addRoundedRect(QRectF(3.5, 4.5, 17.0, 15.0), 2.0, 2.0);
+        painter->fillPath(frame, softFill);
+        painter->drawPath(frame);
+        painter->setPen(thinPen);
+        painter->drawEllipse(QPointF(8.5, 9.2), 1.6, 1.6);
+        QPainterPath mtn(QPointF(4.2, 17.5));
+        mtn.lineTo(9.4, 12.6);
+        mtn.lineTo(13.0, 15.8);
+        mtn.lineTo(16.0, 12.8);
+        mtn.lineTo(19.8, 17.5);
+        painter->drawPath(mtn);
+    } else if (name == QLatin1String("magnet")) {
+        QPainterPath mag;
+        mag.moveTo(6.0, 5.5);
+        mag.lineTo(6.0, 13.0);
+        mag.arcTo(QRectF(6.0, 7.0, 12.0, 12.0), 180.0, 180.0);
+        mag.lineTo(18.0, 5.5);
+        painter->drawPath(mag);
+        line(6.0, 9.0, 9.5, 9.0);
+        line(14.5, 9.0, 18.0, 9.0);
     }
 
     painter->restore();

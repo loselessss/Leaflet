@@ -34,6 +34,14 @@ public:
         AddText,
         DragCrop,
         PlaceStamp,
+        ArrangeObjects,
+    };
+
+    struct CanvasEditorObject {
+        QString id;
+        QString kind; // "rectangle" or "image"
+        QRectF rect;  // PDF display coords
+        bool existing = false;
     };
 
     struct SearchHit {
@@ -119,6 +127,10 @@ public:
     bool isFormHighlightEnabled() const { return formHighlightEnabled_; }
     void setStampPreview(const QImage& rgbaImage, double opacity);
     void clearStampPreview();
+    void setEditorObjects(int pageIndex, const QVector<CanvasEditorObject>& objects);
+    void setSelectedObjectId(const QString& id);
+    void setObjectSnapping(bool enabled);
+    QRect pageRectToGlobalRect(int pageIndex, const QRectF& pageRect) const;
     void setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect);
     void clearActiveAnnotationHighlight();
     std::int32_t lastSharpRequestHr() const { return lastSharpRequestHr_; }
@@ -153,6 +165,9 @@ signals:
     void editOverlayModeChanged(EditOverlayMode mode);
     void formWidgetClicked(const PdfFormWidget& widget, const QRect& globalRect);
     void stampRectSelected(int pageIndex, const QRectF& pageRect);
+    void objectSelected(int pageIndex, const CanvasEditorObject& obj);
+    void objectGeometryCommitted(int pageIndex, const QString& id, const QRectF& newRect);
+    void objectDeleteRequested(int pageIndex, const QString& id);
     void highlightSelectionRequested();
     void navigateBackRequested();
     void navigateForwardRequested();
@@ -324,6 +339,16 @@ private:
     int stampDragPage_ = -1;
     QPointF stampStartPagePt_;
     QPointF stampCurrentPagePt_;
+
+    int editorObjectsPage_ = -1;
+    QVector<CanvasEditorObject> editorObjects_;
+    QString selectedObjectId_;
+    bool objectSnapping_ = true;
+    int objDragMode_ = 0; // 0=none, 1=move, 2=tl, 3=tr, 4=bl, 5=br
+    QPointF objDragStartPt_;
+    QRectF objDragOrigRect_;
+    QRectF objDragCurRect_;
+    QVector<QPair<bool, double>> snapGuides_; // (isVertical, pageCoord)
 
     int selectionPage_ = -1;
     QPointF selectAnchorPage_;

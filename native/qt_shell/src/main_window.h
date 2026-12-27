@@ -101,6 +101,14 @@ public:
     bool isFormHighlightEnabled() const;
     void setEmbeddedInEditor(bool embedded) { embeddedInEditor_ = embedded; }
     void openAnnotationManager();
+    bool applyReaderAnnotationOp(const QJsonObject& op, const QString& successStatus);
+    bool undoReaderAnnotation();
+    bool redoReaderAnnotation();
+    bool canUndoReaderAnnotation() const { return annotCursor_ > 0; }
+    bool canRedoReaderAnnotation() const { return annotCursor_ < annotHistory_.size(); }
+    bool hasUnsavedAnnotations() const { return annotCursor_ != annotSavedCursor_; }
+    bool saveReaderAnnotations();
+    bool saveReaderAnnotationsAs();
     void addBookmarkAtCurrentPage();
     void importBookmarksFromTxt();
     void exportHancomPdf();
@@ -170,6 +178,13 @@ private:
     std::shared_ptr<std::atomic<int>> formGenToken_;
     bool hasPendingStamp_ = false;
     SignatureResult pendingStamp_;
+    std::unique_ptr<QTemporaryDir> annotTmpDir_;
+    QString annotSourceCopy_;
+    QString annotWorkingPdf_;
+    QJsonArray annotHistory_;
+    int annotCursor_ = 0;
+    int annotSavedCursor_ = 0;
+    int annotRev_ = 0;
     bool isHwpx_ = false;
     bool preparing_ = false;
     std::unique_ptr<QTemporaryDir> hwpxTempDir_;
@@ -335,6 +350,10 @@ private:
     QAction* selectAllAct_ = nullptr;
     QAction* highlightAct_ = nullptr;
     QAction* noteAct_ = nullptr;
+    QAction* annotUndoAct_ = nullptr;
+    QAction* annotRedoAct_ = nullptr;
+    QAction* annotSaveAct_ = nullptr;
+    QAction* annotSaveAsAct_ = nullptr;
     QAction* signStampAct_ = nullptr;
     QAction* formHighlightAct_ = nullptr;
     QAction* annotManagerAct_ = nullptr;
