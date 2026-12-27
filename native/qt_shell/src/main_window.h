@@ -5,6 +5,7 @@
 #include "pdf_bridge.h"
 #include "settings_store.h"
 #include "signature_dialog.h"
+#include "updater.h"
 
 #include <QByteArray>
 #include <QImage>
@@ -257,7 +258,7 @@ private:
     void showHelpDialog();
     void showLicensesDialog();
     void checkForUpdates(bool silent);
-    void showUpdateDialog(const QString& version, const QString& notes, const QString& installerUrl);
+    void presentUpdateDialog(const AvailableUpdate& update);
     void applySceneDiskCacheSetting();
     void scheduleSessionSave();
     SessionState captureSessionState() const;
@@ -297,7 +298,9 @@ private:
     QTimer sessionSaveTimer_;
     QLocalServer* singleInstanceServer_ = nullptr;
     QNetworkAccessManager* network_ = nullptr;
+    BackgroundUpdater* backgroundUpdater_ = nullptr;
     bool updateCheckInFlight_ = false;
+    bool updateHandoffInProgress_ = false;
 
     SceneService* sceneService_ = nullptr;
     QTabBar* captionTabBar_ = nullptr;

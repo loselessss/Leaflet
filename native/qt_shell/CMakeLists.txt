@@ -57,6 +57,8 @@ add_executable(leaflet-qt WIN32
     src/fluent_theme.cpp
     src/settings_store.h
     src/settings_store.cpp
+    src/updater.h
+    src/updater.cpp
     src/window_chrome.h
     src/window_chrome.cpp
     src/home_page.h
@@ -82,6 +84,7 @@ target_link_libraries(leaflet-qt PRIVATE
     shell32
     user32
     kernel32
+    advapi32
     dwmapi
 )
 

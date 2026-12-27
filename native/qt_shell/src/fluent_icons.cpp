@@ -593,6 +593,19 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         line(5.4, 9.2, 8.2, 9.2);
         line(5.4, 14.8, 8.2, 14.8);
         line(10.4, 12.0, 17.8, 12.0);
+    } else if (name == QLatin1String("download")) {
+        line(12.0, 4.2, 12.0, 14.8);
+        QPainterPath arrow(QPointF(7.6, 10.8));
+        arrow.lineTo(12.0, 15.2);
+        arrow.lineTo(16.4, 10.8);
+        painter->drawPath(arrow);
+        QPainterPath tray(QPointF(4.2, 16.0));
+        tray.lineTo(4.2, 18.6);
+        tray.quadTo(4.2, 19.8, 5.4, 19.8);
+        tray.lineTo(18.6, 19.8);
+        tray.quadTo(19.8, 19.8, 19.8, 18.6);
+        tray.lineTo(19.8, 16.0);
+        painter->drawPath(tray);
     }
 
     painter->restore();

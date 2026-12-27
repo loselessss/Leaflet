@@ -4,6 +4,7 @@
 
 - Added **direct PDF form (AcroForm) filling and saving** in both Reader and Editor: click text fields (including Korean and multiline), checkboxes, radio buttons, combo boxes, and list boxes directly on the page to edit and save, with a compact form info banner and field highlight toggle.
 - Added **Signature / Stamp insertion** (`Ctrl+Shift+S` in Reader, **서명/도장** button in Editor) featuring pen drawing, image upload with automatic white-background transparency and margin trimming, a saved signature/stamp library, opacity control, live drag-to-place preview (hold `Shift` for free aspect), one-click signature-field signing, and full Undo/Redo integration in the Editor.
+- Restored the full **GitHub updater** experience: localized Markdown release notes (without raw HTML tags), trusted URL + size + SHA-256 verification, streaming downloads with real size and speed (`MB/s`), **Release page** button, accurate metered-connection size notice, and optional background download with silent install on closing the last window.
 
 ## 1.42.0 - 2026-12-25
 

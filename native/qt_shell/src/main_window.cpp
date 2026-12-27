@@ -2071,6 +2071,23 @@ void MainWindow::closeEvent(QCloseEvent* event) {
                 settings_.saveReadingPosition(ts.path, ts.view);
             }
         }
+        if (!updateHandoffInProgress_ && backgroundUpdater_ && backgroundUpdater_->hasReadyUpdate()) {
+            int otherWindows = 0;
+            for (QWidget* top : QApplication::topLevelWidgets()) {
+                if (qobject_cast<MainWindow*>(top) && top != this && top->isVisible()) {
+                    ++otherWindows;
+                }
+            }
+            if (otherWindows == 0) {
+                settings_.writeUpdateSession(state);
+                if (!backgroundUpdater_->installOnClose(isMsixPackagedShell())) {
+                    settings_.takeUpdateSession();
+                }
+            }
+        }
+        if (backgroundUpdater_) {
+            backgroundUpdater_->cancel();
+        }
         state.tabs.clear();
         state.activeIndex = -1;
         settings_.saveSession(state);
@@ -4475,9 +4492,21 @@ bool leafletIsMeteredConnection() {
 
 void MainWindow::scheduleAutoUpdateCheck() {
     if (smokeMode_ || embeddedMode_ || isMsixPackagedShell()) return;
+    cleanStagedInstallerDownloads(QStringLiteral(LEAFLET_APP_VERSION));
     if (leafletIsMeteredConnection()) return;
+    bool retryPending = false;
+    QFile retryMarker(updateRetryMarkerPath());
+    if (retryMarker.open(QIODevice::ReadOnly)) {
+        const QString recorded = QString::fromLatin1(retryMarker.readAll()).trimmed();
+        retryMarker.close();
+        if (recorded == QStringLiteral(LEAFLET_APP_VERSION)) {
+            retryPending = true;
+        } else {
+            QFile::remove(updateRetryMarkerPath());
+        }
+    }
     const qint64 now = QDateTime::currentSecsSinceEpoch();
-    if (now - settings_.lastUpdateCheckEpoch() < 86400) return;
+    if (!retryPending && (now - settings_.lastUpdateCheckEpoch() < 86400)) return;
     QTimer::singleShot(4000, this, [this]() { checkForUpdates(true); });
 }
 
@@ -4487,33 +4516,40 @@ void MainWindow::checkForUpdates(bool silent) {
     if (!network_) {
         network_ = new QNetworkAccessManager(this);
     }
+    if (!backgroundUpdater_) {
+        backgroundUpdater_ = new BackgroundUpdater(this);
+    }
     updateCheckInFlight_ = true;
     settings_.setLastUpdateCheckEpoch(QDateTime::currentSecsSinceEpoch());
     QNetworkRequest req(QUrl(QStringLiteral("https://api.github.com/repos/loselessss/Leaflet/releases/latest")));
     req.setRawHeader("User-Agent", QByteArray("Leaflet/") + QByteArrayLiteral(LEAFLET_APP_VERSION));
     req.setRawHeader("Accept", "application/vnd.github+json");
+    req.setRawHeader("X-GitHub-Api-Version", "2022-11-28");
     QNetworkReply* reply = network_->get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, silent]() {
         updateCheckInFlight_ = false;
+        const auto netErr = reply->error();
+        const QString netErrStr = reply->errorString();
+        const QByteArray payload = reply->readAll();
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
+        if (netErr != QNetworkReply::NoError) {
             if (!silent) {
                 QMessageBox::warning(
                     this,
                     QStringLiteral("업데이트 확인 실패"),
-                    QStringLiteral("최신 버전 정보를 확인할 수 없습니다.\n%1").arg(reply->errorString()));
+                    QStringLiteral("최신 버전 정보를 확인할 수 없습니다.\n%1").arg(netErrStr));
             }
             return;
         }
-        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        if (!doc.isObject()) return;
-        const QJsonObject rel = doc.object();
-        const QString tag = rel.value(QStringLiteral("tag_name")).toString();
-        const QString remoteVerStr = tag.startsWith(QLatin1Char('v')) ? tag.mid(1) : tag;
-        const QVersionNumber curVer = QVersionNumber::fromString(QStringLiteral(LEAFLET_APP_VERSION));
-        const QVersionNumber remVer = QVersionNumber::fromString(remoteVerStr);
-        if (remVer <= curVer) {
-            if (!silent) {
+        const QString lang = resolveEffectiveUpdateLanguage(settings_);
+        AvailableUpdate update;
+        QString parseErr;
+        if (!parseGitHubReleaseJson(payload, QStringLiteral(LEAFLET_APP_VERSION), lang, &update, &parseErr)) {
+            if (!parseErr.isEmpty()) {
+                if (!silent) {
+                    QMessageBox::warning(this, QStringLiteral("업데이트 확인 실패"), parseErr);
+                }
+            } else if (!silent) {
                 QMessageBox::information(
                     this,
                     QStringLiteral("업데이트 확인"),
@@ -4521,114 +4557,63 @@ void MainWindow::checkForUpdates(bool silent) {
             }
             return;
         }
-        const QString expectedName = QStringLiteral("Leaflet_Setup_%1.exe").arg(remoteVerStr);
-        QString downloadUrl;
-        const QJsonArray assets = rel.value(QStringLiteral("assets")).toArray();
-        for (const QJsonValue& a : assets) {
-            const QJsonObject obj = a.toObject();
-            if (obj.value(QStringLiteral("name")).toString() == expectedName) {
-                downloadUrl = obj.value(QStringLiteral("browser_download_url")).toString();
-                break;
-            }
-        }
-        if (downloadUrl.isEmpty()) {
-            if (!silent) {
-                QDesktopServices::openUrl(QUrl(rel.value(QStringLiteral("html_url")).toString()));
-            }
+        if (!silent) {
+            presentUpdateDialog(update);
             return;
         }
-        if (silent && leafletIsMeteredConnection()) return;
-        showUpdateDialog(remoteVerStr, rel.value(QStringLiteral("body")).toString(), downloadUrl);
+        if (leafletIsMeteredConnection()) return;
+        const QString scope = settings_.silentInstallEnabled()
+                                  ? detectInstallationScope(isMsixPackagedShell())
+                                  : QString();
+        if (!scope.isEmpty() && update.hasAsset && !update.asset.sha256.isEmpty()) {
+            if (backgroundUpdater_->start(
+                    network_, update, QStringLiteral(LEAFLET_APP_VERSION), lang, scope)) {
+                return;
+            }
+        }
+        const auto answer = QMessageBox::question(
+            this,
+            QStringLiteral("Leaflet 업데이트"),
+            QStringLiteral("Leaflet %1 업데이트가 있습니다.\n자세히 볼까요?").arg(update.version));
+        if (answer == QMessageBox::Yes) {
+            presentUpdateDialog(update);
+        }
     });
 }
 
-void MainWindow::showUpdateDialog(
-    const QString& version, const QString& notes, const QString& installerUrl) {
-    QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("Leaflet 업데이트"));
-    dlg.resize(520, 380);
-    auto* layout = new QVBoxLayout(&dlg);
-    auto* head = new QLabel(
-        QStringLiteral("<b>새 버전(v%1)을 사용할 수 있습니다.</b><br>현재 버전: v%2")
-            .arg(version, QStringLiteral(LEAFLET_APP_VERSION)),
-        &dlg);
-    layout->addWidget(head);
-    auto* notesView = new QTextBrowser(&dlg);
-    notesView->setPlainText(notes.isEmpty() ? QStringLiteral("(릴리스 노트 없음)") : notes);
-    layout->addWidget(notesView, 1);
-    auto* bar = new QProgressBar(&dlg);
-    bar->setVisible(false);
-    layout->addWidget(bar);
-
-    if (leafletIsMeteredConnection()) {
-        auto* meteredNotice = new QLabel(
-            QStringLiteral("데이터 요금제(종량제·테더링) 연결 중입니다. 설치 파일(약 110 MB) 다운로드 시 데이터가 사용됩니다."),
-            &dlg);
-        meteredNotice->setWordWrap(true);
-        meteredNotice->setStyleSheet(QStringLiteral("color: #B45309; font-weight: 600; padding: 4px 0;"));
-        layout->addWidget(meteredNotice);
+void MainWindow::presentUpdateDialog(const AvailableUpdate& update) {
+    if (!network_) {
+        network_ = new QNetworkAccessManager(this);
     }
-
-    auto* btnRow = new QHBoxLayout();
-    auto* dlBtn = new QPushButton(QStringLiteral("다운로드 및 설치"), &dlg);
-    dlBtn->setProperty("accent", true);
-    auto* laterBtn = new QPushButton(QStringLiteral("나중에"), &dlg);
-    btnRow->addStretch(1);
-    btnRow->addWidget(laterBtn);
-    btnRow->addWidget(dlBtn);
-    layout->addLayout(btnRow);
-    connect(laterBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
-
-    QPointer<QNetworkReply> activeReply;
-    connect(dlBtn, &QPushButton::clicked, &dlg, [&]() {
-        dlBtn->setEnabled(false);
-        bar->setVisible(true);
-        bar->setRange(0, 0);
-        const QString targetPath = QDir::temp().filePath(QStringLiteral("Leaflet_Setup_%1.exe").arg(version));
-        QNetworkRequest req{QUrl(installerUrl)};
-        req.setRawHeader("User-Agent", QByteArray("Leaflet/") + QByteArrayLiteral(LEAFLET_APP_VERSION));
-        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-        activeReply = network_->get(req);
-        connect(activeReply, &QNetworkReply::downloadProgress, &dlg, [bar](qint64 got, qint64 total) {
-            if (total > 0) {
-                bar->setRange(0, 100);
-                bar->setValue(static_cast<int>((got * 100) / total));
-            }
-        });
-        connect(activeReply, &QNetworkReply::finished, &dlg, [this, activeReply, targetPath, &dlg, dlBtn, bar]() {
-            if (!activeReply) return;
-            const auto err = activeReply->error();
-            const QByteArray payload = activeReply->readAll();
-            const QString errStr = activeReply->errorString();
-            activeReply->deleteLater();
-            if (err != QNetworkReply::NoError || payload.isEmpty()) {
-                bar->setVisible(false);
-                dlBtn->setEnabled(true);
-                QMessageBox::warning(&dlg, QStringLiteral("다운로드 실패"), errStr);
-                return;
-            }
-            QSaveFile out(targetPath);
-            if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(payload) != payload.size() || !out.commit()) {
-                bar->setVisible(false);
-                dlBtn->setEnabled(true);
-                QMessageBox::warning(&dlg, QStringLiteral("저장 실패"), QStringLiteral("설치 파일을 저장할 수 없습니다."));
-                return;
-            }
-            settings_.writeUpdateSession(captureSessionState());
-            QStringList args;
-            if (settings_.silentInstallEnabled()) {
-                args << QStringLiteral("/VERYSILENT") << QStringLiteral("/NORESTART");
-            }
-            QProcess::startDetached(targetPath, args);
-            dlg.accept();
-            close();
-        });
-    });
-    applyWindowDarkTitleBar(&dlg, darkTheme_);
-    dlg.exec();
-    if (activeReply) {
-        activeReply->abort();
+    const QString lang = resolveEffectiveUpdateLanguage(settings_);
+    QString downloadedPath;
+    if (!showNativeUpdateDialog(
+            this,
+            network_,
+            update,
+            QStringLiteral(LEAFLET_APP_VERSION),
+            lang,
+            darkTheme_,
+            leafletIsMeteredConnection(),
+            &downloadedPath)) {
+        return;
     }
+    if (downloadedPath.isEmpty()) return;
+    const auto answer = QMessageBox::question(
+        this,
+        QStringLiteral("Leaflet"),
+        QStringLiteral("업데이트를 설치하고 Leaflet을 종료할까요?\n열려 있는 탭은 다음 실행 시 복원됩니다."));
+    if (answer != QMessageBox::Yes) return;
+
+    settings_.writeUpdateSession(captureSessionState());
+    QString launchErr;
+    if (!launchInteractiveInstaller(downloadedPath, lang, &launchErr)) {
+        settings_.takeUpdateSession();
+        QMessageBox::warning(this, QStringLiteral("Leaflet"), launchErr);
+        return;
+    }
+    updateHandoffInProgress_ = true;
+    close();
 }
 
 void MainWindow::detachTabToNewWindow(int index) {
