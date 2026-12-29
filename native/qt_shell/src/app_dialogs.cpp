@@ -31,6 +31,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
@@ -276,6 +277,173 @@ void MainWindow::showPreferencesDialog() {
     viewForm->addRow(trKo("탭 상태 표시"), badgeCombo);
     bodyLayout->addWidget(viewGroup);
 
+    // 1b. 화면 크기 및 1:1 실제 크기 보정 (모니터별 자동 감지 + 수동 보정)
+    auto* displayGroup = new QGroupBox(trKo("화면 크기 및 1:1 실제 크기 보정"), body);
+    auto* displayForm = new QFormLayout(displayGroup);
+    displayForm->setSpacing(10);
+
+    QHash<QString, DisplayCalibration> editedCalibrations = settings_.displayCalibrations();
+    const QList<QScreen*> allScreens = QGuiApplication::screens();
+    QScreen* currentWinScreen = screen() ? screen() : QGuiApplication::primaryScreen();
+
+    auto* monitorCombo = new QComboBox(displayGroup);
+    monitorCombo->setObjectName(QStringLiteral("displayMonitorCombo"));
+    int initialMonitorIdx = 0;
+    for (int i = 0; i < allScreens.size(); ++i) {
+        QScreen* scr = allScreens.at(i);
+        const QString key = Dx12Canvas::monitorCalibrationKey(scr);
+        const auto info = Dx12Canvas::inspectScreenDisplay(scr);
+        const QString model = scr->model().trimmed().isEmpty() ? scr->name().trimmed() : scr->model().trimmed();
+        const QString curTag = (scr == currentWinScreen) ? trKo(" (현재 창)") : QString();
+        const QString label = trKo("모니터 %1%2 · %3 (%4 × %5)")
+                                  .arg(i + 1)
+                                  .arg(curTag, model)
+                                  .arg(qRound(info.physWpx))
+                                  .arg(qRound(info.physHpx));
+        monitorCombo->addItem(label, key);
+        if (scr == currentWinScreen) initialMonitorIdx = i;
+    }
+    if (!allScreens.isEmpty()) {
+        monitorCombo->setCurrentIndex(initialMonitorIdx);
+    }
+    displayForm->addRow(trKo("대상 모니터"), monitorCombo);
+
+    auto* detectedDisplayLabel = new QLabel(displayGroup);
+    detectedDisplayLabel->setProperty("role", QStringLiteral("secondary"));
+    detectedDisplayLabel->setWordWrap(true);
+    displayForm->addRow(QString(), detectedDisplayLabel);
+
+    auto* manualDisplayCheck = new QCheckBox(
+        trKo("수동 보정 사용 (Windows 감지 값이 부정확할 때)"), displayGroup);
+    manualDisplayCheck->setObjectName(QStringLiteral("displayManualCheck"));
+    displayForm->addRow(trKo("보정 방식"), manualDisplayCheck);
+
+    auto* manualDisplayRow = new QWidget(displayGroup);
+    auto* manualDisplayLayout = new QHBoxLayout(manualDisplayRow);
+    manualDisplayLayout->setContentsMargins(0, 0, 0, 0);
+    manualDisplayLayout->setSpacing(8);
+
+    auto* displayInchSpin = new QDoubleSpinBox(manualDisplayRow);
+    displayInchSpin->setObjectName(QStringLiteral("displayInchSpin"));
+    displayInchSpin->setRange(6.0, 120.0);
+    displayInchSpin->setSingleStep(0.1);
+    displayInchSpin->setDecimals(1);
+    displayInchSpin->setSuffix(trKo(" 인치"));
+
+    auto* displayAspectCombo = new QComboBox(manualDisplayRow);
+    displayAspectCombo->setObjectName(QStringLiteral("displayAspectCombo"));
+    displayAspectCombo->addItem(trKo("자동 (해상도 기준)"), QStringLiteral("auto"));
+    displayAspectCombo->addItem(QStringLiteral("16:9"), QStringLiteral("16:9"));
+    displayAspectCombo->addItem(QStringLiteral("16:10"), QStringLiteral("16:10"));
+    displayAspectCombo->addItem(QStringLiteral("21:9"), QStringLiteral("21:9"));
+    displayAspectCombo->addItem(QStringLiteral("32:9"), QStringLiteral("32:9"));
+    displayAspectCombo->addItem(QStringLiteral("3:2"), QStringLiteral("3:2"));
+    displayAspectCombo->addItem(QStringLiteral("4:3"), QStringLiteral("4:3"));
+
+    manualDisplayLayout->addWidget(displayInchSpin);
+    manualDisplayLayout->addWidget(displayAspectCombo, 1);
+    displayForm->addRow(trKo("대각선 / 비율"), manualDisplayRow);
+
+    auto* effectiveDpiLabel = new QLabel(displayGroup);
+    effectiveDpiLabel->setProperty("role", QStringLiteral("secondary"));
+    displayForm->addRow(QString(), effectiveDpiLabel);
+
+    bool loadingMonitorUi = false;
+    auto selectedScreenObj = [&]() -> QScreen* {
+        const int idx = monitorCombo->currentIndex();
+        return (idx >= 0 && idx < allScreens.size()) ? allScreens.at(idx) : currentWinScreen;
+    };
+    auto updateEffectiveDpiReadout = [&]() {
+        QScreen* scr = selectedScreenObj();
+        if (!scr) {
+            effectiveDpiLabel->clear();
+            return;
+        }
+        const QString key = Dx12Canvas::monitorCalibrationKey(scr);
+        const auto info = Dx12Canvas::inspectScreenDisplay(scr);
+        const auto it = editedCalibrations.constFind(key);
+        const double effDpi = Dx12Canvas::computeEffectivePhysicalDpi(
+            scr, (it != editedCalibrations.constEnd()) ? &it.value() : nullptr);
+        const double zoomPct = std::clamp((effDpi / info.dpr) / 72.0, 0.5, 4.0) * 100.0;
+        effectiveDpiLabel->setText(
+            trKo("적용 밀도: %1 PPI · 실제 크기(100%) 배율: %2%")
+                .arg(effDpi, 0, 'f', 1)
+                .arg(zoomPct, 0, 'f', 1));
+    };
+    auto loadSelectedMonitorUi = [&]() {
+        loadingMonitorUi = true;
+        QScreen* scr = selectedScreenObj();
+        if (!scr) {
+            detectedDisplayLabel->setText(trKo("연결된 모니터 정보를 읽을 수 없습니다."));
+            manualDisplayCheck->setEnabled(false);
+            manualDisplayRow->setEnabled(false);
+            effectiveDpiLabel->clear();
+            loadingMonitorUi = false;
+            return;
+        }
+        manualDisplayCheck->setEnabled(true);
+        const QString key = Dx12Canvas::monitorCalibrationKey(scr);
+        const auto info = Dx12Canvas::inspectScreenDisplay(scr);
+        if (info.hasValidEdid) {
+            detectedDisplayLabel->setText(
+                trKo("Windows 자동 감지: %1인치 (%2) · %3 × %4 (%5%) · %6 PPI")
+                    .arg(info.edidDiagonalInches, 0, 'f', 1)
+                    .arg(info.detectedAspect)
+                    .arg(qRound(info.physWpx))
+                    .arg(qRound(info.physHpx))
+                    .arg(qRound(info.dpr * 100.0))
+                    .arg(info.edidDpi, 0, 'f', 1));
+        } else {
+            const double fallbackDpi = scr->logicalDotsPerInch() * info.dpr;
+            detectedDisplayLabel->setText(
+                trKo("Windows 자동 감지: 화면 크기 정보 없음 · %1 × %2 (%3%) · 기본 %4 PPI")
+                    .arg(qRound(info.physWpx))
+                    .arg(qRound(info.physHpx))
+                    .arg(qRound(info.dpr * 100.0))
+                    .arg(fallbackDpi, 0, 'f', 1));
+        }
+        const auto it = editedCalibrations.constFind(key);
+        const bool isManual = (it != editedCalibrations.constEnd() && it.value().manual);
+        manualDisplayCheck->setChecked(isManual);
+        manualDisplayRow->setEnabled(isManual);
+        displayInchSpin->setValue(
+            isManual ? it.value().diagonalInches
+                     : (info.hasValidEdid ? std::clamp(info.edidDiagonalInches, 6.0, 120.0) : 24.0));
+        const QString ratio = isManual ? it.value().aspectRatio : QStringLiteral("auto");
+        const int rIdx = displayAspectCombo->findData(ratio);
+        displayAspectCombo->setCurrentIndex(rIdx >= 0 ? rIdx : 0);
+        updateEffectiveDpiReadout();
+        loadingMonitorUi = false;
+    };
+    auto saveSelectedMonitorUi = [&]() {
+        if (loadingMonitorUi) return;
+        QScreen* scr = selectedScreenObj();
+        if (!scr) return;
+        const QString key = Dx12Canvas::monitorCalibrationKey(scr);
+        const bool isManual = manualDisplayCheck->isChecked();
+        manualDisplayRow->setEnabled(isManual);
+        if (isManual) {
+            DisplayCalibration cal;
+            cal.manual = true;
+            cal.diagonalInches = displayInchSpin->value();
+            cal.aspectRatio = displayAspectCombo->currentData().toString();
+            editedCalibrations.insert(key, cal);
+        } else {
+            editedCalibrations.remove(key);
+        }
+        updateEffectiveDpiReadout();
+    };
+    connect(monitorCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dlg,
+            [&](int) { loadSelectedMonitorUi(); });
+    connect(manualDisplayCheck, &QCheckBox::toggled, &dlg,
+            [&](bool) { saveSelectedMonitorUi(); });
+    connect(displayInchSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), &dlg,
+            [&](double) { saveSelectedMonitorUi(); });
+    connect(displayAspectCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dlg,
+            [&](int) { saveSelectedMonitorUi(); });
+    loadSelectedMonitorUi();
+    bodyLayout->addWidget(displayGroup);
+
     // 2. 화면 렌더러 및 성능
     auto* perfGroup = new QGroupBox(trKo("화면 렌더러 및 성능"), body);
     auto* perfForm = new QFormLayout(perfGroup);
@@ -410,6 +578,8 @@ void MainWindow::showPreferencesDialog() {
         workspaceCombo->setCurrentIndex(0);
         silentCheck->setChecked(false);
         sidecarCheck->setChecked(false);
+        editedCalibrations.clear();
+        loadSelectedMonitorUi();
     });
 
     auto* okBtn = new QPushButton(trKo("확인"), &dlg);
@@ -437,8 +607,10 @@ void MainWindow::showPreferencesDialog() {
         settings_.setStartupWorkspace(workspaceCombo->currentData().toString());
         settings_.setUiLanguage(langCombo->currentData().toString());
         settings_.setAnnotationSidecarAutosave(sidecarCheck->isChecked());
+        settings_.setDisplayCalibrations(editedCalibrations);
         if (!embeddedMode_) settings_.setSilentInstallEnabled(silentCheck->isChecked());
     }
+    applyDisplayCalibrationSetting(editedCalibrations);
     applyRenderCacheSetting(renderCacheCombo->currentData().toInt());
     for (int i = 0; i < tabs_->count(); ++i) {
         if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {

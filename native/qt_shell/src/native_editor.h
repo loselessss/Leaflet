@@ -34,6 +34,9 @@ public:
     bool isDirty() const;
     void applyTheme(bool dark, bool docNight);
     void setCpuMode(bool cpu);
+    void setDisplayCalibrations(const QHash<QString, DisplayCalibration>& map);
+    void setRulersVisible(bool visible);
+    void setGridVisible(bool visible);
     bool requestClose(bool deferCleanup = false);
     void finalizeClose();
 

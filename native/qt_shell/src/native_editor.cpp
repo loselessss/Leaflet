@@ -7,6 +7,7 @@
 #include "main_window.h"
 #include "page_organizer_dialog.h"
 #include "pdf_tools_dialogs.h"
+#include "raster_pool.h"
 #include "signature_dialog.h"
 #include "window_chrome.h"
 #include "windows_save_dialog.h"
@@ -56,6 +57,7 @@
 #include <QShortcut>
 #include <QShowEvent>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyle>
@@ -509,6 +511,12 @@ struct EditorWindow::Impl {
     QFrame* modeBanner = nullptr;
     QLabel* modeBannerLabel = nullptr;
     QToolButton* modeBannerClose = nullptr;
+    QStackedWidget* centerStack = nullptr;
+    QWidget* workspaceHost = nullptr;
+    QWidget* artboardPage = nullptr;
+    QLabel* artboardSummaryLabel = nullptr;
+    OrganizerGridList* artboardList = nullptr;
+    std::shared_ptr<std::atomic<int>> artboardToken = std::make_shared<std::atomic<int>>(0);
     ReaderTab* reader = nullptr;
 
     QToolButton* toolsBtn = nullptr;
@@ -560,6 +568,9 @@ struct EditorWindow::Impl {
     QAction* watermarkAct = nullptr;
     QAction* fullOcrAct = nullptr;
     QAction* sidebarAct = nullptr;
+    QAction* artboardViewAct = nullptr;
+    QAction* rulersAct = nullptr;
+    QAction* gridAct = nullptr;
     QAction* zoomInAct = nullptr;
     QAction* zoomOutAct = nullptr;
     QAction* fitWidthAct = nullptr;
@@ -730,7 +741,84 @@ struct EditorWindow::Impl {
                 reader->canvas()->goToPage(clampedTarget);
             }
         }
+        if (artboardViewAct && artboardViewAct->isChecked()) {
+            refreshArtboardOverview();
+        }
         return true;
+    }
+
+    void refreshArtboardOverview() {
+        if (!artboardList || !reader || !reader->canvas() || currentPdf.isEmpty()) return;
+        const int gen = artboardToken->fetch_add(1, std::memory_order_relaxed) + 1;
+        const int count = reader->canvas()->pageCount();
+        artboardList->clear();
+        if (artboardSummaryLabel) {
+            artboardSummaryLabel->setText(
+                trKo("총 %1쪽 · 페이지를 클릭해 편집 화면으로 이동합니다.").arg(count));
+        }
+        const int curPage = reader->canvas()->currentPage();
+        constexpr double kPtToMm = 25.4 / 72.0;
+        for (int p = 0; p < count; ++p) {
+            const QSizeF sz = reader->canvas()->pageSize(p);
+            const double wMm = sz.width() * kPtToMm;
+            const double hMm = sz.height() * kPtToMm;
+            auto* item = new QListWidgetItem(
+                trKo("%1쪽 · %2×%3mm").arg(p + 1).arg(qRound(wMm)).arg(qRound(hMm)));
+            item->setData(Qt::UserRole, p);
+            item->setData(Qt::UserRole + 1, p);
+            item->setToolTip(trKo("%1페이지 (%2 × %3 mm)").arg(p + 1)
+                                 .arg(wMm, 0, 'f', 1).arg(hMm, 0, 'f', 1));
+            artboardList->addItem(item);
+            if (p == curPage) artboardList->setCurrentRow(p);
+        }
+        // Lazy-render thumbnails via shared RasterWorkerPool with generation guard.
+        const int maxImmediate = std::min(count, 40);
+        const QString pdfSnapshot = currentPdf;
+        const bool dark = darkTheme;
+        QPointer<QListWidget> targetList(artboardList);
+        auto token = artboardToken;
+        for (int p = 0; p < maxImmediate; ++p) {
+            RasterWorkerPool::instance().enqueueRenderBgra(
+                2,
+                trKo("아트보드 · p.%1").arg(p + 1),
+                pdfSnapshot,
+                p,
+                0.5f,
+                220,
+                false,
+                [token, gen]() { return token->load(std::memory_order_relaxed) != gen; },
+                [targetList, token, gen, p, dark](QImage img) {
+                    if (img.isNull() || token->load(std::memory_order_relaxed) != gen) return;
+                    QMetaObject::invokeMethod(
+                        qApp,
+                        [targetList, token, gen, p, dark, img = std::move(img)]() {
+                            if (!targetList || token->load(std::memory_order_relaxed) != gen) return;
+                            if (p >= 0 && p < targetList->count()) {
+                                targetList->item(p)->setData(
+                                    Qt::UserRole + 2, frameOrganizerThumbnail(img, dark));
+                                targetList->viewport()->update();
+                            }
+                        },
+                        Qt::QueuedConnection);
+                });
+        }
+    }
+
+    void setArtboardOverviewVisible(bool visible) {
+        if (!centerStack || !artboardPage || !workspaceHost) return;
+        if (visible) {
+            if (inlineActive) commitInlineTextSession();
+            refreshArtboardOverview();
+            centerStack->setCurrentWidget(artboardPage);
+        } else {
+            artboardToken->fetch_add(1, std::memory_order_relaxed);
+            centerStack->setCurrentWidget(workspaceHost);
+        }
+        if (artboardViewAct) {
+            artboardViewAct->blockSignals(true);
+            artboardViewAct->setChecked(visible);
+            artboardViewAct->blockSignals(false);
+        }
     }
 
     void commitRecoveryAndDirty(const QJsonArray& activeOps) {
@@ -883,8 +971,22 @@ struct EditorWindow::Impl {
 
         bool savedOk = false;
         QString err;
+        // Policy: if the source has Illustrator private data and edits were made,
+        // rewrite through the worker so stale Illustrator data is separated cleanly.
+        bool mustSeparateIllustrator = false;
+        if (cursor > 0 && !opts.pdfPath.isEmpty()) {
+            QJsonObject inspReply;
+            QString inspErr;
+            if (worker.request(self, QJsonObject{
+                    {QStringLiteral("tool"), QStringLiteral("inspect_pdfa")},
+                    {QStringLiteral("source"), opts.pdfPath},
+                }, &inspReply, &inspErr)) {
+                mustSeparateIllustrator = inspReply.value(QStringLiteral("has_illustrator_data")).toBool(false);
+            }
+        }
+
         // Fast path: atomic write directly from currentPdf to opts.pdfPath.
-        if (!currentPdf.isEmpty() && QFile::exists(currentPdf)) {
+        if (!mustSeparateIllustrator && !currentPdf.isEmpty() && QFile::exists(currentPdf)) {
             QFile src(currentPdf);
             QSaveFile dst(opts.pdfPath);
             if (src.open(QIODevice::ReadOnly) && dst.open(QIODevice::WriteOnly)) {
@@ -909,17 +1011,21 @@ struct EditorWindow::Impl {
         if (!savedOk) {
             QJsonObject reply;
             if (organizerBaselineDirty) {
-                savedOk = worker.request(self, QJsonObject{
+                QJsonObject req{
                     {QStringLiteral("source"), sourceCopy},
                     {QStringLiteral("output"), opts.pdfPath},
                     {QStringLiteral("operations"), prefix(cursor)},
-                }, &reply, &err);
+                };
+                if (mustSeparateIllustrator) req.insert(QStringLiteral("illustrator_compatible"), true);
+                savedOk = worker.request(self, req, &reply, &err);
             } else {
-                savedOk = worker.request(self, QJsonObject{
+                QJsonObject req{
                     {QStringLiteral("source"), opts.pdfPath},
                     {QStringLiteral("in_place"), true},
                     {QStringLiteral("operations"), prefix(cursor)},
-                }, &reply, &err);
+                };
+                if (mustSeparateIllustrator) req.insert(QStringLiteral("illustrator_compatible"), true);
+                savedOk = worker.request(self, req, &reply, &err);
             }
         }
 
@@ -935,7 +1041,12 @@ struct EditorWindow::Impl {
         QFile::remove(recoveryPath);
         updateTitleAndState();
         if (opts.onSavedInPlace) opts.onSavedInPlace();
-        self->statusBar()->showMessage(trKo("문서를 저장했습니다."), 3000);
+        if (mustSeparateIllustrator) {
+            self->statusBar()->showMessage(
+                trKo("문서를 저장했습니다 (오래된 Illustrator 편집 사본을 분리했습니다)."), 4500);
+        } else {
+            self->statusBar()->showMessage(trKo("문서를 저장했습니다."), 3000);
+        }
         return true;
     }
 
@@ -1808,14 +1919,22 @@ struct EditorWindow::Impl {
         bannerLayout->addWidget(modeBannerClose);
         layout->addWidget(modeBanner, 0);
 
-        // 2. Shared ReaderTab canvas + collapsible right object properties panel
-        auto* workspaceRow = new QHBoxLayout();
+        // 2. Shared ReaderTab canvas + collapsible right object properties panel + Artboard Overview stack
+        centerStack = new QStackedWidget(central);
+        workspaceHost = new QWidget(centerStack);
+        auto* workspaceRow = new QHBoxLayout(workspaceHost);
         workspaceRow->setContentsMargins(0, 0, 0, 0);
         workspaceRow->setSpacing(0);
         reader = new ReaderTab(opts.sceneService, opts.sidebarWidth, opts.cpuDefault,
-                               darkTheme, docNight, central);
+                               darkTheme, docNight, workspaceHost);
         reader->setEmbeddedInEditor(true);
         reader->canvas()->setEditorDoubleClickTextEnabled(true);
+        reader->canvas()->setDisplayCalibrations(SettingsStore().displayCalibrations());
+        {
+            const SettingsStore st;
+            reader->setRulersVisible(st.showRulers());
+            reader->setGridVisible(st.showGrid());
+        }
         reader->canvas()->installEventFilter(self);
         workspaceRow->addWidget(reader, 1);
 
@@ -1962,7 +2081,45 @@ struct EditorWindow::Impl {
         opLayout->addWidget(objDeleteBtn);
         opLayout->addStretch(1);
         workspaceRow->addWidget(objectPanel);
-        layout->addLayout(workspaceRow, 1);
+        centerStack->addWidget(workspaceHost);
+
+        artboardPage = new QWidget(centerStack);
+        artboardPage->setObjectName(QStringLiteral("editorArtboardOverview"));
+        auto* abLayout = new QVBoxLayout(artboardPage);
+        abLayout->setContentsMargins(16, 12, 16, 12);
+        abLayout->setSpacing(10);
+        auto* abHeader = new QHBoxLayout();
+        artboardSummaryLabel = new QLabel(trKo("아트보드 전체 보기"), artboardPage);
+        artboardSummaryLabel->setProperty("role", QStringLiteral("secondary"));
+        auto* abBackBtn = new QPushButton(trKo("캔버스로 돌아가기"), artboardPage);
+        abBackBtn->setProperty("accent", true);
+        QObject::connect(abBackBtn, &QPushButton::clicked, self, [this]() {
+            setArtboardOverviewVisible(false);
+        });
+        abHeader->addWidget(artboardSummaryLabel, 1);
+        abHeader->addWidget(abBackBtn);
+        abLayout->addLayout(abHeader);
+
+        artboardList = new OrganizerGridList(artboardPage);
+        artboardList->setObjectName(QStringLiteral("editorArtboardList"));
+        artboardList->setViewMode(QListView::IconMode);
+        artboardList->setResizeMode(QListView::Adjust);
+        artboardList->setMovement(QListView::Static);
+        artboardList->setSelectionMode(QAbstractItemView::SingleSelection);
+        artboardList->setSpacing(14);
+        artboardList->setIconSize(QSize(160, 210));
+        artboardList->setGridSize(QSize(196, 252));
+        artboardList->setItemDelegate(new OrganizerCardDelegate(darkTheme, artboardList));
+        QObject::connect(artboardList, &QListWidget::itemClicked, self, [this](QListWidgetItem* item) {
+            if (!item) return;
+            const int p = item->data(Qt::UserRole).toInt();
+            reader->canvas()->goToPage(p);
+            setArtboardOverviewVisible(false);
+        });
+        abLayout->addWidget(artboardList, 1);
+        centerStack->addWidget(artboardPage);
+        centerStack->setCurrentWidget(workspaceHost);
+        layout->addWidget(centerStack, 1);
         self->setCentralWidget(central);
 
         // 3. Actions
@@ -1985,7 +2142,7 @@ struct EditorWindow::Impl {
         saveAct->setToolTip(trKo("원본 파일에 변경 사항 저장 (Ctrl+S)"));
         QObject::connect(saveAct, &QAction::triggered, self, [this]() { saveInPlace(); });
 
-        saveAsAct = new QAction(trKo("다른 이름으로 저장..."), self);
+        saveAsAct = new QAction(fluentIcon(QStringLiteral("save")), trKo("다른 이름으로 저장..."), self);
         saveAsAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
         saveAsAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(saveAsAct, &QAction::triggered, self, [this]() { saveAs(); });
@@ -2133,13 +2290,13 @@ struct EditorWindow::Impl {
         pageOrganizerAct = new QAction(fluentIcon(QStringLiteral("pages")), trKo("페이지 구성"), self);
         QObject::connect(pageOrganizerAct, &QAction::triggered, self, [this]() { openPageOrganizer(); });
 
-        canvasBleedAct = new QAction(trKo("캔버스 크기 / 도련..."), self);
+        canvasBleedAct = new QAction(fluentIcon(QStringLiteral("canvas_size")), trKo("캔버스 크기 / 도련..."), self);
         QObject::connect(canvasBleedAct, &QAction::triggered, self, [this]() { openCanvasBleedDialog(); });
 
-        bindingGuidesAct = new QAction(trKo("제본 / 접지 안내선..."), self);
+        bindingGuidesAct = new QAction(fluentIcon(QStringLiteral("guides")), trKo("제본 / 접지 안내선..."), self);
         QObject::connect(bindingGuidesAct, &QAction::triggered, self, [this]() { openBindingGuidesDialog(); });
 
-        watermarkAct = new QAction(trKo("워터마크 추가..."), self);
+        watermarkAct = new QAction(fluentIcon(QStringLiteral("watermark")), trKo("워터마크 추가..."), self);
         QObject::connect(watermarkAct, &QAction::triggered, self, [this]() { openWatermarkDialog(); });
 
         fullOcrAct = new QAction(fluentIcon(QStringLiteral("ocr")), trKo("문서 OCR..."), self);
@@ -2166,6 +2323,37 @@ struct EditorWindow::Impl {
         sidebarAct->setChecked(reader->isSidebarVisible());
         QObject::connect(sidebarAct, &QAction::triggered, self, [this](bool on) {
             reader->setSidebarVisible(on);
+        });
+
+        artboardViewAct = new QAction(fluentIcon(QStringLiteral("pages")), trKo("아트보드 전체 보기"), self);
+        artboardViewAct->setObjectName(QStringLiteral("artboardOverviewAction"));
+        artboardViewAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_G));
+        artboardViewAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        artboardViewAct->setCheckable(true);
+        QObject::connect(artboardViewAct, &QAction::toggled, self, [this](bool on) {
+            setArtboardOverviewVisible(on);
+        });
+
+        rulersAct = new QAction(fluentIcon(QStringLiteral("ruler")), trKo("실제 크기 눈금자 (mm)"), self);
+        rulersAct->setObjectName(QStringLiteral("editorRulersToggleAction"));
+        rulersAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
+        rulersAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        rulersAct->setToolTip(trKo("실제 크기 눈금자 (mm) (Ctrl+R)"));
+        rulersAct->setCheckable(true);
+        rulersAct->setChecked(SettingsStore().showRulers());
+        QObject::connect(rulersAct, &QAction::toggled, self, [this](bool on) {
+            if (reader) reader->setRulersVisible(on);
+        });
+
+        gridAct = new QAction(fluentIcon(QStringLiteral("grid")), trKo("실제 크기 눈금선 (mm)"), self);
+        gridAct->setObjectName(QStringLiteral("editorGridToggleAction"));
+        gridAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Apostrophe));
+        gridAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        gridAct->setToolTip(trKo("실제 크기 눈금선 (mm) (Ctrl+')"));
+        gridAct->setCheckable(true);
+        gridAct->setChecked(SettingsStore().showGrid());
+        QObject::connect(gridAct, &QAction::toggled, self, [this](bool on) {
+            if (reader) reader->setGridVisible(on);
         });
 
         zoomInAct = new QAction(fluentIcon(QStringLiteral("zoom_in")), trKo("확대"), self);
@@ -2241,6 +2429,10 @@ struct EditorWindow::Impl {
 
         auto* viewMenu = self->menuBar()->addMenu(trKo("보기(&V)"));
         viewMenu->addAction(sidebarAct);
+        viewMenu->addAction(artboardViewAct);
+        viewMenu->addSeparator();
+        viewMenu->addAction(rulersAct);
+        viewMenu->addAction(gridAct);
         viewMenu->addSeparator();
         viewMenu->addAction(zoomInAct);
         viewMenu->addAction(zoomOutAct);
@@ -2322,6 +2514,9 @@ struct EditorWindow::Impl {
         commandBar->addSeparator();
 
         commandBar->addAction(sidebarAct);
+        commandBar->addAction(artboardViewAct);
+        commandBar->addAction(rulersAct);
+        commandBar->addAction(gridAct);
         commandBar->addAction(zoomInAct);
         commandBar->addAction(zoomOutAct);
         commandBar->addAction(fitWidthAct);
@@ -2644,6 +2839,32 @@ void EditorWindow::setCpuMode(bool cpu) {
     }
 }
 
+void EditorWindow::setDisplayCalibrations(const QHash<QString, DisplayCalibration>& map) {
+    if (d_ && d_->reader && d_->reader->canvas()) {
+        d_->reader->canvas()->setDisplayCalibrations(map);
+    }
+}
+
+void EditorWindow::setRulersVisible(bool visible) {
+    if (!d_) return;
+    if (d_->rulersAct) {
+        d_->rulersAct->blockSignals(true);
+        d_->rulersAct->setChecked(visible);
+        d_->rulersAct->blockSignals(false);
+    }
+    if (d_->reader) d_->reader->setRulersVisible(visible);
+}
+
+void EditorWindow::setGridVisible(bool visible) {
+    if (!d_) return;
+    if (d_->gridAct) {
+        d_->gridAct->blockSignals(true);
+        d_->gridAct->setChecked(visible);
+        d_->gridAct->blockSignals(false);
+    }
+    if (d_->reader) d_->reader->setGridVisible(visible);
+}
+
 void EditorWindow::showEvent(QShowEvent* event) {
     QMainWindow::showEvent(event);
     if (!d_->opts.embeddedInHost) {
@@ -2706,6 +2927,7 @@ bool EditorWindow::requestClose(bool deferCleanup) {
 
 void EditorWindow::finalizeClose() {
     if (!d_) return;
+    d_->artboardToken->fetch_add(1, std::memory_order_relaxed);
     if (!d_->recoveryPath.isEmpty()) {
         QFile::remove(d_->recoveryPath);
     }

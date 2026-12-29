@@ -118,12 +118,151 @@
 #include <QVersionNumber>
 #include <algorithm>
 #include <functional>
+#include <cmath>
 #include <stack>
 #include <windows.h>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.42.1"
+#define LEAFLET_APP_VERSION "1.44.0"
 #endif
+
+class CanvasRulerWidget : public QWidget {
+public:
+    explicit CanvasRulerWidget(Qt::Orientation orientation, QWidget* parent = nullptr)
+        : QWidget(parent), orientation_(orientation) {
+        if (orientation_ == Qt::Horizontal) {
+            setFixedHeight(22);
+            setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        } else {
+            setFixedWidth(22);
+            setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+        }
+        setAttribute(Qt::WA_OpaquePaintEvent, true);
+    }
+
+    void setMetrics(double originPx, double pageSpanPx, double pxPerMm, bool hasDoc) {
+        if (std::fabs(originPx_ - originPx) < 0.05 &&
+            std::fabs(pageSpanPx_ - pageSpanPx) < 0.05 &&
+            std::fabs(pxPerMm_ - pxPerMm) < 1e-4 &&
+            hasDoc_ == hasDoc) {
+            return;
+        }
+        originPx_ = originPx;
+        pageSpanPx_ = pageSpanPx;
+        pxPerMm_ = pxPerMm;
+        hasDoc_ = hasDoc;
+        update();
+    }
+
+    void setCursorPos(double posPx) {
+        if (std::fabs(cursorPx_ - posPx) < 0.5) return;
+        cursorPx_ = posPx;
+        if (isVisible()) update();
+    }
+
+    void setDarkTheme(bool dark) {
+        if (darkTheme_ == dark) return;
+        darkTheme_ = dark;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        const bool horiz = (orientation_ == Qt::Horizontal);
+        const int len = horiz ? width() : height();
+        const int thick = horiz ? height() : width();
+
+        const QColor bg = darkTheme_ ? QColor("#252526") : QColor("#f3f3f3");
+        const QColor pageBg = darkTheme_ ? QColor("#2f2f32") : QColor("#ffffff");
+        const QColor border = darkTheme_ ? QColor("#3e3e42") : QColor("#d4d4d4");
+        const QColor tickCol = darkTheme_ ? QColor("#a1a1aa") : QColor("#5f6368");
+        const QColor textCol = darkTheme_ ? QColor("#d4d4d8") : QColor("#3c4043");
+        const QColor cursorCol = darkTheme_ ? QColor("#60a5fa") : QColor("#0078d4");
+
+        p.fillRect(rect(), bg);
+        if (hasDoc_ && pageSpanPx_ > 0.0) {
+            const int s0 = std::max(0, static_cast<int>(std::floor(originPx_)));
+            const int s1 = std::min(len, static_cast<int>(std::ceil(originPx_ + pageSpanPx_)));
+            if (s1 > s0) {
+                if (horiz) p.fillRect(s0, 0, s1 - s0, thick, pageBg);
+                else p.fillRect(0, s0, thick, s1 - s0, pageBg);
+            }
+        }
+
+        if (hasDoc_ && pxPerMm_ > 0.05) {
+            double minor = 10.0, mid = 50.0, major = 100.0;
+            if (pxPerMm_ >= 6.0) {
+                minor = 1.0; mid = 5.0; major = 10.0;
+            } else if (pxPerMm_ >= 2.2) {
+                minor = 2.0; mid = 10.0; major = 20.0;
+            } else if (pxPerMm_ >= 0.9) {
+                minor = 5.0; mid = 10.0; major = 50.0;
+            }
+
+            QFont f = font();
+            f.setPixelSize(9);
+            p.setFont(f);
+
+            const double stepPx = minor * pxPerMm_;
+            const int startIdx = static_cast<int>(std::floor((0.0 - originPx_) / stepPx)) - 1;
+            const int endIdx = static_cast<int>(std::ceil((static_cast<double>(len) - originPx_) / stepPx)) + 1;
+            for (int i = startIdx; i <= endIdx; ++i) {
+                const double mm = i * minor;
+                const double pos = originPx_ + mm * pxPerMm_;
+                if (pos < -24.0 || pos > static_cast<double>(len) + 24.0) continue;
+                const auto isMult = [](double val, double div) {
+                    const double r = std::fabs(std::fmod(val, div));
+                    return r < 1e-4 || std::fabs(div - r) < 1e-4;
+                };
+                const bool isMajor = isMult(mm, major);
+                const bool isMid = !isMajor && isMult(mm, mid);
+                const int tickLen = isMajor ? 11 : (isMid ? 7 : 4);
+                const int ipos = static_cast<int>(std::lround(pos));
+
+                p.setPen(tickCol);
+                if (horiz) {
+                    p.drawLine(ipos, thick - 1, ipos, thick - 1 - tickLen);
+                    if (isMajor) {
+                        p.setPen(textCol);
+                        p.drawText(ipos + 2, 10, QString::number(static_cast<int>(std::lround(mm))));
+                    }
+                } else {
+                    p.drawLine(thick - 1, ipos, thick - 1 - tickLen, ipos);
+                    if (isMajor) {
+                        p.save();
+                        p.translate(10, ipos - 2);
+                        p.rotate(-90.0);
+                        p.setPen(textCol);
+                        p.drawText(0, 0, QString::number(static_cast<int>(std::lround(mm))));
+                        p.restore();
+                    }
+                }
+            }
+        }
+
+        if (cursorPx_ >= 0.0 && cursorPx_ <= static_cast<double>(len)) {
+            const int cp = static_cast<int>(std::lround(cursorPx_));
+            p.setPen(QPen(cursorCol, 1.0));
+            if (horiz) p.drawLine(cp, 0, cp, thick);
+            else p.drawLine(0, cp, thick, cp);
+        }
+
+        p.setPen(border);
+        if (horiz) p.drawLine(0, thick - 1, len, thick - 1);
+        else p.drawLine(thick - 1, 0, thick - 1, len);
+    }
+
+private:
+    Qt::Orientation orientation_;
+    double originPx_ = 0.0;
+    double pageSpanPx_ = 0.0;
+    double pxPerMm_ = 72.0 / 25.4;
+    double cursorPx_ = -1.0;
+    bool darkTheme_ = false;
+    bool hasDoc_ = false;
+};
+
 namespace {
 
 QRectF rotateNormRect(const QRectF& nr, int viewRotation) {
@@ -1111,13 +1250,30 @@ ReaderTab::ReaderTab(
     canvas_->setDarkTheme(darkTheme);
     canvas_->setDocumentNight(docNight);
 
+    rulerCorner_ = new QLabel(QStringLiteral("mm"), canvasGridWidget);
+    rulerCorner_->setFixedSize(22, 22);
+    rulerCorner_->setAlignment(Qt::AlignCenter);
+    rulerCorner_->setToolTip(trKo("단위: mm (실제 크기 Ctrl+1에서 모니터 1:1 실측)"));
+    rulerCorner_->setVisible(false);
+
+    hRuler_ = new CanvasRulerWidget(Qt::Horizontal, canvasGridWidget);
+    hRuler_->setDarkTheme(darkTheme);
+    hRuler_->setVisible(false);
+
+    vRuler_ = new CanvasRulerWidget(Qt::Vertical, canvasGridWidget);
+    vRuler_->setDarkTheme(darkTheme);
+    vRuler_->setVisible(false);
+
     vScroll_ = new QScrollBar(Qt::Vertical, canvasGridWidget);
     hScroll_ = new QScrollBar(Qt::Horizontal, canvasGridWidget);
-    grid->addWidget(canvas_, 0, 0);
-    grid->addWidget(vScroll_, 0, 1);
-    grid->addWidget(hScroll_, 1, 0);
-    grid->setRowStretch(0, 1);
-    grid->setColumnStretch(0, 1);
+    grid->addWidget(rulerCorner_, 0, 0);
+    grid->addWidget(hRuler_, 0, 1);
+    grid->addWidget(vRuler_, 1, 0);
+    grid->addWidget(canvas_, 1, 1);
+    grid->addWidget(vScroll_, 1, 2);
+    grid->addWidget(hScroll_, 2, 1);
+    grid->setRowStretch(1, 1);
+    grid->setColumnStretch(1, 1);
     rightVBox->addWidget(canvasGridWidget, 1);
 
     splitter_->addWidget(sidebarContainer_);
@@ -1183,6 +1339,14 @@ ReaderTab::ReaderTab(
     });
 
     connect(canvas_, &Dx12Canvas::scrollMetricsChanged, this, &ReaderTab::syncScrollbars);
+    connect(canvas_, &Dx12Canvas::zoomChanged, this, [this](double) { syncRulers(); });
+    connect(canvas_, &Dx12Canvas::pageChanged, this, [this](int) { syncRulers(); });
+    connect(canvas_, &Dx12Canvas::viewRotationChanged, this, [this](int) { syncRulers(); });
+    connect(canvas_, &Dx12Canvas::cursorViewportMoved, this, [this](const QPointF& pos) {
+        if (!rulersVisible_ || !hRuler_ || !vRuler_) return;
+        hRuler_->setCursorPos(pos.x());
+        vRuler_->setCursorPos(pos.y());
+    });
     connect(vScroll_, &QScrollBar::valueChanged, this, [this](int val) {
         canvas_->setScrollY(static_cast<double>(val));
     });
@@ -2399,7 +2563,8 @@ void ReaderTab::openAnnotationManager() {
                 a.type = QStringLiteral("note");
                 a.contents = o.value(QStringLiteral("text")).toString();
                 a.author = o.value(QStringLiteral("author")).toString();
-                a.quote = o.value(QStringLiteral("section")).toString();
+                const QString anchor = o.value(QStringLiteral("anchor_text")).toString().trimmed();
+                a.quote = anchor.isEmpty() ? o.value(QStringLiteral("section")).toString() : anchor;
                 out.append(a);
             }
             return out;
@@ -2474,6 +2639,9 @@ void ReaderTab::openAnnotationManager() {
         cb.onJump = [this](int pageIndex, const QRectF& rect) {
             goToPageWithHistory(pageIndex);
             if (canvas_) canvas_->setActiveAnnotationHighlight(pageIndex, rect);
+        };
+        cb.onJumpText = [this](const QString& text) {
+            locateTextAndHighlight(text);
         };
         cb.onEdit = [this](const QJsonArray& ops, const QString& msg) {
             if (canvas_) canvas_->clearActiveAnnotationHighlight();
@@ -3673,6 +3841,7 @@ void ReaderTab::syncScrollbars(int maxX, int valX, int pageX, int maxY, int valY
     vScroll_->setValue(valY);
     vScroll_->setVisible(!presentationHidden_ && maxY > 0);
     vScroll_->blockSignals(false);
+    syncRulers();
 }
 
 EditorWindow* ReaderTab::embeddedEditor() const {
@@ -3706,6 +3875,96 @@ void ReaderTab::detachEditor() {
     }
     ed->deleteLater();
     emit tabUpdated();
+}
+
+bool ReaderTab::locateTextAndHighlight(const QString& needle) {
+    const QString cleaned = needle.simplified();
+    if (cleaned.isEmpty() || renderPdfPath_.isEmpty() || !canvas_ || canvas_->pageCount() <= 0) {
+        return false;
+    }
+    QStringList probes{cleaned};
+    if (cleaned.size() > 24) {
+        probes.append(cleaned.left(24));
+    }
+    if (cleaned.size() > 12) {
+        probes.append(cleaned.left(12));
+    }
+    const int pageCount = canvas_->pageCount();
+    const int startPage = std::clamp(canvas_->currentPage(), 0, pageCount - 1);
+    for (const QString& q : probes) {
+        void* handle = PdfBridge::instance().openSearchDocument(renderPdfPath_);
+        if (handle) {
+            const auto hits = PdfBridge::instance().searchChunk(handle, q, 0, pageCount, 1);
+            PdfBridge::instance().closeSearchDocument(handle);
+            if (!hits.isEmpty()) {
+                const auto& h = hits.first();
+                goToPageWithHistory(h.pageIndex);
+                canvas_->setActiveAnnotationHighlight(h.pageIndex, h.rect);
+                return true;
+            }
+        } else {
+            for (int off = 0; off < pageCount; ++off) {
+                const int p = (startPage + off) % pageCount;
+                const auto rects = PdfBridge::instance().searchPage(renderPdfPath_, p, q);
+                if (!rects.isEmpty()) {
+                    goToPageWithHistory(p);
+                    canvas_->setActiveAnnotationHighlight(p, rects.first());
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool ReaderTab::openDockedHwpxEditor() {
+    if (!isHwpx_ || !displayPath_.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive) || !splitter_) {
+        return false;
+    }
+    if (hwpxEditorPanel_) {
+        hwpxEditorPanel_->setVisible(true);
+        hwpxEditorPanel_->raise();
+        hwpxEditorPanel_->setFocus(Qt::OtherFocusReason);
+        return true;
+    }
+    HwpxEditorPanelCallbacks cb;
+    cb.onLocateText = [this](const QString& snippet) {
+        locateTextAndHighlight(snippet);
+    };
+    cb.onSaved = [this]() {
+        reloadFromDiskPreservingView();
+    };
+    cb.onCloseRequested = [this]() {
+        closeDockedHwpxEditor();
+    };
+    QWidget* panel = createHwpxEditorPanel(displayPath_, darkTheme_, std::move(cb), splitter_);
+    if (!panel) return false;
+    hwpxEditorPanel_ = panel;
+    splitter_->addWidget(panel);
+    const int idx = splitter_->indexOf(panel);
+    if (idx >= 0) {
+        splitter_->setCollapsible(idx, false);
+        splitter_->setStretchFactor(idx, 0);
+    }
+    QList<int> sizes = splitter_->sizes();
+    if (sizes.size() >= 3) {
+        const int sideW = sidebarContainer_ && sidebarContainer_->isVisible() ? sizes[0] : 0;
+        const int totalW = std::max(900, splitter_->width());
+        const int panelW = std::clamp(totalW / 3, 340, 460);
+        sizes[0] = sideW;
+        sizes[1] = std::max(320, totalW - sideW - panelW);
+        sizes[2] = panelW;
+        splitter_->setSizes(sizes);
+    }
+    return true;
+}
+
+void ReaderTab::closeDockedHwpxEditor() {
+    if (!hwpxEditorPanel_) return;
+    QWidget* panel = hwpxEditorPanel_.data();
+    hwpxEditorPanel_ = nullptr;
+    panel->setParent(nullptr);
+    panel->deleteLater();
 }
 
 QString ReaderTab::tabTitle(const QString& badgeMode) const {
@@ -3801,17 +4060,53 @@ void ReaderTab::setPresentationChromeHidden(bool hidden) {
         sidebarContainer_->setVisible(false);
         vScroll_->setVisible(false);
         hScroll_->setVisible(false);
+        if (rulerCorner_) rulerCorner_->setVisible(false);
+        if (hRuler_) hRuler_->setVisible(false);
+        if (vRuler_) vRuler_->setVisible(false);
     } else {
         setSidebarMode(sidebarMode_);
         vScroll_->setVisible(vScroll_->maximum() > 0);
         hScroll_->setVisible(hScroll_->maximum() > 0);
+        if (rulerCorner_) rulerCorner_->setVisible(rulersVisible_);
+        if (hRuler_) hRuler_->setVisible(rulersVisible_);
+        if (vRuler_) vRuler_->setVisible(rulersVisible_);
+        if (rulersVisible_) syncRulers();
     }
+}
+
+void ReaderTab::setRulersVisible(bool visible) {
+    rulersVisible_ = visible;
+    const bool show = visible && !presentationHidden_;
+    if (rulerCorner_) rulerCorner_->setVisible(show);
+    if (hRuler_) hRuler_->setVisible(show);
+    if (vRuler_) vRuler_->setVisible(show);
+    if (show) syncRulers();
+}
+
+void ReaderTab::setGridVisible(bool visible) {
+    if (canvas_) canvas_->setGridVisible(visible);
+}
+
+void ReaderTab::syncRulers() {
+    if (!hRuler_ || !vRuler_ || !canvas_ || !rulersVisible_) return;
+    const bool hasDoc = canvas_->hasDocument();
+    const QRectF vr = canvas_->activePageViewportRect();
+    const double pxPerMm = canvas_->zoom() * (72.0 / 25.4);
+    hRuler_->setMetrics(vr.left(), vr.width(), pxPerMm, hasDoc);
+    vRuler_->setMetrics(vr.top(), vr.height(), pxPerMm, hasDoc);
 }
 
 void ReaderTab::applyTheme(bool dark, bool docNight) {
     darkTheme_ = dark;
     canvas_->setDarkTheme(dark);
     canvas_->setDocumentNight(docNight);
+    if (hRuler_) hRuler_->setDarkTheme(dark);
+    if (vRuler_) vRuler_->setDarkTheme(dark);
+    if (rulerCorner_) {
+        rulerCorner_->setStyleSheet(dark
+            ? QStringLiteral("QLabel { background:#252526; color:#a1a1aa; font-size:9px; border-right:1px solid #3e3e42; border-bottom:1px solid #3e3e42; }")
+            : QStringLiteral("QLabel { background:#f3f3f3; color:#5f6368; font-size:9px; border-right:1px solid #d4d4d4; border-bottom:1px solid #d4d4d4; }"));
+    }
     if (annotManager_) annotManager_->applyTheme(dark);
 }
 

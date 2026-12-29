@@ -545,6 +545,16 @@ inline bool applySavePdfOptionsWithWorker(
         QMessageBox::warning(parent, trKo("옵션 저장"), err);
         return false;
     }
+    const QJsonArray unembedded = reply.value(QStringLiteral("unembedded_fonts")).toArray();
+    if (opts.savePdfA && !unembedded.isEmpty()) {
+        QStringList names;
+        for (const auto& v : unembedded) names.append(v.toString());
+        QMessageBox::information(
+            parent,
+            trKo("PDF/A 글꼴 안내"),
+            trKo("PDF/A-2b로 저장했지만 다음 글꼴은 시스템에서 자동으로 포함하지 못했습니다:\n%1\n\n완전한 장기 보존이 필요하면 '이미지 PDF로 저장' 옵션을 함께 선택하세요.")
+                .arg(names.join(QStringLiteral(", "))));
+    }
     return true;
 }
 

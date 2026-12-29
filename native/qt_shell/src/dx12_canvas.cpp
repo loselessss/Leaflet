@@ -1086,14 +1086,150 @@ void Dx12Canvas::fitPage() {
     emit zoomChanged(zoom_);
 }
 
+QString Dx12Canvas::monitorCalibrationKey(const QScreen* scr) {
+    if (!scr) return QStringLiteral("default");
+    const QString mfr = scr->manufacturer().trimmed();
+    const QString model = scr->model().trimmed();
+    const QString serial = scr->serialNumber().trimmed();
+    if (!model.isEmpty() || !serial.isEmpty()) {
+        return QStringLiteral("%1|%2|%3").arg(mfr, model, serial);
+    }
+    return scr->name().trimmed();
+}
+
+Dx12Canvas::DetectedDisplayInfo Dx12Canvas::inspectScreenDisplay(const QScreen* scr) {
+    DetectedDisplayInfo info;
+    if (!scr) return info;
+    info.dpr = std::max(1.0, scr->devicePixelRatio());
+    info.physWpx = std::round(scr->size().width() * info.dpr);
+    info.physHpx = std::round(scr->size().height() * info.dpr);
+
+    if (info.physWpx > 0.0 && info.physHpx > 0.0) {
+        const double major = std::max(info.physWpx, info.physHpx);
+        const double minor = std::min(info.physWpx, info.physHpx);
+        const double r = major / minor;
+        struct RatioPreset { const char* label; double value; };
+        static const RatioPreset kPresets[] = {
+            {"32:9", 32.0 / 9.0},
+            {"21:9", 64.0 / 27.0},
+            {"21:9", 21.0 / 9.0},
+            {"16:9", 16.0 / 9.0},
+            {"16:10", 16.0 / 10.0},
+            {"3:2", 3.0 / 2.0},
+            {"4:3", 4.0 / 3.0},
+        };
+        for (const auto& p : kPresets) {
+            if (std::fabs(r - p.value) <= 0.035) {
+                info.detectedAspect = QString::fromLatin1(p.label);
+                break;
+            }
+        }
+        if (info.detectedAspect.isEmpty()) {
+            auto gcdFn = [](qint64 a, qint64 b) {
+                while (b != 0) {
+                    const qint64 t = a % b;
+                    a = b;
+                    b = t;
+                }
+                return a > 0 ? a : 1;
+            };
+            const qint64 iw = static_cast<qint64>(std::llround(info.physWpx));
+            const qint64 ih = static_cast<qint64>(std::llround(info.physHpx));
+            const qint64 g = gcdFn(iw, ih);
+            info.detectedAspect = QStringLiteral("%1:%2").arg(iw / g).arg(ih / g);
+        }
+    }
+
+    const QSizeF mm = scr->physicalSize();
+    const double diagIn = std::hypot(mm.width(), mm.height()) / 25.4;
+    info.edidDiagonalInches = diagIn;
+    double edidDpi = (scr->physicalDotsPerInchX() + scr->physicalDotsPerInchY()) * 0.5;
+    if (mm.width() > 50.0 && mm.height() > 50.0 && diagIn >= 6.0 && diagIn <= 120.0 &&
+        (!std::isfinite(edidDpi) || edidDpi < 60.0 || edidDpi > 600.0)) {
+        const double wIn = mm.width() / 25.4;
+        const double hIn = mm.height() / 25.4;
+        if (wIn > 0.1 && hIn > 0.1) {
+            edidDpi = ((info.physWpx / wIn) + (info.physHpx / hIn)) * 0.5;
+        }
+    }
+    info.edidDpi = edidDpi;
+    info.hasValidEdid = (mm.width() > 50.0 && mm.height() > 50.0 &&
+                         diagIn >= 6.0 && diagIn <= 120.0 &&
+                         std::isfinite(edidDpi) && edidDpi >= 60.0 && edidDpi <= 600.0);
+    return info;
+}
+
+double Dx12Canvas::computeEffectivePhysicalDpi(
+    const QScreen* scr, const DisplayCalibration* overrideCal) {
+    if (!scr) return 96.0;
+    const DetectedDisplayInfo info = inspectScreenDisplay(scr);
+    if (overrideCal && overrideCal->manual &&
+        overrideCal->diagonalInches >= 6.0 && overrideCal->diagonalInches <= 120.0 &&
+        info.physWpx > 0.0 && info.physHpx > 0.0) {
+        double aw = info.physWpx;
+        double ah = info.physHpx;
+        const QString ar = overrideCal->aspectRatio.trimmed().toLower();
+        if (ar != QLatin1String("auto")) {
+            const QStringList parts = ar.split(QLatin1Char(':'));
+            if (parts.size() == 2) {
+                bool okW = false;
+                bool okH = false;
+                const double pw = parts[0].toDouble(&okW);
+                const double ph = parts[1].toDouble(&okH);
+                if (okW && okH && pw > 0.0 && ph > 0.0) {
+                    aw = pw;
+                    ah = ph;
+                }
+            }
+        }
+        // Keep vertical (portrait) monitors calibrated accurately.
+        if (info.physWpx < info.physHpx && aw > ah) {
+            std::swap(aw, ah);
+        }
+        const double diagRatio = std::hypot(aw, ah);
+        if (diagRatio > 0.0) {
+            const double widthIn = overrideCal->diagonalInches * (aw / diagRatio);
+            const double heightIn = overrideCal->diagonalInches * (ah / diagRatio);
+            const double physDpi = ((info.physWpx / widthIn) + (info.physHpx / heightIn)) * 0.5;
+            if (std::isfinite(physDpi) && physDpi > 0.0) {
+                return std::clamp(physDpi, 40.0, 800.0);
+            }
+        }
+    }
+    if (info.hasValidEdid) {
+        return info.edidDpi;
+    }
+    return scr->logicalDotsPerInch() * info.dpr;
+}
+
+void Dx12Canvas::setDisplayCalibrations(const QHash<QString, DisplayCalibration>& map) {
+    displayCalibrations_ = map;
+}
+
+void Dx12Canvas::setGridVisible(bool visible) {
+    if (gridVisible_ == visible) return;
+    gridVisible_ = visible;
+    update();
+}
+
+QRectF Dx12Canvas::activePageViewportRect() const {
+    if (pageSizes_.isEmpty()) return {};
+    for (const PageRect& r : computeLayout()) {
+        if (r.index == currentPage_) {
+            return QRectF(r.left, r.top, r.width, r.height);
+        }
+    }
+    return {};
+}
+
 void Dx12Canvas::actualSize() {
     pendingInitialFitWidth_ = false;
     QScreen* scr = screen() ? screen() : QGuiApplication::primaryScreen();
     const double dpr = std::max(1.0, devicePixelRatioF());
-    double physDpi = scr ? (scr->physicalDotsPerInchX() + scr->physicalDotsPerInchY()) * 0.5 : (96.0 * dpr);
-    if (!std::isfinite(physDpi) || physDpi < 60.0 || physDpi > 600.0) {
-        physDpi = scr ? (scr->logicalDotsPerInch() * dpr) : (96.0 * dpr);
-    }
+    const QString key = monitorCalibrationKey(scr);
+    const auto it = displayCalibrations_.constFind(key);
+    const double physDpi = computeEffectivePhysicalDpi(
+        scr, (it != displayCalibrations_.constEnd()) ? &it.value() : nullptr);
     const double trueZoom = std::clamp((physDpi / dpr) / 72.0, 0.5, 4.0);
     setZoom(trueZoom);
 }
@@ -2175,6 +2311,61 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
             }
         }
 
+        // Draw real-size millimeter grid overlay on visible pages.
+        if (gridVisible_ && !visibleRects.isEmpty()) {
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            constexpr double kPtPerMm = 72.0 / 25.4;
+            const double pxPerMm = zoom_ * kPtPerMm;
+            if (pxPerMm > 0.05) {
+                const double majorMm = (pxPerMm >= 1.2) ? 10.0 : ((pxPerMm >= 0.5) ? 20.0 : 50.0);
+                const double minorMm = (pxPerMm >= 10.0) ? 1.0 : ((pxPerMm >= 3.0) ? 5.0 : 0.0);
+                const double stepMm = (minorMm > 0.0) ? minorMm : majorMm;
+                const std::uint32_t majorCol =
+                    (darkTheme_ && documentNight_) ? 0x4460A5FAu : 0x362563EBu;
+                const std::uint32_t minorCol =
+                    (darkTheme_ && documentNight_) ? 0x2260A5FAu : 0x182563EBu;
+                const double vpW = static_cast<double>(width());
+                const double vpH = static_cast<double>(height());
+                for (const PageRect& r : visibleRects) {
+                    const double visL = std::max(0.0, r.left);
+                    const double visR = std::min(vpW, r.left + r.width);
+                    const double visT = std::max(0.0, r.top);
+                    const double visB = std::min(vpH, r.top + r.height);
+                    if (visR <= visL || visB <= visT) continue;
+
+                    const int startX = std::max(0, static_cast<int>(std::floor((visL - r.left) / (stepMm * pxPerMm))));
+                    const int endX = static_cast<int>(std::ceil((visR - r.left) / (stepMm * pxPerMm)));
+                    for (int ix = startX; ix <= endX; ++ix) {
+                        const double mm = ix * stepMm;
+                        const double x = r.left + mm * pxPerMm;
+                        if (x < visL - 0.5 || x > visR + 0.5) continue;
+                        const bool isMajor = std::fabs(std::fmod(mm, majorMm)) < 1e-4 ||
+                                             std::fabs(majorMm - std::fmod(mm, majorMm)) < 1e-4;
+                        const float half = isMajor ? 0.5f : 0.375f;
+                        api.fill_rect(surface_,
+                                      static_cast<float>(x) - half, static_cast<float>(visT),
+                                      static_cast<float>(x) + half, static_cast<float>(visB),
+                                      isMajor ? majorCol : minorCol);
+                    }
+
+                    const int startY = std::max(0, static_cast<int>(std::floor((visT - r.top) / (stepMm * pxPerMm))));
+                    const int endY = static_cast<int>(std::ceil((visB - r.top) / (stepMm * pxPerMm)));
+                    for (int iy = startY; iy <= endY; ++iy) {
+                        const double mm = iy * stepMm;
+                        const double y = r.top + mm * pxPerMm;
+                        if (y < visT - 0.5 || y > visB + 0.5) continue;
+                        const bool isMajor = std::fabs(std::fmod(mm, majorMm)) < 1e-4 ||
+                                             std::fabs(majorMm - std::fmod(mm, majorMm)) < 1e-4;
+                        const float half = isMajor ? 0.5f : 0.375f;
+                        api.fill_rect(surface_,
+                                      static_cast<float>(visL), static_cast<float>(y) - half,
+                                      static_cast<float>(visR), static_cast<float>(y) + half,
+                                      isMajor ? majorCol : minorCol);
+                    }
+                }
+            }
+        }
+
         // Draw search highlights & active outline on visible pages.
         if (!searchHits_.isEmpty()) {
             api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
@@ -3044,6 +3235,7 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
 }
 
 void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
+    emit cursorViewportMoved(event->position());
     if (editOverlayMode_ == EditOverlayMode::ArrangeObjects && objDragMode_ != 0 && editorObjectsPage_ >= 0) {
         for (const PageRect& r : computeLayout()) {
             if (r.index != editorObjectsPage_) continue;
@@ -3668,6 +3860,11 @@ void Dx12Canvas::keyReleaseEvent(QKeyEvent* event) {
         }
     }
     QWidget::keyReleaseEvent(event);
+}
+
+void Dx12Canvas::leaveEvent(QEvent* event) {
+    emit cursorViewportMoved(QPointF(-1.0, -1.0));
+    QWidget::leaveEvent(event);
 }
 
 void Dx12Canvas::focusOutEvent(QFocusEvent* event) {

@@ -68,11 +68,13 @@ SettingsStore::SettingsStore() = default;
 
 QString SettingsStore::settingsPath() const {
     const QStringList args = QCoreApplication::arguments();
-    if ((args.contains(QStringLiteral("--smoke")) || args.contains(QStringLiteral("--smoke-parity"))) &&
+    if (args.contains(QStringLiteral("--embedded"))) return {};
+    if ((args.contains(QStringLiteral("--smoke")) ||
+         args.contains(QStringLiteral("--smoke-parity")) ||
+         args.contains(QStringLiteral("--self-test"))) &&
         qEnvironmentVariableIsSet("LEAFLET_SMOKE_SETTINGS")) {
         return qEnvironmentVariable("LEAFLET_SMOKE_SETTINGS");
     }
-    if (args.contains(QStringLiteral("--embedded"))) return {};
     return QDir(QDir::homePath()).filePath(QStringLiteral(".spdf.json"));
 }
 
@@ -477,6 +479,81 @@ void SettingsStore::setPrintDuplexMode(const QString& mode) {
                                    : QStringLiteral("simplex");
     QJsonObject obj = load();
     obj.insert(QStringLiteral("print_duplex_mode"), normalized);
+    save(obj);
+}
+
+namespace {
+
+QString normalizeDisplayAspectRatio(const QString& raw) {
+    const QString v = raw.trimmed().toLower();
+    static const QStringList kAllowed = {
+        QStringLiteral("auto"), QStringLiteral("16:9"), QStringLiteral("16:10"),
+        QStringLiteral("21:9"), QStringLiteral("32:9"), QStringLiteral("3:2"),
+        QStringLiteral("4:3"),
+    };
+    return kAllowed.contains(v) ? v : QStringLiteral("auto");
+}
+
+} // namespace
+
+QHash<QString, DisplayCalibration> SettingsStore::displayCalibrations() const {
+    QHash<QString, DisplayCalibration> out;
+    const QJsonValue val = load().value(QStringLiteral("display_calibrations"));
+    if (!val.isObject()) return out;
+    const QJsonObject root = val.toObject();
+    for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
+        if (!it.value().isObject()) continue;
+        const QJsonObject item = it.value().toObject();
+        const bool manual = item.value(QStringLiteral("manual")).toBool(false);
+        const double diag = item.value(QStringLiteral("diagonal_inches")).toDouble(0.0);
+        if (!manual || diag < 6.0) continue;
+        DisplayCalibration cal;
+        cal.manual = true;
+        cal.diagonalInches = std::clamp(diag, 6.0, 120.0);
+        cal.aspectRatio = normalizeDisplayAspectRatio(
+            item.value(QStringLiteral("aspect_ratio")).toString(QStringLiteral("auto")));
+        out.insert(it.key(), cal);
+    }
+    return out;
+}
+
+void SettingsStore::setDisplayCalibrations(const QHash<QString, DisplayCalibration>& map) {
+    QJsonObject obj = load();
+    QJsonObject root;
+    for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+        const DisplayCalibration& cal = it.value();
+        if (it.key().trimmed().isEmpty() || !cal.manual || cal.diagonalInches < 6.0) continue;
+        QJsonObject item;
+        item.insert(QStringLiteral("manual"), true);
+        item.insert(QStringLiteral("diagonal_inches"), std::clamp(cal.diagonalInches, 6.0, 120.0));
+        item.insert(QStringLiteral("aspect_ratio"), normalizeDisplayAspectRatio(cal.aspectRatio));
+        root.insert(it.key(), item);
+    }
+    if (root.isEmpty()) {
+        obj.remove(QStringLiteral("display_calibrations"));
+    } else {
+        obj.insert(QStringLiteral("display_calibrations"), root);
+    }
+    save(obj);
+}
+
+bool SettingsStore::showRulers() const {
+    return load().value(QStringLiteral("show_rulers")).toBool(false);
+}
+
+void SettingsStore::setShowRulers(bool enabled) {
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("show_rulers"), enabled);
+    save(obj);
+}
+
+bool SettingsStore::showGrid() const {
+    return load().value(QStringLiteral("show_grid")).toBool(false);
+}
+
+void SettingsStore::setShowGrid(bool enabled) {
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("show_grid"), enabled);
     save(obj);
 }
 

@@ -69,6 +69,7 @@ public:
         std::function<bool(int memoIndex)> onDeleteHwpxMemo;
         std::function<State()> state;
         std::function<void(int pageIndex, const QRectF& rect)> onJump;
+        std::function<void(const QString& text)> onJumpText;
         std::function<void(const QJsonArray& ops, const QString& statusMsg)> onEdit;
         std::function<void()> onUndo;
         std::function<void()> onRedo;
@@ -464,7 +465,10 @@ private:
     void updateActions() {
         const PdfAnnot* a = selectedAnnot();
         const State st = cb_.state ? cb_.state() : State{};
-        goBtn_->setEnabled(a != nullptr && a->pageIndex >= 0);
+        const bool canJumpHwpx = isHwpxMode_ && a != nullptr && cb_.onJumpText &&
+                                 !a->quote.trimmed().isEmpty() &&
+                                 !a->quote.trimmed().endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+        goBtn_->setEnabled(a != nullptr && (a->pageIndex >= 0 || canJumpHwpx));
         editBtn_->setEnabled(st.editable && a != nullptr && a->xref > 0 && isEditableCommentType(a->type));
         deleteBtn_->setEnabled(st.editable && a != nullptr && a->xref > 0);
         undoBtn_->setEnabled(!isHwpxMode_ && st.editable && st.canUndo);
@@ -492,6 +496,14 @@ private:
 
     void jumpSelected() {
         if (const PdfAnnot* a = selectedAnnot()) {
+            if (isHwpxMode_ && a->pageIndex < 0) {
+                const QString target = a->quote.trimmed();
+                if (cb_.onJumpText && !target.isEmpty() &&
+                    !target.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive)) {
+                    cb_.onJumpText(target);
+                }
+                return;
+            }
             if (cb_.onJump) cb_.onJump(a->pageIndex, a->rect);
         }
     }

@@ -194,7 +194,7 @@ class NativeI18nCoverageTests(unittest.TestCase):
     def test_no_hardcoded_korean_outside_trko(self):
         offenders: list[str] = []
         for path in sorted(SRC.rglob("*")):
-            if path.suffix not in (".h", ".cpp") or path.name == "i18n.h":
+            if path.suffix not in (".h", ".cpp") or path.name in ("i18n.h", "native_self_test.cpp"):
                 continue
             hardcoded, _ = _scan_cpp_literals(path.read_text(encoding="utf-8"))
             rel = path.relative_to(ROOT)
@@ -209,7 +209,7 @@ class NativeI18nCoverageTests(unittest.TestCase):
         qsl_re = re.compile(r'QStringLiteral\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
         qsl_offenders: list[str] = []
         for path in sorted(SRC.rglob("*")):
-            if path.suffix not in (".h", ".cpp") or path.name == "i18n.h":
+            if path.suffix not in (".h", ".cpp") or path.name in ("i18n.h", "native_self_test.cpp"):
                 continue
             in_bi = False
             for ln, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):

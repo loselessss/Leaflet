@@ -320,9 +320,12 @@ int inspect(QApplication& app, const QString& pid) {
     const DWORD parent = pid.toUInt();
     if (!parent) return 2;
     QWidget panel;
-    panel.resize(1150, 720);
+    panel.resize(840, 520);
+    panel.setMinimumSize(620, 380);
     panel.setWindowTitle(trKo("Leaflet · 함수 검사기"));
     auto* box = new QVBoxLayout(&panel);
+    box->setContentsMargins(10, 8, 10, 8);
+    box->setSpacing(6);
     auto* controls = new QHBoxLayout;
     auto* pause = new QPushButton(trKo("일시 정지"));
     auto* reset = new QPushButton(trKo("초기화"));

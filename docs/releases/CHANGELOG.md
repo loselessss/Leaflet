@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased (1.43.3)
+## Unreleased (1.44.0)
 
 ### Added
 
+- Added a native `--self-test <suite>` runtime test runner in `leaflet-qt.exe` (`native_self_test.cpp`) plus `tests/test_native_runtime_regressions.py`, and upgraded `test_update_service.py`, `test_background_update.py`, `test_settings.py`, `test_raster_pool.py`, and `test_embedded_mode.py` to execute real native C++ runtime checks covering updater parsing/SHA-256/URL trust, background staging cleanup and safety guards, `SettingsStore` persistence (including `256`/`512 MB` disk cache, display calibrations, rulers/grid, reading positions, and sessions), concurrent `RasterWorkerPool` rendering and shutdown under load, embedded-mode Home/menu/settings isolation, canvas stamp placement, unsaved annotations preserved across in-place edits, encrypted PDF permission checks and owner-password editing/merging, fragmented Unicode multi-file IPC with tab close/reopen, multi-monitor DPI calibration/`WM_DPICHANGED`, and English `leaflet-ocr.exe` error messages.
+- Added toggleable **Real-size rulers (mm)** (`Ctrl+R`) and **Real-size grid (mm)** (`Ctrl+'`) under the **View** menu and command bar in both the Reader and PDF Editor, with adaptive tick/grid spacing, live cursor position indicator lines, active-page boundary tinting, theme-aware styling, persistent visibility (`show_rulers` / `show_grid`), and presentation-mode auto-hiding; pairs directly with per-monitor display calibration at **Actual Size (`Ctrl+1`)** for 1:1 millimeter accuracy.
+- Filled in missing Fluent vector icons across Reader and Editor menus (including previously unrendered `license` and `update` icons plus new `ruler`, `grid`, `help`, `compress`, `canvas_size`, `guides`, `watermark`, and `cache` icons) and tightened the **Function Inspector** default window size from `1150 × 720` to `840 × 520` (`620 × 380` minimum).
+
+- Added **Per-monitor display size & aspect ratio calibration** under **Preferences** (`display_calibrations` in `~/.spdf.json`): Leaflet automatically reads each connected monitor's native physical resolution, scaling factor, and EDID diagonal/aspect ratio from Windows, and lets users apply per-monitor manual diagonal/aspect overrides (including portrait-rotation handling) with a live effective PPI and **Actual Size (100%)** zoom readout.
 - Added **File → Export...** reusing the **Page Organizer** visual thumbnail grid for multi-page selection (click/drag selection, select odd/even/invert/current, and range input like `1-3, 5`) with three modes: **Page Images** (`PNG`/`JPEG` with `72 / 150 / 200 / 300 / Original Resolution`, replacing **Tools → PDF → Images...**), **Text** (`.txt` / `.md` reading-order export with optional page headers), and **Extract Original Images** (lossless, deduplicated embedded JPEG/PNG extraction respecting copy permissions).
 - Added **Clear cache** with live disk usage display under **Preferences → Renderer & Performance** to safely stop scene workers, delete the SQLite scene cache (including `-wal`/`-shm`/`-journal` files) and Home preview cache, and clear in-memory render and preview caches without touching documents, settings, favorites, or annotations.
 - Added **Share...** to the **File** menu and the Reader command bar (with a new Fluent share icon) using the native Windows Share dialog (`DataTransferManager`), including an unsaved-annotation prompt (**Save and share** / **Share current file as-is** / **Cancel**) and a clipboard file-URL fallback if Windows Share is unavailable.
@@ -11,6 +16,10 @@
 ### Improved
 
 - Upgraded **PDF Editor** object arrangement and layout dialogs:
+  - Added **Artboard overview** (`Ctrl+Shift+G` in **View** and the command bar) showing lazy-rendered page cards with physical dimensions in mm (`RasterWorkerPool` generation-guarded); clicking any page jumps directly to that page on the canvas.
+  - Added a **docked live HWPX editor panel** beside open HWPX tabs with live preview reload on save, `anchor_text` extraction on memos, and click-to-locate jumps from both the HWPX editor panel and **Annotation Manager**.
+  - Added **PDF/A-2b standard font embedding** (`embedMissingStandardFonts` embedding Windows TrueType `/FontFile2` streams for unembedded Helvetica/Arial/Times/Courier variants), remaining unembedded-font inspection notices, and **Illustrator save-policy enforcement** (automatically detaching stale Illustrator private data via the worker when saving edits to hybrid Illustrator PDFs).
+  - Added **OCR deskew inverse rotation** (`unrotateOcrItems`) so recognized text boxes on automatically deskewed scanned pages map accurately back to the original page coordinates.
   - Added 8-handle object resizing (4 corners + 4 edge midpoints), aspect-ratio locking (panel toggle and `Shift`-drag on corners), hover highlight/cursor feedback, `Shift+Arrow` 10 mm coarse nudging, and live rectangle style editing (line width, stroke color, fill toggle/color) integrated with Undo/Redo.
   - Added **Current page size** preset, independent 4-side bleed controls, and page-range targeting to **Canvas Size / Bleed**.
   - Added a live single/facing-spread preview (`BindingGuidePreviewWidget`) to **Binding / Fold Guides** and a live thumbnail margin-overlay preview (`CropPreviewWidget`) to **Crop Margins**, both with page-range targeting.

@@ -1,6 +1,8 @@
 # Leaflet Release Notes
 
-## Unreleased (1.43.3)
+## Unreleased (1.44.0)
+
+- Added **Real-size rulers (mm)** (`Ctrl+R`) and **Real-size grid (mm)** (`Ctrl+'`) to the View menu, **Per-monitor display size & aspect ratio calibration** in Preferences (auto-reading Windows EDID with optional manual overrides), the visual **File → Export...** dialog (Page Images, Text, Extract Original Images), **Clear cache** in Preferences, and completed P2 Reader/Editor parity recovery (including Artboard overview, docked live HWPX editor panel with memo jump, PDF/A-2b standard font embedding, Illustrator save-policy enforcement, and OCR deskew inverse rotation).
 
 - Added **Share...** to the File menu and Reader command bar using the native Windows Share dialog (with an unsaved-annotation prompt and clipboard fallback if Windows Share is unavailable).
 - Added author contact email (`loseless@naver.com`) and repository link to the About Leaflet and Open-source licenses dialogs.

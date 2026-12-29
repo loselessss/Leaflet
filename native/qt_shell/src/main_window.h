@@ -81,6 +81,7 @@ public:
     bool isEditorBlocked() const { return readOnlyMode_ || embeddedMode_; }
     void launchEditor(const QString& path) { openEditor(path); }
     QJsonObject runParitySmoke(const QString& pdfPath, const QString& scanPdfPath, const QString& uiLang);
+    QJsonObject runSelfTest(const QString& suite, const QStringList& extraPaths);
 
 signals:
     void smokeFrameReady(
@@ -114,6 +115,7 @@ private:
     void syncAppearanceActions();
     void selectRenderBackend(const QString& mode);
     void applyRenderCacheSetting(int mb);
+    void applyDisplayCalibrationSetting(const QHash<QString, DisplayCalibration>& map);
     void selectTabBadgeMode(const QString& mode);
     void selectPageScrollMode(const QString& mode);
     void selectSidebarMode(const QString& mode, bool persist = true);
@@ -282,6 +284,8 @@ private:
     QAction* sidebarSearchAct_ = nullptr;
     QAction* sidebarCycleAct_ = nullptr;
     QAction* commandBarToggleAct_ = nullptr;
+    QAction* rulersAct_ = nullptr;
+    QAction* gridAct_ = nullptr;
 
     QAction* presentationAct_ = nullptr;
     QAction* fullAct_ = nullptr;

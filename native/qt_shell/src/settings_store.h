@@ -1,9 +1,16 @@
 #pragma once
 
+#include <QHash>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <QVector>
+
+struct DisplayCalibration {
+    bool manual = false;
+    double diagonalInches = 0.0;                  // 0.0 = auto; when manual: clamped [6.0, 120.0]
+    QString aspectRatio = QStringLiteral("auto"); // "auto", "16:9", "16:10", "21:9", "32:9", "3:2", "4:3"
+};
 
 struct ReadingPosition {
     int page = 0;
@@ -91,6 +98,15 @@ public:
 
     QString printDuplexMode() const;
     void setPrintDuplexMode(const QString& mode);
+
+    QHash<QString, DisplayCalibration> displayCalibrations() const;
+    void setDisplayCalibrations(const QHash<QString, DisplayCalibration>& map);
+
+    bool showRulers() const;
+    void setShowRulers(bool enabled);
+
+    bool showGrid() const;
+    void setShowGrid(bool enabled);
 
     ReadingPosition readingPosition(const QString& path) const;
     void saveReadingPosition(const QString& path, const ReadingPosition& pos) const;

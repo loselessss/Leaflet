@@ -3,6 +3,7 @@
 #include "d2d_api.h"
 #include "form_popup.h"
 #include "pdf_bridge.h"
+#include "settings_store.h"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -111,6 +112,25 @@ public:
     void fitWidth();
     void fitPage();
     void actualSize();
+
+    struct DetectedDisplayInfo {
+        double physWpx = 0.0;
+        double physHpx = 0.0;
+        double dpr = 1.0;
+        double edidDiagonalInches = 0.0;
+        QString detectedAspect;
+        double edidDpi = 0.0;
+        bool hasValidEdid = false;
+    };
+    static QString monitorCalibrationKey(const QScreen* scr);
+    static DetectedDisplayInfo inspectScreenDisplay(const QScreen* scr);
+    static double computeEffectivePhysicalDpi(
+        const QScreen* scr, const DisplayCalibration* overrideCal = nullptr);
+    void setDisplayCalibrations(const QHash<QString, DisplayCalibration>& map);
+    QHash<QString, DisplayCalibration> displayCalibrations() const { return displayCalibrations_; }
+    bool isGridVisible() const { return gridVisible_; }
+    void setGridVisible(bool visible);
+    QRectF activePageViewportRect() const;
     void goToPage(int pageIndex);
     double scrollX() const { return scrollX_; }
     double scrollY() const { return scrollY_; }
@@ -188,6 +208,7 @@ signals:
     void annotDeleteRequested(const PdfAnnot& annot);
     void navigateBackRequested();
     void navigateForwardRequested();
+    void cursorViewportMoved(const QPointF& pos);
 
 protected:
     bool event(QEvent* event) override;
@@ -204,6 +225,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
+    void leaveEvent(QEvent* event) override;
 
 private slots:
     void onSceneReady(
@@ -426,6 +448,8 @@ private:
 
     int settleIntervalMs() const { return powerSaver_ ? 260 : 120; }
     bool powerSaver_ = false;
+    bool gridVisible_ = false;
+    QHash<QString, DisplayCalibration> displayCalibrations_;
     QTimer settleTimer_;
     bool sharpRequested_ = false;
 };

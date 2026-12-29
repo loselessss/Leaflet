@@ -1058,11 +1058,12 @@ class NativeUiParityTests(unittest.TestCase):
         ad_h = (ROOT / "native" / "qt_shell" / "src" / "annotation_dialog.h").read_text(encoding="utf-8")
         mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
 
-        # 1. Physical DPI 100% actualSize().
-        act_idx = canvas_cpp.index("void Dx12Canvas::actualSize()")
-        act_block = canvas_cpp[act_idx:act_idx + 700]
+        # 1. Physical DPI 100% actualSize() (via inspectScreenDisplay + computeEffectivePhysicalDpi).
+        act_idx = canvas_cpp.index("Dx12Canvas::inspectScreenDisplay")
+        act_block = canvas_cpp[act_idx:canvas_cpp.index("void Dx12Canvas::goToPage")]
         self.assertIn("physicalDotsPerInchX", act_block)
         self.assertIn("physicalDotsPerInchY", act_block)
+        self.assertIn("computeEffectivePhysicalDpi", act_block)
         self.assertIn("72.0", act_block)
 
         # 2. Async canvas annotation cache, hover tooltip, click open, right-click menu.
@@ -1445,8 +1446,200 @@ class NativeUiParityTests(unittest.TestCase):
             self.assertEqual(len(res_img["files"]), 1)
             self.assertEqual(Path(res_img["files"][0]).name, "customdoc_p002.png")
 
+    def test_per_monitor_display_calibration_and_preferences_ui(self) -> None:
+        settings_h = (ROOT / "native" / "qt_shell" / "src" / "settings_store.h").read_text(encoding="utf-8")
+        settings_cpp = (ROOT / "native" / "qt_shell" / "src" / "settings_store.cpp").read_text(encoding="utf-8")
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        dialogs_cpp = (ROOT / "native" / "qt_shell" / "src" / "app_dialogs.cpp").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        editor_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
 
+        self.assertIn("struct DisplayCalibration", settings_h)
+        self.assertIn("displayCalibrations", settings_h)
+        self.assertIn("display_calibrations", settings_cpp)
+        self.assertIn("std::clamp(diag, 6.0, 120.0)", settings_cpp)
+        self.assertIn("computeEffectivePhysicalDpi", canvas_h)
+        self.assertIn("monitorCalibrationKey", canvas_h)
+        self.assertIn("inspectScreenDisplay", canvas_h)
+        # Portrait orientation swap keeps rotated 16:9 monitors accurate.
+        self.assertIn("if (info.physWpx < info.physHpx && aw > ah)", canvas_cpp)
+        self.assertIn("computeEffectivePhysicalDpi(", canvas_cpp)
 
+        for obj_name in (
+            "displayMonitorCombo",
+            "displayManualCheck",
+            "displayInchSpin",
+            "displayAspectCombo",
+        ):
+            self.assertIn(obj_name, dialogs_cpp)
+        self.assertIn("editedCalibrations.clear()", dialogs_cpp)
+        self.assertIn("applyDisplayCalibrationSetting(editedCalibrations)", dialogs_cpp)
+        self.assertIn("tab->canvas()->setDisplayCalibrations(settings_.displayCalibrations())", mw_cpp)
+        self.assertIn("ed->setDisplayCalibrations(map)", mw_cpp)
+        self.assertIn("setDisplayCalibrations(SettingsStore().displayCalibrations())", editor_cpp)
+
+    def test_p2_wave3b_ocr_deskew_artboard_hwpx_dock_and_save_policy(self) -> None:
+        # 1. OCR deskew inverse rotation
+        ocr_h = (ROOT / "native" / "qt_shell" / "src" / "ocr_worker" / "ocr_image_ops.h").read_text(encoding="utf-8")
+        ocr_cpp = (ROOT / "native" / "qt_shell" / "src" / "ocr_worker" / "ocr_image_ops.cpp").read_text(encoding="utf-8")
+        onnx_cpp = (ROOT / "native" / "qt_shell" / "src" / "ocr_worker" / "ocr_onnx_engine.cpp").read_text(encoding="utf-8")
+        self.assertIn("float preprocessScan(RgbImage& img);", ocr_h)
+        self.assertIn("void unrotateOcrItems(", ocr_h)
+        self.assertIn("appliedDeskewDeg = mr.angleDeg;", ocr_cpp)
+        self.assertIn("return appliedDeskewDeg;", ocr_cpp)
+        self.assertIn("unrotateOcrItems(found, w, h, deskewDeg);", onnx_cpp)
+
+        # 2. Editor Artboard Overview & Illustrator save policy
+        editor_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+        self.assertIn("artboardOverviewAction", editor_cpp)
+        self.assertIn("editorArtboardOverview", editor_cpp)
+        self.assertIn("refreshArtboardOverview()", editor_cpp)
+        self.assertIn("RasterWorkerPool::instance().enqueueRenderBgra(", editor_cpp)
+        self.assertIn("mustSeparateIllustrator", editor_cpp)
+        self.assertIn("has_illustrator_data", editor_cpp)
+
+        # 3. HWPX anchor_text, docked live preview panel & Annotation Manager jump
+        ops_cpp = (ROOT / "native" / "qt_shell" / "src" / "editor_worker" / "editor_pdf_ops.cpp").read_text(encoding="utf-8")
+        hwpx_h = (ROOT / "native" / "qt_shell" / "src" / "hwpx_editor_dialog.h").read_text(encoding="utf-8")
+        hwpx_cpp = (ROOT / "native" / "qt_shell" / "src" / "hwpx_editor_dialog.cpp").read_text(encoding="utf-8")
+        rt_h = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.h").read_text(encoding="utf-8")
+        rt_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        ad_h = (ROOT / "native" / "qt_shell" / "src" / "annotation_dialog.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        self.assertIn('"anchor_text"', ops_cpp)
+        self.assertIn("createHwpxEditorPanel(", hwpx_h)
+        self.assertIn("hwpxDockedEditorPanel", hwpx_cpp)
+        self.assertIn("locateTextAndHighlight", rt_h)
+        self.assertIn("openDockedHwpxEditor", rt_h)
+        self.assertIn("createHwpxEditorPanel(", rt_cpp)
+        self.assertIn("cb.onJumpText =", rt_cpp)
+        self.assertIn("onJumpText;", ad_h)
+        self.assertIn("tab->openDockedHwpxEditor()", mw_cpp)
+
+    def test_editor_worker_pdfa_embeds_standard_fonts_runtime(self) -> None:
+        import json
+        import subprocess
+        import tempfile
+        import fitz
+
+        worker_exe = ROOT / "native" / "bin" / "qt_shell" / "leaflet-editor.exe"
+        if not worker_exe.exists():
+            self.skipTest("leaflet-editor.exe not built")
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            src = td_path / "unembedded_helv.pdf"
+            out = td_path / "out_pdfa.pdf"
+            doc = fitz.open()
+            page = doc.new_page(width=400, height=400)
+            page.insert_text((72, 100), "PDF/A font embedding test", fontsize=14, fontname="helv")
+            doc.save(str(src))
+            doc.close()
+
+            proc = subprocess.run(
+                [str(worker_exe)],
+                input=json.dumps({
+                    "source": str(src),
+                    "output": str(out),
+                    "operations": [],
+                    "save_pdfa": True,
+                    "title_hint": "FontTest",
+                }).encode("utf-8"),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace"))
+            reply = json.loads(proc.stdout.decode("utf-8"))
+            self.assertNotIn("error", reply, reply)
+            self.assertEqual(reply.get("pdfa"), "PDF/A-2b")
+            self.assertEqual(reply.get("unembedded_fonts", []), [])
+
+            with fitz.open(str(out)) as pdf_out:
+                xmp = pdf_out.get_xml_metadata()
+                self.assertIn("<pdfaid:part>2</pdfaid:part>", xmp)
+                self.assertIn("<pdfaid:conformance>B</pdfaid:conformance>", xmp)
+
+                # Confirm /OutputIntents has /GTS_PDFA1
+                cat_xref = pdf_out.pdf_catalog()
+                oi_val = pdf_out.xref_get_key(cat_xref, "OutputIntents")
+                self.assertNotEqual(oi_val[0], "null")
+                oi_obj = pdf_out.xref_object(cat_xref)
+                self.assertIn("/OutputIntents", oi_obj)
+
+                # Confirm the font descriptor on page 0 embeds /FontFile2
+                fonts = pdf_out[0].get_fonts(full=True)
+                self.assertGreaterEqual(len(fonts), 1)
+                found_fontfile2 = False
+                for f in fonts:
+                    fxref = f[0]
+                    fd_key = pdf_out.xref_get_key(fxref, "FontDescriptor")
+                    if fd_key[0] == "xref":
+                        fd_xref = int(fd_key[1].split()[0])
+                        ff_key = pdf_out.xref_get_key(fd_xref, "FontFile2")
+                        if ff_key[0] == "xref":
+                            found_fontfile2 = True
+                self.assertTrue(found_fontfile2, f"Expected /FontFile2 in output fonts: {fonts}")
+
+    def test_real_size_rulers_grid_and_version_1_44_0(self) -> None:
+        import re
+
+        settings_h = (ROOT / "native" / "qt_shell" / "src" / "settings_store.h").read_text(encoding="utf-8")
+        settings_cpp = (ROOT / "native" / "qt_shell" / "src" / "settings_store.cpp").read_text(encoding="utf-8")
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        rt_h = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.h").read_text(encoding="utf-8")
+        rt_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        ed_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+
+        self.assertIn("showRulers", settings_h)
+        self.assertIn("showGrid", settings_h)
+        self.assertIn('"show_rulers"', settings_cpp)
+        self.assertIn('"show_grid"', settings_cpp)
+        self.assertIn("setGridVisible", canvas_h)
+        self.assertIn("activePageViewportRect", canvas_h)
+        self.assertIn("cursorViewportMoved", canvas_h)
+        self.assertIn("gridVisible_", canvas_cpp)
+        self.assertIn("class CanvasRulerWidget", rt_cpp)
+        self.assertIn("setRulersVisible", rt_h)
+        self.assertIn("setGridVisible", rt_h)
+        self.assertIn("syncRulers()", rt_cpp)
+        self.assertIn("rulersAct_", mw_h)
+        self.assertIn("gridAct_", mw_h)
+        self.assertIn("rulersToggleAction", mw_cpp)
+        self.assertIn("gridToggleAction", mw_cpp)
+        self.assertIn("editorRulersToggleAction", ed_cpp)
+        self.assertIn("editorGridToggleAction", ed_cpp)
+        self.assertIn("commandBar_->addAction(rulersAct_);", mw_cpp)
+        self.assertIn("commandBar_->addAction(gridAct_);", mw_cpp)
+        self.assertIn("commandBar->addAction(rulersAct);", ed_cpp)
+        self.assertIn("commandBar->addAction(gridAct);", ed_cpp)
+
+        prof_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_profile.cpp").read_text(encoding="utf-8")
+        self.assertIn("panel.resize(840, 520);", prof_cpp)
+
+        icons_txt = (ROOT / "native" / "qt_shell" / "src" / "fluent_icons.cpp").read_text(encoding="utf-8")
+        defined_icons = set(re.findall(r'QLatin1String\("([a-z0-9_]+)"\)', icons_txt))
+        used_icons: set[str] = set()
+        for src_file in (ROOT / "native" / "qt_shell" / "src").rglob("*"):
+            if src_file.suffix in (".cpp", ".h"):
+                used_icons.update(
+                    re.findall(r'fluentIcon\(QStringLiteral\("([a-z0-9_]+)"\)', src_file.read_text(encoding="utf-8"))
+                )
+        self.assertEqual(sorted(used_icons - defined_icons), [])
+
+        meta_txt = (ROOT / "pdfeditor" / "meta.py").read_text(encoding="utf-8")
+        iss_txt = (ROOT / "packaging" / "installer.iss").read_text(encoding="utf-8")
+        m_meta = re.search(r'APP_VERSION\s*=\s*"([^"]+)"', meta_txt)
+        m_iss = re.search(r'#define\s+MyAppVersion\s+"([^"]+)"', iss_txt)
+        self.assertIsNotNone(m_meta)
+        self.assertIsNotNone(m_iss)
+        self.assertEqual(m_meta.group(1), "1.44.0")
+        self.assertEqual(m_iss.group(1), "1.44.0")
 
 
 if __name__ == "__main__":

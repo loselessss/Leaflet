@@ -1440,3 +1440,14 @@ class NativeEmbeddedModeTests(unittest.TestCase):
             self.assertTrue(data["readOnly"])
             self.assertFalse(data["updaterEnabled"])
             self.assertTrue(data["editorBlocked"])
+
+
+class NativeEmbeddedModeRuntimeTests(unittest.TestCase):
+    def test_native_cpp_embedded_mode_runtime_suite(self):
+        if os.name != "nt":
+            self.skipTest("Windows native runtime test")
+        from tests.test_native_runtime_regressions import _make_pdf, run_native_self_test
+        with tempfile.TemporaryDirectory() as td:
+            pdf = _make_pdf(Path(td) / "embedded.pdf", "Embedded", pages=1)
+            data = run_native_self_test("embedded_mode", [str(pdf)], extra_flags=["--embedded"])
+            self.assertTrue(data["ok"], data)

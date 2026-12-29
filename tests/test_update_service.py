@@ -173,5 +173,15 @@ class UpdateServiceTests(unittest.TestCase):
             self.assertIn("/LANG=korean", popen.call_args.args[0])
 
 
+class NativeUpdaterRuntimeTests(unittest.TestCase):
+    def test_native_cpp_updater_runtime_suite(self):
+        import os
+        if os.name != "nt":
+            self.skipTest("Windows native runtime test")
+        from tests.test_native_runtime_regressions import run_native_self_test
+        data = run_native_self_test("updater")
+        self.assertTrue(data["ok"], data)
+
+
 if __name__ == "__main__":
     unittest.main()

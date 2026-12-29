@@ -50,7 +50,8 @@ RgbImage cropOrientedQuad(const RgbImage& src, const Quad& q);
 
 MinRect minAreaRect(const std::vector<Point2f>& pts);
 void applyBrightnessContrast(RgbImage& img, int brightness, int contrast);
-void preprocessScan(RgbImage& img);
+float preprocessScan(RgbImage& img);
+void unrotateOcrItems(std::vector<OcrItem>& items, int imgW, int imgH, float angleDeg);
 
 std::optional<int> findColumnGutter(const RgbImage& img, int minWidth = 1600);
 std::vector<int> tileStarts(int length, int size = 2200, int overlap = 200);

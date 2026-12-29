@@ -35,6 +35,7 @@ class AnnotationManagerDialog;
 class SceneService;
 class ThumbnailList;
 class OutlineTreeWidget;
+class CanvasRulerWidget;
 
 class ReaderTab : public QWidget {
     Q_OBJECT
@@ -66,6 +67,11 @@ public:
     QString sidebarMode() const { return sidebarMode_; }
     void setSidebarMode(const QString& mode);
     void setPresentationChromeHidden(bool hidden);
+    void setRulersVisible(bool visible);
+    bool areRulersVisible() const { return rulersVisible_; }
+    void setGridVisible(bool visible);
+    bool isGridVisible() const { return canvas_ && canvas_->isGridVisible(); }
+    void syncRulers();
     void applyTheme(bool dark, bool docNight);
 
     void goToPageWithHistory(int pageIndex);
@@ -103,6 +109,9 @@ public:
     void attachEditor(EditorWindow* editor);
     void detachEditor();
     void openAnnotationManager();
+    bool locateTextAndHighlight(const QString& needle);
+    bool openDockedHwpxEditor();
+    void closeDockedHwpxEditor();
     void setAnnotationSidecarMode(bool enabled) { annotSidecarMode_ = enabled; }
     bool annotationSidecarMode() const { return annotSidecarMode_; }
     QString annotationSidecarPath() const;
@@ -171,6 +180,7 @@ private:
     QStackedWidget* modeStack_ = nullptr;
     QWidget* readerPage_ = nullptr;
     QPointer<EditorWindow> embeddedEditor_;
+    QPointer<QWidget> hwpxEditorPanel_;
     QPointer<AnnotationManagerDialog> annotManager_;
     bool darkTheme_ = false;
     QSplitter* splitter_ = nullptr;
@@ -189,6 +199,10 @@ private:
     OutlineTreeWidget* outlineTree_ = nullptr;
     QListWidget* searchResultList_ = nullptr;
     Dx12Canvas* canvas_ = nullptr;
+    QLabel* rulerCorner_ = nullptr;
+    CanvasRulerWidget* hRuler_ = nullptr;
+    CanvasRulerWidget* vRuler_ = nullptr;
+    bool rulersVisible_ = false;
     QScrollBar* vScroll_ = nullptr;
     QScrollBar* hScroll_ = nullptr;
 

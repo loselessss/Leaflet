@@ -659,6 +659,102 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         painter->drawPath(mag);
         line(6.0, 9.0, 9.5, 9.0);
         line(14.5, 9.0, 18.0, 9.0);
+    } else if (name == QLatin1String("ruler")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(2.5, 7.5, 19.0, 9.0), 1.6, 1.6);
+        line(6.0, 7.5, 6.0, 12.5);
+        line(9.0, 7.5, 9.0, 10.6);
+        line(12.0, 7.5, 12.0, 13.2);
+        line(15.0, 7.5, 15.0, 10.6);
+        line(18.0, 7.5, 18.0, 12.5);
+    } else if (name == QLatin1String("grid")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(3.5, 3.5, 17.0, 17.0), 1.8, 1.8);
+        line(9.2, 3.5, 9.2, 20.5);
+        line(14.8, 3.5, 14.8, 20.5);
+        line(3.5, 9.2, 20.5, 9.2);
+        line(3.5, 14.8, 20.5, 14.8);
+    } else if (name == QLatin1String("help")) {
+        painter->setBrush(softFill);
+        painter->drawEllipse(QRectF(3.5, 3.5, 17.0, 17.0));
+        QPainterPath q;
+        q.moveTo(9.5, 9.3);
+        q.cubicTo(9.5, 7.6, 10.7, 6.8, 12.0, 6.8);
+        q.cubicTo(13.5, 6.8, 14.6, 7.8, 14.6, 9.2);
+        q.cubicTo(14.6, 10.7, 13.2, 11.2, 12.4, 12.0);
+        q.lineTo(12.0, 13.2);
+        painter->drawPath(q);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(color);
+        painter->drawEllipse(QPointF(12.0, 16.4), 1.0, 1.0);
+    } else if (name == QLatin1String("license")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(4.5, 3.0, 15.0, 18.0), 1.8, 1.8);
+        line(8.0, 7.2, 16.0, 7.2);
+        line(8.0, 10.6, 16.0, 10.6);
+        line(8.0, 14.0, 12.0, 14.0);
+        painter->drawEllipse(QPointF(14.5, 16.0), 2.3, 2.3);
+    } else if (name == QLatin1String("update")) {
+        QPainterPath topArc;
+        topArc.arcMoveTo(QRectF(4.2, 4.2, 15.6, 15.6), 30.0);
+        topArc.arcTo(QRectF(4.2, 4.2, 15.6, 15.6), 30.0, 140.0);
+        painter->drawPath(topArc);
+        line(4.5, 8.8, 5.1, 11.6);
+        line(4.5, 8.8, 7.3, 9.5);
+        QPainterPath botArc;
+        botArc.arcMoveTo(QRectF(4.2, 4.2, 15.6, 15.6), 210.0);
+        botArc.arcTo(QRectF(4.2, 4.2, 15.6, 15.6), 210.0, 140.0);
+        painter->drawPath(botArc);
+        line(19.5, 15.2, 18.9, 12.4);
+        line(19.5, 15.2, 16.7, 14.5);
+    } else if (name == QLatin1String("compress")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(4.0, 9.5, 16.0, 5.0), 1.2, 1.2);
+        line(12.0, 2.5, 12.0, 7.5);
+        line(9.3, 5.2, 12.0, 7.7);
+        line(14.7, 5.2, 12.0, 7.7);
+        line(12.0, 21.5, 12.0, 16.5);
+        line(9.3, 18.8, 12.0, 16.3);
+        line(14.7, 18.8, 12.0, 16.3);
+    } else if (name == QLatin1String("canvas_size")) {
+        painter->setBrush(softFill);
+        painter->drawRect(QRectF(7.0, 7.0, 10.0, 10.0));
+        line(3.5, 7.5, 3.5, 3.5);
+        line(3.5, 3.5, 7.5, 3.5);
+        line(16.5, 3.5, 20.5, 3.5);
+        line(20.5, 3.5, 20.5, 7.5);
+        line(3.5, 16.5, 3.5, 20.5);
+        line(3.5, 20.5, 7.5, 20.5);
+        line(16.5, 20.5, 20.5, 20.5);
+        line(20.5, 20.5, 20.5, 16.5);
+    } else if (name == QLatin1String("guides")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(3.5, 4.5, 17.0, 15.0), 1.6, 1.6);
+        line(12.0, 4.5, 12.0, 7.2);
+        line(12.0, 9.2, 12.0, 11.8);
+        line(12.0, 13.8, 12.0, 16.2);
+        line(12.0, 18.0, 12.0, 19.5);
+        line(6.5, 9.0, 9.8, 9.0);
+        line(14.2, 9.0, 17.5, 9.0);
+    } else if (name == QLatin1String("watermark")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(4.5, 3.0, 15.0, 18.0), 1.8, 1.8);
+        line(7.5, 16.0, 16.5, 8.0);
+        line(7.5, 12.2, 12.8, 7.5);
+        line(11.2, 16.5, 16.5, 11.8);
+    } else if (name == QLatin1String("cache")) {
+        painter->setBrush(softFill);
+        painter->drawEllipse(QRectF(4.5, 3.8, 15.0, 5.2));
+        line(4.5, 6.4, 4.5, 17.2);
+        line(19.5, 6.4, 19.5, 17.2);
+        QPainterPath midArc;
+        midArc.arcMoveTo(QRectF(4.5, 9.2, 15.0, 5.2), 180.0);
+        midArc.arcTo(QRectF(4.5, 9.2, 15.0, 5.2), 180.0, 180.0);
+        painter->drawPath(midArc);
+        QPainterPath botArc;
+        botArc.arcMoveTo(QRectF(4.5, 14.6, 15.0, 5.2), 180.0);
+        botArc.arcTo(QRectF(4.5, 14.6, 15.0, 5.2), 180.0, 180.0);
+        painter->drawPath(botArc);
     }
 
     painter->restore();

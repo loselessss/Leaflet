@@ -101,3 +101,15 @@ raise SystemExit(o.main())"""
             cached_thumbnail(identity, 0, .5, lambda: pixels, "thumbnail")
             result = cached_thumbnail(identity, 0, .5, lambda: self.fail("cache miss"), "organizer")
             self.assertEqual(result, pixels)
+
+
+class NativeRasterPoolRuntimeTests(unittest.TestCase):
+    def test_native_cpp_raster_pool_runtime_suite(self):
+        import os
+        if os.name != "nt":
+            self.skipTest("Windows native runtime test")
+        from tests.test_native_runtime_regressions import _make_pdf, run_native_self_test
+        with tempfile.TemporaryDirectory() as td:
+            pdf = _make_pdf(Path(td) / "pool.pdf", "NativePool", pages=6)
+            data = run_native_self_test("raster_pool", [str(pdf)])
+            self.assertTrue(data["ok"], data)

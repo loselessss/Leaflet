@@ -568,9 +568,10 @@ void applyBrightnessContrast(RgbImage& img, int brightness, int contrast) {
     }
 }
 
-void preprocessScan(RgbImage& img) {
-    if (img.empty() || img.w < 16 || img.h < 16) return;
+float preprocessScan(RgbImage& img) {
+    if (img.empty() || img.w < 16 || img.h < 16) return 0.0f;
 
+    float appliedDeskewDeg = 0.0f;
     // 1. Deskew using downsampled foreground mask for speed on 5100px pages.
     {
         const int step = std::max(1, std::max(img.w, img.h) / 1000);
@@ -600,6 +601,7 @@ void preprocessScan(RgbImage& img) {
             const MinRect mr = minAreaRect(fg);
             if (std::fabs(mr.angleDeg) >= 0.3f && std::fabs(mr.angleDeg) <= 5.0f) {
                 rotateImageAroundCenter(img, mr.angleDeg);
+                appliedDeskewDeg = mr.angleDeg;
             }
         }
     }
@@ -643,6 +645,51 @@ void preprocessScan(RgbImage& img) {
 
     // 3. Unsharp mask.
     applyUnsharpMask(img, 3.0f);
+    return appliedDeskewDeg;
+}
+
+void unrotateOcrItems(std::vector<OcrItem>& items, int imgW, int imgH, float angleDeg) {
+    if (items.empty() || imgW <= 0 || imgH <= 0 || std::fabs(angleDeg) < 1e-4f) return;
+    // rotateImageAroundCenter samples source (sx, sy) from destination (dx, dy) via:
+    //   rad = -angleDeg * pi / 180
+    //   sx = cx + dx * c + dy * s
+    //   sy = cy - dx * s + dy * c
+    // So any box found in the rotated (deskewed) image maps directly back to the
+    // original unrotated image using that exact same formula!
+    const float rad = -angleDeg * kPi / 180.0f;
+    const float c = std::cos(rad);
+    const float s = std::sin(rad);
+    const float cx = static_cast<float>(imgW - 1) * 0.5f;
+    const float cy = static_cast<float>(imgH - 1) * 0.5f;
+    const float maxW = static_cast<float>(imgW);
+    const float maxH = static_cast<float>(imgH);
+
+    for (auto& it : items) {
+        const float corners[4][2] = {
+            {it.x0, it.y0},
+            {it.x1, it.y0},
+            {it.x1, it.y1},
+            {it.x0, it.y1},
+        };
+        float minX = std::numeric_limits<float>::max();
+        float minY = std::numeric_limits<float>::max();
+        float maxX = std::numeric_limits<float>::lowest();
+        float maxY = std::numeric_limits<float>::lowest();
+        for (const auto& pt : corners) {
+            const float dx = pt[0] - cx;
+            const float dy = pt[1] - cy;
+            const float sx = cx + dx * c + dy * s;
+            const float sy = cy - dx * s + dy * c;
+            minX = std::min(minX, sx);
+            minY = std::min(minY, sy);
+            maxX = std::max(maxX, sx);
+            maxY = std::max(maxY, sy);
+        }
+        it.x0 = std::clamp(minX, 0.0f, maxW);
+        it.y0 = std::clamp(minY, 0.0f, maxH);
+        it.x1 = std::clamp(maxX, 0.0f, maxW);
+        it.y1 = std::clamp(maxY, 0.0f, maxH);
+    }
 }
 
 std::optional<int> findColumnGutter(const RgbImage& img, int minWidth) {

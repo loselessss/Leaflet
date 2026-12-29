@@ -38,7 +38,7 @@
 #include <QThreadPool>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.43.3"
+#define LEAFLET_APP_VERSION "1.44.0"
 #endif
 #include <QScrollArea>
 #include <QScrollBar>

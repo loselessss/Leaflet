@@ -5230,6 +5230,164 @@ Click 'Enable Editing' on the top banner before adding annotations.</translation
       <source>채우기 색상</source>
       <translation>Fill color</translation>
     </message>
+    <message>
+      <source>화면 크기 및 1:1 실제 크기 보정</source>
+      <translation>Display size and 1:1 actual-size calibration</translation>
+    </message>
+    <message>
+      <source> (현재 창)</source>
+      <translation> (current window)</translation>
+    </message>
+    <message>
+      <source>모니터 %1%2 · %3 (%4 × %5)</source>
+      <translation>Monitor %1%2 · %3 (%4 × %5)</translation>
+    </message>
+    <message>
+      <source>대상 모니터</source>
+      <translation>Target monitor</translation>
+    </message>
+    <message>
+      <source>수동 보정 사용 (Windows 감지 값이 부정확할 때)</source>
+      <translation>Use manual calibration (when Windows detection is inaccurate)</translation>
+    </message>
+    <message>
+      <source>보정 방식</source>
+      <translation>Calibration</translation>
+    </message>
+    <message>
+      <source> 인치</source>
+      <translation> in</translation>
+    </message>
+    <message>
+      <source>자동 (해상도 기준)</source>
+      <translation>Auto (from resolution)</translation>
+    </message>
+    <message>
+      <source>대각선 / 비율</source>
+      <translation>Diagonal / aspect</translation>
+    </message>
+    <message>
+      <source>적용 밀도: %1 PPI · 실제 크기(100%) 배율: %2%</source>
+      <translation>Effective density: %1 PPI · Actual size (100%) zoom: %2%</translation>
+    </message>
+    <message>
+      <source>연결된 모니터 정보를 읽을 수 없습니다.</source>
+      <translation>Unable to read connected monitor information.</translation>
+    </message>
+    <message>
+      <source>Windows 자동 감지: %1인치 (%2) · %3 × %4 (%5%) · %6 PPI</source>
+      <translation>Windows detected: %1 in (%2) · %3 × %4 (%5%) · %6 PPI</translation>
+    </message>
+    <message>
+      <source>Windows 자동 감지: 화면 크기 정보 없음 · %1 × %2 (%3%) · 기본 %4 PPI</source>
+      <translation>Windows detected: no physical size · %1 × %2 (%3%) · fallback %4 PPI</translation>
+    </message>
+    <message>
+      <source>&lt;b&gt;HWPX 편집&lt;/b&gt; · %1</source>
+      <translation>&lt;b&gt;Edit HWPX&lt;/b&gt; · %1</translation>
+    </message>
+    <message>
+      <source>항목을 클릭하면 미리보기에서 위치로 이동합니다. 저장 시 실시간 갱신됩니다.</source>
+      <translation>Click an item to jump to its location in the preview. Saving refreshes the preview live.</translation>
+    </message>
+    <message>
+      <source>변경됨 · 텍스트 %1 · 메모 수정 %2 · 삭제 %3 · 추가 %4</source>
+      <translation>Modified · Text %1 · Memos edited %2 · deleted %3 · added %4</translation>
+    </message>
+    <message>
+      <source>목록에서 수정할 텍스트를 선택하세요.</source>
+      <translation>Select text from the list to edit.</translation>
+    </message>
+    <message>
+      <source>메모 추가…</source>
+      <translation>Add memo…</translation>
+    </message>
+    <message>
+      <source>본문 · 표 (%1)</source>
+      <translation>Body · Tables (%1)</translation>
+    </message>
+    <message>
+      <source>목록에서 메모를 선택하세요.</source>
+      <translation>Select a memo from the list.</translation>
+    </message>
+    <message>
+      <source>위치로 이동</source>
+      <translation>Go to location</translation>
+    </message>
+    <message>
+      <source>수정 적용</source>
+      <translation>Apply edit</translation>
+    </message>
+    <message>
+      <source>저장 (미리보기 갱신)</source>
+      <translation>Save (refresh preview)</translation>
+    </message>
+    <message>
+      <source>HWPX 실시간 편집 패널을 열었습니다.</source>
+      <translation>Opened the docked HWPX editor panel.</translation>
+    </message>
+    <message>
+      <source>총 %1쪽 · 페이지를 클릭해 편집 화면으로 이동합니다.</source>
+      <translation>%1 pages · Click a page to return to editing.</translation>
+    </message>
+    <message>
+      <source>%1쪽 · %2×%3mm</source>
+      <translation>Page %1 · %2×%3mm</translation>
+    </message>
+    <message>
+      <source>%1페이지 (%2 × %3 mm)</source>
+      <translation>Page %1 (%2 × %3 mm)</translation>
+    </message>
+    <message>
+      <source>아트보드 · p.%1</source>
+      <translation>Artboard · p.%1</translation>
+    </message>
+    <message>
+      <source>문서를 저장했습니다 (오래된 Illustrator 편집 사본을 분리했습니다).</source>
+      <translation>Document saved (detached stale Illustrator private data).</translation>
+    </message>
+    <message>
+      <source>아트보드 전체 보기</source>
+      <translation>Artboard overview</translation>
+    </message>
+    <message>
+      <source>캔버스로 돌아가기</source>
+      <translation>Back to canvas</translation>
+    </message>
+    <message>
+      <source>PDF/A 글꼴 안내</source>
+      <translation>PDF/A font notice</translation>
+    </message>
+    <message>
+      <source>PDF/A-2b로 저장했지만 다음 글꼴은 시스템에서 자동으로 포함하지 못했습니다:
+%1
+
+완전한 장기 보존이 필요하면 '이미지 PDF로 저장' 옵션을 함께 선택하세요.</source>
+      <translation>Saved as PDF/A-2b, but the following fonts could not be embedded automatically from the system:
+%1
+
+For strict archival compliance, also enable &apos;Save as image PDF&apos;.</translation>
+    </message>
+    <message>
+      <source>단위: mm (실제 크기 Ctrl+1에서 모니터 1:1 실측)</source>
+      <translation>Unit: mm (1:1 physical scale at Actual Size, Ctrl+1)</translation>
+    </message>
+    <message>
+      <source>실제 크기 눈금자 (mm)</source>
+      <translation>Real-size rulers (mm)</translation>
+    </message>
+    <message>
+      <source>실제 크기 눈금선 (mm)</source>
+      <translation>Real-size grid (mm)</translation>
+    </message>
+    <message>
+      <source>실제 크기 눈금자 (mm) (Ctrl+R)</source>
+      <translation>Real-size rulers (mm) (Ctrl+R)</translation>
+    </message>
+    <message>
+      <source>실제 크기 눈금선 (mm) (Ctrl+&apos;)</source>
+      <translation>Real-size grid (mm) (Ctrl+&apos;)</translation>
+    </message>
 </context>
   <context>
     <name>LeafletPattern</name>

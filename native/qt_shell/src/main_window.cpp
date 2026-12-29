@@ -125,7 +125,7 @@
 #include <windows.h>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.43.3"
+#define LEAFLET_APP_VERSION "1.44.0"
 #endif
 
 namespace {
@@ -558,7 +558,7 @@ void MainWindow::setupUi() {
     commandBar_->toggleViewAction()->setVisible(false);
 
     // File actions
-    reopenTabAct_ = new QAction(trKo("닫은 탭 다시 열기"), this);
+    reopenTabAct_ = new QAction(fluentIcon(QStringLiteral("undo")), trKo("닫은 탭 다시 열기"), this);
     reopenTabAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
     reopenTabAct_->setShortcutContext(Qt::WindowShortcut);
     reopenTabAct_->setEnabled(false);
@@ -979,6 +979,56 @@ void MainWindow::setupUi() {
     sidebarCycleAct_->setShortcutContext(Qt::WindowShortcut);
     connect(sidebarCycleAct_, &QAction::triggered, this, &MainWindow::cycleSidebarMode);
 
+    rulersAct_ = new QAction(fluentIcon(QStringLiteral("ruler")), trKo("실제 크기 눈금자 (mm)"), this);
+    rulersAct_->setObjectName(QStringLiteral("rulersToggleAction"));
+    rulersAct_->setCheckable(true);
+    rulersAct_->setChecked(settings_.showRulers());
+    rulersAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
+    rulersAct_->setShortcutContext(Qt::WindowShortcut);
+    rulersAct_->setToolTip(trKo("실제 크기 눈금자 (mm) (Ctrl+R)"));
+    connect(rulersAct_, &QAction::toggled, this, [this](bool on) {
+        if (!smokeMode_) settings_.setShowRulers(on);
+        if (tabs_) {
+            for (int i = 0; i < tabs_->count(); ++i) {
+                if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
+                    tab->setRulersVisible(on);
+                }
+            }
+        }
+        for (int i = editorWindows_.size() - 1; i >= 0; --i) {
+            if (auto* ed = editorWindows_.at(i).data()) {
+                ed->setRulersVisible(on);
+            } else {
+                editorWindows_.removeAt(i);
+            }
+        }
+    });
+
+    gridAct_ = new QAction(fluentIcon(QStringLiteral("grid")), trKo("실제 크기 눈금선 (mm)"), this);
+    gridAct_->setObjectName(QStringLiteral("gridToggleAction"));
+    gridAct_->setCheckable(true);
+    gridAct_->setChecked(settings_.showGrid());
+    gridAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Apostrophe));
+    gridAct_->setShortcutContext(Qt::WindowShortcut);
+    gridAct_->setToolTip(trKo("실제 크기 눈금선 (mm) (Ctrl+')"));
+    connect(gridAct_, &QAction::toggled, this, [this](bool on) {
+        if (!smokeMode_) settings_.setShowGrid(on);
+        if (tabs_) {
+            for (int i = 0; i < tabs_->count(); ++i) {
+                if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
+                    tab->setGridVisible(on);
+                }
+            }
+        }
+        for (int i = editorWindows_.size() - 1; i >= 0; --i) {
+            if (auto* ed = editorWindows_.at(i).data()) {
+                ed->setGridVisible(on);
+            } else {
+                editorWindows_.removeAt(i);
+            }
+        }
+    });
+
     presentationAct_ = new QAction(fluentIcon(QStringLiteral("presentation")), trKo("프레젠테이션 모드"), this);
     presentationAct_->setCheckable(true);
     presentationAct_->setShortcut(QKeySequence(Qt::Key_F5));
@@ -1059,7 +1109,7 @@ void MainWindow::setupUi() {
         }
     });
 
-    helpAct_ = new QAction(trKo("사용법"), this);
+    helpAct_ = new QAction(fluentIcon(QStringLiteral("help")), trKo("사용법"), this);
     helpAct_->setShortcut(QKeySequence(Qt::Key_F1));
     helpAct_->setShortcutContext(Qt::WindowShortcut);
     connect(helpAct_, &QAction::triggered, this, &MainWindow::showHelpDialog);
@@ -1144,6 +1194,8 @@ void MainWindow::setupUi() {
     commandBar_->addAction(fitPageAct_);
     commandBar_->addAction(twoPageAct_);
     commandBar_->addAction(scrollModeRibbonAct_);
+    commandBar_->addAction(rulersAct_);
+    commandBar_->addAction(gridAct_);
     commandBar_->addSeparator();
     commandBar_->addAction(presentationAct_);
     commandBar_->addAction(fullAct_);
@@ -1386,8 +1438,10 @@ void MainWindow::buildMenus() {
     QMenu* layoutMenu = viewMenu->addMenu(fluentIcon(QStringLiteral("two_page")), trKo("페이지 배치 · 회전"));
     scrollModeGroup_ = new QActionGroup(layoutMenu);
     scrollModeGroup_->setExclusive(true);
-    scrollContinuousAct_ = layoutMenu->addAction(trKo("연속 스크롤 (부드럽게 연결)"));
-    scrollSingleAct_ = layoutMenu->addAction(trKo("페이지별 보기 (한 페이지씩)"));
+    scrollContinuousAct_ = layoutMenu->addAction(
+        fluentIcon(QStringLiteral("scroll_continuous")), trKo("연속 스크롤 (부드럽게 연결)"));
+    scrollSingleAct_ = layoutMenu->addAction(
+        fluentIcon(QStringLiteral("scroll_single")), trKo("페이지별 보기 (한 페이지씩)"));
     for (QAction* act : {scrollContinuousAct_, scrollSingleAct_}) {
         act->setCheckable(true);
         scrollModeGroup_->addAction(act);
@@ -1451,6 +1505,9 @@ void MainWindow::buildMenus() {
         syncToolbar();
     });
 
+    viewMenu->addAction(rulersAct_);
+    viewMenu->addAction(gridAct_);
+
     viewMenu->addSeparator();
 
     appearanceMenu_ = viewMenu->addMenu(fluentIcon(QStringLiteral("moon")), trKo("다크 모드"));
@@ -1486,7 +1543,7 @@ void MainWindow::buildMenus() {
     connect(renderGpuAct_, &QAction::triggered, this, [this]() { selectRenderBackend(QStringLiteral("gpu")); });
     connect(renderCpuAct_, &QAction::triggered, this, [this]() { selectRenderBackend(QStringLiteral("cpu")); });
     rendererMenu->addSeparator();
-    renderDiagAct_ = rendererMenu->addAction(trKo("렌더링 진단"));
+    renderDiagAct_ = rendererMenu->addAction(fluentIcon(QStringLiteral("info")), trKo("렌더링 진단"));
     renderDiagAct_->setCheckable(true);
     renderDiagAct_->setChecked(settings_.renderDiagnostics());
     renderDiagAct_->setToolTip(trKo("현재 페이지의 실제 렌더링 경로와 CPU 폴백 사유를 표시합니다."));
@@ -1496,7 +1553,7 @@ void MainWindow::buildMenus() {
         }
         syncToolbar();
     });
-    copyDiagAct_ = rendererMenu->addAction(trKo("렌더링 진단 정보 복사"));
+    copyDiagAct_ = rendererMenu->addAction(fluentIcon(QStringLiteral("copy")), trKo("렌더링 진단 정보 복사"));
     connect(copyDiagAct_, &QAction::triggered, this, [this]() {
         auto* tab = currentTab();
         const QString report = tab
@@ -1523,8 +1580,8 @@ void MainWindow::buildMenus() {
         renderDiagAct_->blockSignals(false);
     });
 
-    QMenu* cacheMenu = displayMenu->addMenu(fluentIcon(QStringLiteral("settings")), trKo("캐시 설정"));
-    QMenu* memCacheMenu = cacheMenu->addMenu(trKo("렌더 메모리 캐시"));
+    QMenu* cacheMenu = displayMenu->addMenu(fluentIcon(QStringLiteral("cache")), trKo("캐시 설정"));
+    QMenu* memCacheMenu = cacheMenu->addMenu(fluentIcon(QStringLiteral("cpu")), trKo("렌더 메모리 캐시"));
     renderCacheGroup_ = new QActionGroup(memCacheMenu);
     renderCacheGroup_->setExclusive(true);
     for (const int mb : {0, 256, 512, 1024, 2048}) {
@@ -1535,7 +1592,7 @@ void MainWindow::buildMenus() {
         renderCacheActs_.insert(mb, act);
         connect(act, &QAction::triggered, this, [this, mb]() { applyRenderCacheSetting(mb); });
     }
-    QMenu* diskCacheMenu = cacheMenu->addMenu(trKo("디스크 캐시"));
+    QMenu* diskCacheMenu = cacheMenu->addMenu(fluentIcon(QStringLiteral("cache")), trKo("디스크 캐시"));
     diskCacheGroup_ = new QActionGroup(diskCacheMenu);
     diskCacheGroup_->setExclusive(true);
     for (const int mb : {0, 256, 512, 1024, 2048}) {
@@ -1648,7 +1705,7 @@ void MainWindow::buildMenus() {
             tab->reloadFromDiskPreservingView();
         }, QFileInfo(tab->displayPath()).fileName());
     });
-    fullOcrAct_ = toolsMenu->addAction(fluentIcon(QStringLiteral("search")), trKo("문서 OCR..."));
+    fullOcrAct_ = toolsMenu->addAction(fluentIcon(QStringLiteral("ocr")), trKo("문서 OCR..."));
     fullOcrAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R));
     fullOcrAct_->setShortcutContext(Qt::WindowShortcut);
     connect(fullOcrAct_, &QAction::triggered, this, [this, resolveUnsavedForTool]() {
@@ -1666,14 +1723,14 @@ void MainWindow::buildMenus() {
         }
     });
     toolsMenu->addSeparator();
-    compressPdfAct_ = toolsMenu->addAction(trKo("PDF 압축..."));
+    compressPdfAct_ = toolsMenu->addAction(fluentIcon(QStringLiteral("compress")), trKo("PDF 압축..."));
     connect(compressPdfAct_, &QAction::triggered, this, [this]() {
         auto* tab = currentTab();
         const QString src = (tab && !tab->isHwpx()) ? tab->displayPath() : QString();
         const QString out = showCompressPdfDialog(this, src);
         if (!out.isEmpty()) openDocument(out);
     });
-    imagesToPdfAct_ = toolsMenu->addAction(trKo("이미지 → PDF..."));
+    imagesToPdfAct_ = toolsMenu->addAction(fluentIcon(QStringLiteral("image")), trKo("이미지 → PDF..."));
     connect(imagesToPdfAct_, &QAction::triggered, this, [this]() {
         const QString out = showImagesToPdfDialog(this);
         if (!out.isEmpty()) openDocument(out);
@@ -1878,6 +1935,23 @@ void MainWindow::applyRenderCacheSetting(int mb) {
         3000);
 }
 
+void MainWindow::applyDisplayCalibrationSetting(const QHash<QString, DisplayCalibration>& map) {
+    if (tabs_) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
+                tab->canvas()->setDisplayCalibrations(map);
+            }
+        }
+    }
+    for (int i = editorWindows_.size() - 1; i >= 0; --i) {
+        if (auto* ed = editorWindows_.at(i).data()) {
+            ed->setDisplayCalibrations(map);
+        } else {
+            editorWindows_.removeAt(i);
+        }
+    }
+}
+
 void MainWindow::selectTabBadgeMode(const QString& mode) {
     if (!smokeMode_) {
         settings_.setTabBadgeMode(mode);
@@ -2034,6 +2108,17 @@ void MainWindow::openEditor(const QString& pdfPath) {
         path = active->displayPath();
     }
     if (path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i));
+            if (tab && QFileInfo(tab->displayPath()) == QFileInfo(path)) {
+                tabs_->setCurrentWidget(tab);
+                showTabs();
+                if (tab->openDockedHwpxEditor()) {
+                    statusBar()->showMessage(trKo("HWPX 실시간 편집 패널을 열었습니다."), 3500);
+                }
+                return;
+            }
+        }
         if (showHwpxEditorDialog(this, path, darkTheme_)) {
             for (int i = 0; i < tabs_->count(); ++i) {
                 auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i));
@@ -2640,6 +2725,9 @@ bool MainWindow::openDocument(const QString& path, const ReadingPosition* overri
         sceneService_, settings_.thumbnailWidth(), cpuDefault_, darkTheme_, docNight, tabs_);
     tab->canvas()->setPowerSaver(powerSaver_);
     tab->canvas()->setMemoryCacheLimitMb(settings_.renderCacheMb());
+    tab->canvas()->setDisplayCalibrations(settings_.displayCalibrations());
+    tab->setRulersVisible(settings_.showRulers());
+    tab->setGridVisible(settings_.showGrid());
     tab->canvas()->setContinuousScroll(settings_.pageScrollMode() != QStringLiteral("single"));
     tab->setAnnotationSidecarMode(settings_.annotationSidecarAutosave());
     tab->setSidebarMode(settings_.sidebarMode());
@@ -2934,6 +3022,8 @@ void MainWindow::setReaderActionsForEditorMode(bool inEditor) {
              twoPageAct_,
              scrollModeRibbonAct_,
              sidebarCycleAct_,
+             rulersAct_,
+             gridAct_,
              presentationAct_,
              gotoPageAct_,
              nextAct_,

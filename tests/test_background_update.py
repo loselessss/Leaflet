@@ -97,3 +97,13 @@ class BackgroundTests(TestCase):
             self.assertTrue(path.exists())
             bg.clean_staging("1.42.0")
             self.assertFalse(path.exists())
+
+
+class NativeBackgroundUpdaterRuntimeTests(TestCase):
+    def test_native_cpp_background_updater_runtime_suite(self):
+        import os
+        if os.name != "nt":
+            self.skipTest("Windows native runtime test")
+        from tests.test_native_runtime_regressions import run_native_self_test
+        data = run_native_self_test("background_updater")
+        self.assertTrue(data["ok"], data)

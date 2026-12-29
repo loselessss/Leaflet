@@ -1115,11 +1115,223 @@ QByteArray xmlEscapeUtf8(const QString& s) {
     return out.toUtf8();
 }
 
+QStringList findUnembeddedFonts(pdf_document* doc) {
+    QStringList missing;
+    if (!doc) return missing;
+    QSet<QString> seenNames;
+    QSet<int> visitedForms;
+
+    std::function<void(pdf_obj*)> scanResources = [&](pdf_obj* res) {
+        if (!res || !mupdf::ll_pdf_is_dict(res)) return;
+        pdf_obj* fonts = mupdf::ll_pdf_dict_gets(res, "Font");
+        if (fonts && mupdf::ll_pdf_is_dict(fonts)) {
+            const int fc = mupdf::ll_pdf_dict_len(fonts);
+            for (int i = 0; i < fc; ++i) {
+                pdf_obj* font = mupdf::ll_pdf_dict_get_val(fonts, i);
+                if (!font || !mupdf::ll_pdf_is_dict(font)) continue;
+                pdf_obj* subObj = mupdf::ll_pdf_dict_gets(font, "Subtype");
+                const char* sub = subObj ? mupdf::ll_pdf_to_name(subObj) : "";
+                if (sub && std::strcmp(sub, "Type3") == 0) continue;
+
+                pdf_obj* desc = nullptr;
+                if (sub && std::strcmp(sub, "Type0") == 0) {
+                    pdf_obj* kids = mupdf::ll_pdf_dict_gets(font, "DescendantFonts");
+                    if (kids && mupdf::ll_pdf_is_array(kids) && mupdf::ll_pdf_array_len(kids) > 0) {
+                        pdf_obj* cid = mupdf::ll_pdf_array_get(kids, 0);
+                        if (cid && mupdf::ll_pdf_is_dict(cid)) {
+                            desc = mupdf::ll_pdf_dict_gets(cid, "FontDescriptor");
+                        }
+                    }
+                } else {
+                    desc = mupdf::ll_pdf_dict_gets(font, "FontDescriptor");
+                }
+                const bool embedded = desc && mupdf::ll_pdf_is_dict(desc) &&
+                                      (mupdf::ll_pdf_dict_gets(desc, "FontFile") != nullptr ||
+                                       mupdf::ll_pdf_dict_gets(desc, "FontFile2") != nullptr ||
+                                       mupdf::ll_pdf_dict_gets(desc, "FontFile3") != nullptr);
+                if (!embedded) {
+                    pdf_obj* bfObj = mupdf::ll_pdf_dict_gets(font, "BaseFont");
+                    const QString bf = bfObj ? QString::fromUtf8(mupdf::ll_pdf_to_name(bfObj))
+                                             : QStringLiteral("(unnamed)");
+                    if (!seenNames.contains(bf)) {
+                        seenNames.insert(bf);
+                        missing.append(bf);
+                    }
+                }
+            }
+        }
+        pdf_obj* xobjs = mupdf::ll_pdf_dict_gets(res, "XObject");
+        if (xobjs && mupdf::ll_pdf_is_dict(xobjs)) {
+            const int xc = mupdf::ll_pdf_dict_len(xobjs);
+            for (int i = 0; i < xc; ++i) {
+                pdf_obj* xobj = mupdf::ll_pdf_dict_get_val(xobjs, i);
+                if (!xobj || !mupdf::ll_pdf_is_dict(xobj)) continue;
+                pdf_obj* subObj = mupdf::ll_pdf_dict_gets(xobj, "Subtype");
+                const char* sub = subObj ? mupdf::ll_pdf_to_name(subObj) : "";
+                if (sub && std::strcmp(sub, "Form") == 0) {
+                    const int xref = mupdf::ll_pdf_to_num(xobj);
+                    if (xref > 0 && visitedForms.contains(xref)) continue;
+                    if (xref > 0) visitedForms.insert(xref);
+                    scanResources(mupdf::ll_pdf_dict_gets(xobj, "Resources"));
+                }
+            }
+        }
+    };
+
+    const int n = mupdf::ll_pdf_count_pages(doc);
+    for (int p = 0; p < n; ++p) {
+        pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, p);
+        if (pageObj) scanResources(mupdf::ll_pdf_dict_gets(pageObj, "Resources"));
+    }
+    return missing;
+}
+
+QString resolveWindowsStdFontFile(const QString& baseFont, bool* isSerif, bool* isMono, bool* isItalic) {
+    QString name = baseFont;
+    const int plus = name.indexOf(QLatin1Char('+'));
+    if (plus >= 0) name = name.mid(plus + 1);
+    const QString lower = name.toLower();
+    const bool bold = lower.contains(QLatin1String("bold")) || lower.contains(QLatin1String("-bd")) ||
+                      lower.contains(QLatin1String("black"));
+    const bool italic = lower.contains(QLatin1String("italic")) || lower.contains(QLatin1String("oblique"));
+    if (isItalic) *isItalic = italic;
+    if (isSerif) *isSerif = false;
+    if (isMono) *isMono = false;
+
+    const char* file = nullptr;
+    if (lower.startsWith(QLatin1String("helvetica")) || lower.startsWith(QLatin1String("arial"))) {
+        file = (bold && italic) ? "arialbi.ttf" : (bold ? "arialbd.ttf" : (italic ? "ariali.ttf" : "arial.ttf"));
+    } else if (lower.startsWith(QLatin1String("times"))) {
+        if (isSerif) *isSerif = true;
+        file = (bold && italic) ? "timesbi.ttf" : (bold ? "timesbd.ttf" : (italic ? "timesi.ttf" : "times.ttf"));
+    } else if (lower.startsWith(QLatin1String("courier"))) {
+        if (isMono) *isMono = true;
+        file = (bold && italic) ? "courbi.ttf" : (bold ? "courbd.ttf" : (italic ? "couri.ttf" : "cour.ttf"));
+    }
+    if (!file) return {};
+    wchar_t winDir[MAX_PATH] = {};
+    const DWORD len = GetWindowsDirectoryW(winDir, MAX_PATH);
+    const QString dir = (len > 0 && len < MAX_PATH)
+                            ? (QString::fromWCharArray(winDir, static_cast<int>(len)) + QStringLiteral("\\Fonts\\"))
+                            : QStringLiteral("C:\\Windows\\Fonts\\");
+    const QString full = dir + QString::fromLatin1(file);
+    return QFileInfo::exists(full) ? full : QString();
+}
+
+int embedMissingStandardFonts(pdf_document* doc) {
+    if (!doc) return 0;
+    int embeddedCount = 0;
+    QHash<QString, pdf_obj*> fontStreamCache;
+    std::vector<ObjGuard> streamGuards;
+    QSet<int> visitedForms;
+
+    auto loadFontStream = [&](const QString& path) -> pdf_obj* {
+        if (fontStreamCache.contains(path)) return fontStreamCache.value(path);
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return nullptr;
+        const QByteArray bytes = f.readAll();
+        if (bytes.size() < 1024) return nullptr;
+        BufGuard buf(mupdf::ll_fz_new_buffer_from_copied_data(
+            reinterpret_cast<const unsigned char*>(bytes.constData()),
+            static_cast<size_t>(bytes.size())));
+        ObjGuard sdict(mupdf::ll_pdf_new_dict(doc, 1));
+        mupdf::ll_pdf_dict_puts_drop(sdict.get(), "Length1", mupdf::ll_pdf_new_int(static_cast<int>(bytes.size())));
+        ObjGuard sref(mupdf::ll_pdf_add_stream(doc, buf.get(), sdict.get(), 0));
+        pdf_obj* rawRef = sref.get();
+        streamGuards.push_back(std::move(sref));
+        fontStreamCache.insert(path, rawRef);
+        return rawRef;
+    };
+
+    std::function<void(pdf_obj*)> patchResources = [&](pdf_obj* res) {
+        if (!res || !mupdf::ll_pdf_is_dict(res)) return;
+        pdf_obj* fonts = mupdf::ll_pdf_dict_gets(res, "Font");
+        if (fonts && mupdf::ll_pdf_is_dict(fonts)) {
+            const int fc = mupdf::ll_pdf_dict_len(fonts);
+            for (int i = 0; i < fc; ++i) {
+                pdf_obj* font = mupdf::ll_pdf_dict_get_val(fonts, i);
+                if (!font || !mupdf::ll_pdf_is_dict(font)) continue;
+                pdf_obj* subObj = mupdf::ll_pdf_dict_gets(font, "Subtype");
+                const char* sub = subObj ? mupdf::ll_pdf_to_name(subObj) : "";
+                if (!sub || (std::strcmp(sub, "Type1") != 0 && std::strcmp(sub, "TrueType") != 0)) continue;
+
+                pdf_obj* existingDesc = mupdf::ll_pdf_dict_gets(font, "FontDescriptor");
+                const bool alreadyEmbedded = existingDesc && mupdf::ll_pdf_is_dict(existingDesc) &&
+                                             (mupdf::ll_pdf_dict_gets(existingDesc, "FontFile") != nullptr ||
+                                              mupdf::ll_pdf_dict_gets(existingDesc, "FontFile2") != nullptr ||
+                                              mupdf::ll_pdf_dict_gets(existingDesc, "FontFile3") != nullptr);
+                if (alreadyEmbedded) continue;
+
+                pdf_obj* bfObj = mupdf::ll_pdf_dict_gets(font, "BaseFont");
+                if (!bfObj) continue;
+                const QString bf = QString::fromUtf8(mupdf::ll_pdf_to_name(bfObj));
+                bool isSerif = false, isMono = false, isItalic = false;
+                const QString ttfPath = resolveWindowsStdFontFile(bf, &isSerif, &isMono, &isItalic);
+                if (ttfPath.isEmpty()) continue;
+
+                pdf_obj* ffRef = loadFontStream(ttfPath);
+                if (!ffRef) continue;
+
+                ObjGuard desc(mupdf::ll_pdf_new_dict(doc, 10));
+                mupdf::ll_pdf_dict_puts_drop(desc.get(), "Type", mupdf::ll_pdf_new_name("FontDescriptor"));
+                const std::string bfUtf8 = toUtf8(bf);
+                mupdf::ll_pdf_dict_puts_drop(desc.get(), "FontName", mupdf::ll_pdf_new_name(bfUtf8.c_str()));
+                int flags = 32; // Nonsymbolic
+                if (isMono) flags |= 1;
+                if (isSerif) flags |= 2;
+                if (isItalic) flags |= 64;
+                mupdf::ll_pdf_dict_puts_drop(desc.get(), "Flags", mupdf::ll_pdf_new_int(flags));
+                ObjGuard bbox(mupdf::ll_pdf_new_array(doc, 4));
+                mupdf::ll_pdf_array_push_drop(bbox.get(), mupdf::ll_pdf_new_int(-665));
+                mupdf::ll_pdf_array_push_drop(bbox.get(), mupdf::ll_pdf_new_int(-325));
+                mupdf::ll_pdf_array_push_drop(bbox.get(), mupdf::ll_pdf_new_int(2000));
+                mupdf::ll_pdf_array_push_drop(bbox.get(), mupdf::ll_pdf_new_int(1006));
+                mupdf::ll_pdf_dict_puts(desc.get(), "FontBBox", bbox.get());
+                mupdf::ll_pdf_dict_puts_drop(desc.get(), "ItalicAngle", mupdf::ll_pdf_new_int(isItalic ? -12 : 0));
+                mupdf::ll_pdf_dict_puts_drop(desc.get(), "Ascent", mupdf::ll_pdf_new_int(905));
+                mupdf::ll_pdf_dict_puts_drop(desc.get(), "Descent", mupdf::ll_pdf_new_int(-212));
+                mupdf::ll_pdf_dict_puts_drop(desc.get(), "CapHeight", mupdf::ll_pdf_new_int(716));
+                mupdf::ll_pdf_dict_puts_drop(desc.get(), "StemV", mupdf::ll_pdf_new_int(80));
+                mupdf::ll_pdf_dict_puts(desc.get(), "FontFile2", ffRef);
+                ObjGuard descRef(mupdf::ll_pdf_add_object(doc, desc.get()));
+                mupdf::ll_pdf_dict_puts(font, "FontDescriptor", descRef.get());
+                mupdf::ll_pdf_dict_puts_drop(font, "Subtype", mupdf::ll_pdf_new_name("TrueType"));
+                ++embeddedCount;
+            }
+        }
+        pdf_obj* xobjs = mupdf::ll_pdf_dict_gets(res, "XObject");
+        if (xobjs && mupdf::ll_pdf_is_dict(xobjs)) {
+            const int xc = mupdf::ll_pdf_dict_len(xobjs);
+            for (int i = 0; i < xc; ++i) {
+                pdf_obj* xobj = mupdf::ll_pdf_dict_get_val(xobjs, i);
+                if (!xobj || !mupdf::ll_pdf_is_dict(xobj)) continue;
+                pdf_obj* subObj = mupdf::ll_pdf_dict_gets(xobj, "Subtype");
+                const char* sub = subObj ? mupdf::ll_pdf_to_name(subObj) : "";
+                if (sub && std::strcmp(sub, "Form") == 0) {
+                    const int xref = mupdf::ll_pdf_to_num(xobj);
+                    if (xref > 0 && visitedForms.contains(xref)) continue;
+                    if (xref > 0) visitedForms.insert(xref);
+                    patchResources(mupdf::ll_pdf_dict_gets(xobj, "Resources"));
+                }
+            }
+        }
+    };
+
+    const int n = mupdf::ll_pdf_count_pages(doc);
+    for (int p = 0; p < n; ++p) {
+        pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, p);
+        if (pageObj) patchResources(mupdf::ll_pdf_dict_gets(pageObj, "Resources"));
+    }
+    return embeddedCount;
+}
+
 void applyPdfA2bCompliance(pdf_document* doc, const QString& titleHint) {
     if (!doc) fail(trKo("유효하지 않은 PDF 문서입니다."));
     if (isDocEncrypted(doc)) {
         fail(trKo("암호로 보호된 PDF는 PDF/A 규격상 암호화가 금지되어 저장할 수 없습니다."));
     }
+
+    embedMissingStandardFonts(doc);
 
     const QByteArray iccBytes = loadSystemSrgbIccProfile();
 
@@ -2877,6 +3089,7 @@ struct HwpxMemoParsed {
     int firstTextStart = -1;
     int firstTextEnd = -1;
     QByteArray nsPrefix;
+    QString anchorText;
     bool editable = false;
 };
 
@@ -2998,6 +3211,15 @@ void parseHwpxSectionXml(const QString& sectionName, const QByteArray& xml,
                 m.fieldIdAttr = fidAttr;
                 m.fieldBeginByte = lt;
                 m.nsPrefix = nsPrefix;
+                // Record nearest preceding body text in this section for live preview jump.
+                for (int ri = static_cast<int>(runs.size()) - 1; ri >= 0; --ri) {
+                    if (runs[ri].section != sectionName) break;
+                    const QString t = runs[ri].text.simplified();
+                    if (!t.isEmpty()) {
+                        m.anchorText = t.left(80);
+                        break;
+                    }
+                }
                 // Walk back to enclosing <ctrl> if immediately adjacent.
                 const int prevCtrl = xml.lastIndexOf("<" + nsPrefix + "ctrl", lt);
                 if (prevCtrl >= 0 && lt - prevCtrl < 120) {
@@ -4113,6 +4335,8 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
             {QStringLiteral("pdfa"), pdfa},
             {QStringLiteral("is_pdfa"), !pdfa.isEmpty()},
             {QStringLiteral("encrypted"), false},
+            {QStringLiteral("has_illustrator_data"), hasIllustratorData(doc.get())},
+            {QStringLiteral("unembedded_fonts"), QJsonArray::fromStringList(findUnembeddedFonts(doc.get()))},
             {QStringLiteral("edit_restriction"), describeEditRestriction(doc.get(), unlocked)},
         };
     }
@@ -4279,6 +4503,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
                 {QStringLiteral("section"), m.section},
                 {QStringLiteral("author"), m.author},
                 {QStringLiteral("text"), m.text},
+                {QStringLiteral("anchor_text"), m.anchorText},
                 {QStringLiteral("editable"), m.editable},
             });
         }
@@ -4550,8 +4775,10 @@ QJsonObject executeRequest(const QJsonObject& req) {
 
     const int pageCount = mupdf::ll_pdf_count_pages(doc.get());
     stripSaveInformation(doc.get(), removeMetadata, removeEditingData, removeIllustrator);
+    QStringList unembeddedAfter;
     if (savePdfA) {
         applyPdfA2bCompliance(doc.get(), removeMetadata ? QString() : titleHint);
+        unembeddedAfter = findUnembeddedFonts(doc.get());
     }
 
     const QString tmp = makeTempSibling(dest, QStringLiteral("tmp"));
@@ -4572,7 +4799,12 @@ QJsonObject executeRequest(const QJsonObject& req) {
         return QJsonObject{{QStringLiteral("pages"), pageCount}, {QStringLiteral("saved"), source}};
     }
     QJsonObject res{{QStringLiteral("pages"), pageCount}, {QStringLiteral("output"), dest}};
-    if (savePdfA) res.insert(QStringLiteral("pdfa"), QStringLiteral("PDF/A-2b"));
+    if (savePdfA) {
+        res.insert(QStringLiteral("pdfa"), QStringLiteral("PDF/A-2b"));
+        if (!unembeddedAfter.isEmpty()) {
+            res.insert(QStringLiteral("unembedded_fonts"), QJsonArray::fromStringList(unembeddedAfter));
+        }
+    }
     return res;
 }
 

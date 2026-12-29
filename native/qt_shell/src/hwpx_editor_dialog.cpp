@@ -23,6 +23,7 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 #include <QVector>
+#include <memory>
 
 namespace {
 
@@ -39,6 +40,7 @@ struct HwpxMemoItem {
     QString section;
     QString author;
     QString text;
+    QString anchorText;
     bool editable = true;
 };
 
@@ -49,6 +51,522 @@ struct HwpxPendingMemoAdd {
 };
 
 } // namespace
+
+QWidget* createHwpxEditorPanel(
+    const QString& hwpxPath,
+    bool darkTheme,
+    HwpxEditorPanelCallbacks callbacks,
+    QWidget* parent) {
+    QJsonObject reply;
+    QString err;
+    if (!runEditorWorkerSync(
+            parent,
+            QJsonObject{
+                {QStringLiteral("tool"), QStringLiteral("hwpx_inspect")},
+                {QStringLiteral("source"), hwpxPath},
+            },
+            &reply,
+            &err,
+            60000)) {
+        QMessageBox::warning(
+            parent,
+            trKo("HWPX 편집"),
+            err.isEmpty() ? trKo("HWPX 문서를 읽지 못했습니다.") : err);
+        return nullptr;
+    }
+
+    struct PanelState {
+        QVector<HwpxRunItem> runs;
+        QVector<HwpxMemoItem> memos;
+        QHash<int, QString> textEdits;
+        QVector<QPair<int, QString>> textUndoStack;
+        QHash<int, QString> memoEdits;
+        QSet<int> memoDeletes;
+        QVector<HwpxPendingMemoAdd> memoAdds;
+        QString hwpxPath;
+        bool darkTheme = false;
+        HwpxEditorPanelCallbacks callbacks;
+    };
+    auto st = std::make_shared<PanelState>();
+    st->hwpxPath = hwpxPath;
+    st->darkTheme = darkTheme;
+    st->callbacks = std::move(callbacks);
+
+    for (const auto& v : reply.value(QStringLiteral("runs")).toArray()) {
+        const QJsonObject o = v.toObject();
+        HwpxRunItem r;
+        r.index = o.value(QStringLiteral("index")).toInt(st->runs.size());
+        r.section = o.value(QStringLiteral("section")).toString();
+        r.paragraph = o.value(QStringLiteral("paragraph")).toInt(0);
+        r.cell = o.value(QStringLiteral("cell")).toBool(false);
+        r.text = o.value(QStringLiteral("text")).toString();
+        st->runs.append(r);
+    }
+    for (const auto& v : reply.value(QStringLiteral("memos")).toArray()) {
+        const QJsonObject o = v.toObject();
+        HwpxMemoItem m;
+        m.index = o.value(QStringLiteral("index")).toInt(st->memos.size());
+        m.section = o.value(QStringLiteral("section")).toString();
+        m.author = o.value(QStringLiteral("author")).toString();
+        m.text = o.value(QStringLiteral("text")).toString();
+        m.anchorText = o.value(QStringLiteral("anchor_text")).toString();
+        m.editable = o.value(QStringLiteral("editable")).toBool(true);
+        st->memos.append(m);
+    }
+
+    auto* panel = new QWidget(parent);
+    panel->setObjectName(QStringLiteral("hwpxDockedEditorPanel"));
+    panel->setMinimumWidth(340);
+    auto* root = new QVBoxLayout(panel);
+    root->setContentsMargins(10, 10, 10, 10);
+    root->setSpacing(8);
+
+    auto* titleLbl = new QLabel(trKo("<b>HWPX 편집</b> · %1").arg(QFileInfo(hwpxPath).fileName()), panel);
+    root->addWidget(titleLbl);
+    auto* header = new QLabel(
+        trKo("항목을 클릭하면 미리보기에서 위치로 이동합니다. 저장 시 실시간 갱신됩니다."),
+        panel);
+    header->setProperty("role", QStringLiteral("secondary"));
+    header->setWordWrap(true);
+    root->addWidget(header);
+
+    auto* tabs = new QTabWidget(panel);
+    auto* statusLbl = new QLabel(trKo("변경 사항 없음"), panel);
+    statusLbl->setProperty("role", QStringLiteral("secondary"));
+    auto updateStatus = [st, statusLbl]() {
+        const int total = st->textEdits.size() + st->memoEdits.size() + st->memoDeletes.size() + st->memoAdds.size();
+        if (total == 0) {
+            statusLbl->setText(trKo("변경 사항 없음"));
+        } else {
+            statusLbl->setText(
+                trKo("변경됨 · 텍스트 %1 · 메모 수정 %2 · 삭제 %3 · 추가 %4")
+                    .arg(st->textEdits.size())
+                    .arg(st->memoEdits.size())
+                    .arg(st->memoDeletes.size())
+                    .arg(st->memoAdds.size()));
+        }
+    };
+
+    // --- Tab 1: Body & table text runs ---
+    auto* textTab = new QWidget(tabs);
+    auto* textLayout = new QVBoxLayout(textTab);
+    textLayout->setContentsMargins(6, 6, 6, 6);
+    textLayout->setSpacing(6);
+
+    auto* filterEdit = new QLineEdit(textTab);
+    filterEdit->setPlaceholderText(trKo("본문 · 표 텍스트 검색…"));
+    filterEdit->setClearButtonEnabled(true);
+    textLayout->addWidget(filterEdit);
+
+    auto* runList = new QListWidget(textTab);
+    runList->setMinimumHeight(140);
+    textLayout->addWidget(runList, 1);
+
+    auto* runMeta = new QLabel(trKo("목록에서 수정할 텍스트를 선택하세요."), textTab);
+    runMeta->setProperty("role", QStringLiteral("secondary"));
+    auto* runEdit = new QLineEdit(textTab);
+    runEdit->setPlaceholderText(trKo("새 텍스트 (줄바꿈 불가)"));
+    runEdit->setEnabled(false);
+
+    auto* runBtns = new QHBoxLayout();
+    auto* applyRunBtn = new QPushButton(trKo("적용"), textTab);
+    applyRunBtn->setProperty("accent", true);
+    applyRunBtn->setEnabled(false);
+    auto* undoRunBtn = new QPushButton(trKo("되돌리기"), textTab);
+    undoRunBtn->setEnabled(false);
+    auto* addMemoHereBtn = new QPushButton(trKo("메모 추가…"), textTab);
+    addMemoHereBtn->setEnabled(false);
+    runBtns->addWidget(applyRunBtn);
+    runBtns->addWidget(undoRunBtn);
+    runBtns->addStretch(1);
+    runBtns->addWidget(addMemoHereBtn);
+
+    textLayout->addWidget(runMeta);
+    textLayout->addWidget(runEdit);
+    textLayout->addLayout(runBtns);
+    tabs->addTab(textTab, trKo("본문 · 표 (%1)").arg(st->runs.size()));
+
+    // --- Tab 2: Memos ---
+    auto* memoTab = new QWidget(tabs);
+    auto* memoLayout = new QVBoxLayout(memoTab);
+    memoLayout->setContentsMargins(6, 6, 6, 6);
+    memoLayout->setSpacing(6);
+
+    auto* memoList = new QListWidget(memoTab);
+    memoList->setMinimumHeight(140);
+    memoLayout->addWidget(memoList, 1);
+
+    auto* memoMeta = new QLabel(trKo("목록에서 메모를 선택하세요."), memoTab);
+    memoMeta->setProperty("role", QStringLiteral("secondary"));
+    auto* memoEdit = new QPlainTextEdit(memoTab);
+    memoEdit->setMaximumHeight(110);
+    memoEdit->setEnabled(false);
+    auto* memoBtns = new QHBoxLayout();
+    auto* jumpMemoBtn = new QPushButton(trKo("위치로 이동"), memoTab);
+    jumpMemoBtn->setEnabled(false);
+    auto* applyMemoBtn = new QPushButton(trKo("수정 적용"), memoTab);
+    applyMemoBtn->setEnabled(false);
+    auto* delMemoBtn = new QPushButton(trKo("삭제"), memoTab);
+    delMemoBtn->setEnabled(false);
+    memoBtns->addWidget(jumpMemoBtn);
+    memoBtns->addWidget(applyMemoBtn);
+    memoBtns->addWidget(delMemoBtn);
+    memoBtns->addStretch(1);
+
+    memoLayout->addWidget(memoMeta);
+    memoLayout->addWidget(memoEdit);
+    memoLayout->addLayout(memoBtns);
+    tabs->addTab(memoTab, trKo("메모 (%1)").arg(st->memos.size()));
+    root->addWidget(tabs, 1);
+
+    auto currentRunIdx = [runList]() -> int {
+        auto* it = runList->currentItem();
+        return it ? it->data(Qt::UserRole).toInt() : -1;
+    };
+
+    auto rebuildRunList = [st, filterEdit, runList]() {
+        const QString q = filterEdit->text().trimmed();
+        const int prevIdx = runList->currentItem() ? runList->currentItem()->data(Qt::UserRole).toInt() : -1;
+        runList->blockSignals(true);
+        runList->clear();
+        int restoreRow = -1;
+        for (const auto& r : st->runs) {
+            const QString current = st->textEdits.contains(r.index) ? st->textEdits.value(r.index) : r.text;
+            if (!q.isEmpty() && !current.contains(q, Qt::CaseInsensitive) &&
+                !r.text.contains(q, Qt::CaseInsensitive)) {
+                continue;
+            }
+            const QString badge = r.cell ? trKo("[표] ") : trKo("[본문] ");
+            const QString mark = st->textEdits.contains(r.index) ? QStringLiteral("* ") : QString();
+            const QString preview = current.left(60).replace(QLatin1Char('\n'), QLatin1Char(' '));
+            auto* item = new QListWidgetItem(mark + badge + preview);
+            item->setData(Qt::UserRole, r.index);
+            runList->addItem(item);
+            if (r.index == prevIdx) restoreRow = runList->count() - 1;
+        }
+        if (restoreRow >= 0) runList->setCurrentRow(restoreRow);
+        runList->blockSignals(false);
+    };
+
+    auto syncRunPanel = [st, currentRunIdx, runMeta, runEdit, applyRunBtn, addMemoHereBtn, undoRunBtn]() {
+        const int idx = currentRunIdx();
+        if (idx < 0 || idx >= st->runs.size()) {
+            runEdit->setEnabled(false);
+            applyRunBtn->setEnabled(false);
+            addMemoHereBtn->setEnabled(false);
+            return;
+        }
+        const auto& r = st->runs[idx];
+        const QString cur = st->textEdits.contains(r.index) ? st->textEdits.value(r.index) : r.text;
+        runMeta->setText(trKo("%1 · %2 · 문단 %3")
+                             .arg(r.section, r.cell ? trKo("표 셀") : trKo("본문"))
+                             .arg(r.paragraph + 1));
+        runEdit->setEnabled(true);
+        runEdit->setText(cur);
+        applyRunBtn->setEnabled(true);
+        addMemoHereBtn->setEnabled(true);
+        undoRunBtn->setEnabled(!st->textUndoStack.isEmpty());
+    };
+
+    auto updateMemoTabTitle = [st, tabs]() {
+        int activeCount = 0;
+        for (const auto& m : st->memos) {
+            if (!st->memoDeletes.contains(m.index)) ++activeCount;
+        }
+        activeCount += st->memoAdds.size();
+        tabs->setTabText(1, trKo("메모 (%1)").arg(activeCount));
+    };
+
+    auto syncMemoPanel = [st, memoList, memoMeta, memoEdit, jumpMemoBtn, applyMemoBtn, delMemoBtn]() {
+        auto* it = memoList->currentItem();
+        if (!it) {
+            memoEdit->clear();
+            memoEdit->setEnabled(false);
+            jumpMemoBtn->setEnabled(false);
+            applyMemoBtn->setEnabled(false);
+            delMemoBtn->setEnabled(false);
+            return;
+        }
+        const bool isNew = it->data(Qt::UserRole + 1).toBool();
+        const int idx = it->data(Qt::UserRole).toInt();
+        if (isNew && idx >= 0 && idx < st->memoAdds.size()) {
+            const auto& ma = st->memoAdds[idx];
+            memoMeta->setText(trKo("새 메모 · %1").arg(ma.author));
+            memoEdit->setPlainText(ma.text);
+            memoEdit->setEnabled(true);
+            jumpMemoBtn->setEnabled(ma.runIndex >= 0 && ma.runIndex < st->runs.size());
+            applyMemoBtn->setEnabled(true);
+            delMemoBtn->setEnabled(true);
+            delMemoBtn->setText(trKo("추가 취소"));
+        } else if (!isNew && idx >= 0 && idx < st->memos.size()) {
+            const auto& m = st->memos[idx];
+            const bool deleted = st->memoDeletes.contains(m.index);
+            memoMeta->setText(QStringLiteral("%1 · %2").arg(
+                m.section, m.author.isEmpty() ? trKo("작성자 없음") : m.author));
+            memoEdit->setPlainText(st->memoEdits.contains(m.index) ? st->memoEdits.value(m.index) : m.text);
+            memoEdit->setEnabled(m.editable && !deleted);
+            jumpMemoBtn->setEnabled(!m.anchorText.trimmed().isEmpty());
+            applyMemoBtn->setEnabled(m.editable && !deleted);
+            delMemoBtn->setEnabled(m.editable);
+            delMemoBtn->setText(deleted ? trKo("삭제 복구") : trKo("삭제"));
+        }
+    };
+
+    auto rebuildMemoList = [st, memoList, syncMemoPanel, updateMemoTabTitle]() {
+        const int prevRow = memoList->currentRow();
+        const bool hasPrev = (memoList->currentItem() != nullptr);
+        const bool prevIsNew = hasPrev && memoList->currentItem()->data(Qt::UserRole + 1).toBool();
+        const int prevIdx = hasPrev ? memoList->currentItem()->data(Qt::UserRole).toInt() : -1;
+        memoList->blockSignals(true);
+        memoList->clear();
+        int restoreRow = -1;
+        for (const auto& m : st->memos) {
+            const bool deleted = st->memoDeletes.contains(m.index);
+            const QString cur = st->memoEdits.contains(m.index) ? st->memoEdits.value(m.index) : m.text;
+            const QString prefix = deleted ? trKo("[삭제됨] ")
+                                           : (st->memoEdits.contains(m.index) ? QStringLiteral("* ") : QString());
+            auto* item = new QListWidgetItem(
+                prefix + QStringLiteral("%1: %2").arg(
+                             m.author.isEmpty() ? trKo("작성자 없음") : m.author,
+                             cur.left(45).replace(QLatin1Char('\n'), QLatin1Char(' '))));
+            item->setData(Qt::UserRole, m.index);
+            item->setData(Qt::UserRole + 1, false);
+            memoList->addItem(item);
+            if (hasPrev && !prevIsNew && m.index == prevIdx) restoreRow = memoList->count() - 1;
+        }
+        for (int i = 0; i < st->memoAdds.size(); ++i) {
+            const auto& ma = st->memoAdds[i];
+            auto* item = new QListWidgetItem(
+                trKo("[새 메모] %1: %2").arg(ma.author, ma.text.left(45).replace(QLatin1Char('\n'), QLatin1Char(' '))));
+            item->setData(Qt::UserRole, i);
+            item->setData(Qt::UserRole + 1, true);
+            memoList->addItem(item);
+            if (hasPrev && prevIsNew && i == prevIdx) restoreRow = memoList->count() - 1;
+        }
+        if (restoreRow < 0 && prevRow >= 0 && memoList->count() > 0) {
+            restoreRow = std::min(prevRow, memoList->count() - 1);
+        }
+        if (restoreRow >= 0) memoList->setCurrentRow(restoreRow);
+        memoList->blockSignals(false);
+        syncMemoPanel();
+        updateMemoTabTitle();
+    };
+
+    auto commitCurrentRun = [panel, st, currentRunIdx, runEdit, undoRunBtn, rebuildRunList, updateStatus]() -> bool {
+        const int idx = currentRunIdx();
+        if (idx < 0 || idx >= st->runs.size()) return true;
+        const QString newVal = runEdit->text();
+        for (const QChar ch : newVal) {
+            if (ch.unicode() < 32) {
+                QMessageBox::information(panel, trKo("HWPX 편집"),
+                                         trKo("텍스트에는 줄바꿈이나 제어 문자를 넣을 수 없습니다."));
+                return false;
+            }
+        }
+        const QString prevVal = st->textEdits.contains(idx) ? st->textEdits.value(idx) : st->runs[idx].text;
+        if (newVal == prevVal) return true;
+        st->textUndoStack.append({idx, prevVal});
+        if (newVal == st->runs[idx].text) st->textEdits.remove(idx);
+        else st->textEdits.insert(idx, newVal);
+        undoRunBtn->setEnabled(!st->textUndoStack.isEmpty());
+        rebuildRunList();
+        updateStatus();
+        return true;
+    };
+
+    auto commitCurrentMemo = [st, memoList, memoEdit, rebuildMemoList, updateStatus]() {
+        auto* it = memoList->currentItem();
+        if (!it) return;
+        const bool isNew = it->data(Qt::UserRole + 1).toBool();
+        const int idx = it->data(Qt::UserRole).toInt();
+        const QString val = memoEdit->toPlainText();
+        if (isNew && idx >= 0 && idx < st->memoAdds.size()) {
+            if (st->memoAdds[idx].text == val) return;
+            st->memoAdds[idx].text = val;
+        } else if (!isNew && idx >= 0 && idx < st->memos.size()) {
+            if (!st->memos[idx].editable || st->memoDeletes.contains(idx)) return;
+            const QString prevVal = st->memoEdits.contains(idx) ? st->memoEdits.value(idx) : st->memos[idx].text;
+            if (val == prevVal) return;
+            if (val == st->memos[idx].text) st->memoEdits.remove(idx);
+            else st->memoEdits.insert(idx, val);
+        } else {
+            return;
+        }
+        rebuildMemoList();
+        updateStatus();
+    };
+
+    auto locateMemo = [st, memoList]() {
+        auto* it = memoList->currentItem();
+        if (!it || !st->callbacks.onLocateText) return;
+        const bool isNew = it->data(Qt::UserRole + 1).toBool();
+        const int idx = it->data(Qt::UserRole).toInt();
+        QString snippet;
+        if (isNew && idx >= 0 && idx < st->memoAdds.size()) {
+            const int ri = st->memoAdds[idx].runIndex;
+            if (ri >= 0 && ri < st->runs.size()) snippet = st->runs[ri].text.simplified().left(40);
+        } else if (!isNew && idx >= 0 && idx < st->memos.size()) {
+            snippet = st->memos[idx].anchorText.simplified().left(40);
+        }
+        if (!snippet.isEmpty()) st->callbacks.onLocateText(snippet);
+    };
+
+    QObject::connect(filterEdit, &QLineEdit::textChanged, panel, rebuildRunList);
+    QObject::connect(runList, &QListWidget::currentRowChanged, panel, [st, currentRunIdx, syncRunPanel](int) {
+        syncRunPanel();
+        const int idx = currentRunIdx();
+        if (idx >= 0 && idx < st->runs.size() && st->callbacks.onLocateText) {
+            const QString snip = st->runs[idx].text.simplified().left(40);
+            if (!snip.isEmpty()) st->callbacks.onLocateText(snip);
+        }
+    });
+    QObject::connect(applyRunBtn, &QPushButton::clicked, panel, commitCurrentRun);
+    QObject::connect(runEdit, &QLineEdit::returnPressed, panel, commitCurrentRun);
+    QObject::connect(undoRunBtn, &QPushButton::clicked, panel, [st, undoRunBtn, rebuildRunList, syncRunPanel, updateStatus]() {
+        if (st->textUndoStack.isEmpty()) return;
+        const auto last = st->textUndoStack.takeLast();
+        if (last.first >= 0 && last.first < st->runs.size()) {
+            if (last.second == st->runs[last.first].text) st->textEdits.remove(last.first);
+            else st->textEdits.insert(last.first, last.second);
+        }
+        undoRunBtn->setEnabled(!st->textUndoStack.isEmpty());
+        rebuildRunList();
+        syncRunPanel();
+        updateStatus();
+    });
+    QObject::connect(addMemoHereBtn, &QPushButton::clicked, panel, [panel, st, currentRunIdx, rebuildMemoList, updateStatus, tabs, memoTab]() {
+        const int idx = currentRunIdx();
+        if (idx < 0 || idx >= st->runs.size()) return;
+        QDialog md(panel);
+        md.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        md.setWindowTitle(trKo("새 메모 추가"));
+        md.resize(380, 230);
+        applyWindowDarkTitleBar(&md, st->darkTheme);
+        auto* ml = new QVBoxLayout(&md);
+        auto* authorEdit = new QLineEdit(QStringLiteral("Leaflet"), &md);
+        auto* bodyEdit = new QPlainTextEdit(&md);
+        bodyEdit->setPlaceholderText(trKo("메모 내용을 입력하세요"));
+        ml->addWidget(new QLabel(trKo("작성자"), &md));
+        ml->addWidget(authorEdit);
+        ml->addWidget(new QLabel(trKo("내용"), &md));
+        ml->addWidget(bodyEdit, 1);
+        auto* mbb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &md);
+        QObject::connect(mbb, &QDialogButtonBox::accepted, &md, &QDialog::accept);
+        QObject::connect(mbb, &QDialogButtonBox::rejected, &md, &QDialog::reject);
+        ml->addWidget(mbb);
+        if (md.exec() != QDialog::Accepted || bodyEdit->toPlainText().trimmed().isEmpty()) return;
+        st->memoAdds.append({idx, authorEdit->text().trimmed().isEmpty() ? QStringLiteral("Leaflet") : authorEdit->text().trimmed(),
+                             bodyEdit->toPlainText()});
+        rebuildMemoList();
+        updateStatus();
+        tabs->setCurrentWidget(memoTab);
+    });
+
+    QObject::connect(memoList, &QListWidget::currentRowChanged, panel, [syncMemoPanel, locateMemo](int) {
+        syncMemoPanel();
+        locateMemo();
+    });
+    QObject::connect(jumpMemoBtn, &QPushButton::clicked, panel, locateMemo);
+    QObject::connect(applyMemoBtn, &QPushButton::clicked, panel, commitCurrentMemo);
+    QObject::connect(delMemoBtn, &QPushButton::clicked, panel, [st, memoList, rebuildMemoList, updateStatus]() {
+        auto* it = memoList->currentItem();
+        if (!it) return;
+        const bool isNew = it->data(Qt::UserRole + 1).toBool();
+        const int idx = it->data(Qt::UserRole).toInt();
+        if (isNew && idx >= 0 && idx < st->memoAdds.size()) {
+            st->memoAdds.removeAt(idx);
+        } else if (!isNew && idx >= 0 && idx < st->memos.size()) {
+            if (st->memoDeletes.contains(idx)) st->memoDeletes.remove(idx);
+            else st->memoDeletes.insert(idx);
+        }
+        rebuildMemoList();
+        updateStatus();
+    });
+
+    rebuildRunList();
+    rebuildMemoList();
+
+    root->addWidget(statusLbl);
+    auto* footer = new QHBoxLayout();
+    auto* saveBtn = new QPushButton(trKo("저장 (미리보기 갱신)"), panel);
+    saveBtn->setProperty("accent", true);
+    auto* closeBtn = new QPushButton(trKo("닫기"), panel);
+    footer->addStretch(1);
+    footer->addWidget(closeBtn);
+    footer->addWidget(saveBtn);
+    root->addLayout(footer);
+
+    QObject::connect(saveBtn, &QPushButton::clicked, panel, [panel, st, commitCurrentRun, commitCurrentMemo, rebuildRunList, rebuildMemoList, updateStatus]() {
+        if (!commitCurrentRun()) return;
+        commitCurrentMemo();
+        if (st->textEdits.isEmpty() && st->memoEdits.isEmpty() && st->memoDeletes.isEmpty() && st->memoAdds.isEmpty()) {
+            return;
+        }
+        QJsonArray tArr, mArr, dArr, aArr;
+        for (auto it = st->textEdits.constBegin(); it != st->textEdits.constEnd(); ++it) {
+            tArr.append(QJsonObject{{QStringLiteral("index"), it.key()}, {QStringLiteral("text"), it.value()}});
+        }
+        for (auto it = st->memoEdits.constBegin(); it != st->memoEdits.constEnd(); ++it) {
+            if (st->memoDeletes.contains(it.key())) continue;
+            mArr.append(QJsonObject{{QStringLiteral("index"), it.key()}, {QStringLiteral("text"), it.value()}});
+        }
+        for (const int di : st->memoDeletes) dArr.append(di);
+        for (const auto& ma : st->memoAdds) {
+            aArr.append(QJsonObject{
+                {QStringLiteral("run_index"), ma.runIndex},
+                {QStringLiteral("author"), ma.author},
+                {QStringLiteral("text"), ma.text},
+            });
+        }
+        QJsonObject saveReply;
+        QString saveErr;
+        if (!runEditorWorkerSync(
+                panel,
+                QJsonObject{
+                    {QStringLiteral("tool"), QStringLiteral("hwpx_save")},
+                    {QStringLiteral("source"), st->hwpxPath},
+                    {QStringLiteral("text_edits"), tArr},
+                    {QStringLiteral("memo_edits"), mArr},
+                    {QStringLiteral("memo_deletes"), dArr},
+                    {QStringLiteral("memo_adds"), aArr},
+                },
+                &saveReply,
+                &saveErr,
+                60000)) {
+            QMessageBox::warning(panel, trKo("HWPX 저장 실패"), saveErr);
+            return;
+        }
+        // Apply edits to in-memory baseline so further edits stay in sync.
+        for (auto it = st->textEdits.constBegin(); it != st->textEdits.constEnd(); ++it) {
+            if (it.key() >= 0 && it.key() < st->runs.size()) st->runs[it.key()].text = it.value();
+        }
+        st->textEdits.clear();
+        st->textUndoStack.clear();
+        st->memoEdits.clear();
+        st->memoDeletes.clear();
+        st->memoAdds.clear();
+        rebuildRunList();
+        rebuildMemoList();
+        updateStatus();
+        if (st->callbacks.onSaved) st->callbacks.onSaved();
+    });
+
+    QObject::connect(closeBtn, &QPushButton::clicked, panel, [panel, st]() {
+        const bool dirty = !st->textEdits.isEmpty() || !st->memoEdits.isEmpty() ||
+                           !st->memoDeletes.isEmpty() || !st->memoAdds.isEmpty();
+        if (dirty && QMessageBox::question(
+                         panel,
+                         trKo("HWPX 편집"),
+                         trKo("저장하지 않은 변경 사항이 있습니다.\n변경 사항을 버리고 닫을까요?"),
+                         QMessageBox::Yes | QMessageBox::No,
+                         QMessageBox::No) != QMessageBox::Yes) {
+            return;
+        }
+        if (st->callbacks.onCloseRequested) st->callbacks.onCloseRequested();
+    });
+
+    return panel;
+}
 
 bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkTheme) {
     QJsonObject reply;

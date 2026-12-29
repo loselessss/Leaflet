@@ -96,6 +96,7 @@ int main(int argc, char* argv[]) {
     bool smoke = false;
     bool smokePanZoom = false;
     bool smokeParity = false;
+    QString selfTestSuite;
     QString scanPdf;
     bool embedded = false;
     bool readOnly = false;
@@ -123,6 +124,12 @@ int main(int argc, char* argv[]) {
         } else if (arg == QStringLiteral("--smoke-parity")) {
             smoke = true;
             smokeParity = true;
+        } else if (arg == QStringLiteral("--self-test") && i + 1 < argc) {
+            smoke = true;
+            selfTestSuite = QString::fromLocal8Bit(argv[++i]);
+        } else if (arg.startsWith(QStringLiteral("--self-test="))) {
+            smoke = true;
+            selfTestSuite = arg.section(QLatin1Char('='), 1);
         } else if (arg == QStringLiteral("--embedded")) {
             embedded = true;
         } else if (arg == QStringLiteral("--read-only")) {
@@ -209,6 +216,8 @@ int main(int argc, char* argv[]) {
             scanPdf = args[++i];
         } else if (args[i].startsWith(QStringLiteral("--scan-pdf="))) {
             scanPdf = args[i].section(QLatin1Char('='), 1);
+        } else if (args[i] == QStringLiteral("--self-test") && i + 1 < args.size()) {
+            ++i;
         } else if (args[i].startsWith(QStringLiteral("--"))) {
             continue;
         } else {
@@ -238,6 +247,17 @@ int main(int argc, char* argv[]) {
         NativeProfile::running = true;
     }
     if (smoke) {
+        if (!selfTestSuite.isEmpty()) {
+            window.setAttribute(Qt::WA_ShowWithoutActivating, true);
+            window.setWindowFlags(window.windowFlags() | Qt::Tool | Qt::WindowDoesNotAcceptFocus);
+            window.setWindowOpacity(0.0);
+            window.move(-32000, -32000);
+            window.show();
+            QApplication::processEvents();
+            QJsonObject result = window.runSelfTest(selfTestSuite, initialPdfs);
+            writeSmokeJson(result);
+            return result.value(QStringLiteral("ok")).toBool(false) ? 0 : 1;
+        }
         if (initialPdf.isEmpty()) {
             writeSmokeJson(QJsonObject{
                 {QStringLiteral("ok"), false},

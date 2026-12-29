@@ -451,9 +451,7 @@ void OnnxOcrEngine::initialize() {
 std::vector<OcrItem> OnnxOcrEngine::recognizePage(const RgbImage& pageImg, double zoom, bool preprocess) {
     if (pageImg.empty()) return {};
     RgbImage work = pageImg;
-    if (preprocess) {
-        preprocessScan(work);
-    }
+    const float deskewDeg = preprocess ? preprocessScan(work) : 0.0f;
 
     const int h = work.h;
     const int w = work.w;
@@ -489,6 +487,10 @@ std::vector<OcrItem> OnnxOcrEngine::recognizePage(const RgbImage& pageImg, doubl
             }
         }
         found = mergeOcrItems(found);
+    }
+
+    if (std::fabs(deskewDeg) > 1e-4f) {
+        unrotateOcrItems(found, w, h, deskewDeg);
     }
 
     const double invZoom = (zoom > 0.0) ? (1.0 / zoom) : 1.0;
