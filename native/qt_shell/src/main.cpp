@@ -62,7 +62,7 @@ QString singleInstanceName() {
     return QStringLiteral("Leaflet-SingleInstance-%1").arg(user.isEmpty() ? QStringLiteral("default") : user);
 }
 
-bool tryForwardToExistingInstance(const QString& pdfPath) {
+bool tryForwardToExistingInstance(const QStringList& pdfPaths) {
     QLocalSocket socket;
     socket.connectToServer(singleInstanceName());
     if (!socket.waitForConnected(200)) {
@@ -71,8 +71,10 @@ bool tryForwardToExistingInstance(const QString& pdfPath) {
     QJsonObject msg;
     msg.insert(QStringLiteral("action"), QStringLiteral("open"));
     QJsonArray paths;
-    if (!pdfPath.isEmpty()) {
-        paths.append(QFileInfo(pdfPath).absoluteFilePath());
+    for (const QString& pdfPath : pdfPaths) {
+        if (!pdfPath.isEmpty()) {
+            paths.append(QFileInfo(pdfPath).absoluteFilePath());
+        }
     }
     msg.insert(QStringLiteral("paths"), paths);
     socket.write(QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n');
@@ -99,6 +101,7 @@ int main(int argc, char* argv[]) {
     bool readOnly = false;
     bool newWindow = false;
     bool hasExplicitWorkspace = false;
+    bool hasPositionalFile = false;
     QString workspace = QStringLiteral("reader");
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -109,9 +112,9 @@ int main(int argc, char* argv[]) {
             workspace = arg.section(QLatin1Char('='), 1);
             hasExplicitWorkspace = true;
         } else if (arg == QStringLiteral("--scan-pdf") && i + 1 < argc) {
-            scanPdf = QString::fromLocal8Bit(argv[++i]);
+            ++i;
         } else if (arg.startsWith(QStringLiteral("--scan-pdf="))) {
-            scanPdf = arg.section(QLatin1Char('='), 1);
+            continue;
         } else if (arg == QStringLiteral("--smoke")) {
             smoke = true;
         } else if (arg == QStringLiteral("--smoke-pan-zoom")) {
@@ -126,6 +129,8 @@ int main(int argc, char* argv[]) {
             readOnly = true;
         } else if (arg == QStringLiteral("--new-window")) {
             newWindow = true;
+        } else if (!arg.startsWith(QStringLiteral("--"))) {
+            hasPositionalFile = true;
         }
     }
 
@@ -133,6 +138,8 @@ int main(int argc, char* argv[]) {
     if (!hasExplicitWorkspace && packaged) {
         const QString hint = packagedWorkspaceHint();
         if (!hint.isEmpty()) workspace = hint;
+    } else if (!smoke && !embedded && !newWindow && !hasExplicitWorkspace && !hasPositionalFile) {
+        workspace = SettingsStore().startupWorkspace();
     }
     if (!embedded && !packaged) {
         SetCurrentProcessExplicitAppUserModelID(
@@ -190,30 +197,35 @@ int main(int argc, char* argv[]) {
         app.setWindowIcon(QIcon(iconPath));
     }
 
-    QString initialPdf;
+    QStringList initialPdfs;
     const QStringList args = app.arguments();
     if (args.size() == 3 && args[1] == QStringLiteral("--profile-inspector")) {
         return NativeProfile::inspect(app, args[2]);
     }
     for (int i = 1; i < args.size(); ++i) {
-        if ((args[i] == QStringLiteral("--workspace") || args[i] == QStringLiteral("--scan-pdf")) && i + 1 < args.size()) {
+        if (args[i] == QStringLiteral("--workspace") && i + 1 < args.size()) {
             ++i;
+        } else if (args[i] == QStringLiteral("--scan-pdf") && i + 1 < args.size()) {
+            scanPdf = args[++i];
+        } else if (args[i].startsWith(QStringLiteral("--scan-pdf="))) {
+            scanPdf = args[i].section(QLatin1Char('='), 1);
         } else if (args[i].startsWith(QStringLiteral("--"))) {
             continue;
-        } else if (initialPdf.isEmpty()) {
-            initialPdf = args[i];
+        } else {
+            initialPdfs.append(args[i]);
         }
     }
+    const QString initialPdf = initialPdfs.isEmpty() ? QString() : initialPdfs.first();
 
-    // Reuse existing instance when user double-clicks a PDF from Explorer.
-    if (!smoke && !embedded && !newWindow && !initialPdf.isEmpty() && workspace != QStringLiteral("editor")) {
-        if (tryForwardToExistingInstance(initialPdf)) {
+    // Reuse existing instance when launched again from Explorer or Start menu.
+    if (!smoke && !embedded && !newWindow && workspace != QStringLiteral("editor")) {
+        if (tryForwardToExistingInstance(initialPdfs)) {
             return 0;
         }
     }
 
     // Respect startup_workspace preference when launched with no explicit file or flag.
-    if (!smoke && !embedded && !newWindow && !hasExplicitWorkspace && initialPdf.isEmpty()) {
+    if (!smoke && !embedded && !newWindow && !hasExplicitWorkspace && initialPdfs.isEmpty()) {
         workspace = SettingsStore().startupWorkspace();
     }
 
@@ -353,7 +365,7 @@ int main(int argc, char* argv[]) {
     if (!embedded && !newWindow) {
         window.startSingleInstanceServer(singleInstanceName());
     }
-    window.restoreStartupSession(initialPdf, !embedded && !newWindow && workspace != QStringLiteral("editor"));
+    window.restoreStartupSession(initialPdfs, !embedded && !newWindow && workspace != QStringLiteral("editor"));
     window.show();
     if (!embedded && !packaged) {
         window.scheduleAutoUpdateCheck();

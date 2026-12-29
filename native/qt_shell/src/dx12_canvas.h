@@ -152,6 +152,7 @@ public:
 signals:
     void pageChanged(int pageIndex);
     void zoomChanged(double zoom);
+    void viewRotationChanged(int degrees);
     void toolModeChanged(ToolMode mode);
     void selectionChanged(const QString& text);
     void scrollMetricsChanged(int maxX, int valX, int pageX, int maxY, int valY, int pageY);
@@ -182,6 +183,7 @@ protected:
     bool event(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
@@ -366,6 +368,7 @@ private:
     QString selectedText_;
     QElapsedTimer selectThrottle_;
     QElapsedTimer singlePageWheelTimer_;
+    double singlePageWheelAccum_ = 0.0;
 
     mutable QHash<int, QVector<PdfLink>> pageLinksCache_;
     mutable QSet<int> pendingLinkPages_;

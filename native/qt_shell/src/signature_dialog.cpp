@@ -97,6 +97,8 @@ public:
 
     void setInkColor(const QColor& c) { inkColor_ = c; }
     void setPenWidth(double w) { penWidth_ = std::clamp(w, 1.0, 10.0); }
+    std::function<void()> onStrokeStarted;
+
     bool isEmpty() const { return strokes_.isEmpty(); }
     void clear() {
         strokes_.clear();
@@ -183,6 +185,7 @@ protected:
 
     void mousePressEvent(QMouseEvent* event) override {
         if (event->button() != Qt::LeftButton) return;
+        if (onStrokeStarted) onStrokeStarted();
         Stroke s;
         s.color = inkColor_;
         s.width = penWidth_;
@@ -433,6 +436,20 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
         preview->setPreviewImage(processedImage, static_cast<double>(opacitySlider->value()) / 100.0);
     };
 
+    QImage selectedSavedImage;
+    QString selectedSavedPath;
+    std::function<void()> rebuildLibrary;
+    auto* saveLibChk = new QCheckBox(trKo("보관함에 저장"), &dlg);
+    saveLibChk->setChecked(true);
+    auto clearLibrarySelection = [&]() {
+        if (selectedSavedPath.isEmpty() && selectedSavedImage.isNull()) return;
+        selectedSavedPath.clear();
+        selectedSavedImage = {};
+        saveLibChk->setChecked(true);
+        if (rebuildLibrary) rebuildLibrary();
+    };
+    pad->onStrokeStarted = clearLibrarySelection;
+
     QObject::connect(pickImgBtn, &QPushButton::clicked, &dlg, [&]() {
         const QString path = QFileDialog::getOpenFileName(
             &dlg, trKo("서명 또는 도장 이미지 선택"), QString(),
@@ -443,6 +460,7 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
             QMessageBox::warning(&dlg, QStringLiteral("Leaflet"), trKo("이미지를 열 수 없습니다."));
             return;
         }
+        clearLibrarySelection();
         rawImage = loaded;
         imgNameLbl->setText(QFileInfo(path).fileName());
         removeBgChk->setChecked(!hasMeaningfulTransparency(loaded));
@@ -464,8 +482,6 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
     root->addWidget(tabs, 1);
 
     // --- Saved Library Strip ---
-    QImage selectedSavedImage;
-    QString selectedSavedPath;
     auto* libLabel = new QLabel(trKo("저장된 서명 / 도장 보관함"), &dlg);
     libLabel->setProperty("role", QStringLiteral("secondary"));
     root->addWidget(libLabel);
@@ -482,10 +498,6 @@ bool showSignatureDialog(QWidget* parent, bool darkTheme, SignatureResult* out) 
     libScroll->setWidget(libHost);
     root->addWidget(libScroll);
 
-    auto* saveLibChk = new QCheckBox(trKo("보관함에 저장"), &dlg);
-    saveLibChk->setChecked(true);
-
-    std::function<void()> rebuildLibrary;
     rebuildLibrary = [&]() {
         while (QLayoutItem* item = libLayout->takeAt(0)) {
             if (auto* w = item->widget()) w->deleteLater();

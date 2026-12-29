@@ -372,14 +372,14 @@ void SettingsStore::setRenderCacheMb(int mb) {
 
 int SettingsStore::diskCacheMb() const {
     const int v = load().value(QStringLiteral("disk_cache_mb")).toInt(1024);
-    if (v == 0 || v == 50 || v == 100 || v == 250 || v == 500 || v == 1024 || v == 2048) {
+    if (v == 0 || v == 50 || v == 100 || v == 250 || v == 256 || v == 500 || v == 512 || v == 1024 || v == 2048) {
         return v;
     }
     return 1024;
 }
 
 void SettingsStore::setDiskCacheMb(int mb) {
-    if (mb != 0 && mb != 50 && mb != 100 && mb != 250 && mb != 500 && mb != 1024 && mb != 2048) {
+    if (mb != 0 && mb != 50 && mb != 100 && mb != 250 && mb != 256 && mb != 500 && mb != 512 && mb != 1024 && mb != 2048) {
         return;
     }
     QJsonObject obj = load();
@@ -407,10 +407,16 @@ QString SettingsStore::uiLanguage() const {
         const QString v = obj.value(QStringLiteral("ui_language")).toString().toLower();
         return (v == QStringLiteral("ko")) ? QStringLiteral("ko") : QStringLiteral("en");
     }
-    QSettings reg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Leaflet"), QSettings::NativeFormat);
-    const QString regLang = reg.value(QStringLiteral("UILanguage")).toString().trimmed().toLower();
-    if (regLang == QStringLiteral("ko") || regLang == QStringLiteral("en")) {
-        return regLang;
+    for (const QString& key : {
+             QStringLiteral("HKEY_CURRENT_USER\\Software\\sPDF"),
+             QStringLiteral("HKEY_LOCAL_MACHINE\\Software\\sPDF"),
+             QStringLiteral("HKEY_CURRENT_USER\\Software\\Leaflet"),
+         }) {
+        QSettings reg(key, QSettings::NativeFormat);
+        const QString regLang = reg.value(QStringLiteral("UILanguage")).toString().trimmed().toLower();
+        if (regLang == QStringLiteral("ko") || regLang == QStringLiteral("en")) {
+            return regLang;
+        }
     }
     return (QLocale::system().language() == QLocale::Korean)
                ? QStringLiteral("ko")

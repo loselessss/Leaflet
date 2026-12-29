@@ -170,14 +170,19 @@ private:
 
 namespace {
 QThreadPool& searchThreadPool() {
-    static QThreadPool pool;
-    static const bool configured = []() {
-        pool.setMaxThreadCount(1);
-        pool.setExpiryTimeout(15000);
-        return true;
-    }();
-    (void)configured;
-    return pool;
+    static QThreadPool* pool = nullptr;
+    if (!pool) {
+        pool = new QThreadPool(qApp);
+        pool->setMaxThreadCount(1);
+        pool->setExpiryTimeout(15000);
+        if (qApp) {
+            QObject::connect(qApp, &QCoreApplication::aboutToQuit, pool, [poolPtr = pool]() {
+                poolPtr->clear();
+                poolPtr->waitForDone(3000);
+            });
+        }
+    }
+    return *pool;
 }
 
 struct SearchDocGuard {
@@ -337,20 +342,10 @@ public:
         if (normHits.isEmpty()) return out;
         const QRectF imgRect = imageRectForRow(row);
         if (imgRect.isEmpty()) return out;
-        const int rot = searchHitRotation_;
-        auto rotPoint = [rot](double nx, double ny) -> QPointF {
-            switch (rot) {
-            case 90:  return QPointF(1.0 - ny, nx);
-            case 180: return QPointF(1.0 - nx, 1.0 - ny);
-            case 270: return QPointF(ny, 1.0 - nx);
-            default:  return QPointF(nx, ny);
-            }
-        };
+        // Thumbnails are rendered unrotated; map normalized hit rects directly to imgRect.
         out.reserve(normHits.size());
         for (const QRectF& nr : normHits) {
-            const QPointF p1 = rotPoint(nr.left(), nr.top());
-            const QPointF p2 = rotPoint(nr.right(), nr.bottom());
-            const QRectF rn = QRectF(p1, p2).normalized();
+            const QRectF rn = nr.normalized();
             out.append(QRectF(
                 imgRect.left() + rn.left() * imgRect.width(),
                 imgRect.top() + rn.top() * imgRect.height(),
@@ -669,23 +664,12 @@ void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
     if (list_) {
         const QVector<QRectF> normHits = list_->searchHitsForPage(index.row());
         if (!normHits.isEmpty()) {
-            const int rot = list_->searchHitRotation();
-            auto rotPoint = [rot](double nx, double ny) -> QPointF {
-                switch (rot) {
-                case 90:  return QPointF(1.0 - ny, nx);
-                case 180: return QPointF(1.0 - nx, 1.0 - ny);
-                case 270: return QPointF(ny, 1.0 - nx);
-                default:  return QPointF(nx, ny);
-                }
-            };
             painter->save();
             painter->setClipRect(imgRect);
             painter->setBrush(QColor(226, 33, 50, 28));
             painter->setPen(QPen(QColor(QStringLiteral("#e22132")), 1.5));
             for (const QRectF& nr : normHits) {
-                const QPointF p1 = rotPoint(nr.left(), nr.top());
-                const QPointF p2 = rotPoint(nr.right(), nr.bottom());
-                const QRectF rn = QRectF(p1, p2).normalized();
+                const QRectF rn = nr.normalized();
                 const QRectF tr(
                     imgRect.left() + rn.left() * imgRect.width(),
                     imgRect.top() + rn.top() * imgRect.height(),
@@ -1162,6 +1146,9 @@ ReaderTab::ReaderTab(
         }
     });
 
+    connect(canvas_, &Dx12Canvas::viewRotationChanged, this, [this](int) {
+        syncSearchHitRotation();
+    });
     connect(canvas_, &Dx12Canvas::pageChanged, this, [this](int page) {
         if (page >= 0 && page < thumbs_->count() && thumbs_->currentRow() != page) {
             thumbs_->blockSignals(true);
@@ -1277,21 +1264,28 @@ bool ReaderTab::openPath(const QString& path, QString* errorOut) {
     isHwpx_ = isHwp || isHwpx;
     hancomLabel_ = isHwp ? QStringLiteral("HWP")
                          : (isHwpx ? QStringLiteral("HWPX") : QString());
-    hwpxReloadTimer_.setSingleShot(true);
-    hwpxReloadTimer_.setInterval(500);
-    connect(&hwpxReloadTimer_, &QTimer::timeout, this, [this]() {
-        if (!isHwpx_ || displayPath_.isEmpty() || !QFileInfo::exists(displayPath_)) return;
-        if (hwpxWatcher_ && !hwpxWatcher_->files().contains(displayPath_)) {
-            hwpxWatcher_->addPath(displayPath_);
-        }
-        hwpxSavedView_ = captureViewState();
-        QString err;
-        startHwpxConversion(displayPath_, &err);
-    });
-    hwpxWatcher_ = new QFileSystemWatcher(this);
-    connect(hwpxWatcher_, &QFileSystemWatcher::fileChanged, this, [this](const QString&) {
-        if (isHwpx_) hwpxReloadTimer_.start();
-    });
+    if (!hwpxTimerWired_) {
+        hwpxTimerWired_ = true;
+        hwpxReloadTimer_.setSingleShot(true);
+        hwpxReloadTimer_.setInterval(500);
+        connect(&hwpxReloadTimer_, &QTimer::timeout, this, [this]() {
+            if (!isHwpx_ || displayPath_.isEmpty() || !QFileInfo::exists(displayPath_)) return;
+            if (hwpxWatcher_ && !hwpxWatcher_->files().contains(displayPath_)) {
+                hwpxWatcher_->addPath(displayPath_);
+            }
+            hwpxSavedView_ = captureViewState();
+            QString err;
+            startHwpxConversion(displayPath_, &err);
+        });
+    }
+    if (!hwpxWatcher_) {
+        hwpxWatcher_ = new QFileSystemWatcher(this);
+        connect(hwpxWatcher_, &QFileSystemWatcher::fileChanged, this, [this](const QString&) {
+            if (isHwpx_) hwpxReloadTimer_.start();
+        });
+    } else if (!hwpxWatcher_->files().isEmpty()) {
+        hwpxWatcher_->removePaths(hwpxWatcher_->files());
+    }
     if (isHwpx_) {
         if (hwpxWatcher_ && !displayPath_.isEmpty() && QFileInfo::exists(displayPath_)) {
             hwpxWatcher_->addPath(displayPath_);
@@ -1315,7 +1309,12 @@ ReadingPosition ReaderTab::captureViewState() const {
 }
 
 void ReaderTab::applyViewState(const ReadingPosition& pos) {
-    if (!canvas_ || !canvas_->hasDocument() || !pos.valid) return;
+    if (!pos.valid) return;
+    if (isHwpx_ && (!canvas_ || !canvas_->hasDocument())) {
+        hwpxSavedView_ = pos;
+        return;
+    }
+    if (!canvas_ || !canvas_->hasDocument()) return;
     canvas_->applyViewState(pos.page, pos.zoom, pos.scrollX, pos.scrollY, pos.twoPage, pos.rotation);
 }
 
@@ -1503,6 +1502,8 @@ void ReaderTab::populateThumbnails() {
         thumbGenToken_->store(thumbGen_, std::memory_order_relaxed);
     }
     requestedThumbs_.clear();
+    thumbLruOrder_.clear();
+    thumbCacheBytes_ = 0;
     thumbs_->setViewportMarker(-1, QRectF());
     thumbs_->blockSignals(true);
     thumbs_->clear();
@@ -1624,7 +1625,38 @@ void ReaderTab::applyThumbnail(int gen, int page, const QImage& image) {
         return;
     }
     if (auto* item = thumbs_->item(page)) {
+        const QImage prevImg = item->data(Qt::UserRole).value<QImage>();
+        if (!prevImg.isNull()) {
+            thumbCacheBytes_ = std::max<qint64>(0, thumbCacheBytes_ - prevImg.sizeInBytes());
+        }
         item->setData(Qt::UserRole, image);
+        thumbCacheBytes_ += image.sizeInBytes();
+        thumbLruOrder_.removeAll(page);
+        thumbLruOrder_.append(page);
+
+        if (thumbCacheBytes_ > kMaxThumbCacheBytes) {
+            const QRect vp = thumbs_->viewport() ? thumbs_->viewport()->rect() : QRect();
+            int i = 0;
+            while (thumbCacheBytes_ > kMaxThumbCacheBytes && i < thumbLruOrder_.size() - 1) {
+                const int cand = thumbLruOrder_[i];
+                QListWidgetItem* cit = thumbs_->item(cand);
+                if (!cit) {
+                    thumbLruOrder_.removeAt(i);
+                    continue;
+                }
+                if (!vp.isEmpty() && thumbs_->visualItemRect(cit).intersects(vp)) {
+                    ++i;
+                    continue;
+                }
+                const QImage oldImg = cit->data(Qt::UserRole).value<QImage>();
+                if (!oldImg.isNull()) {
+                    thumbCacheBytes_ = std::max<qint64>(0, thumbCacheBytes_ - oldImg.sizeInBytes());
+                }
+                cit->setData(Qt::UserRole, QVariant());
+                requestedThumbs_.remove(cand);
+                thumbLruOrder_.removeAt(i);
+            }
+        }
         thumbs_->viewport()->update(thumbs_->visualItemRect(item));
     }
 }
@@ -2166,7 +2198,11 @@ bool ReaderTab::applyReaderAnnotationOp(const QJsonObject& op, const QString& su
     applyViewState(savedPos);
     annotHistory_ = nextOps;
     annotCursor_ = static_cast<int>(annotHistory_.size());
+    const QString prevWorking = annotWorkingPdf_;
     annotWorkingPdf_ = outPdf;
+    if (!prevWorking.isEmpty() && prevWorking != annotSourceCopy_ && prevWorking != annotWorkingPdf_) {
+        QFile::remove(prevWorking);
+    }
     if (annotSidecarMode_) {
         QString sidecarErr;
         if (saveAnnotationSidecar(&sidecarErr)) {
@@ -2212,7 +2248,11 @@ bool ReaderTab::undoReaderAnnotation() {
     if (!reloadEditedPdf(targetPdf, -1, &reloadErr)) return false;
     applyViewState(savedPos);
     annotCursor_ = nextCursor;
+    const QString prevWorking = annotWorkingPdf_;
     annotWorkingPdf_ = targetPdf;
+    if (!prevWorking.isEmpty() && prevWorking != annotSourceCopy_ && prevWorking != annotWorkingPdf_) {
+        QFile::remove(prevWorking);
+    }
     if (annotSidecarMode_) {
         QString sidecarErr;
         if (saveAnnotationSidecar(&sidecarErr)) {
@@ -2253,7 +2293,11 @@ bool ReaderTab::redoReaderAnnotation() {
     if (!reloadEditedPdf(targetPdf, -1, &reloadErr)) return false;
     applyViewState(savedPos);
     annotCursor_ = nextCursor;
+    const QString prevWorking = annotWorkingPdf_;
     annotWorkingPdf_ = targetPdf;
+    if (!prevWorking.isEmpty() && prevWorking != annotSourceCopy_ && prevWorking != annotWorkingPdf_) {
+        QFile::remove(prevWorking);
+    }
     if (annotSidecarMode_) {
         QString sidecarErr;
         if (saveAnnotationSidecar(&sidecarErr)) {
@@ -2428,13 +2472,65 @@ void ReaderTab::onOutlineContextMenu(const QPoint& pos) {
             });
             applyInPlaceEdit(ops, trKo("책갈피 이름을 변경했습니다."), false);
         });
-        QAction* upAct = menu.addAction(trKo("위로 이동"));
-        upAct->setEnabled(idx > 0);
-        connect(upAct, &QAction::triggered, this, [this, idx, totalCount]() {
+        QTreeWidgetItem* parent = item->parent();
+        const int siblingCount = parent ? parent->childCount() : outlineTree_->topLevelItemCount();
+        const int siblingIdx = parent ? parent->indexOfChild(item) : outlineTree_->indexOfTopLevelItem(item);
+
+        auto buildSwapSubtreeOrder = [&](int dir) -> QJsonArray {
+            QVector<QPair<int, int>> flat;
+            std::function<void(QTreeWidgetItem*)> collect = [&](QTreeWidgetItem* node) {
+                if (!node || node->isDisabled() || !node->data(0, Qt::UserRole + 1).isValid()) return;
+                const int lvl = std::max(1, node->data(0, Qt::UserRole + 2).toInt());
+                flat.append({lvl, node->data(0, Qt::UserRole + 1).toInt()});
+                for (int c = 0; c < node->childCount(); ++c) {
+                    collect(node->child(c));
+                }
+            };
+            for (int i = 0; i < outlineTree_->topLevelItemCount(); ++i) {
+                collect(outlineTree_->topLevelItem(i));
+            }
+            auto subtreeRange = [&](QTreeWidgetItem* node) -> QPair<int, int> {
+                const int targetIdx = node->data(0, Qt::UserRole + 1).toInt();
+                int start = -1;
+                for (int i = 0; i < flat.size(); ++i) {
+                    if (flat[i].second == targetIdx) {
+                        start = i;
+                        break;
+                    }
+                }
+                if (start < 0) return {-1, -1};
+                const int lvl = flat[start].first;
+                int end = start + 1;
+                while (end < flat.size() && flat[end].first > lvl) ++end;
+                return {start, end};
+            };
+            QTreeWidgetItem* other = parent
+                                         ? parent->child(siblingIdx + dir)
+                                         : outlineTree_->topLevelItem(siblingIdx + dir);
+            if (!other) return {};
+            QTreeWidgetItem* firstNode = (dir < 0) ? other : item;
+            QTreeWidgetItem* secondNode = (dir < 0) ? item : other;
+            const auto r1 = subtreeRange(firstNode);
+            const auto r2 = subtreeRange(secondNode);
+            if (r1.first < 0 || r2.first < 0 || r1.second != r2.first) return {};
+            QVector<QPair<int, int>> nextFlat;
+            nextFlat.reserve(flat.size());
+            for (int i = 0; i < r1.first; ++i) nextFlat.append(flat[i]);
+            for (int i = r2.first; i < r2.second; ++i) nextFlat.append(flat[i]);
+            for (int i = r1.first; i < r1.second; ++i) nextFlat.append(flat[i]);
+            for (int i = r2.second; i < flat.size(); ++i) nextFlat.append(flat[i]);
             QJsonArray order;
-            for (int i = 0; i < totalCount; ++i) order.append(i);
-            order[idx - 1] = idx;
-            order[idx] = idx - 1;
+            for (const auto& p : nextFlat) {
+                order.append(QJsonArray{p.first, p.second});
+            }
+            return order;
+        };
+
+        QAction* upAct = menu.addAction(trKo("위로 이동"));
+        upAct->setEnabled(siblingIdx > 0);
+        connect(upAct, &QAction::triggered, this, [this, buildSwapSubtreeOrder]() {
+            const QJsonArray order = buildSwapSubtreeOrder(-1);
+            if (order.isEmpty()) return;
             QJsonArray ops;
             ops.append(QJsonObject{
                 {QStringLiteral("action"), QStringLiteral("reorder_bookmarks")},
@@ -2443,12 +2539,10 @@ void ReaderTab::onOutlineContextMenu(const QPoint& pos) {
             applyInPlaceEdit(ops, trKo("책갈피 순서를 변경했습니다."), false);
         });
         QAction* downAct = menu.addAction(trKo("아래로 이동"));
-        downAct->setEnabled(idx + 1 < totalCount);
-        connect(downAct, &QAction::triggered, this, [this, idx, totalCount]() {
-            QJsonArray order;
-            for (int i = 0; i < totalCount; ++i) order.append(i);
-            order[idx] = idx + 1;
-            order[idx + 1] = idx;
+        downAct->setEnabled(siblingIdx >= 0 && siblingIdx + 1 < siblingCount);
+        connect(downAct, &QAction::triggered, this, [this, buildSwapSubtreeOrder]() {
+            const QJsonArray order = buildSwapSubtreeOrder(1);
+            if (order.isEmpty()) return;
             QJsonArray ops;
             ops.append(QJsonObject{
                 {QStringLiteral("action"), QStringLiteral("reorder_bookmarks")},
@@ -2565,7 +2659,27 @@ void ReaderTab::reloadFromDiskPreservingView() {
                 }
             }
         }
+        const int pc = canvas_->pageCount();
+        if (pc > 0) {
+            QVector<int> cleaned;
+            for (int hp : navHistory_) {
+                const int cp = std::clamp(hp, 0, pc - 1);
+                if (cleaned.isEmpty() || cleaned.last() != cp) {
+                    cleaned.append(cp);
+                }
+            }
+            navHistory_ = cleaned;
+            navHistoryIdx_ = navHistory_.isEmpty()
+                                 ? -1
+                                 : std::clamp(navHistoryIdx_, 0, static_cast<int>(navHistory_.size()) - 1);
+        } else {
+            navHistory_.clear();
+            navHistoryIdx_ = -1;
+        }
         applyViewState(pos);
+        if (isSearchOpen() && !lastSearchedQuery_.isEmpty()) {
+            runSearch();
+        }
         emit tabUpdated();
     }
 }
@@ -2691,7 +2805,8 @@ void ReaderTab::applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>
         canvas_->setSearchHighlights({}, -1);
         if (searchOcrBanner_) {
             const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
-            searchOcrBanner_->setVisible(likelyScanned && !isHwpx_ && !ro);
+            const bool editable = editRestrictionReason_.isEmpty() && !isPdfAProtected();
+            searchOcrBanner_->setVisible(likelyScanned && !isHwpx_ && !ro && editable);
         }
         applySearchThumbnailFilter();
         return;

@@ -491,6 +491,192 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("QTimer", sync_block)
         self.assertNotIn("proc.waitForFinished(timeoutMs)", sync_block)
 
+    def test_p1_group_a_save_options_inline_ocr_objects_forms_sig_and_hwpx(self):
+        tools_h = (ROOT / "native" / "qt_shell" / "src" / "pdf_tools_dialogs.h").read_text(encoding="utf-8")
+        ed_h = (ROOT / "native" / "qt_shell" / "src" / "native_editor.h").read_text(encoding="utf-8")
+        ed_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        ocr_cpp = (ROOT / "native" / "qt_shell" / "src" / "ocr_dialog.cpp").read_text(encoding="utf-8")
+        org_h = (ROOT / "native" / "qt_shell" / "src" / "page_organizer_dialog.h").read_text(encoding="utf-8")
+        form_cpp = (ROOT / "native" / "qt_shell" / "src" / "form_popup.cpp").read_text(encoding="utf-8")
+        sig_cpp = (ROOT / "native" / "qt_shell" / "src" / "signature_dialog.cpp").read_text(encoding="utf-8")
+        hwpx_cpp = (ROOT / "native" / "qt_shell" / "src" / "hwpx_editor_dialog.cpp").read_text(encoding="utf-8")
+
+        # 1. Save options illustrator_compatible + overwrite guards.
+        self.assertIn('req.insert(QStringLiteral("illustrator_compatible"), rmAi->isChecked());', tools_h)
+        self.assertIn("isSameFilePath(dest, basePath)", tools_h)
+
+        # 2. Editor inline tracking, batch OCR, objects, saveAs, busy guards, deferred close.
+        self.assertIn("bool requestClose(bool deferCleanup = false);", ed_h)
+        self.assertIn("void finalizeClose();", ed_h)
+        self.assertIn("inlineInitialSize", ed_cpp)
+        self.assertIn("inlineInitialColor", ed_cpp)
+        self.assertIn("inlineColorModified", ed_cpp)
+        ocr_idx = ed_cpp.index("fullOcrAct = new QAction")
+        self.assertIn('"batch"', ed_cpp[ocr_idx:ocr_idx + 800])
+        save_as_idx = ed_cpp.index("void saveAs()")
+        save_as_block = ed_cpp[save_as_idx:save_as_idx + 1200]
+        self.assertNotIn("dirty = false;", save_as_block)
+        self.assertNotIn("QFile::remove(recoveryPath);", save_as_block)
+        self.assertIn("if (busy) return;", ed_cpp[ed_cpp.index("void applySingleOp("):ed_cpp.index("void applySingleOp(") + 200])
+        self.assertIn("if (busy) return;", ed_cpp[ed_cpp.index("void applyBatchFromSource("):ed_cpp.index("void applyBatchFromSource(") + 200])
+        self.assertIn("if (busy) return;", ed_cpp[ed_cpp.index("void jumpToCursor("):ed_cpp.index("void jumpToCursor(") + 200])
+        self.assertIn("if (busy) return;", save_as_block[:150])
+        self.assertIn("if (busy) return;", ed_cpp[ed_cpp.index("void refreshEditorObjects()"):ed_cpp.index("void refreshEditorObjects()") + 200])
+        add_rect_idx = ed_cpp.index("addRectObjAct = new QAction")
+        self.assertIn("refreshEditorObjects();", ed_cpp[add_rect_idx:add_rect_idx + 1400])
+        arr_idx = canvas_cpp.index("editOverlayMode_ == EditOverlayMode::ArrangeObjects && pageIdx")
+        self.assertIn("currentPage_ = pageIdx;", canvas_cpp[arr_idx:arr_idx + 600])
+        close_idx = mw_cpp.index("void MainWindow::closeEvent(")
+        close_block = mw_cpp[close_idx:close_idx + 2800]
+        self.assertIn("requestClose(true)", close_block)
+        self.assertIn("finalizeClose()", close_block)
+
+        # 3. OCR dialog pre-check, shared_ptr buffers, stderr capture, finished kill guard.
+        self.assertIn('"edit_restriction"', ocr_cpp)
+        self.assertNotIn("new QByteArray()", ocr_cpp)
+        self.assertNotIn("new QJsonArray()", ocr_cpp)
+        self.assertIn("readyReadStandardError", ocr_cpp)
+        self.assertIn("QDialog::finished", ocr_cpp)
+
+        # 4. Page organizer saveAs overwrite guard and unsaved close confirm.
+        self.assertIn("isSameFilePath(dest, sourceCopy)", org_h)
+        self.assertIn("저장하지 않은 변경 사항이 있습니다.", org_h)
+
+        # 5. Form popup multiselect, editable combo commit, multiline maxLen, hide before commit.
+        self.assertIn("QAbstractItemView::MultiSelection", form_cpp)
+        self.assertIn('"values"', form_cpp)
+        self.assertIn("safePopup->hide();", form_cpp)
+        self.assertIn("widget.maxLen", form_cpp[form_cpp.index("widget.multiline"):form_cpp.index("widget.multiline") + 1600])
+        combo_idx = form_cpp.index('widget.type == QLatin1String("combobox")')
+        self.assertIn("onCloseCommit", form_cpp[combo_idx:combo_idx + 1700])
+
+        # 6. Signature pad stroke and image pick clear library selection.
+        self.assertIn("onStrokeStarted", sig_cpp)
+        self.assertIn("clearLibrarySelection()", sig_cpp)
+
+        # 7. HWPX memo list selection restore, dynamic tab count, and dirty close confirm.
+        self.assertIn("updateMemoTabTitle()", hwpx_cpp)
+        self.assertIn("저장하지 않은 변경 사항이 있습니다.", hwpx_cpp)
+
+    def test_p1_group_b_reader_canvas_rotation_zoom_bookmarks_and_memory(self):
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        reader_h = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.h").read_text(encoding="utf-8")
+        reader_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+
+        # 1. main_window: Esc cancels overlays/note placement, PageUp/Down not WindowShortcut,
+        # Ctrl+Tab exits presentation, annotManagerAct_ readable on read-only/PDF-A.
+        esc_idx = mw_cpp.index("escShortcut_ = new QShortcut")
+        esc_block = mw_cpp[esc_idx:esc_idx + 1200]
+        self.assertIn("editOverlayMode()", esc_block)
+        self.assertIn("isNotePlacementMode()", esc_block)
+        self.assertNotIn("nextAct_->setShortcut(QKeySequence(Qt::Key_PageDown));", mw_cpp)
+        self.assertNotIn("prevAct_->setShortcut(QKeySequence(Qt::Key_PageUp));", mw_cpp)
+        tab_sc_idx = mw_cpp.index("nextTabSc = new QShortcut")
+        self.assertIn("presentationActive_", mw_cpp[tab_sc_idx:tab_sc_idx + 900])
+        self.assertIn("annotManagerAct_->setEnabled(hasDoc && tab && !tab->isHwpx());", mw_cpp)
+
+        # 2. dx12_canvas: signals, focusOutEvent, wheel accum, two-page tie, setZoom layout anchor,
+        # scroll emits viewportFractionChanged, snap guide endpoints, union reading order, prefetch scale 1.0.
+        self.assertIn("void viewRotationChanged(int degrees);", canvas_h)
+        self.assertIn("void focusOutEvent(QFocusEvent* event) override;", canvas_h)
+        self.assertIn("singlePageWheelAccum_", canvas_h)
+        self.assertIn("twoPageMode_ && r.index == currentPage_", canvas_cpp)
+        zoom_idx = canvas_cpp.index("void Dx12Canvas::setZoom(")
+        self.assertIn("computeLayout()", canvas_cpp[zoom_idx:zoom_idx + 1400])
+        scrolly_idx = canvas_cpp.index("void Dx12Canvas::setScrollY(")
+        self.assertIn("viewportFractionChanged", canvas_cpp[scrolly_idx:scrolly_idx + 450])
+        self.assertIn("void Dx12Canvas::focusOutEvent(", canvas_cpp)
+        self.assertIn("std::abs(singlePageWheelAccum_) >= 120.0", canvas_cpp)
+        self.assertIn("emit viewRotationChanged(viewRotation_);", canvas_cpp)
+        snap_idx = canvas_cpp.index("for (const auto& g : snapGuides_)")
+        self.assertIn("std::min(p0.x(), p1.x())", canvas_cpp[snap_idx:snap_idx + 700])
+        ro_idx = canvas_cpp.index("void Dx12Canvas::copyReadingOrderSelection()")
+        self.assertIn("selUnion", canvas_cpp[ro_idx:ro_idx + 1200])
+        self.assertIn("requestGpuPage(primary + 1, 1.0, false);", canvas_cpp)
+
+        # 3. reader_tab: rotation sync, unrotated thumb hit boxes, sibling subtree swap,
+        # single hwpx watcher, thumb LRU 48MB cap, old annot cleanup, reload search/history,
+        # OCR banner checks editRestrictionReason/isPdfAProtected, hwpx applyViewState.
+        self.assertIn("kMaxThumbCacheBytes", reader_h)
+        self.assertIn("thumbLruOrder_", reader_h)
+        self.assertIn("thumbCacheBytes_", reader_h)
+        self.assertIn("viewRotationChanged", reader_cpp)
+        self.assertIn("if (!hwpxWatcher_)", reader_cpp)
+        self.assertIn("removePaths(hwpxWatcher_->files())", reader_cpp)
+        self.assertIn("prevWorking", reader_cpp)
+        self.assertIn("siblingIdx", reader_cpp)
+        self.assertIn("subtreeRange", reader_cpp)
+        self.assertIn("isPdfAProtected()", reader_cpp[reader_cpp.index("if (searchOcrBanner_) {"):reader_cpp.index("if (searchOcrBanner_) {") + 350])
+        reload_idx = reader_cpp.index("void ReaderTab::reloadFromDiskPreservingView()")
+        self.assertIn("navHistory_", reader_cpp[reload_idx:reload_idx + 4200])
+        self.assertIn("runSearch();", reader_cpp[reload_idx:reload_idx + 4200])
+        av_idx = reader_cpp.index("void ReaderTab::applyViewState(")
+        self.assertIn("hwpxSavedView_", reader_cpp[av_idx:av_idx + 350])
+
+    def test_p1_group_c_shell_updater_settings_i18n_ipc_home_workers_and_embedded(self):
+        i18n_h = (ROOT / "native" / "qt_shell" / "src" / "i18n.h").read_text(encoding="utf-8")
+        settings_cpp = (ROOT / "native" / "qt_shell" / "src" / "settings_store.cpp").read_text(encoding="utf-8")
+        updater_cpp = (ROOT / "native" / "qt_shell" / "src" / "updater.cpp").read_text(encoding="utf-8")
+        dialogs_cpp = (ROOT / "native" / "qt_shell" / "src" / "app_dialogs.cpp").read_text(encoding="utf-8")
+        home_h = (ROOT / "native" / "qt_shell" / "src" / "home_page.h").read_text(encoding="utf-8")
+        home_cpp = (ROOT / "native" / "qt_shell" / "src" / "home_page.cpp").read_text(encoding="utf-8")
+        main_cpp = (ROOT / "native" / "qt_shell" / "src" / "main.cpp").read_text(encoding="utf-8")
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        reader_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        raster_cpp = (ROOT / "native" / "qt_shell" / "src" / "raster_pool.cpp").read_text(encoding="utf-8")
+        scene_cpp = (ROOT / "native" / "qt_shell" / "src" / "scene_service.cpp").read_text(encoding="utf-8")
+
+        # 1. OCR worker i18n lookup includes parent _internal and 4-level parent.
+        self.assertIn("../_internal/pdfeditor/catalogs/leaflet_en.qm", i18n_h)
+        self.assertIn("../../../../pdfeditor/catalogs/leaflet_en.qm", i18n_h)
+
+        # 2. Settings, updater language, disk cache 256/512, Preferences label, home cache prune.
+        self.assertIn("HKEY_CURRENT_USER\\\\Software\\\\sPDF", settings_cpp)
+        self.assertIn("HKEY_LOCAL_MACHINE\\\\Software\\\\sPDF", settings_cpp)
+        self.assertIn("v == 256 || v == 512", settings_cpp)
+        upd_idx = updater_cpp.index("QString resolveEffectiveUpdateLanguage(")
+        upd_block = updater_cpp[upd_idx:upd_idx + 700]
+        self.assertIn("SPDF_UI_LANGUAGE", upd_block)
+        self.assertNotIn(".spdf.json", upd_block)
+        self.assertIn('perfForm->addRow(trKo("디스크 캐시"), diskCacheCombo);', dialogs_cpp)
+        self.assertIn("pruneHomePreviewCache", home_cpp)
+
+        # 3. Updater multi-process & interactive cancel safety.
+        self.assertIn("hasOtherLeafletProcess()", mw_cpp)
+        self.assertIn("confirmUnsavedBeforeClosing()", mw_h)
+        upd_dlg_idx = mw_cpp.index("void MainWindow::presentUpdateDialog(")
+        upd_dlg_block = mw_cpp[upd_dlg_idx:upd_dlg_idx + 1400]
+        self.assertIn("confirmUnsavedBeforeClosing()", upd_dlg_block[:upd_dlg_block.index("launchInteractiveInstaller")])
+
+        # 4. Single-instance IPC, CLI multi-file & Unicode, AUMID ordering, tab drag widget & detach.
+        self.assertIn("initialPdfs", main_cpp)
+        self.assertIn("tryForwardToExistingInstance(initialPdfs)", main_cpp)
+        self.assertNotIn('scanPdf = QString::fromLocal8Bit(argv[++i]);', main_cpp)
+        self.assertIn("recvBuf", mw_cpp)
+        self.assertIn("tabDragWidget_", mw_h)
+        self.assertIn("void onCloseTab(int index, bool recordClosed = true);", mw_h)
+        self.assertIn("onCloseTab(index, false);", mw_cpp)
+
+        # 5. Home favorite cache, async isEncrypted, invalidatePreview, embedded/read-only policy.
+        self.assertIn("favoriteKeys_", home_h)
+        self.assertIn("void invalidatePreview(const QString& path);", home_h)
+        self.assertIn("readOnlyMode", home_cpp)
+        self.assertIn("recentMenu_->menuAction()->setVisible(!embeddedMode_);", mw_cpp)
+        self.assertIn("favMenu_->menuAction()->setVisible(!embeddedMode_);", mw_cpp)
+
+        # 6. Worker pool / SceneService / searchThreadPool lifecycle.
+        pool_idx = reader_cpp.index("QThreadPool& searchThreadPool()")
+        self.assertIn("aboutToQuit", reader_cpp[pool_idx:pool_idx + 500])
+        self.assertIn('!qEnvironmentVariableIsSet("LEAFLET_MUPDF_DIR")', raster_cpp)
+        self.assertIn("readyReadStandardError", scene_cpp)
+        self.assertIn("payloadLen > static_cast<quint64>(blob.size() - kLfswHeaderBytes)", scene_cpp)
+        self.assertIn('QStringLiteral(".req")', scene_cpp[scene_cpp.index("void SceneService::cancelGeneration("):scene_cpp.index("void SceneService::cancelGeneration(") + 900])
+
 
 if __name__ == "__main__":
     unittest.main()

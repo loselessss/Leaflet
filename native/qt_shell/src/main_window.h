@@ -61,7 +61,10 @@ public:
 
     bool openDocument(const QString& path, const ReadingPosition* overrideView = nullptr);
     void startSingleInstanceServer(const QString& serverName);
-    void restoreStartupSession(const QString& initialPdf, bool restoreSessionTabs);
+    void restoreStartupSession(const QStringList& initialPdfs, bool restoreSessionTabs);
+    void restoreStartupSession(const QString& initialPdf, bool restoreSessionTabs) {
+        restoreStartupSession(initialPdf.isEmpty() ? QStringList{} : QStringList{initialPdf}, restoreSessionTabs);
+    }
     void scheduleAutoUpdateCheck();
     qint64 profileVideoUsage() const {
         return currentTab() ? currentTab()->canvas()->videoUsage() : -1;
@@ -95,7 +98,7 @@ protected:
 
 private slots:
     void onOpenDialog();
-    void onCloseTab(int index);
+    void onCloseTab(int index, bool recordClosed = true);
     void onCurrentTabChanged(int index);
     void onTabBarContextMenu(const QPoint& pos);
     void syncToolbar();
@@ -127,6 +130,7 @@ private:
     void showLicensesDialog();
     void checkForUpdates(bool silent);
     void presentUpdateDialog(const AvailableUpdate& update);
+    bool confirmUnsavedBeforeClosing();
     void applySceneDiskCacheSetting();
     void scheduleSessionSave();
     SessionState captureSessionState() const;
@@ -164,6 +168,7 @@ private:
     QVector<QPointer<EditorWindow>> editorWindows_;
     bool tabDragActive_ = false;
     int tabDragIndex_ = -1;
+    QPointer<ReaderTab> tabDragWidget_;
     QPoint tabDragStartPos_;
     QTimer sessionSaveTimer_;
     QLocalServer* singleInstanceServer_ = nullptr;

@@ -3319,6 +3319,12 @@ Open tabs will be restored on the next launch.</translation>
 Apply them to the document and close the Editor?</translation>
     </message>
     <message>
+      <source>저장하지 않은 변경 사항이 있습니다.
+변경 사항을 버리고 닫을까요?</source>
+      <translation>You have unsaved changes.
+Discard them and close?</translation>
+    </message>
+    <message>
       <source>미적용</source>
       <translation>Discard</translation>
     </message>

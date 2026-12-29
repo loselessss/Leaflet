@@ -6,6 +6,7 @@
 
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QEvent>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHash>
@@ -317,35 +318,19 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     memoSplit->setSizes({300, 500});
     memoLayout->addWidget(memoSplit, 1);
 
-    auto rebuildMemoList = [&]() {
-        memoList->blockSignals(true);
-        memoList->clear();
+    auto updateMemoTabTitle = [&]() {
+        int activeCount = 0;
         for (const auto& m : memos) {
-            const bool deleted = memoDeletes.contains(m.index);
-            const QString cur = memoEdits.contains(m.index) ? memoEdits.value(m.index) : m.text;
-            const QString prefix = deleted ? trKo("[삭제됨] ")
-                                           : (memoEdits.contains(m.index) ? QStringLiteral("* ") : QString());
-            auto* item = new QListWidgetItem(
-                prefix + QStringLiteral("%1: %2").arg(m.author.isEmpty() ? trKo("작성자 없음") : m.author,
-                                                      cur.left(50).replace(QLatin1Char('\n'), QLatin1Char(' '))));
-            item->setData(Qt::UserRole, m.index);
-            item->setData(Qt::UserRole + 1, false);
-            memoList->addItem(item);
+            if (!memoDeletes.contains(m.index)) ++activeCount;
         }
-        for (int i = 0; i < memoAdds.size(); ++i) {
-            const auto& ma = memoAdds[i];
-            auto* item = new QListWidgetItem(
-                trKo("[새 메모] %1: %2").arg(ma.author, ma.text.left(50).replace(QLatin1Char('\n'), QLatin1Char(' '))));
-            item->setData(Qt::UserRole, i);
-            item->setData(Qt::UserRole + 1, true);
-            memoList->addItem(item);
-        }
-        memoList->blockSignals(false);
+        activeCount += memoAdds.size();
+        tabs->setTabText(1, trKo("메모 (%1)").arg(activeCount));
     };
 
-    QObject::connect(memoList, &QListWidget::currentRowChanged, &dlg, [&]() {
+    auto syncMemoPanel = [&]() {
         auto* it = memoList->currentItem();
         if (!it) {
+            memoEdit->clear();
             memoEdit->setEnabled(false);
             applyMemoBtn->setEnabled(false);
             delMemoBtn->setEnabled(false);
@@ -370,7 +355,50 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
             delMemoBtn->setEnabled(m.editable);
             delMemoBtn->setText(deleted ? trKo("삭제 복구") : trKo("메모 삭제"));
         }
-    });
+    };
+
+    auto rebuildMemoList = [&]() {
+        const int prevRow = memoList->currentRow();
+        const bool hasPrev = (memoList->currentItem() != nullptr);
+        const bool prevIsNew = hasPrev && memoList->currentItem()->data(Qt::UserRole + 1).toBool();
+        const int prevIdx = hasPrev ? memoList->currentItem()->data(Qt::UserRole).toInt() : -1;
+        memoList->blockSignals(true);
+        memoList->clear();
+        int restoreRow = -1;
+        for (const auto& m : memos) {
+            const bool deleted = memoDeletes.contains(m.index);
+            const QString cur = memoEdits.contains(m.index) ? memoEdits.value(m.index) : m.text;
+            const QString prefix = deleted ? trKo("[삭제됨] ")
+                                           : (memoEdits.contains(m.index) ? QStringLiteral("* ") : QString());
+            auto* item = new QListWidgetItem(
+                prefix + QStringLiteral("%1: %2").arg(m.author.isEmpty() ? trKo("작성자 없음") : m.author,
+                                                      cur.left(50).replace(QLatin1Char('\n'), QLatin1Char(' '))));
+            item->setData(Qt::UserRole, m.index);
+            item->setData(Qt::UserRole + 1, false);
+            memoList->addItem(item);
+            if (hasPrev && !prevIsNew && m.index == prevIdx) restoreRow = memoList->count() - 1;
+        }
+        for (int i = 0; i < memoAdds.size(); ++i) {
+            const auto& ma = memoAdds[i];
+            auto* item = new QListWidgetItem(
+                trKo("[새 메모] %1: %2").arg(ma.author, ma.text.left(50).replace(QLatin1Char('\n'), QLatin1Char(' '))));
+            item->setData(Qt::UserRole, i);
+            item->setData(Qt::UserRole + 1, true);
+            memoList->addItem(item);
+            if (hasPrev && prevIsNew && i == prevIdx) restoreRow = memoList->count() - 1;
+        }
+        if (restoreRow < 0 && prevRow >= 0 && memoList->count() > 0) {
+            restoreRow = std::min(prevRow, memoList->count() - 1);
+        }
+        if (restoreRow >= 0) {
+            memoList->setCurrentRow(restoreRow);
+        }
+        memoList->blockSignals(false);
+        syncMemoPanel();
+        updateMemoTabTitle();
+    };
+
+    QObject::connect(memoList, &QListWidget::currentRowChanged, &dlg, [&](int) { syncMemoPanel(); });
 
     auto commitCurrentMemo = [&]() {
         auto* it = memoList->currentItem();
@@ -458,7 +486,53 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     root->addLayout(footer);
 
     bool saved = false;
-    QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto hasUnsavedEdits = [&]() -> bool {
+        if (saved) return false;
+        if (!textEdits.isEmpty() || !memoEdits.isEmpty() || !memoDeletes.isEmpty() || !memoAdds.isEmpty()) {
+            return true;
+        }
+        const int rIdx = currentRunIdx();
+        if (rIdx >= 0 && rIdx < runs.size() && runEdit->isEnabled() && runEdit->text() != runs[rIdx].text) {
+            return true;
+        }
+        if (auto* it = memoList->currentItem(); it && memoEdit->isEnabled()) {
+            const bool isNew = it->data(Qt::UserRole + 1).toBool();
+            const int mIdx = it->data(Qt::UserRole).toInt();
+            if (isNew && mIdx >= 0 && mIdx < memoAdds.size() && memoEdit->toPlainText() != memoAdds[mIdx].text) {
+                return true;
+            }
+            if (!isNew && mIdx >= 0 && mIdx < memos.size() && memoEdit->toPlainText() != memos[mIdx].text) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto confirmDiscardClose = [&]() -> bool {
+        if (!hasUnsavedEdits()) return true;
+        return QMessageBox::question(
+                   &dlg,
+                   trKo("HWPX 편집"),
+                   trKo("저장하지 않은 변경 사항이 있습니다.\n변경 사항을 버리고 닫을까요?"),
+                   QMessageBox::Yes | QMessageBox::No,
+                   QMessageBox::No) == QMessageBox::Yes;
+    };
+    struct HwpxCloseGuard : public QObject {
+        std::function<bool()> allowClose;
+        explicit HwpxCloseGuard(QObject* p, std::function<bool()> fn) : QObject(p), allowClose(std::move(fn)) {}
+        bool eventFilter(QObject*, QEvent* ev) override {
+            if (ev->type() == QEvent::Close && allowClose && !allowClose()) {
+                ev->ignore();
+                return true;
+            }
+            return false;
+        }
+    };
+    dlg.installEventFilter(new HwpxCloseGuard(&dlg, confirmDiscardClose));
+    QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, [&]() {
+        if (confirmDiscardClose()) {
+            dlg.reject();
+        }
+    });
     QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, [&]() {
         if (!commitCurrentRun()) return;
         commitCurrentMemo();

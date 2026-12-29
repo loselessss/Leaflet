@@ -106,10 +106,19 @@ QImage copyContiguousBgra(const QByteArray& raw, int w, int h) {
 
 int runRasterWorker(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
-    const QString packagedBin = QCoreApplication::applicationDirPath() + QStringLiteral("/_internal/native");
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString packagedBin = appDir + QStringLiteral("/_internal/native");
     if (QFileInfo::exists(packagedBin + QStringLiteral("/spdf_d2d_renderer.dll"))) {
-        qputenv("LEAFLET_NATIVE_BIN", packagedBin.toUtf8());
-        qputenv("LEAFLET_MUPDF_DIR", (QCoreApplication::applicationDirPath() + QStringLiteral("/_internal/pymupdf")).toUtf8());
+        if (!qEnvironmentVariableIsSet("LEAFLET_NATIVE_BIN")) {
+            qputenv("LEAFLET_NATIVE_BIN", packagedBin.toUtf8());
+        }
+        if (!qEnvironmentVariableIsSet("LEAFLET_MUPDF_DIR")) {
+            if (QFileInfo::exists(appDir + QStringLiteral("/mupdfcpp64.dll"))) {
+                qputenv("LEAFLET_MUPDF_DIR", appDir.toUtf8());
+            } else if (QFileInfo::exists(appDir + QStringLiteral("/_internal/pymupdf/mupdfcpp64.dll"))) {
+                qputenv("LEAFLET_MUPDF_DIR", (appDir + QStringLiteral("/_internal/pymupdf")).toUtf8());
+            }
+        }
     }
 
     auto& bridge = PdfBridge::instance();

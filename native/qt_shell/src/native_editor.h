@@ -34,7 +34,8 @@ public:
     bool isDirty() const;
     void applyTheme(bool dark, bool docNight);
     void setCpuMode(bool cpu);
-    bool requestClose();
+    bool requestClose(bool deferCleanup = false);
+    void finalizeClose();
 
 protected:
     void showEvent(QShowEvent* event) override;

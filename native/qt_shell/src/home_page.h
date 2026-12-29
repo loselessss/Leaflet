@@ -40,6 +40,7 @@ public:
     void setWindowMinimized(bool minimized);
 
     PreviewEntry lookupPreview(const QString& path) const;
+    void invalidatePreview(const QString& path);
     bool isFavoritePath(const QString& path) const;
     void onPreviewReady(const QString& key, PreviewStatus status, const QImage& image);
 
@@ -81,4 +82,5 @@ private:
     QTimer layoutTimer_;
     QTimer previewTimer_;
     QHash<QString, PreviewEntry> previews_;
+    QSet<QString> favoriteKeys_;
 };

@@ -38,6 +38,7 @@ protected:
     void closeEvent(QCloseEvent* event) override {
         if (!committed && !cancelled && onCloseCommit) {
             committed = true;
+            hide();
             onCloseCommit();
         }
         QFrame::closeEvent(event);
@@ -172,6 +173,7 @@ void showFormFieldPopup(
     auto finishCommit = [safePopup, widget, onCommit](const QString& newVal, bool onlyIfChanged) {
         if (!safePopup) return;
         safePopup->committed = true;
+        safePopup->hide();
         if (!onlyIfChanged || newVal != widget.value) {
             onCommit(buildFieldOp(widget, newVal));
         }
@@ -191,6 +193,21 @@ void showFormFieldPopup(
         targetH = std::clamp(globalRect.height() + 56, 130, 300);
         auto* edit = new QPlainTextEdit(popup);
         edit->setPlainText(widget.value);
+        if (widget.maxLen > 0) {
+            const int maxLen = widget.maxLen;
+            QObject::connect(edit, &QPlainTextEdit::textChanged, popup, [edit, maxLen]() {
+                const QString cur = edit->toPlainText();
+                if (cur.size() > maxLen) {
+                    const int pos = std::min(edit->textCursor().position(), maxLen);
+                    edit->blockSignals(true);
+                    edit->setPlainText(cur.left(maxLen));
+                    QTextCursor tc = edit->textCursor();
+                    tc.setPosition(pos);
+                    edit->setTextCursor(tc);
+                    edit->blockSignals(false);
+                }
+            });
+        }
         layout->addWidget(edit, 1);
 
         auto* footer = new QHBoxLayout();
@@ -261,6 +278,12 @@ void showFormFieldPopup(
             QObject::connect(combo->lineEdit(), &QLineEdit::returnPressed, popup, [combo, finishCommit]() {
                 finishCommit(combo->currentText(), false);
             });
+            popup->onCloseCommit = [combo, widget, onCommit]() {
+                const QString val = combo->currentText();
+                if (val != widget.value) {
+                    onCommit(buildFieldOp(widget, val));
+                }
+            };
         }
 
         popup->resize(targetW, targetH);
@@ -276,6 +299,57 @@ void showFormFieldPopup(
     if (widget.type == QLatin1String("listbox")) {
         auto* list = new QListWidget(popup);
         list->addItems(widget.options);
+        if (widget.multiselect) {
+            list->setSelectionMode(QAbstractItemView::MultiSelection);
+            const QStringList selectedVals = widget.value.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            for (int i = 0; i < widget.options.size(); ++i) {
+                const QString exp = (i < widget.exportOptions.size()) ? widget.exportOptions[i] : widget.options[i];
+                if (selectedVals.contains(widget.options[i]) || selectedVals.contains(exp) ||
+                    widget.options[i] == widget.value || exp == widget.value) {
+                    list->item(i)->setSelected(true);
+                }
+            }
+            layout->addWidget(list, 1);
+            auto* footer = new QHBoxLayout();
+            footer->setSpacing(6);
+            auto* okBtn = new QPushButton(trKo("적용"), popup);
+            okBtn->setProperty("accent", true);
+            auto* cancelBtn = new QPushButton(trKo("취소"), popup);
+            footer->addStretch(1);
+            footer->addWidget(cancelBtn);
+            footer->addWidget(okBtn);
+            layout->addLayout(footer);
+            targetH = std::clamp(static_cast<int>(widget.options.size()) * 24 + 76, 120, 260);
+
+            auto* filter = new PopupKeyFilter(list);
+            filter->onCancel = cancelPopup;
+            list->installEventFilter(filter);
+
+            QObject::connect(cancelBtn, &QPushButton::clicked, popup, cancelPopup);
+            QObject::connect(okBtn, &QPushButton::clicked, popup, [safePopup, list, widget, onCommit]() {
+                if (!safePopup) return;
+                QJsonArray vals;
+                for (int i = 0; i < list->count(); ++i) {
+                    if (!list->item(i)->isSelected()) continue;
+                    QString v = list->item(i)->text();
+                    if (i < widget.exportOptions.size() && !widget.exportOptions[i].isEmpty()) {
+                        v = widget.exportOptions[i];
+                    }
+                    vals.append(v);
+                }
+                safePopup->committed = true;
+                safePopup->hide();
+                QJsonObject op = buildFieldOp(widget, QString());
+                op.insert(QStringLiteral("values"), vals);
+                onCommit(op);
+                safePopup->close();
+            });
+            popup->resize(targetW, targetH);
+            popup->move(clampPopupPosition(globalRect, popup->size(), parent));
+            popup->show();
+            list->setFocus(Qt::PopupFocusReason);
+            return;
+        }
         for (int i = 0; i < widget.options.size(); ++i) {
             const QString exp = (i < widget.exportOptions.size()) ? widget.exportOptions[i] : widget.options[i];
             if (widget.options[i] == widget.value || exp == widget.value) {

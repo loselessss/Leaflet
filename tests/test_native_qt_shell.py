@@ -975,7 +975,7 @@ class NativeQtShellTests(unittest.TestCase):
         self.assertIn("LFEC\\x01\\0\\0\\0", win_rs)
         self.assertNotIn("if (wasEncrypted) {\n        canvas_->setCpuMode(true);", main_cpp.replace("\r\n", "\n"))
         self.assertIn("if (PdfBridge::instance().isEncrypted(renderPdfPath_))", main_cpp)
-        self.assertIn("const bool encrypted = PdfBridge::instance().isEncrypted(p);", home_cpp)
+        self.assertIn("if (!image.isNull() && !cacheFile.isEmpty() && !PdfBridge::instance().isEncrypted(p))", home_cpp)
 
         if not QT_SHELL_EXE.is_file():
             self.skipTest("leaflet-qt.exe not built")

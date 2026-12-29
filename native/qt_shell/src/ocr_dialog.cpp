@@ -223,6 +223,20 @@ bool showFullOcrDialog(
     const std::function<void(const QJsonArray& ocrOps)>& onApplyOcrOps,
     const QString& displayFileName) {
     if (pdfPath.isEmpty() || pageCount <= 0) return false;
+    if (!onApplyOcrOps) {
+        QJsonObject infoReply;
+        QString infoErr;
+        if (runEditorWorkerSync(parent, QJsonObject{
+                {QStringLiteral("tool"), QStringLiteral("inspect_pdfa")},
+                {QStringLiteral("source"), pdfPath},
+            }, &infoReply, &infoErr)) {
+            const QString restriction = infoReply.value(QStringLiteral("edit_restriction")).toString();
+            if (!restriction.isEmpty()) {
+                QMessageBox::warning(parent, trKo("문서 OCR"), restriction);
+                return false;
+            }
+        }
+    }
 
     const bool darkTheme = qApp && qApp->palette().color(QPalette::Window).lightness() < 128;
     const QString docFileName = displayFileName.isEmpty() ? QFileInfo(pdfPath).fileName() : displayFileName;
@@ -692,8 +706,13 @@ bool showFullOcrDialog(
         proc = new QProcess(&dialog);
         if (!workDir.isEmpty()) proc->setWorkingDirectory(workDir);
 
-        auto* lineBuf = new QByteArray();
-        auto* ocrOps = new QJsonArray();
+        auto lineBuf = std::make_shared<QByteArray>();
+        auto errBuf = std::make_shared<QByteArray>();
+        auto ocrOps = std::make_shared<QJsonArray>();
+
+        QObject::connect(proc, &QProcess::readyReadStandardError, &dialog, [proc, errBuf]() {
+            if (proc) errBuf->append(proc->readAllStandardError());
+        });
 
         QObject::connect(proc, &QProcess::readyReadStandardOutput, &dialog, [&, lineBuf, ocrOps, pages]() {
             lineBuf->append(proc->readAllStandardOutput());
@@ -725,8 +744,6 @@ bool showFullOcrDialog(
 
         QObject::connect(proc, &QProcess::errorOccurred, &dialog, [&, lineBuf, ocrOps](QProcess::ProcessError e) {
             if (e != QProcess::FailedToStart) return;
-            delete lineBuf;
-            delete ocrOps;
             proc->deleteLater();
             proc = nullptr;
             running = false;
@@ -734,18 +751,19 @@ bool showFullOcrDialog(
             dialog.reject();
         });
 
-        QObject::connect(proc, &QProcess::finished, &dialog, [&, lineBuf, ocrOps](int code, QProcess::ExitStatus st) {
+        QObject::connect(proc, &QProcess::finished, &dialog, [&, lineBuf, errBuf, ocrOps](int code, QProcess::ExitStatus st) {
             const QJsonArray collected = *ocrOps;
-            delete lineBuf;
-            delete ocrOps;
+            const QString stderrText = QString::fromUtf8(*errBuf).trimmed();
             proc->deleteLater();
             proc = nullptr;
             running = false;
             if (cancelled) return;
             if (code != 0 || st != QProcess::NormalExit) {
-                QMessageBox::warning(
-                    &dialog, trKo("문서 OCR"),
-                    statusLabel->text().isEmpty() ? trKo("OCR 작업에 실패했습니다.") : statusLabel->text());
+                QString msg = statusLabel->text();
+                if (msg.isEmpty() || msg == trKo("OCR 준비 중...")) {
+                    msg = stderrText.isEmpty() ? trKo("OCR 작업에 실패했습니다.") : stderrText;
+                }
+                QMessageBox::warning(&dialog, trKo("문서 OCR"), msg);
                 dialog.reject();
                 return;
             }
@@ -807,6 +825,14 @@ bool showFullOcrDialog(
         proc->start(program, args);
         proc->write(QJsonDocument(job).toJson(QJsonDocument::Compact) + '\n');
         proc->closeWriteChannel();
+    });
+
+    QObject::connect(&dialog, &QDialog::finished, &dialog, [&](int) {
+        cancelled = true;
+        if (proc && proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(2000);
+        }
     });
 
     updateStatusSummary();

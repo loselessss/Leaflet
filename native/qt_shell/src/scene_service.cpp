@@ -134,6 +134,12 @@ bool SceneService::ensurePipeWorkerRunning() {
         pipeProcess_->setProcessChannelMode(QProcess::SeparateChannels);
         connect(pipeProcess_, &QProcess::readyReadStandardOutput,
                 this, &SceneService::onPipeReadyRead);
+        connect(pipeProcess_, &QProcess::readyReadStandardError,
+                this, [this]() {
+            if (pipeProcess_) {
+                (void)pipeProcess_->readAllStandardError();
+            }
+        });
         connect(pipeProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
                 this, [this](int, QProcess::ExitStatus) {
             pipeReadBuf_.clear();
@@ -455,10 +461,28 @@ void SceneService::onPipeReadyRead() {
             !readLe(pipeReadBuf_, off, seq) || !readLe(pipeReadBuf_, off, payloadLen) ||
             magic != kPipeResMagic) {
             pipeReadBuf_.clear();
+            const auto copy = pipePending_;
+            pipePending_.clear();
+            for (const PendingJob& job : copy) {
+                emit sceneFailed(job.generation, job.pageIndex, job.scale,
+                                 QStringLiteral("Encrypted GPU scene worker framing error"));
+            }
+            if (pipeProcess_ && pipeProcess_->state() != QProcess::NotRunning) {
+                pipeProcess_->kill();
+            }
             return;
         }
         if (payloadLen > static_cast<quint64>(512 * 1024 * 1024)) {
             pipeReadBuf_.clear();
+            const auto copy = pipePending_;
+            pipePending_.clear();
+            for (const PendingJob& job : copy) {
+                emit sceneFailed(job.generation, job.pageIndex, job.scale,
+                                 QStringLiteral("Encrypted GPU scene worker payload exceeded limit"));
+            }
+            if (pipeProcess_ && pipeProcess_->state() != QProcess::NotRunning) {
+                pipeProcess_->kill();
+            }
             return;
         }
         const qsizetype totalLen = kPipeHeaderLen + static_cast<qsizetype>(payloadLen);
@@ -516,6 +540,8 @@ void SceneService::cancelGeneration(int generation) {
             if (cancelFile.open(QIODevice::WriteOnly)) {
                 cancelFile.close();
             }
+            QFile::remove(QDir(serviceDir_.path()).filePath(it.value().id + QStringLiteral(".req")));
+            QFile::remove(QDir(serviceDir_.path()).filePath(it.value().id + QStringLiteral(".tmp")));
             QFile::remove(it.value().resultPath);
             QFile::remove(QDir(serviceDir_.path()).filePath(it.value().id + QStringLiteral(".lanes")));
             it = pending_.erase(it);
@@ -546,6 +572,8 @@ void SceneService::cancelAll() {
         if (cancelFile.open(QIODevice::WriteOnly)) {
             cancelFile.close();
         }
+        QFile::remove(QDir(serviceDir_.path()).filePath(job.id + QStringLiteral(".req")));
+        QFile::remove(QDir(serviceDir_.path()).filePath(job.id + QStringLiteral(".tmp")));
         QFile::remove(job.resultPath);
         QFile::remove(QDir(serviceDir_.path()).filePath(job.id + QStringLiteral(".lanes")));
     }
@@ -677,7 +705,7 @@ bool SceneService::parseResultBlob(
         outError = QStringLiteral("Truncated LFSW header");
         return false;
     }
-    if (kLfswHeaderBytes + static_cast<qsizetype>(payloadLen) > blob.size()) {
+    if (payloadLen > static_cast<quint64>(blob.size() - kLfswHeaderBytes)) {
         outError = QStringLiteral("Truncated LFSW payload");
         return false;
     }

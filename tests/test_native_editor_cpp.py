@@ -1409,3 +1409,163 @@ class NativeEditorCppTests(unittest.TestCase):
         )
         self.assertNotEqual(rc, 0)
         self.assertIn("error", err)
+
+    def test_p1_inline_replace_preserves_enlarged_size_vertical_text_and_span_color(self):
+        src = self.root / "p1_inline_src.pdf"
+        out_enlarged = self.root / "p1_inline_enlarged.pdf"
+        out_vert = self.root / "p1_inline_vert.pdf"
+        out_color = self.root / "p1_inline_color.pdf"
+
+        with pymupdf.open() as doc:
+            p = doc.new_page(width=400, height=500)
+            p.insert_text((40, 80), "RedLabel", fontsize=10, color=(0.85, 0.1, 0.1))
+            p.insert_text((40, 140), "SmallText", fontsize=10, color=(0.0, 0.0, 0.0))
+            p.insert_text((40, 220), "A", fontsize=12, color=(0.0, 0.0, 0.0))
+            doc.save(src)
+
+        _, insp = run_editor(dict(tool="inspect_spans", source=str(src), page=0))
+        spans = insp["spans"]
+        red_idx = next(i for i, s in enumerate(spans) if "RedLabel" in s["text"])
+        small_idx = next(i for i, s in enumerate(spans) if "SmallText" in s["text"])
+        narrow_idx = next(i for i, s in enumerate(spans) if s["text"].strip() == "A")
+
+        self.assertIn("color", spans[red_idx], spans[red_idx])
+        r, g, b = spans[red_idx]["color"]
+        self.assertGreater(r, 0.7)
+        self.assertLess(g, 0.25)
+        self.assertLess(b, 0.25)
+
+        # Explicit enlarged size (24pt on 10pt span) must NOT be crushed back down to ~10pt.
+        run_editor(dict(
+            source=str(src),
+            output=str(out_enlarged),
+            operations=[dict(
+                action="replace",
+                page=0,
+                index=small_idx,
+                original=spans[small_idx]["text"],
+                text="SmallText",
+                size=24.0,
+            )],
+        ))
+        _, insp_enlarged = run_editor(dict(tool="inspect_spans", source=str(out_enlarged), page=0))
+        enlarged_span = next(s for s in insp_enlarged["spans"] if "SmallText" in s["text"])
+        self.assertGreaterEqual(enlarged_span["size"], 20.0, enlarged_span)
+
+        # Narrow single-char span replaced with longer text without enlarged size must NOT collapse to 4pt.
+        run_editor(dict(
+            source=str(src),
+            output=str(out_vert),
+            operations=[dict(
+                action="replace",
+                page=0,
+                index=narrow_idx,
+                original=spans[narrow_idx]["text"],
+                text="ABCDEFGH",
+            )],
+        ))
+        _, insp_vert = run_editor(dict(tool="inspect_spans", source=str(out_vert), page=0))
+        vert_span = next(s for s in insp_vert["spans"] if "ABCDEFGH" in s["text"])
+        self.assertGreaterEqual(vert_span["size"], 8.0, vert_span)
+
+        # Replace without explicit color on red span must preserve red color.
+        run_editor(dict(
+            source=str(src),
+            output=str(out_color),
+            operations=[dict(
+                action="replace",
+                page=0,
+                index=red_idx,
+                original=spans[red_idx]["text"],
+                text="RedEdit",
+            )],
+        ))
+        _, insp_color = run_editor(dict(tool="inspect_spans", source=str(out_color), page=0))
+        red_after = next(s for s in insp_color["spans"] if "RedEdit" in s["text"])
+        self.assertGreater(red_after["color"][0], 0.7, red_after)
+        self.assertLess(red_after["color"][1], 0.25, red_after)
+
+    def test_p1_batch_op_duplicate_pages_unsorted_and_acroform_cjk_da_and_multiselect(self):
+        src3 = self.root / "p1_3pages.pdf"
+        out_batch = self.root / "p1_batch.pdf"
+        out_dup = self.root / "p1_dup_unsorted.pdf"
+        with pymupdf.open() as doc:
+            for lbl in ("P0", "P1", "P2"):
+                doc.new_page(width=400, height=500).insert_text((40, 80), lbl)
+            doc.save(src3)
+
+        # Batch action applying multiple OCR ops in one operation.
+        run_editor(dict(
+            source=str(src3),
+            output=str(out_batch),
+            operations=[dict(
+                action="batch",
+                operations=[
+                    dict(action="ocr", page=0, items=[[40, 120, 120, 140, "OCR0"]]),
+                    dict(action="ocr", page=1, items=[[40, 120, 120, 140, "OCR1"]]),
+                ],
+            )],
+        ))
+        with pymupdf.open(out_batch) as doc:
+            self.assertIn("OCR0", doc[0].get_text())
+            self.assertIn("OCR1", doc[1].get_text())
+
+        # Unsorted duplicate_pages [2, 0] must duplicate both page 0 and page 2.
+        _, dup_res = run_editor(dict(
+            source=str(src3),
+            output=str(out_dup),
+            operations=[dict(action="duplicate_pages", pages=[2, 0])],
+        ))
+        self.assertEqual(dup_res.get("pages"), 5, dup_res)
+        with pymupdf.open(out_dup) as doc:
+            self.assertEqual([p.get_text().strip() for p in doc], ["P0", "P0", "P1", "P2", "P2"])
+
+        # AcroForm CJK DA preservation when color operator precedes Tf.
+        form_src = self.root / "p1_form_da.pdf"
+        form_out = self.root / "p1_form_da_out.pdf"
+        with pymupdf.open() as doc:
+            p = doc.new_page(width=400, height=500)
+            w = pymupdf.Widget()
+            w.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+            w.field_name = "kor_blue"
+            w.rect = pymupdf.Rect(40, 60, 240, 90)
+            w.text_color = (0, 0, 1)
+            w.text_fontsize = 12
+            p.add_widget(w)
+            w_xref = w.xref
+            doc.xref_set_key(w_xref, "DA", "(0 0 1 rg /Helv 12 Tf)")
+            # Also add a multiselect listbox.
+            lb = pymupdf.Widget()
+            lb.field_type = pymupdf.PDF_WIDGET_TYPE_LISTBOX
+            lb.field_name = "multi_list"
+            lb.choice_values = ["A", "B", "C"]
+            lb.field_flags = pymupdf.PDF_CH_FIELD_IS_MULTI_SELECT
+            lb.rect = pymupdf.Rect(40, 120, 180, 210)
+            p.add_widget(lb)
+            lb_xref = lb.xref
+            doc.save(form_src)
+
+        run_editor(dict(
+            source=str(form_src),
+            output=str(form_out),
+            operations=[
+                dict(action="set_form_field", page=0, xref=w_xref, name="kor_blue", value="한글테스트"),
+                dict(action="set_form_field", page=0, xref=lb_xref, name="multi_list", values=["A", "C"]),
+            ],
+        ))
+        with pymupdf.open(form_out) as doc:
+            da_val = doc.xref_get_key(w_xref, "DA")[1]
+            self.assertIn("/LflKor", da_val, da_val)
+            self.assertIn("0 0 1 rg", da_val, da_val)
+
+        # inspect_pdfa returns edit_restriction key.
+        ro_pdf = self.root / "p1_ro.pdf"
+        with pymupdf.open(src3) as doc:
+            doc.save(ro_pdf, encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                     user_pw="", owner_pw="own", permissions=pymupdf.PDF_PERM_PRINT)
+        _, info_ok = run_editor(dict(tool="inspect_pdfa", source=str(src3)))
+        self.assertIn("edit_restriction", info_ok, info_ok)
+        self.assertEqual(info_ok["edit_restriction"], "")
+        _, info_ro = run_editor(dict(tool="inspect_pdfa", source=str(ro_pdf)))
+        self.assertIn("edit_restriction", info_ro, info_ro)
+        self.assertTrue(bool(info_ro["edit_restriction"]), info_ro)

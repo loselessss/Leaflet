@@ -1864,12 +1864,14 @@ void ensureAcroFormCjkFont(pdf_document* doc, pdf_obj* wObj) {
         if (existingDa.contains(QStringLiteral("/LflKor"))) {
             return;
         }
-        const QRegularExpression tfRe(QStringLiteral(R"(/[^\s]+\s+([0-9]+(?:\.[0-9]+)?)\s+Tf\s*(.*))"));
+        const QRegularExpression tfRe(QStringLiteral(R"((.*?)/[^\s]+\s+([0-9]+(?:\.[0-9]+)?)\s+Tf\s*(.*))"));
         const auto m = tfRe.match(existingDa);
         if (m.hasMatch()) {
-            sizeStr = m.captured(1);
-            const QString tail = m.captured(2).trimmed();
-            if (!tail.isEmpty()) colorStr = tail;
+            sizeStr = m.captured(2);
+            const QString pre = m.captured(1).trimmed();
+            const QString post = m.captured(3).trimmed();
+            const QString combined = (pre + QLatin1Char(' ') + post).trimmed();
+            if (!combined.isEmpty()) colorStr = combined;
         }
     }
     const QByteArray newDa = QStringLiteral("/LflKor %1 Tf %2").arg(sizeStr, colorStr).toLatin1();
@@ -1944,16 +1946,37 @@ void applyFormField(pdf_document* doc, const QJsonObject& op) {
             mupdf::ll_pdf_toggle_widget(target);
         }
     } else if (wtype == PDF_WIDGET_TYPE_COMBOBOX || wtype == PDF_WIDGET_TYPE_LISTBOX) {
-        const QString value = op.value(QStringLiteral("value")).toString();
-        if (!isAsciiOnly(value) && wObj) {
-            ensureAcroFormCjkFont(doc, wObj);
-        }
-        if (value.isEmpty()) {
-            mupdf::ll_pdf_set_annot_field_value(doc, target, "", 1);
+        if (op.contains(QStringLiteral("values")) && op.value(QStringLiteral("values")).isArray()) {
+            std::vector<std::string> utf8Values;
+            std::vector<const char*> ptrs;
+            bool needCjk = false;
+            for (const auto& vv : op.value(QStringLiteral("values")).toArray()) {
+                const QString s = vv.toString();
+                if (!isAsciiOnly(s)) needCjk = true;
+                utf8Values.push_back(toUtf8(s));
+            }
+            if (needCjk && wObj) {
+                ensureAcroFormCjkFont(doc, wObj);
+            }
+            if (utf8Values.empty()) {
+                mupdf::ll_pdf_set_annot_field_value(doc, target, "", 1);
+            } else {
+                ptrs.reserve(utf8Values.size());
+                for (const auto& sv : utf8Values) ptrs.push_back(sv.c_str());
+                mupdf::ll_pdf_choice_widget_set_value(target, static_cast<int>(ptrs.size()), ptrs.data());
+            }
         } else {
-            const std::string utf8 = toUtf8(value);
-            const char* arr[1] = {utf8.c_str()};
-            mupdf::ll_pdf_choice_widget_set_value(target, 1, arr);
+            const QString value = op.value(QStringLiteral("value")).toString();
+            if (!isAsciiOnly(value) && wObj) {
+                ensureAcroFormCjkFont(doc, wObj);
+            }
+            if (value.isEmpty()) {
+                mupdf::ll_pdf_set_annot_field_value(doc, target, "", 1);
+            } else {
+                const std::string utf8 = toUtf8(value);
+                const char* arr[1] = {utf8.c_str()};
+                mupdf::ll_pdf_choice_widget_set_value(target, 1, arr);
+            }
         }
     } else {
         fail(trKo("이 양식 필드 유형은 직접 입력을 지원하지 않습니다."));
@@ -3046,6 +3069,12 @@ QByteArray buildNewHwpxMemoXml(const QByteArray& nsPrefix, int number, quint32 f
 
 void applyOperation(pdf_document* doc, const QJsonObject& op) {
     const QString action = op.value(QStringLiteral("action")).toString();
+    if (action == QLatin1String("batch")) {
+        for (const auto& sub : op.value(QStringLiteral("operations")).toArray()) {
+            applyOperation(doc, sub.toObject());
+        }
+        return;
+    }
     const int pageCount = mupdf::ll_pdf_count_pages(doc);
 
     if (action == QLatin1String("rename_bookmark")) {
@@ -3174,6 +3203,8 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
     }
     if (action == QLatin1String("duplicate_pages")) {
         std::vector<int> dup = parsePageArray(op.value(QStringLiteral("pages")), pageCount);
+        std::sort(dup.begin(), dup.end());
+        dup.erase(std::unique(dup.begin(), dup.end()), dup.end());
         std::vector<int> order;
         order.reserve(static_cast<size_t>(pageCount) + dup.size());
         for (int i = 0; i < pageCount; ++i) {
@@ -3402,7 +3433,9 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
             fail(trKo("원본 텍스트가 변경되었습니다."));
         }
         const QString newText = op.value(QStringLiteral("text")).toString();
-        double size = op.contains(QStringLiteral("size")) ? op.value(QStringLiteral("size")).toDouble(sp.size) : sp.size;
+        const bool explicitSize = op.contains(QStringLiteral("size"));
+        double size = explicitSize ? op.value(QStringLiteral("size")).toDouble(sp.size) : sp.size;
+        const bool explicitlyEnlarged = explicitSize && (size > sp.size + 0.05);
         const QString fontKey = op.value(QStringLiteral("font")).toString();
         const QString fontFile = op.value(QStringLiteral("fontfile")).toString();
         const bool cleanBg = op.value(QStringLiteral("clean_background")).toBool(false);
@@ -3443,8 +3476,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         if (!newText.isEmpty()) {
             const bool useCjk = !isAsciiOnly(newText);
             const double maxW = static_cast<double>(sp.bbox.x1 - sp.bbox.x0);
+            const double boxH = static_cast<double>(sp.bbox.y1 - sp.bbox.y0);
             const double measured = measureTextWidth(newText, size, useCjk);
-            if (maxW > 0.0 && measured > maxW) {
+            const bool isVerticalOrNarrow = (boxH > maxW * 2.0) || (maxW < size * 0.8);
+            if (!explicitlyEnlarged && !isVerticalOrNarrow && maxW > 0.0 && measured > maxW) {
                 size = std::max(4.0, size * maxW / measured);
             }
             drawTextOverlay(doc, pageIdx, sp.origin, newText, size, fg[0], fg[1], fg[2], 1.0, false, fontKey, fontFile);
@@ -3685,6 +3720,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
                 {QStringLiteral("pdfa"), QString()},
                 {QStringLiteral("is_pdfa"), false},
                 {QStringLiteral("encrypted"), true},
+                {QStringLiteral("edit_restriction"), describeEditRestriction(doc.get(), unlocked)},
             };
         }
         const QString pdfa = detectPdfAConformance(doc.get());
@@ -3692,6 +3728,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
             {QStringLiteral("pdfa"), pdfa},
             {QStringLiteral("is_pdfa"), !pdfa.isEmpty()},
             {QStringLiteral("encrypted"), false},
+            {QStringLiteral("edit_restriction"), describeEditRestriction(doc.get(), unlocked)},
         };
     }
 
@@ -4015,6 +4052,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
                 {QStringLiteral("bbox"), QJsonArray{s.bbox.x0, s.bbox.y0, s.bbox.x1, s.bbox.y1}},
                 {QStringLiteral("size"), s.size},
                 {QStringLiteral("is_scanned"), s.isScanned},
+                {QStringLiteral("color"), QJsonArray{s.r, s.g, s.b}},
             });
         }
         return QJsonObject{{QStringLiteral("spans"), arr}};

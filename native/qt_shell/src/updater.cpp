@@ -146,26 +146,12 @@ QString canonicalLower(const QString& path) {
 } // namespace
 
 QString resolveEffectiveUpdateLanguage(const SettingsStore& settings) {
-    // 1. Explicit ui_language in ~/.spdf.json takes precedence.
-    const QString settingsFile = QDir::home().filePath(QStringLiteral(".spdf.json"));
-    QFile f(settingsFile);
-    if (f.open(QIODevice::ReadOnly)) {
-        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-        if (doc.isObject() && doc.object().contains(QStringLiteral("ui_language"))) {
-            return settings.uiLanguage();
-        }
+    const QString envLang =
+        qEnvironmentVariable("SPDF_UI_LANGUAGE").trimmed().toLower().section(QLatin1Char('-'), 0, 0);
+    if (envLang == QLatin1String("ko") || envLang == QLatin1String("en")) {
+        return envLang;
     }
-    // 2. Installer registry UILanguage (HKCU then HKLM).
-    for (HKEY hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
-        const QString regLang = readRegistryString(hive, L"Software\\sPDF", L"UILanguage").toLower();
-        if (regLang == QLatin1String("ko") || regLang == QLatin1String("en")) {
-            return regLang;
-        }
-    }
-    // 3. System locale fallback.
-    return (QLocale::system().language() == QLocale::Korean)
-               ? QStringLiteral("ko")
-               : QStringLiteral("en");
+    return settings.uiLanguage();
 }
 
 QString localizedReleaseNotes(const QString& body, const QString& language) {

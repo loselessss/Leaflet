@@ -222,6 +222,7 @@ private:
     std::shared_ptr<QTemporaryDir> hwpxTempDir_;
     QProcess* rhwpProcess_ = nullptr;
     QFileSystemWatcher* hwpxWatcher_ = nullptr;
+    bool hwpxTimerWired_ = false;
     QTimer hwpxReloadTimer_;
     ReadingPosition hwpxSavedView_;
 
@@ -232,6 +233,9 @@ private:
     int thumbGen_ = 0;
     std::shared_ptr<std::atomic<int>> thumbGenToken_;
     QSet<int> requestedThumbs_;
+    QList<int> thumbLruOrder_;
+    qint64 thumbCacheBytes_ = 0;
+    static constexpr qint64 kMaxThumbCacheBytes = 48LL * 1024 * 1024;
     QImage seededPage0Thumb_;
     int outlineGen_ = 0;
     int searchGen_ = 0;

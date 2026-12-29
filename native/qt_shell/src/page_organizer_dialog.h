@@ -951,6 +951,10 @@ inline bool showPageOrganizerDialog(
             &dialog, trKo("다른 이름으로 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
         if (dest.isEmpty()) return;
         if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
+        if (isSameFilePath(dest, pdfPath) || isSameFilePath(dest, sourceCopy)) {
+            QMessageBox::warning(&dialog, trKo("페이지 구성기"), trKo("원본과 다른 파일을 선택하세요."));
+            return;
+        }
         QString err;
         if (!runEditorWorkerSync(&dialog, QJsonObject{
                 {QStringLiteral("source"), sourceCopy},
@@ -962,7 +966,32 @@ inline bool showPageOrganizerDialog(
         }
         QMessageBox::information(&dialog, trKo("페이지 구성기"), trKo("저장을 완료했습니다."));
     });
-    QObject::connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+    auto confirmDiscardClose = [&]() -> bool {
+        if (modifiedSaved || cursor == 0) return true;
+        return QMessageBox::question(
+                   &dialog,
+                   trKo("페이지 구성기"),
+                   trKo("저장하지 않은 변경 사항이 있습니다.\n변경 사항을 버리고 닫을까요?"),
+                   QMessageBox::Yes | QMessageBox::No,
+                   QMessageBox::No) == QMessageBox::Yes;
+    };
+    struct CloseGuard : public QObject {
+        std::function<bool()> allowClose;
+        explicit CloseGuard(QObject* p, std::function<bool()> fn) : QObject(p), allowClose(std::move(fn)) {}
+        bool eventFilter(QObject*, QEvent* ev) override {
+            if (ev->type() == QEvent::Close && allowClose && !allowClose()) {
+                ev->ignore();
+                return true;
+            }
+            return false;
+        }
+    };
+    dialog.installEventFilter(new CloseGuard(&dialog, confirmDiscardClose));
+    QObject::connect(cancelBtn, &QPushButton::clicked, &dialog, [&]() {
+        if (confirmDiscardClose()) {
+            dialog.reject();
+        }
+    });
     QObject::connect(applyBtn, &QPushButton::clicked, &dialog, doApplySave);
 
     reloadThumbs();

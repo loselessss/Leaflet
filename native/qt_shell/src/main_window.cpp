@@ -33,6 +33,10 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
+#ifdef _WIN32
+#include <windows.h>
+#include <tlhelp32.h>
+#endif
 #include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
@@ -245,7 +249,78 @@ void MainWindow::showEvent(QShowEvent* event) {
     }
 }
 
+static bool hasOtherLeafletProcess() {
+#ifdef _WIN32
+    const DWORD selfPid = GetCurrentProcessId();
+    const QString selfExe = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    bool foundOther = false;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID != selfPid &&
+                QString::compare(QString::fromWCharArray(pe.szExeFile), selfExe, Qt::CaseInsensitive) == 0) {
+                foundOther = true;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return foundOther;
+#else
+    return false;
+#endif
+}
+
+bool MainWindow::confirmUnsavedBeforeClosing() {
+    if (smokeMode_ || embeddedMode_ || !tabs_) return true;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i));
+        if (!tab) continue;
+        if (tab->isEditing()) {
+            tabs_->setCurrentIndex(i);
+            showTabs();
+            if (!tab->embeddedEditor()->requestClose(true)) {
+                return false;
+            }
+            continue;
+        }
+        if (tab->hasUnsavedAnnotations()) {
+            tabs_->setCurrentIndex(i);
+            QMessageBox box(this);
+            box.setIcon(QMessageBox::Question);
+            box.setWindowTitle(trKo("저장하지 않은 주석"));
+            box.setText(trKo("'%1'에 저장하지 않은 주석 변경 사항이 있습니다.\n저장할까요?")
+                            .arg(QFileInfo(tab->displayPath()).fileName()));
+            QPushButton* saveBtn = box.addButton(trKo("저장"), QMessageBox::AcceptRole);
+            QPushButton* discardBtn = box.addButton(trKo("저장 안 함"), QMessageBox::DestructiveRole);
+            QPushButton* cancelBtn = box.addButton(trKo("취소"), QMessageBox::RejectRole);
+            box.setDefaultButton(saveBtn);
+            box.setEscapeButton(cancelBtn);
+            box.exec();
+            if (box.clickedButton() == saveBtn) {
+                if (!tab->saveReaderAnnotations()) {
+                    return false;
+                }
+            } else if (box.clickedButton() != discardBtn) {
+                return false;
+            }
+        }
+    }
+    for (int i = editorWindows_.size() - 1; i >= 0; --i) {
+        if (EditorWindow* ew = editorWindows_.at(i).data()) {
+            if (!ew->requestClose(true)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 void MainWindow::closeEvent(QCloseEvent* event) {
+    QVector<QPointer<EditorWindow>> confirmedEditors;
     if (!smokeMode_ && !embeddedMode_ && tabs_) {
         for (int i = 0; i < tabs_->count(); ++i) {
             auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i));
@@ -253,10 +328,11 @@ void MainWindow::closeEvent(QCloseEvent* event) {
             if (tab->isEditing()) {
                 tabs_->setCurrentIndex(i);
                 showTabs();
-                if (!tab->embeddedEditor()->requestClose()) {
+                if (!tab->embeddedEditor()->requestClose(true)) {
                     event->ignore();
                     return;
                 }
+                confirmedEditors.append(tab->embeddedEditor());
                 continue;
             }
             if (tab->hasUnsavedAnnotations()) {
@@ -286,11 +362,15 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
     for (int i = editorWindows_.size() - 1; i >= 0; --i) {
         if (EditorWindow* ew = editorWindows_.at(i).data()) {
-            if (!ew->close()) {
+            if (!ew->requestClose(true)) {
                 event->ignore();
                 return;
             }
+            confirmedEditors.append(ew);
         }
+    }
+    for (const auto& ew : confirmedEditors) {
+        if (ew) ew->finalizeClose();
     }
     editorWindows_.clear();
     sessionSaveTimer_.stop();
@@ -308,7 +388,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
                     ++otherWindows;
                 }
             }
-            if (otherWindows == 0) {
+            if (otherWindows == 0 && !hasOtherLeafletProcess()) {
                 settings_.writeUpdateSession(state);
                 if (!backgroundUpdater_->installOnClose(isMsixPackagedShell())) {
                     settings_.takeUpdateSession();
@@ -405,15 +485,19 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             auto* me = static_cast<QMouseEvent*>(event);
             if (me->button() == Qt::LeftButton) {
                 tabDragIndex_ = captionTabBar_->tabAt(me->pos());
+                tabDragWidget_ = (tabDragIndex_ >= 0 && tabs_)
+                                     ? qobject_cast<ReaderTab*>(tabs_->widget(tabDragIndex_))
+                                     : nullptr;
                 tabDragStartPos_ = me->pos();
                 tabDragActive_ = (tabDragIndex_ >= 0);
             }
         } else if (event->type() == QEvent::MouseButtonRelease && tabDragActive_) {
             auto* me = static_cast<QMouseEvent*>(event);
-            const int idx = tabDragIndex_;
+            const int idx = tabDragWidget_ ? tabs_->indexOf(tabDragWidget_) : -1;
             const int dy = std::abs(me->pos().y() - tabDragStartPos_.y());
             tabDragActive_ = false;
             tabDragIndex_ = -1;
+            tabDragWidget_.clear();
             if (idx >= 0 && idx < tabs_->count() && dy > 44 && !captionTabBar_->rect().adjusted(-12, -28, 12, 28).contains(me->pos())) {
                 detachTabToNewWindow(idx);
                 return true;
@@ -562,12 +646,14 @@ void MainWindow::setupUi() {
     nextTabSc->setContext(Qt::WindowShortcut);
     connect(nextTabSc, &QShortcut::activated, this, [this]() {
         if (tabs_ && tabs_->count() > 1) {
+            if (presentationActive_) togglePresentationMode();
             showTabs();
             tabs_->setCurrentIndex((tabs_->currentIndex() + 1) % tabs_->count());
         }
     });
     auto prevTabSlot = [this]() {
         if (tabs_ && tabs_->count() > 1) {
+            if (presentationActive_) togglePresentationMode();
             showTabs();
             tabs_->setCurrentIndex((tabs_->currentIndex() - 1 + tabs_->count()) % tabs_->count());
         }
@@ -883,8 +969,6 @@ void MainWindow::setupUi() {
     connect(fullAct_, &QAction::triggered, this, &MainWindow::toggleFullScreenMode);
 
     nextAct_ = new QAction(fluentIcon(QStringLiteral("chevron_down")), trKo("다음 페이지"), this);
-    nextAct_->setShortcut(QKeySequence(Qt::Key_PageDown));
-    nextAct_->setShortcutContext(Qt::WindowShortcut);
     connect(nextAct_, &QAction::triggered, this, [this]() {
         if (auto* tab = currentTab()) {
             const int step = tab->canvas()->isTwoPageMode() ? 2 : 1;
@@ -907,8 +991,6 @@ void MainWindow::setupUi() {
     });
 
     prevAct_ = new QAction(fluentIcon(QStringLiteral("chevron_up")), trKo("이전 페이지"), this);
-    prevAct_->setShortcut(QKeySequence(Qt::Key_PageUp));
-    prevAct_->setShortcutContext(Qt::WindowShortcut);
     connect(prevAct_, &QAction::triggered, this, [this]() {
         if (auto* tab = currentTab()) {
             const int step = tab->canvas()->isTwoPageMode() ? 2 : 1;
@@ -1057,7 +1139,7 @@ void MainWindow::setupUi() {
     tabs_->setTabsClosable(true);
     tabs_->setMovable(true);
     tabs_->setDocumentMode(true);
-    connect(tabs_, &DocumentTabs::tabCloseRequested, this, &MainWindow::onCloseTab);
+    connect(tabs_, &DocumentTabs::tabCloseRequested, this, [this](int idx) { onCloseTab(idx, true); });
     connect(tabs_, &DocumentTabs::currentChanged, this, &MainWindow::onCurrentTabChanged);
     connect(tabs_, &DocumentTabs::tabActivated, this, [this](int) { showTabs(); });
 
@@ -1089,6 +1171,15 @@ void MainWindow::setupUi() {
             return;
         }
         if (auto* tab = currentTab()) {
+            if (tab->canvas()->editOverlayMode() != Dx12Canvas::EditOverlayMode::None) {
+                tab->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+                return;
+            }
+            if (tab->canvas()->isNotePlacementMode()) {
+                tab->canvas()->setNotePlacementMode(false);
+                statusBar()->showMessage(trKo("메모 추가를 취소했습니다."), 3000);
+                return;
+            }
             if (tab->isSearchOpen()) {
                 tab->closeSearch();
             } else {
@@ -1223,9 +1314,11 @@ void MainWindow::buildMenus() {
     fileMenu->addSeparator();
     recentMenu_ = fileMenu->addMenu(fluentIcon(QStringLiteral("recent")), trKo("최근 파일"));
     recentMenu_->setToolTipsVisible(true);
+    recentMenu_->menuAction()->setVisible(!embeddedMode_);
     connect(recentMenu_, &QMenu::aboutToShow, this, &MainWindow::rebuildRecentMenu);
     favMenu_ = fileMenu->addMenu(fluentIcon(QStringLiteral("star")), trKo("즐겨찾기"));
     favMenu_->setToolTipsVisible(true);
+    favMenu_->menuAction()->setVisible(!embeddedMode_);
     connect(favMenu_, &QMenu::aboutToShow, this, &MainWindow::rebuildFavMenu);
     fileMenu->addAction(openEditorAct_);
     fileMenu->addAction(homeAct_);
@@ -1548,7 +1641,8 @@ void MainWindow::buildMenus() {
             return;
         }
         if (!resolveUnsavedForTool(tab)) return;
-        showPageOrganizerDialog(this, tab->displayPath(), tab->canvas()->pageCount(), darkTheme_, [tab]() {
+        showPageOrganizerDialog(this, tab->displayPath(), tab->canvas()->pageCount(), darkTheme_, [this, tab]() {
+            if (homePage_) homePage_->invalidatePreview(tab->displayPath());
             tab->reloadFromDiskPreservingView();
         }, QFileInfo(tab->displayPath()).fileName());
     });
@@ -1565,6 +1659,7 @@ void MainWindow::buildMenus() {
         if (!resolveUnsavedForTool(tab)) return;
         if (showFullOcrDialog(this, tab->displayPath(), tab->canvas()->pageCount(), tab->canvas()->currentPage(),
                               nullptr, QFileInfo(tab->displayPath()).fileName())) {
+            if (homePage_) homePage_->invalidatePreview(tab->displayPath());
             tab->reloadFromDiskPreservingView();
         }
     });
@@ -2123,6 +2218,12 @@ void MainWindow::persistSessionAndPositions() {
 
 void MainWindow::startSingleInstanceServer(const QString& serverName) {
     if (singleInstanceServer_ || serverName.isEmpty()) return;
+    QLocalSocket probe;
+    probe.connectToServer(serverName);
+    if (probe.waitForConnected(150)) {
+        probe.disconnectFromServer();
+        return;
+    }
     QLocalServer::removeServer(serverName);
     singleInstanceServer_ = new QLocalServer(this);
     if (!singleInstanceServer_->listen(serverName)) {
@@ -2132,10 +2233,14 @@ void MainWindow::startSingleInstanceServer(const QString& serverName) {
     }
     connect(singleInstanceServer_, &QLocalServer::newConnection, this, [this]() {
         while (QLocalSocket* client = singleInstanceServer_->nextPendingConnection()) {
-            connect(client, &QLocalSocket::readyRead, this, [this, client]() {
-                const QByteArray raw = client->readAll();
-                for (const QByteArray& line : raw.split('\n')) {
-                    if (line.trimmed().isEmpty()) continue;
+            auto recvBuf = std::make_shared<QByteArray>();
+            connect(client, &QLocalSocket::readyRead, this, [this, client, recvBuf]() {
+                recvBuf->append(client->readAll());
+                int nl = -1;
+                while ((nl = recvBuf->indexOf('\n')) >= 0) {
+                    const QByteArray line = recvBuf->left(nl).trimmed();
+                    recvBuf->remove(0, nl + 1);
+                    if (line.isEmpty()) continue;
                     const QJsonDocument doc = QJsonDocument::fromJson(line);
                     if (!doc.isObject()) continue;
                     const QJsonArray paths = doc.object().value(QStringLiteral("paths")).toArray();
@@ -2155,9 +2260,11 @@ void MainWindow::startSingleInstanceServer(const QString& serverName) {
     });
 }
 
-void MainWindow::restoreStartupSession(const QString& initialPdf, bool restoreSessionTabs) {
+void MainWindow::restoreStartupSession(const QStringList& initialPdfs, bool restoreSessionTabs) {
     if (smokeMode_ || embeddedMode_) {
-        if (!initialPdf.isEmpty()) openDocument(initialPdf);
+        for (const QString& p : initialPdfs) {
+            if (!p.isEmpty()) openDocument(p);
+        }
         return;
     }
     SessionState state = settings_.takeUpdateSession();
@@ -2206,8 +2313,10 @@ void MainWindow::restoreStartupSession(const QString& initialPdf, bool restoreSe
         }
     }
 
-    if (!initialPdf.isEmpty() && QFileInfo::exists(initialPdf)) {
-        openDocument(initialPdf);
+    for (const QString& p : initialPdfs) {
+        if (!p.isEmpty() && QFileInfo::exists(p)) {
+            openDocument(p);
+        }
     }
 }
 
@@ -2342,6 +2451,7 @@ void MainWindow::presentUpdateDialog(const AvailableUpdate& update) {
         QStringLiteral("Leaflet"),
         trKo("업데이트를 설치하고 Leaflet을 종료할까요?\n열려 있는 탭은 다음 실행 시 복원됩니다."));
     if (answer != QMessageBox::Yes) return;
+    if (!confirmUnsavedBeforeClosing()) return;
 
     settings_.writeUpdateSession(captureSessionState());
     QString launchErr;
@@ -2366,7 +2476,7 @@ void MainWindow::detachTabToNewWindow(int index) {
         args.append(QStringLiteral("--read-only"));
     }
     if (QProcess::startDetached(QCoreApplication::applicationFilePath(), args)) {
-        onCloseTab(index);
+        onCloseTab(index, false);
     }
 }
 
@@ -2623,7 +2733,7 @@ void MainWindow::onOpenDialog() {
     }
 }
 
-void MainWindow::onCloseTab(int index) {
+void MainWindow::onCloseTab(int index, bool recordClosed) {
     if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(index))) {
         if (tab->isEditing()) {
             tabs_->setCurrentIndex(index);
@@ -2651,7 +2761,7 @@ void MainWindow::onCloseTab(int index) {
             }
         }
         const QString p = tab->displayPath();
-        if (!p.isEmpty()) {
+        if (recordClosed && !p.isEmpty()) {
             const ReadingPosition pos = tab->captureViewState();
             if (!smokeMode_ && !embeddedMode_ && pos.valid) {
                 settings_.saveReadingPosition(p, pos);
@@ -2679,6 +2789,9 @@ void MainWindow::onCloseTab(int index) {
 }
 
 void MainWindow::onCurrentTabChanged(int /*index*/) {
+    if (presentationActive_) {
+        togglePresentationMode();
+    }
     if (auto* tab = currentTab()) {
         homePage_->setCurrentDocName(QFileInfo(tab->displayPath()).fileName());
         if (!tab->isSearchOpen()) {
@@ -2842,6 +2955,9 @@ void MainWindow::syncToolbar() {
     if (exportPdfAct_) exportPdfAct_->setEnabled(hasDoc && tab && tab->isHwpx());
     if (pageOrganizerAct_) pageOrganizerAct_->setEnabled(editablePdf);
     if (fullOcrAct_) fullOcrAct_->setEnabled(editablePdf);
+    if (compressPdfAct_) compressPdfAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && !tab->isHwpx());
+    if (pdfToImagesAct_) pdfToImagesAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && !tab->isHwpx());
+    if (imagesToPdfAct_) imagesToPdfAct_->setEnabled(!isEditorBlocked());
     if (saveOptionsAct_) saveOptionsAct_->setEnabled(nonHwpxPdf);
     copyAct_->setEnabled(hasDoc || qobject_cast<QLineEdit*>(QApplication::focusWidget()) != nullptr);
     if (copyReadingOrderAct_) copyReadingOrderAct_->setEnabled(hasDoc);
@@ -2860,7 +2976,7 @@ void MainWindow::syncToolbar() {
             formHighlightAct_->blockSignals(false);
         }
     }
-    if (annotManagerAct_) annotManagerAct_->setEnabled(editablePdf);
+    if (annotManagerAct_) annotManagerAct_->setEnabled(hasDoc && tab && !tab->isHwpx());
     if (addBookmarkAct_) addBookmarkAct_->setEnabled(editablePdf);
     selectAllAct_->setEnabled(hasDoc);
     rotateCcwAct_->setEnabled(hasDoc);

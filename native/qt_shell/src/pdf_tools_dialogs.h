@@ -457,6 +457,15 @@ inline QString showImagesToPdfDialog(QWidget* parent) {
     return dest;
 }
 
+inline bool isSameFilePath(const QString& a, const QString& b) {
+    if (a.isEmpty() || b.isEmpty()) return false;
+    const QString ac = QFileInfo(a).canonicalFilePath();
+    const QString ak = ac.isEmpty() ? QFileInfo(a).absoluteFilePath() : ac;
+    const QString bc = QFileInfo(b).canonicalFilePath();
+    const QString bk = bc.isEmpty() ? QFileInfo(b).absoluteFilePath() : bc;
+    return QString::compare(ak, bk, Qt::CaseInsensitive) == 0;
+}
+
 inline QString showSavePdfADialog(
     QWidget* parent,
     const QString& sourcePdfPath,
@@ -473,11 +482,7 @@ inline QString showSavePdfADialog(
     if (dest.isEmpty()) return {};
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
 
-    const QString srcCanon = QFileInfo(sourcePdfPath).canonicalFilePath();
-    const QString srcKey = srcCanon.isEmpty() ? QFileInfo(sourcePdfPath).absoluteFilePath() : srcCanon;
-    const QString dstCanon = QFileInfo(dest).canonicalFilePath();
-    const QString dstKey = dstCanon.isEmpty() ? QFileInfo(dest).absoluteFilePath() : dstCanon;
-    if (QString::compare(srcKey, dstKey, Qt::CaseInsensitive) == 0) {
+    if (isSameFilePath(dest, sourcePdfPath) || isSameFilePath(dest, basePath)) {
         QMessageBox::warning(parent, trKo("PDF/A 저장"),
                              trKo("PDF/A 저장은 원본과 다른 파일을 지정하세요."));
         return {};
@@ -556,6 +561,10 @@ inline QString showSaveOptionsDialog(
         trKo("PDF 파일 (*.pdf)"));
     if (dest.isEmpty()) return {};
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
+    if (isSameFilePath(dest, sourcePdfPath) || isSameFilePath(dest, basePath)) {
+        QMessageBox::warning(parent, trKo("옵션 저장"), trKo("원본과 다른 파일을 선택하세요."));
+        return {};
+    }
 
     QJsonObject req{
         {QStringLiteral("source"), sourcePdfPath},
@@ -564,9 +573,7 @@ inline QString showSaveOptionsDialog(
         {QStringLiteral("remove_metadata"), rmMeta->isChecked()},
         {QStringLiteral("remove_editing_data"), rmEdit->isChecked()},
     };
-    if (rmAi->isChecked()) {
-        req.insert(QStringLiteral("illustrator_compatible"), false);
-    }
+    req.insert(QStringLiteral("illustrator_compatible"), rmAi->isChecked());
     if (pdfaCheck->isChecked()) {
         req.insert(QStringLiteral("save_pdfa"), true);
         req.insert(QStringLiteral("title_hint"), fi.completeBaseName());

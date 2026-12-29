@@ -25,9 +25,11 @@ inline void installLeafletWorkerTranslator(QCoreApplication& app, QTranslator& t
     const QStringList candidates = {
         appDir + QStringLiteral("/pdfeditor/catalogs/leaflet_en.qm"),
         appDir + QStringLiteral("/_internal/pdfeditor/catalogs/leaflet_en.qm"),
+        QDir(appDir).filePath(QStringLiteral("../_internal/pdfeditor/catalogs/leaflet_en.qm")),
         QDir(appDir).filePath(QStringLiteral("../pdfeditor/catalogs/leaflet_en.qm")),
         QDir(appDir).filePath(QStringLiteral("../../pdfeditor/catalogs/leaflet_en.qm")),
         QDir(appDir).filePath(QStringLiteral("../../../pdfeditor/catalogs/leaflet_en.qm")),
+        QDir(appDir).filePath(QStringLiteral("../../../../pdfeditor/catalogs/leaflet_en.qm")),
     };
     for (const QString& path : candidates) {
         if (QFileInfo::exists(path) && translator.load(path)) {

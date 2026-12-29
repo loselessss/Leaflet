@@ -226,12 +226,14 @@ void MainWindow::showPreferencesDialog() {
     diskCacheCombo->addItem(QStringLiteral("50 MB"), 50);
     diskCacheCombo->addItem(QStringLiteral("100 MB"), 100);
     diskCacheCombo->addItem(QStringLiteral("250 MB"), 250);
+    diskCacheCombo->addItem(QStringLiteral("256 MB"), 256);
     diskCacheCombo->addItem(QStringLiteral("500 MB"), 500);
+    diskCacheCombo->addItem(QStringLiteral("512 MB"), 512);
     diskCacheCombo->addItem(trKo("1024 MB (기본값)"), 1024);
     diskCacheCombo->addItem(QStringLiteral("2048 MB"), 2048);
     const int dcIdx = diskCacheCombo->findData(settings_.diskCacheMb());
-    diskCacheCombo->setCurrentIndex(dcIdx >= 0 ? dcIdx : 5);
-    perfForm->addRow(trKo("홈 미리보기 캐시"), diskCacheCombo);
+    diskCacheCombo->setCurrentIndex(dcIdx >= 0 ? dcIdx : 7);
+    perfForm->addRow(trKo("디스크 캐시"), diskCacheCombo);
     bodyLayout->addWidget(perfGroup);
 
     // 3. 시작 및 언어

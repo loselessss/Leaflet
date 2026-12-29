@@ -303,6 +303,11 @@ struct EditorWindow::Impl {
     int inlineSpanIdx = -1;
     QPointF inlineOrigin;
     QString inlineInitialText;
+    double inlineInitialSize = 12.0;
+    QColor inlineInitialColor{0, 0, 0};
+    QString inlineInitialFontKey = QStringLiteral("korea");
+    bool inlineInitialCleanBg = false;
+    bool inlineColorModified = false;
     QString inlineCustomFontFile;
     QColor inlineColor{0, 0, 0};
     QPointer<QLineEdit> inlineEdit;
@@ -526,6 +531,7 @@ struct EditorWindow::Impl {
     }
 
     void applySingleOp(const QJsonObject& op, int targetPage) {
+        if (busy) return;
         const QString output = tmp.filePath(QStringLiteral("rev_%1.pdf").arg(++revision));
         busy = true;
         updateTitleAndState();
@@ -569,6 +575,7 @@ struct EditorWindow::Impl {
     }
 
     void applyBatchFromSource(const QJsonArray& ops, int targetPage, bool replaceHistory) {
+        if (busy) return;
         const QString output = tmp.filePath(QStringLiteral("rev_%1.pdf").arg(++revision));
         busy = true;
         updateTitleAndState();
@@ -607,6 +614,7 @@ struct EditorWindow::Impl {
     }
 
     void jumpToCursor(int nextCursor) {
+        if (busy) return;
         if (nextCursor < 0 || nextCursor > history.size() || nextCursor == cursor) return;
         const int targetPage = reader->canvas()->currentPage();
         const QString snap = snapshots.value(nextCursor);
@@ -719,6 +727,7 @@ struct EditorWindow::Impl {
     }
 
     void saveAs() {
+        if (busy) return;
         QString dest = QFileDialog::getSaveFileName(
             self, trKo("다른 이름으로 저장"), opts.pdfPath, QStringLiteral("PDF (*.pdf)"));
         if (dest.isEmpty()) return;
@@ -744,10 +753,6 @@ struct EditorWindow::Impl {
             warn(dst.errorString());
             return;
         }
-        savedOps = prefix(cursor);
-        organizerBaselineDirty = false;
-        dirty = false;
-        QFile::remove(recoveryPath);
         updateTitleAndState();
         self->statusBar()->showMessage(trKo("저장했습니다: %1").arg(QFileInfo(dest).fileName()), 3500);
     }
@@ -820,6 +825,7 @@ struct EditorWindow::Impl {
     }
 
     void refreshEditorObjects() {
+        if (busy) return;
         if (!reader || !reader->canvas() || !reader->canvas()->hasDocument() || currentPdf.isEmpty()) return;
         const int page = reader->canvas()->currentPage();
         QJsonObject reply;
@@ -871,10 +877,26 @@ struct EditorWindow::Impl {
         inlineIsReplace = false;
         inlinePage = -1;
         inlineSpanIdx = -1;
+        inlineColorModified = false;
         inlineCustomFontFile.clear();
         if (reader && reader->canvas()) {
             reader->canvas()->setFocus(Qt::OtherFocusReason);
         }
+    }
+
+    bool hasInlineChanges() const {
+        if (!inlineActive || !inlineEdit) return false;
+        const QString text = inlineEdit->text();
+        const double size = inlineSizeSpin ? inlineSizeSpin->value() : inlineInitialSize;
+        const QString fontKey = inlineFontCombo ? inlineFontCombo->currentData().toString() : inlineInitialFontKey;
+        const bool cleanBg = inlineCleanBgChk ? inlineCleanBgChk->isChecked() : inlineInitialCleanBg;
+        if (!inlineIsReplace) return !text.isEmpty();
+        return text != inlineInitialText ||
+               std::abs(size - inlineInitialSize) >= 0.05 ||
+               !inlineCustomFontFile.isEmpty() ||
+               fontKey != inlineInitialFontKey ||
+               (inlineColorModified && inlineColor != inlineInitialColor) ||
+               cleanBg != inlineInitialCleanBg;
     }
 
     void commitInlineTextSession() {
@@ -884,17 +906,23 @@ struct EditorWindow::Impl {
         const int spanIdx = inlineSpanIdx;
         const QPointF originPt = inlineOrigin;
         const QString initialText = inlineInitialText;
+        const double initialSize = inlineInitialSize;
+        const QString initialFontKey = inlineInitialFontKey;
+        const bool initialCleanBg = inlineInitialCleanBg;
+        const bool colorModified = inlineColorModified && (inlineColor != inlineInitialColor);
         const QString text = inlineEdit->text();
-        const double size = inlineSizeSpin ? inlineSizeSpin->value() : 12.0;
-        const QString fontKey = inlineFontCombo ? inlineFontCombo->currentData().toString() : QStringLiteral("korea");
+        const double size = inlineSizeSpin ? inlineSizeSpin->value() : initialSize;
+        const bool sizeChanged = std::abs(size - initialSize) >= 0.05;
+        const QString fontKey = inlineFontCombo ? inlineFontCombo->currentData().toString() : initialFontKey;
+        const bool fontChanged = !inlineCustomFontFile.isEmpty() || (fontKey != initialFontKey);
         const QString customFont = inlineCustomFontFile;
         const QColor color = inlineColor;
         const bool cleanBg = inlineCleanBgChk && inlineCleanBgChk->isChecked();
+        const bool bgChanged = (cleanBg != initialCleanBg);
         cancelInlineTextSession();
 
         if (!isReplace && text.isEmpty()) return;
-        if (isReplace && text == initialText && customFont.isEmpty() &&
-            color == QColor(0, 0, 0) && !cleanBg) {
+        if (isReplace && text == initialText && !sizeChanged && !fontChanged && !colorModified && !bgChanged) {
             return;
         }
 
@@ -906,12 +934,12 @@ struct EditorWindow::Impl {
                 {QStringLiteral("index"), spanIdx},
                 {QStringLiteral("original"), initialText},
                 {QStringLiteral("text"), text},
-                {QStringLiteral("size"), size},
-                {QStringLiteral("color"), colorArr},
                 {QStringLiteral("clean_background"), cleanBg},
             };
+            if (sizeChanged) op.insert(QStringLiteral("size"), size);
+            if (colorModified) op.insert(QStringLiteral("color"), colorArr);
             if (!customFont.isEmpty()) op.insert(QStringLiteral("fontfile"), customFont);
-            else if (fontKey != QLatin1String("custom")) op.insert(QStringLiteral("font"), fontKey);
+            else if (fontChanged && fontKey != QLatin1String("custom")) op.insert(QStringLiteral("font"), fontKey);
             applySingleOp(op, page);
         } else {
             QJsonObject op{
@@ -931,7 +959,8 @@ struct EditorWindow::Impl {
     }
 
     void openInlineTextSession(int page, const QPointF& originPt, const QRectF& bbox, int spanIdx,
-                               const QString& initialText, double initialSize, bool isScanned) {
+                               const QString& initialText, double initialSize, bool isScanned,
+                               const QColor& initialColor = QColor(0, 0, 0)) {
         cancelInlineTextSession();
         if (!reader || !reader->canvas()) return;
         Dx12Canvas* canvas = reader->canvas();
@@ -943,8 +972,13 @@ struct EditorWindow::Impl {
         inlineSpanIdx = spanIdx;
         inlineOrigin = originPt;
         inlineInitialText = initialText;
+        inlineInitialSize = std::clamp(initialSize, 4.0, 200.0);
+        inlineInitialColor = initialColor;
+        inlineInitialFontKey = QStringLiteral("korea");
+        inlineInitialCleanBg = isScanned;
+        inlineColorModified = false;
         inlineCustomFontFile.clear();
-        inlineColor = QColor(0, 0, 0);
+        inlineColor = initialColor;
 
         const QString bgHex = darkTheme ? QStringLiteral("#23262b") : QStringLiteral("#ffffff");
         const QString fgHex = darkTheme ? QStringLiteral("#f3f4f6") : QStringLiteral("#111827");
@@ -1026,6 +1060,7 @@ struct EditorWindow::Impl {
             const QColor c = QColorDialog::getColor(inlineColor, self, trKo("글자 색상 선택"));
             if (c.isValid()) {
                 inlineColor = c;
+                inlineColorModified = true;
                 colorBtn->setStyleSheet(
                     QStringLiteral("QToolButton { background: %1; border: 1px solid %2; border-radius: 3px; }")
                         .arg(c.name(), barBorder));
@@ -1105,10 +1140,19 @@ struct EditorWindow::Impl {
                                  ? QRectF(QPointF(ba[0].toDouble(), ba[1].toDouble()),
                                           QPointF(ba[2].toDouble(), ba[3].toDouble())).normalized()
                                  : QRectF(pt.x(), pt.y() - 12.0, 140.0, 18.0);
+        QColor spanColor(0, 0, 0);
+        const auto ca = sp.value(QStringLiteral("color")).toArray();
+        if (ca.size() >= 3) {
+            spanColor = QColor::fromRgbF(
+                std::clamp(ca[0].toDouble(), 0.0, 1.0),
+                std::clamp(ca[1].toDouble(), 0.0, 1.0),
+                std::clamp(ca[2].toDouble(), 0.0, 1.0));
+        }
         openInlineTextSession(page, sRect.bottomLeft(), sRect, bestIdx,
                               sp.value(QStringLiteral("text")).toString(),
                               sp.value(QStringLiteral("size")).toDouble(12.0),
-                              sp.value(QStringLiteral("is_scanned")).toBool(false));
+                              sp.value(QStringLiteral("is_scanned")).toBool(false),
+                              spanColor);
     }
 
     void openReplaceDialog(int page, int idx, const QJsonObject& obj) {
@@ -1348,6 +1392,7 @@ struct EditorWindow::Impl {
     }
 
     void openPageOrganizer() {
+        if (busy) return;
         showPageOrganizerDialog(self, currentPdf, reader->canvas()->pageCount(), darkTheme, [&]() {
             // Page organizer updates currentPdf in place; rebase snapshot history cleanly.
             const QString rebased = tmp.filePath(QStringLiteral("rev_%1.pdf").arg(++revision));
@@ -1591,6 +1636,7 @@ struct EditorWindow::Impl {
             const double x = std::max(24.0, (ps.width() - w) * 0.5);
             const double y = std::max(24.0, (ps.height() - h) * 0.5);
             const QString id = QStringLiteral("rect-%1").arg(++revision);
+            selectedObj.id = id;
             applySingleOp(QJsonObject{
                 {QStringLiteral("action"), QStringLiteral("add_rect")},
                 {QStringLiteral("page"), page},
@@ -1599,8 +1645,8 @@ struct EditorWindow::Impl {
                 {QStringLiteral("stroke"), QJsonArray{0.15, 0.39, 0.92}},
                 {QStringLiteral("line_width"), 1.5},
             }, page);
-            selectedObj.id = id;
             reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::ArrangeObjects);
+            refreshEditorObjects();
         });
 
         addImgObjAct = new QAction(fluentIcon(QStringLiteral("image")), trKo("이미지 배치…"), self);
@@ -1623,6 +1669,7 @@ struct EditorWindow::Impl {
             const double x = std::max(24.0, (ps.width() - w) * 0.5);
             const double y = std::max(24.0, (ps.height() - h) * 0.5);
             const QString id = QStringLiteral("img-%1").arg(++revision);
+            selectedObj.id = id;
             applySingleOp(QJsonObject{
                 {QStringLiteral("action"), QStringLiteral("add_image_object")},
                 {QStringLiteral("page"), page},
@@ -1630,8 +1677,8 @@ struct EditorWindow::Impl {
                 {QStringLiteral("rect"), QJsonArray{x, y, x + w, y + h}},
                 {QStringLiteral("image_base64"), QString::fromLatin1(pngBytes.toBase64())},
             }, page);
-            selectedObj.id = id;
             reader->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::ArrangeObjects);
+            refreshEditorObjects();
         });
 
         snapToggleAct = new QAction(fluentIcon(QStringLiteral("magnet")), trKo("자석 정렬"), self);
@@ -1684,8 +1731,14 @@ struct EditorWindow::Impl {
         QObject::connect(fullOcrAct, &QAction::triggered, self, [this]() {
             showFullOcrDialog(self, currentPdf, reader->canvas()->pageCount(), reader->canvas()->currentPage(),
                               [this](const QJsonArray& ocrOps) {
-                                  for (const auto& v : ocrOps) {
-                                      applySingleOp(v.toObject(), reader->canvas()->currentPage());
+                                  if (ocrOps.isEmpty()) return;
+                                  if (ocrOps.size() == 1) {
+                                      applySingleOp(ocrOps.first().toObject(), reader->canvas()->currentPage());
+                                  } else {
+                                      applySingleOp(QJsonObject{
+                                          {QStringLiteral("action"), QStringLiteral("batch")},
+                                          {QStringLiteral("operations"), ocrOps},
+                                      }, reader->canvas()->currentPage());
                                   }
                               },
                               QFileInfo(opts.pdfPath).fileName());
@@ -2224,7 +2277,7 @@ void EditorWindow::showEvent(QShowEvent* event) {
     }
 }
 
-bool EditorWindow::requestClose() {
+bool EditorWindow::requestClose(bool deferCleanup) {
     if (!d_) return true;
     if (d_->busy) return false;
     if (d_->inlineActive) d_->commitInlineTextSession();
@@ -2245,11 +2298,18 @@ bool EditorWindow::requestClose() {
             return false;
         }
     }
+    if (!deferCleanup) {
+        finalizeClose();
+    }
+    return true;
+}
+
+void EditorWindow::finalizeClose() {
+    if (!d_) return;
     if (!d_->recoveryPath.isEmpty()) {
         QFile::remove(d_->recoveryPath);
     }
     d_->worker.stop();
-    return true;
 }
 
 void EditorWindow::closeEvent(QCloseEvent* event) {
@@ -2275,7 +2335,7 @@ bool EditorWindow::eventFilter(QObject* watched, QEvent* event) {
             const bool insideEdit = d_->inlineEdit && d_->inlineEdit->geometry().contains(pt);
             const bool insideBar = d_->inlineBar && d_->inlineBar->geometry().contains(pt);
             if (!insideEdit && !insideBar) {
-                if (d_->inlineEdit && d_->inlineEdit->text() != d_->inlineInitialText) {
+                if (d_->hasInlineChanges()) {
                     d_->commitInlineTextSession();
                 } else {
                     d_->cancelInlineTextSession();
