@@ -80,6 +80,7 @@ public:
     bool canCopy(const QString& pdfPath) const;
     bool canPrint(const QString& pdfPath) const;
     QString passwordFor(const QString& pdfPath) const;
+    void propagatePassword(const QString& fromPath, const QString& toPath) const;
     QImage renderBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
     QImage renderOverprintBgra(const QString& pdfPath, int pageIndex, float scale, int maxDim) const;
     PdfClipRender renderClipBgra(

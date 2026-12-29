@@ -245,6 +245,14 @@ QString PdfBridge::passwordFor(const QString& pdfPath) const {
     return passwords_.value(nativePath);
 }
 
+void PdfBridge::propagatePassword(const QString& fromPath, const QString& toPath) const {
+    if (fromPath.isEmpty() || toPath.isEmpty()) return;
+    const QString pw = passwordFor(fromPath);
+    if (!pw.isEmpty()) {
+        authenticate(toPath, pw);
+    }
+}
+
 QImage PdfBridge::renderWithFn(
     RenderFn fn, const QString& pdfPath, int pageIndex, float scale, int maxDim) const {
     if (!loaded_ || !fn || pageIndex < 0) {

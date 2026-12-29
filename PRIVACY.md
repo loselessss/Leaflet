@@ -71,7 +71,8 @@ of user-created files or all app data.
 
 ### Contact and changes
 
-For privacy questions, contact the maintainer through
+For privacy questions, contact the maintainer by email at
+[loseless@naver.com](mailto:loseless@naver.com) or through
 [Leaflet GitHub Issues](https://github.com/loselessss/Leaflet/issues).
 Issues are public: do not attach private documents or personal information.
 Information you voluntarily submit there is used to respond to your request
@@ -140,7 +141,8 @@ Leaflet은 계정을 요구하지 않으며 광고, 사용 분석, 개발자에�
 
 ### 문의 및 방침 변경
 
-개인정보 관련 문의는 [Leaflet GitHub Issues](https://github.com/loselessss/Leaflet/issues)를
+개인정보 관련 문의는 이메일([loseless@naver.com](mailto:loseless@naver.com)) 또는
+[Leaflet GitHub Issues](https://github.com/loselessss/Leaflet/issues)를
 통해 유지관리자에게 전달할 수 있습니다. 공개 게시판이므로 비공개 문서나 개인정보를
 첨부하지 마세요. 직접 제출한 정보는 문의 응답을 위해 사용되며 GitHub에서도 처리됩니다.
 방침이 변경되면 이 문서의 시행일과 내용을 갱신합니다.

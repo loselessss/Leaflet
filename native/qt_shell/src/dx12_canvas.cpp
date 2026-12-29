@@ -19,6 +19,7 @@
 #include <QNativeGestureEvent>
 #include <QPointer>
 #include <QResizeEvent>
+#include <QThreadPool>
 #include <QWheelEvent>
 #include <QWindow>
 #include <algorithm>
@@ -110,6 +111,8 @@ void Dx12Canvas::setDocument(const QString& path, const PdfInfo& info) {
     searchHits_.clear();
     activeSearchIndex_ = -1;
     pageLinksCache_.clear();
+    pendingLinkPages_.clear();
+    ++linkLoadGen_;
     hoveredLinkPage_ = -1;
     hoveredLinkRect_ = QRectF();
     activeAnnotPage_ = -1;
@@ -155,6 +158,8 @@ void Dx12Canvas::clearDocument() {
     searchHits_.clear();
     activeSearchIndex_ = -1;
     pageLinksCache_.clear();
+    pendingLinkPages_.clear();
+    ++linkLoadGen_;
     hoveredLinkPage_ = -1;
     hoveredLinkRect_ = QRectF();
     activeAnnotPage_ = -1;
@@ -2355,25 +2360,47 @@ bool Dx12Canvas::viewportToPagePoint(const QPointF& vpPos, int& outPage, QPointF
     return false;
 }
 
-const QVector<PdfLink>& Dx12Canvas::linksForPage(int pageIndex) const {
+const QVector<PdfLink>& Dx12Canvas::linksForPage(int pageIndex, bool syncFallback) const {
+    static const QVector<PdfLink> kEmptyLinks;
     auto it = pageLinksCache_.constFind(pageIndex);
     if (it != pageLinksCache_.cend()) {
         return it.value();
     }
-    QVector<PdfLink> loaded;
-    if (!pdfPath_.isEmpty() && pageIndex >= 0 && pageIndex < pageSizes_.size()) {
-        loaded = PdfBridge::instance().pageLinks(pdfPath_, pageIndex);
+    if (pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) {
+        return kEmptyLinks;
     }
-    return pageLinksCache_.insert(pageIndex, std::move(loaded)).value();
+    if (syncFallback) {
+        QVector<PdfLink> loaded = PdfBridge::instance().pageLinks(pdfPath_, pageIndex);
+        pendingLinkPages_.remove(pageIndex);
+        return pageLinksCache_.insert(pageIndex, std::move(loaded)).value();
+    }
+    if (!pendingLinkPages_.contains(pageIndex)) {
+        pendingLinkPages_.insert(pageIndex);
+        const QString path = pdfPath_;
+        const int gen = linkLoadGen_;
+        QPointer<Dx12Canvas> self(const_cast<Dx12Canvas*>(this));
+        QThreadPool::globalInstance()->start([self, path, pageIndex, gen]() {
+            QVector<PdfLink> loaded = PdfBridge::instance().pageLinks(path, pageIndex);
+            if (!qApp) return;
+            QMetaObject::invokeMethod(qApp, [self, path, pageIndex, gen, loaded = std::move(loaded)]() mutable {
+                if (!self || self->linkLoadGen_ != gen || self->pdfPath_ != path) {
+                    return;
+                }
+                self->pendingLinkPages_.remove(pageIndex);
+                self->pageLinksCache_.insert(pageIndex, std::move(loaded));
+            }, Qt::QueuedConnection);
+        });
+    }
+    return kEmptyLinks;
 }
 
-bool Dx12Canvas::linkAtViewportPos(const QPointF& vpPos, int& outPage, PdfLink& outLink) const {
+bool Dx12Canvas::linkAtViewportPos(const QPointF& vpPos, int& outPage, PdfLink& outLink, bool syncFallback) const {
     int pageIdx = -1;
     QPointF pagePt;
     if (!viewportToPagePoint(vpPos, pageIdx, pagePt)) {
         return false;
     }
-    const QVector<PdfLink>& links = linksForPage(pageIdx);
+    const QVector<PdfLink>& links = linksForPage(pageIdx, syncFallback);
     for (const PdfLink& link : links) {
         if (link.rect.contains(pagePt)) {
             outPage = pageIdx;
@@ -2732,7 +2759,7 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
     if (linkActive) {
         int lp = -1;
         PdfLink link;
-        if (linkAtViewportPos(event->position(), lp, link)) {
+        if (linkAtViewportPos(event->position(), lp, link, true)) {
             lastPanPos_ = event->position();
             if (event->modifiers() & Qt::ControlModifier) {
                 emit linkActivated(link);
@@ -3074,7 +3101,7 @@ void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
         if (shortClick && toolMode_ == ToolMode::HandPan) {
             int lp = -1;
             PdfLink link;
-            if (linkAtViewportPos(event->position(), lp, link)) {
+            if (linkAtViewportPos(event->position(), lp, link, true)) {
                 emit linkActivated(link);
             }
         }

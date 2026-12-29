@@ -424,12 +424,43 @@ void MainWindow::printCurrentDocument() {
                 const double ovZoom = std::min({renderZoom, 1.5, 1400.0 / std::max(pw, ph)});
                 img = PdfBridge::instance().renderOverprintBgra(
                     pdfPath, pageIdx, static_cast<float>(std::max(0.2, ovZoom)), 1400);
+            } else if (showProgress) {
+                QEventLoop loop;
+                QPointer<QEventLoop> loopPtr(&loop);
+                QMetaObject::Connection cancelConn;
+                if (progress) {
+                    cancelConn = QObject::connect(progress.get(), &QProgressDialog::canceled, &loop, [&]() {
+                        canceled = true;
+                        if (loopPtr) loopPtr->quit();
+                    });
+                }
+                auto result = std::make_shared<QImage>();
+                auto done = std::make_shared<std::atomic<bool>>(false);
+                const float rz = static_cast<float>(std::max(0.2, renderZoom));
+                QThreadPool::globalInstance()->start([pdfPath, pageIdx, rz, result, done, loopPtr]() {
+                    *result = PdfBridge::instance().renderBgra(pdfPath, pageIdx, rz, 4096);
+                    done->store(true, std::memory_order_release);
+                    if (qApp) {
+                        QMetaObject::invokeMethod(qApp, [loopPtr]() {
+                            if (loopPtr) loopPtr->quit();
+                        }, Qt::QueuedConnection);
+                    }
+                });
+                if (!done->load(std::memory_order_acquire) && !canceled) {
+                    loop.exec();
+                }
+                if (cancelConn) QObject::disconnect(cancelConn);
+                if (canceled || (progress && progress->wasCanceled())) {
+                    canceled = true;
+                    break;
+                }
+                img = *result;
             } else {
                 img = PdfBridge::instance().renderBgra(
                     pdfPath,
                     pageIdx,
                     static_cast<float>(std::max(0.2, renderZoom)),
-                    showProgress ? 4096 : 1600);
+                    1600);
             }
             if (!img.isNull()) {
                 const QSizeF scaledSz = QSizeF(img.size()).scaled(targetArea.size(), Qt::KeepAspectRatio);

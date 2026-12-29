@@ -55,3 +55,4 @@ Run the development app with `python run.py` or `python run.pyw` after setup.
 Leaflet's original code uses the [MIT License](LICENSE). Third-party components
 retain their own terms; builds using AGPL PyMuPDF and GPL PyQt5 are subject to those terms.
 See [third-party notices](LICENSES.md), [source availability](SOURCE_CODE.md), and the [privacy policy](PRIVACY.md).
+Contact: [loseless@naver.com](mailto:loseless@naver.com)

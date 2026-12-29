@@ -55,3 +55,4 @@ GPU 모드에서는 복잡한 그림의 표현이 조금 달라질 수 있으므
 Leaflet이 직접 작성한 코드는 [MIT License](LICENSE)로 제공합니다. 외부 구성요소는
 각자의 조건을 유지하며, AGPL판 PyMuPDF와 GPL판 PyQt5를 사용하는 설치본에는 해당 조건도 적용됩니다.
 [오픈소스 고지](LICENSES.md), [소스 제공 안내](SOURCE_CODE.md), [개인정보 처리방침](PRIVACY.md)을 확인하세요.
+제작자 문의: [loseless@naver.com](mailto:loseless@naver.com)

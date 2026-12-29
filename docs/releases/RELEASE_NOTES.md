@@ -2,8 +2,10 @@
 
 ## Unreleased (1.43.3)
 
+- Added author contact email (`loseless@naver.com`) and repository link to the About Leaflet and Open-source licenses dialogs.
 - Replaced the truncated search thumbnail filter label with a matching 16px icon-only toggle button.
 - Improved worker pool load balancing with idle round-robin assignment, wake-all signaling, active-worker EcoQoS propagation, and full `RasterWorkerPool` concurrency in power-saver mode (relying on Windows EcoQoS instead of throttling worker count); updated `leaflet-gpu-scene-worker` to rotate idle pool threads and report actual executing worker indices under `GPU Scene Worker` / `GPU Scene Worker #N`, separate from `CPU Worker #N`.
+- Fixed all remaining P0 reliability, data-integrity, and responsiveness issues from the native Qt 6 audit (15/15 complete): unsaved reader annotation handoff and `displayPath` targeting for tools/in-place edits, xref preservation (`do_garbage=1`) across intermediate saves and undo replay, password propagation across encrypted PDF tools/merging/editing, non-blocking GUI paths for link hover, Annotation Manager loading, print rendering, and sync worker calls, embedded editor shortcut isolation, O(1) content isolation and batched OCR overlays, organizer rebase recovery cleanup and deferred internal drag reordering, safe HWPX editing/reloading with automatic flush of pending edits, and rotation/crop-preserving bleed and canvas sizing.
 
 ## 1.43.2 - 2026-12-27
 

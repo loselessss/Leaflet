@@ -1422,30 +1422,50 @@ bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) 
         return false;
     }
 
-    hwpxTempDir_ = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/leaflet-qt-hwpx-XXXXXX"));
-    if (!hwpxTempDir_->isValid()) {
+    auto nextDir = std::make_shared<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/leaflet-qt-hwpx-XXXXXX"));
+    if (!nextDir->isValid()) {
         if (errorOut) *errorOut = trKo("임시 폴더를 만들 수 없습니다.");
         return false;
     }
 
-    const QString outPdf = QDir(hwpxTempDir_->path()).filePath(QStringLiteral("preview.pdf"));
+    if (rhwpProcess_) {
+        QProcess* oldProc = rhwpProcess_;
+        rhwpProcess_ = nullptr;
+        oldProc->disconnect(this);
+        if (oldProc->state() != QProcess::NotRunning) {
+            oldProc->kill();
+            oldProc->waitForFinished(1000);
+        }
+        oldProc->deleteLater();
+    }
+
+    const QString outPdf = QDir(nextDir->path()).filePath(QStringLiteral("preview.pdf"));
     preparing_ = true;
 
-    rhwpProcess_ = new QProcess(this);
+    auto* proc = new QProcess(this);
+    rhwpProcess_ = proc;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("RHWP_WEBFONT_OFFLINE"), QStringLiteral("1"));
-    rhwpProcess_->setProcessEnvironment(env);
-    connect(rhwpProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-            this, [this, outPdf, label](int exitCode, QProcess::ExitStatus status) {
+    proc->setProcessEnvironment(env);
+    connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this, proc, nextDir, outPdf, label](int exitCode, QProcess::ExitStatus status) {
+        if (rhwpProcess_ == proc) {
+            rhwpProcess_ = nullptr;
+        }
         preparing_ = false;
         if (status != QProcess::NormalExit || exitCode != 0 || !QFileInfo::exists(outPdf)) {
-            const QString err = QString::fromUtf8(rhwpProcess_->readAllStandardError()).trimmed();
+            const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+            proc->deleteLater();
             emit openFailed(err.isEmpty() ? trKo("%1 미리보기를 변환하지 못했습니다.").arg(label) : err);
             emit tabUpdated();
             return;
         }
+        proc->deleteLater();
+        auto prevDir = hwpxTempDir_;
+        hwpxTempDir_ = nextDir;
         QString err;
         if (!openPdfInternal(outPdf, &err)) {
+            hwpxTempDir_ = prevDir;
             emit openFailed(err.isEmpty() ? trKo("변환된 %1 문서를 열지 못했습니다.").arg(label) : err);
             emit tabUpdated();
         } else if (hwpxSavedView_.valid) {
@@ -1453,15 +1473,19 @@ bool ReaderTab::startHwpxConversion(const QString& hwpxPath, QString* errorOut) 
             hwpxSavedView_.valid = false;
         }
     });
-    connect(rhwpProcess_, &QProcess::errorOccurred, this, [this, label](QProcess::ProcessError err) {
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, label](QProcess::ProcessError err) {
         if (err == QProcess::FailedToStart) {
+            if (rhwpProcess_ == proc) {
+                rhwpProcess_ = nullptr;
+            }
             preparing_ = false;
+            proc->deleteLater();
             emit openFailed(trKo("%1 변환기 실행에 실패했습니다.").arg(label));
             emit tabUpdated();
         }
     });
 
-    rhwpProcess_->start(rhwp, {
+    proc->start(rhwp, {
         QStringLiteral("export-pdf"),
         QDir::toNativeSeparators(hwpxPath),
         QStringLiteral("-o"),
@@ -1648,63 +1672,36 @@ void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
 
 bool ReaderTab::applyInPlaceEdit(
     const QJsonArray& ops, const QString& successStatus, bool reloadDocument) {
-    if (renderPdfPath_.isEmpty() || ops.isEmpty()) return false;
+    if (displayPath_.isEmpty() || ops.isEmpty()) return false;
     if (isHwpx_) {
         QMessageBox::information(this, QStringLiteral("Leaflet"),
                                  trKo("한글 문서는 주석이나 책갈피를 직접 저장할 수 없습니다."));
         return false;
     }
-    if (PdfBridge::instance().isEncrypted(renderPdfPath_)) {
-        QMessageBox::information(this, QStringLiteral("Leaflet"),
-                                 trKo("암호화된 문서는 현재 주석이나 책갈피를 직접 저장할 수 없습니다."));
+    if (!editRestrictionReason_.isEmpty()) {
+        QMessageBox::warning(this, trKo("편집할 수 없는 문서"), editRestrictionReason_);
         return false;
     }
 
     const ReadingPosition savedPos = captureViewState();
-    QProcess proc;
-    const QString bundled = QCoreApplication::applicationDirPath() + QStringLiteral("/leaflet-editor.exe");
-    QString program = bundled;
-    QStringList args;
-    if (!QFile::exists(program)) {
-        program = qEnvironmentVariable("LEAFLET_PYTHON_EXE", QStringLiteral("python"));
-        const QString repoRoot = qEnvironmentVariable("LEAFLET_REPO_ROOT");
-        if (!repoRoot.isEmpty()) proc.setWorkingDirectory(repoRoot);
-        args << QStringLiteral("-m") << QStringLiteral("pdfeditor.native_editor_worker");
-    }
-    QApplication::setOverrideCursor(Qt::BusyCursor);
-    proc.start(program, args);
-    if (!proc.waitForStarted(5000)) {
-        QApplication::restoreOverrideCursor();
-        QMessageBox::warning(this, QStringLiteral("Leaflet"),
-                             trKo("문서 저장 작업을 시작할 수 없습니다."));
-        return false;
-    }
+    QJsonObject reply;
+    QString err;
     const QJsonObject req{
-        {QStringLiteral("source"), renderPdfPath_},
+        {QStringLiteral("source"), displayPath_},
         {QStringLiteral("in_place"), true},
         {QStringLiteral("operations"), ops},
     };
-    proc.write(QJsonDocument(req).toJson(QJsonDocument::Compact));
-    proc.closeWriteChannel();
-    const bool finished = proc.waitForFinished(30000);
-    QApplication::restoreOverrideCursor();
-    if (!finished) {
-        proc.kill();
+    if (!runEditorWorkerSync(this, req, &reply, &err, 30000)) {
         QMessageBox::warning(this, QStringLiteral("Leaflet"),
-                             trKo("문서 저장 시간이 초과되었습니다."));
-        return false;
-    }
-    const QJsonObject reply = QJsonDocument::fromJson(proc.readAllStandardOutput()).object();
-    if (proc.exitCode() != 0 || proc.exitStatus() != QProcess::NormalExit ||
-        reply.isEmpty() || reply.contains(QStringLiteral("error"))) {
-        QMessageBox::warning(this, QStringLiteral("Leaflet"),
-                             reply.value(QStringLiteral("error")).toString(trKo("문서 저장에 실패했습니다.")));
+                             err.isEmpty() ? trKo("문서 저장에 실패했습니다.") : err);
         return false;
     }
 
-    if (reloadDocument) {
-        QString err;
-        if (openPdfInternal(renderPdfPath_, &err)) {
+    if (!annotWorkingPdf_.isEmpty()) {
+        reloadFromDiskPreservingView();
+    } else if (reloadDocument) {
+        QString reloadErr;
+        if (openPdfInternal(displayPath_, &reloadErr)) {
             applyViewState(savedPos);
         }
     } else {
@@ -2050,6 +2047,7 @@ bool ReaderTab::tryLoadAnnotationSidecar() {
         annotTmpDir_.reset();
         return false;
     }
+    PdfBridge::instance().propagatePassword(displayPath_, annotSourceCopy_);
     const QString outPdf = annotTmpDir_->filePath(QStringLiteral("annot_%1.pdf").arg(++annotRev_));
     QJsonObject reply;
     QString err;
@@ -2059,11 +2057,13 @@ bool ReaderTab::tryLoadAnnotationSidecar() {
                 {QStringLiteral("source"), annotSourceCopy_},
                 {QStringLiteral("operations"), ops},
                 {QStringLiteral("output"), outPdf},
+                {QStringLiteral("preserve_xrefs"), true},
             },
             &reply, &err, 30000)) {
         annotTmpDir_.reset();
         return false;
     }
+    PdfBridge::instance().propagatePassword(displayPath_, outPdf);
     QString reloadErr;
     if (!reloadEditedPdf(outPdf, -1, &reloadErr)) {
         annotTmpDir_.reset();
@@ -2114,11 +2114,6 @@ bool ReaderTab::applyReaderAnnotationOp(const QJsonObject& op, const QString& su
         QMessageBox::warning(this, trKo("편집할 수 없는 문서"), editRestrictionReason_);
         return false;
     }
-    if (PdfBridge::instance().isEncrypted(renderPdfPath_)) {
-        QMessageBox::information(this, QStringLiteral("Leaflet"),
-                                 trKo("암호화된 문서는 현재 주석을 추가할 수 없습니다."));
-        return false;
-    }
     if (!annotTmpDir_ || !annotTmpDir_->isValid()) {
         annotTmpDir_ = std::make_unique<QTemporaryDir>();
         if (!annotTmpDir_->isValid()) {
@@ -2127,12 +2122,13 @@ bool ReaderTab::applyReaderAnnotationOp(const QJsonObject& op, const QString& su
             return false;
         }
         annotSourceCopy_ = annotTmpDir_->filePath(QStringLiteral("base.pdf"));
-        if (!QFile::copy(renderPdfPath_, annotSourceCopy_)) {
+        if (!QFile::copy(displayPath_, annotSourceCopy_)) {
             annotTmpDir_.reset();
             QMessageBox::warning(this, QStringLiteral("Leaflet"),
                                  trKo("주석 작업 사본을 만들 수 없습니다."));
             return false;
         }
+        PdfBridge::instance().propagatePassword(displayPath_, annotSourceCopy_);
         annotWorkingPdf_ = annotSourceCopy_;
         annotHistory_ = QJsonArray{};
         annotCursor_ = 0;
@@ -2152,12 +2148,14 @@ bool ReaderTab::applyReaderAnnotationOp(const QJsonObject& op, const QString& su
                 {QStringLiteral("source"), annotSourceCopy_},
                 {QStringLiteral("operations"), nextOps},
                 {QStringLiteral("output"), outPdf},
+                {QStringLiteral("preserve_xrefs"), true},
             },
             &reply, &err, 30000)) {
         QMessageBox::warning(this, QStringLiteral("Leaflet"),
                              err.isEmpty() ? trKo("주석 적용에 실패했습니다.") : err);
         return false;
     }
+    PdfBridge::instance().propagatePassword(displayPath_, outPdf);
     const ReadingPosition savedPos = captureViewState();
     QString reloadErr;
     if (!reloadEditedPdf(outPdf, op.value(QStringLiteral("page")).toInt(-1), &reloadErr)) {
@@ -2201,11 +2199,13 @@ bool ReaderTab::undoReaderAnnotation() {
                     {QStringLiteral("source"), annotSourceCopy_},
                     {QStringLiteral("operations"), ops},
                     {QStringLiteral("output"), targetPdf},
+                    {QStringLiteral("preserve_xrefs"), true},
                 },
                 &reply, &err, 30000)) {
             QMessageBox::warning(this, QStringLiteral("Leaflet"), err);
             return false;
         }
+        PdfBridge::instance().propagatePassword(displayPath_, targetPdf);
     }
     const ReadingPosition savedPos = captureViewState();
     QString reloadErr;
@@ -2241,11 +2241,13 @@ bool ReaderTab::redoReaderAnnotation() {
                 {QStringLiteral("source"), annotSourceCopy_},
                 {QStringLiteral("operations"), ops},
                 {QStringLiteral("output"), targetPdf},
+                {QStringLiteral("preserve_xrefs"), true},
             },
             &reply, &err, 30000)) {
         QMessageBox::warning(this, QStringLiteral("Leaflet"), err);
         return false;
     }
+    PdfBridge::instance().propagatePassword(displayPath_, targetPdf);
     const ReadingPosition savedPos = captureViewState();
     QString reloadErr;
     if (!reloadEditedPdf(targetPdf, -1, &reloadErr)) return false;
@@ -2499,11 +2501,22 @@ void ReaderTab::exportHancomPdf() {
 }
 
 void ReaderTab::reloadFromDiskPreservingView() {
-    if (isHwpx_ || displayPath_.isEmpty()) return;
+    if (displayPath_.isEmpty()) return;
+    if (isHwpx_) {
+        hwpxSavedView_ = captureViewState();
+        if (hwpxWatcher_ && !hwpxWatcher_->files().contains(displayPath_) && QFileInfo::exists(displayPath_)) {
+            hwpxWatcher_->addPath(displayPath_);
+        }
+        QString err;
+        startHwpxConversion(displayPath_, &err);
+        return;
+    }
     const ReadingPosition pos = captureViewState();
     QJsonArray pendingOps;
-    const bool hadUnsaved = hasUnsavedAnnotations();
-    if (hadUnsaved) {
+    const bool wasSidecar = annotSidecarLoaded_;
+    const bool wasSaved = !hasUnsavedAnnotations();
+    const bool hadActive = (annotCursor_ > 0) && (hasUnsavedAnnotations() || wasSidecar);
+    if (hadActive) {
         for (int i = 0; i < annotCursor_ && i < annotHistory_.size(); ++i) {
             pendingOps.append(annotHistory_.at(i));
         }
@@ -2517,11 +2530,12 @@ void ReaderTab::reloadFromDiskPreservingView() {
     annotSidecarLoaded_ = false;
     QString err;
     if (openPdfInternal(displayPath_, &err)) {
-        if (hadUnsaved && !pendingOps.isEmpty()) {
+        if (hadActive && !pendingOps.isEmpty() && annotWorkingPdf_.isEmpty()) {
             annotTmpDir_ = std::make_unique<QTemporaryDir>();
             if (annotTmpDir_->isValid()) {
                 annotSourceCopy_ = annotTmpDir_->filePath(QStringLiteral("base.pdf"));
                 if (QFile::copy(displayPath_, annotSourceCopy_)) {
+                    PdfBridge::instance().propagatePassword(displayPath_, annotSourceCopy_);
                     const QString outPdf = annotTmpDir_->filePath(QStringLiteral("annot_%1.pdf").arg(++annotRev_));
                     QJsonObject reply;
                     QString rerr;
@@ -2531,14 +2545,21 @@ void ReaderTab::reloadFromDiskPreservingView() {
                                 {QStringLiteral("source"), annotSourceCopy_},
                                 {QStringLiteral("operations"), pendingOps},
                                 {QStringLiteral("output"), outPdf},
+                                {QStringLiteral("preserve_xrefs"), true},
                             },
                             &reply, &rerr, 30000)) {
+                        PdfBridge::instance().propagatePassword(displayPath_, outPdf);
                         QString reloadErr;
                         if (reloadEditedPdf(outPdf, -1, &reloadErr)) {
                             annotHistory_ = pendingOps;
                             annotCursor_ = static_cast<int>(pendingOps.size());
-                            annotSavedCursor_ = 0;
                             annotWorkingPdf_ = outPdf;
+                            annotSidecarLoaded_ = wasSidecar;
+                            if (wasSidecar && annotSidecarMode_) {
+                                QString sidecarErr;
+                                saveAnnotationSidecar(&sidecarErr);
+                            }
+                            annotSavedCursor_ = wasSaved ? annotCursor_ : 0;
                         }
                     }
                 }

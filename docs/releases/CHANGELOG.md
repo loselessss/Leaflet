@@ -4,8 +4,23 @@
 
 ### Improved
 
+- Added author contact email (`loseless@naver.com`) and repository link to the **About Leaflet** and **Open-source licenses** dialogs.
 - Unified the search panel's thumbnail filter toggle button from truncated text (`T...s`) to a 16px icon-only button (`thumbnails`) matching the previous/next buttons.
 - **Worker pool load balancing, power-saver concurrency, and profiler separation**: Added idle-worker round-robin assignment, `notify_all()` wake-ups, and active-worker `EcoQoS` propagation in `RasterWorkerPool` while keeping full worker concurrency in power-saver mode (relying on Windows `EcoQoS` rather than throttling worker count). Updated `leaflet-gpu-scene-worker` (`orchestrator.rs`) to rotate idle `Pool` threads (`scene-render-0..N`) and record actual executing worker indices in `.lanes`, and separated all scene-worker profiling rows as `GPU Scene Worker` / `GPU Scene Worker #N` distinct from `CPU Worker #N`.
+
+### Fixed
+
+- Resolved all remaining P0 reliability, data-integrity, and responsiveness issues identified in the native Qt 6 audit (15/15 complete):
+  - **Reader unsaved annotations & in-place edits**: `pageOrganizerAct_`/`fullOcrAct_` now check edit restrictions and resolve unsaved annotations before targeting `displayPath()` (with `compressPdfAct_`/`pdfToImagesAct_` also passing `displayPath()`), and `applyInPlaceEdit` writes to `displayPath_` and resynchronizes active annotation working copies/sidecars.
+  - **Xref preservation across intermediate saves**: Added `preserve_xrefs` (`do_garbage=1`) across annotation, editor, and organizer working revisions plus name-based fallback in `applyFormField`, preventing broken annotation edits/deletes, undo replay, and recovery.
+  - **Password-protected PDF workflow**: Fixed MuPDF `ll_pdf_needs_password()` staying set after authentication by propagating an explicit `unlocked` flag, propagated passwords across temporary copies and revisions via `PdfBridge::propagatePassword`, injected passwords in `runEditorWorkerSync`, and passed a `passwords` map for PDF merging.
+  - **GUI-thread responsiveness**: Moved hover link lookup (`linksForPage`), Annotation Manager chunk loading, print page rendering (with cancelable `QEventLoop`), and `runEditorWorkerSync` waiting (`QEventLoop::ExcludeUserInputEvents` + `QTimer`) off blocking GUI calls.
+  - **Embedded editor shortcut isolation**: Added `MainWindow::setReaderActionsForEditorMode` to disable reader shortcuts and `Esc` while editing (restoring focus to the embedded editor) and scoped 12 editor actions to `Qt::WidgetWithChildrenShortcut`.
+  - **O(1) content isolation & OCR batching**: Replaced nested `q...Q` stream rewriting with boundary wrapping (`%leaflet-iso` single-pass guard) and batched `insertOcrText` into one overlay stream per page.
+  - **Editor organizer rebase & recovery cleanup**: Removed stale `recoveryPath` when rebasing from the organizer and fixed `saveInPlace` fallback to save from `sourceCopy` when `organizerBaselineDirty` is set.
+  - **Page organizer internal drag safety**: Replaced `rowsMoved` clearing with `OrganizerGridList::dropEvent` interception (`Qt::IgnoreAction`) and deferred `reorder_pages`.
+  - **HWPX editing safety & reload**: Added single-pass XML unescaping, child-tag preservation, multi-paragraph memo `subList` updates, matching `fieldEnd` deletion, collision-free field/memo IDs, automatic flush of pending edits on save, and safe `nextDir` reload for HWPX documents.
+  - **Rotated/cropped bleed & canvas sizing**: Mapped rotated-page bleed coordinates inversely without `cm` shifts and preserved rotation dimensions and existing `CropBox` origins in `canvas_size`.
 
 ## 1.43.2 - 2026-12-27
 

@@ -2461,10 +2461,8 @@ Save them?</translation>
       <translation>About Leaflet</translation>
     </message>
     <message>
-      <source>Leaflet v%1
-PDF 리더 · 편집기</source>
-      <translation>Leaflet v%1
-PDF Reader · Editor</translation>
+      <source>&lt;h3&gt;Leaflet v%1&lt;/h3&gt;&lt;p&gt;PDF 리더 · 편집기&lt;/p&gt;&lt;p&gt;제작자: loselessss (&lt;a href='mailto:loseless@naver.com'&gt;loseless@naver.com&lt;/a&gt;)&lt;/p&gt;&lt;p&gt;GitHub: &lt;a href='https://github.com/loselessss/Leaflet'&gt;https://github.com/loselessss/Leaflet&lt;/a&gt;&lt;/p&gt;</source>
+      <translation>&lt;h3&gt;Leaflet v%1&lt;/h3&gt;&lt;p&gt;PDF Reader · Editor&lt;/p&gt;&lt;p&gt;Author: loselessss (&lt;a href='mailto:loseless@naver.com'&gt;loseless@naver.com&lt;/a&gt;)&lt;/p&gt;&lt;p&gt;GitHub: &lt;a href='https://github.com/loselessss/Leaflet'&gt;https://github.com/loselessss/Leaflet&lt;/a&gt;&lt;/p&gt;</translation>
     </message>
     <message>
       <source>다크 모드</source>
@@ -4607,8 +4605,8 @@ Click 'Enable Editing' on the top banner before adding annotations.</translation
       <translation>(License file not found.)</translation>
     </message>
     <message>
-      <source>&lt;h3&gt;Leaflet v%1&lt;/h3&gt;&lt;p&gt;Copyright (c) 2026 loselessss and contributors · MIT License&lt;/p&gt;&lt;p&gt;이 소프트웨어는 PDF 문서 처리 및 렌더링을 위해 오픈소스 라이브러리를 사용합니다. 해당 버전의 소스 코드 및 의존성 안내는 아래에서 확인할 수 있습니다.&lt;/p&gt;&lt;p&gt;&lt;a href='%2'&gt;%2&lt;/a&gt;&lt;/p&gt;</source>
-      <translation>&lt;h3&gt;Leaflet v%1&lt;/h3&gt;&lt;p&gt;Copyright (c) 2026 loselessss and contributors · MIT License&lt;/p&gt;&lt;p&gt;This software uses open-source libraries for PDF processing and rendering. Source code and dependency notices for this version are available below.&lt;/p&gt;&lt;p&gt;&lt;a href='%2'&gt;%2&lt;/a&gt;&lt;/p&gt;</translation>
+      <source>&lt;h3&gt;Leaflet v%1&lt;/h3&gt;&lt;p&gt;Copyright (c) 2026 loselessss and contributors · MIT License&lt;/p&gt;&lt;p&gt;제작자 문의: &lt;a href='mailto:loseless@naver.com'&gt;loseless@naver.com&lt;/a&gt;&lt;/p&gt;&lt;p&gt;이 소프트웨어는 PDF 문서 처리 및 렌더링을 위해 오픈소스 라이브러리를 사용합니다. 해당 버전의 소스 코드 및 의존성 안내는 아래에서 확인할 수 있습니다.&lt;/p&gt;&lt;p&gt;&lt;a href='%2'&gt;%2&lt;/a&gt;&lt;/p&gt;</source>
+      <translation>&lt;h3&gt;Leaflet v%1&lt;/h3&gt;&lt;p&gt;Copyright (c) 2026 loselessss and contributors · MIT License&lt;/p&gt;&lt;p&gt;Author contact: &lt;a href='mailto:loseless@naver.com'&gt;loseless@naver.com&lt;/a&gt;&lt;/p&gt;&lt;p&gt;This software uses open-source libraries for PDF processing and rendering. Source code and dependency notices for this version are available below.&lt;/p&gt;&lt;p&gt;&lt;a href='%2'&gt;%2&lt;/a&gt;&lt;/p&gt;</translation>
     </message>
     <message>
       <source>요약</source>

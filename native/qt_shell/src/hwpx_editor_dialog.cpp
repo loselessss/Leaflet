@@ -240,19 +240,19 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
 
     QObject::connect(filterEdit, &QLineEdit::textChanged, &dlg, rebuildRunList);
     QObject::connect(runList, &QListWidget::currentRowChanged, &dlg, [&]() { syncRunPanel(); });
-    auto commitCurrentRun = [&]() {
+    auto commitCurrentRun = [&]() -> bool {
         const int idx = currentRunIdx();
-        if (idx < 0 || idx >= runs.size()) return;
+        if (idx < 0 || idx >= runs.size()) return true;
         const QString newVal = runEdit->text();
         for (const QChar ch : newVal) {
             if (ch.unicode() < 32) {
                 QMessageBox::information(&dlg, trKo("HWPX 편집"),
                                          trKo("텍스트에는 줄바꿈이나 제어 문자를 넣을 수 없습니다."));
-                return;
+                return false;
             }
         }
         const QString prevVal = textEdits.contains(idx) ? textEdits.value(idx) : runs[idx].text;
-        if (newVal == prevVal) return;
+        if (newVal == prevVal) return true;
         textUndoStack.append({idx, prevVal});
         if (newVal == runs[idx].text) {
             textEdits.remove(idx);
@@ -262,6 +262,7 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         undoRunBtn->setEnabled(!textUndoStack.isEmpty());
         rebuildRunList();
         updateStatus();
+        return true;
     };
     QObject::connect(applyRunBtn, &QPushButton::clicked, &dlg, commitCurrentRun);
     QObject::connect(runEdit, &QLineEdit::returnPressed, &dlg, commitCurrentRun);
@@ -371,21 +372,28 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
         }
     });
 
-    QObject::connect(applyMemoBtn, &QPushButton::clicked, &dlg, [&]() {
+    auto commitCurrentMemo = [&]() {
         auto* it = memoList->currentItem();
         if (!it) return;
         const bool isNew = it->data(Qt::UserRole + 1).toBool();
         const int idx = it->data(Qt::UserRole).toInt();
         const QString val = memoEdit->toPlainText();
         if (isNew && idx >= 0 && idx < memoAdds.size()) {
+            if (memoAdds[idx].text == val) return;
             memoAdds[idx].text = val;
         } else if (!isNew && idx >= 0 && idx < memos.size()) {
+            if (!memos[idx].editable || memoDeletes.contains(idx)) return;
+            const QString prevVal = memoEdits.contains(idx) ? memoEdits.value(idx) : memos[idx].text;
+            if (val == prevVal) return;
             if (val == memos[idx].text) memoEdits.remove(idx);
             else memoEdits.insert(idx, val);
+        } else {
+            return;
         }
         rebuildMemoList();
         updateStatus();
-    });
+    };
+    QObject::connect(applyMemoBtn, &QPushButton::clicked, &dlg, commitCurrentMemo);
 
     QObject::connect(delMemoBtn, &QPushButton::clicked, &dlg, [&]() {
         auto* it = memoList->currentItem();
@@ -452,6 +460,8 @@ bool showHwpxEditorDialog(QWidget* parent, const QString& hwpxPath, bool darkThe
     bool saved = false;
     QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, [&]() {
+        if (!commitCurrentRun()) return;
+        commitCurrentMemo();
         if (textEdits.isEmpty() && memoEdits.isEmpty() && memoDeletes.isEmpty() && memoAdds.isEmpty()) {
             dlg.reject();
             return;

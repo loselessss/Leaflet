@@ -309,6 +309,188 @@ class NativeUiParityTests(unittest.TestCase):
             0,
         )
 
+    def test_p0_reader_tools_and_inplace_edit_target_display_path_not_temp_annot(self):
+        main_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        reader_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        editor_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+
+        helper_idx = main_cpp.index("auto resolveUnsavedForTool")
+        helper_block = main_cpp[helper_idx:helper_idx + 1200]
+        self.assertIn("hasUnsavedAnnotations", helper_block)
+
+        org_idx = main_cpp.index("pageOrganizerAct_ = toolsMenu->addAction")
+        org_block = main_cpp[org_idx:org_idx + 1200]
+        self.assertIn("tab->displayPath()", org_block)
+        self.assertNotIn("tab->renderPdfPath()", org_block)
+        self.assertIn("resolveUnsavedForTool(tab)", org_block)
+
+        ocr_idx = main_cpp.index("fullOcrAct_ = toolsMenu->addAction")
+        ocr_block = main_cpp[ocr_idx:ocr_idx + 1200]
+        self.assertIn("tab->displayPath()", ocr_block)
+        self.assertNotIn("tab->renderPdfPath()", ocr_block)
+        self.assertIn("resolveUnsavedForTool(tab)", ocr_block)
+
+        inplace_idx = reader_cpp.index("bool ReaderTab::applyInPlaceEdit(")
+        inplace_block = reader_cpp[inplace_idx:inplace_idx + 2000]
+        self.assertIn("displayPath_", inplace_block)
+        self.assertNotIn('QStringLiteral("source"), renderPdfPath_', inplace_block)
+        self.assertIn("reloadFromDiskPreservingView()", inplace_block)
+
+        self.assertIn("preserve_xrefs", reader_cpp)
+        self.assertIn("preserve_xrefs", editor_cpp)
+
+    def test_p0_password_propagated_across_temp_copies_and_sync_worker(self):
+        bridge_h = (ROOT / "native" / "qt_shell" / "src" / "pdf_bridge.h").read_text(encoding="utf-8")
+        bridge_cpp = (ROOT / "native" / "qt_shell" / "src" / "pdf_bridge.cpp").read_text(encoding="utf-8")
+        tools_h = (ROOT / "native" / "qt_shell" / "src" / "pdf_tools_dialogs.h").read_text(encoding="utf-8")
+        editor_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+        org_h = (ROOT / "native" / "qt_shell" / "src" / "page_organizer_dialog.h").read_text(encoding="utf-8")
+        reader_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+
+        self.assertIn("propagatePassword", bridge_h)
+        self.assertIn("PdfBridge::propagatePassword", bridge_cpp)
+        sync_idx = tools_h.index("inline bool runEditorWorkerSync(")
+        sync_block = tools_h[sync_idx:sync_idx + 1200]
+        self.assertIn("passwordFor", sync_block)
+        merge_idx = tools_h.index("inline QString showMergePdfsDialog(")
+        merge_block = tools_h[merge_idx:merge_idx + 3500]
+        self.assertIn('"passwords"', merge_block)
+        self.assertIn("propagatePassword", editor_cpp)
+        self.assertIn("propagatePassword", org_h)
+        self.assertIn("propagatePassword", reader_cpp)
+
+    def test_p0_editor_organizer_rebase_fallback_and_recovery_cleanup(self):
+        editor_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+        org_idx = editor_cpp.index("void openPageOrganizer()")
+        org_block = editor_cpp[org_idx:org_idx + 1100]
+        self.assertIn("QFile::remove(recoveryPath)", org_block)
+
+        save_idx = editor_cpp.index("bool saveInPlace()")
+        save_block = editor_cpp[save_idx:save_idx + 2200]
+        self.assertIn("organizerBaselineDirty", save_block)
+        self.assertIn("sourceCopy", save_block)
+
+    def test_p0_page_organizer_deferred_internal_drag_no_rowsMoved_clear(self):
+        org_h = (ROOT / "native" / "qt_shell" / "src" / "page_organizer_dialog.h").read_text(encoding="utf-8")
+        self.assertNotIn("QAbstractItemModel::rowsMoved", org_h)
+        self.assertIn("onInternalReorderRequested", org_h)
+        self.assertIn("event->source() == this", org_h)
+        self.assertIn("QTimer::singleShot(0", org_h)
+
+    def test_p0_hwpx_dialog_flushes_pending_edits_and_reader_reloads_hwpx(self):
+        hwpx_cpp = (ROOT / "native" / "qt_shell" / "src" / "hwpx_editor_dialog.cpp").read_text(encoding="utf-8")
+        reader_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+
+        acc_idx = hwpx_cpp.index("QObject::connect(bb, &QDialogButtonBox::accepted")
+        acc_block = hwpx_cpp[acc_idx:acc_idx + 600]
+        self.assertIn("commitCurrentRun()", acc_block)
+        self.assertIn("commitCurrentMemo()", acc_block)
+
+        reload_idx = reader_cpp.index("void ReaderTab::reloadFromDiskPreservingView()")
+        reload_block = reader_cpp[reload_idx:reload_idx + 700]
+        self.assertIn("startHwpxConversion(displayPath_", reload_block)
+
+        conv_idx = reader_cpp.index("bool ReaderTab::startHwpxConversion(")
+        conv_block = reader_cpp[conv_idx:conv_idx + 1200]
+        self.assertIn("nextDir", conv_block)
+
+    def test_p0_embedded_editor_disables_reader_shortcuts_and_scopes_editor_shortcuts(self):
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        ed_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+
+        self.assertIn("void setReaderActionsForEditorMode(bool inEditor);", mw_h)
+        self.assertIn("QShortcut* escShortcut_ = nullptr;", mw_h)
+
+        sync_idx = mw_cpp.index("void MainWindow::syncToolbar()")
+        sync_head = mw_cpp[sync_idx:sync_idx + 1400]
+        early_ret_idx = sync_head.index("if (inEditor)")
+        self.assertIn("setReaderActionsForEditorMode(inEditor);", sync_head[:early_ret_idx])
+        self.assertIn("escShortcut_->setEnabled(!inEditor)", mw_cpp)
+        self.assertIn("tab->embeddedEditor()->isAncestorOf(QApplication::focusWidget())", sync_head)
+
+        helper_idx = mw_cpp.index("void MainWindow::setReaderActionsForEditorMode(bool inEditor)")
+        helper_block = mw_cpp[helper_idx:helper_idx + 2600]
+        for act in (
+            "closeTabAct_",
+            "nextAct_",
+            "prevAct_",
+            "searchAct_",
+            "highlightAct_",
+            "noteAct_",
+            "addBookmarkAct_",
+            "signStampAct_",
+            "annotSaveAct_",
+            "annotUndoAct_",
+            "annotRedoAct_",
+            "zoomInAct_",
+            "zoomOutAct_",
+            "fitWidthAct_",
+            "fitPageAct_",
+            "actualSizeAct_",
+            "rotateCcwAct_",
+            "rotateCwAct_",
+            "sidebarCycleAct_",
+            "pageOrganizerAct_",
+            "fullOcrAct_",
+            "escShortcut_",
+        ):
+            self.assertIn(act, helper_block, f"Missing {act} in setReaderActionsForEditorMode")
+
+        for act in (
+            "saveAct",
+            "saveAsAct",
+            "undoAct",
+            "redoAct",
+            "sidebarAct",
+            "zoomInAct",
+            "zoomOutAct",
+            "fitWidthAct",
+            "fitPageAct",
+            "actualSizeAct",
+            "rotateCcwAct",
+            "rotateCwAct",
+        ):
+            self.assertIn(
+                f"{act}->setShortcutContext(Qt::WidgetWithChildrenShortcut);",
+                ed_cpp,
+                f"Missing WidgetWithChildrenShortcut for {act} in native_editor.cpp",
+            )
+
+    def test_p0_gui_thread_avoids_blocking_pdfbridge_on_hover_annots_print_and_sync_worker(self):
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        annot_h = (ROOT / "native" / "qt_shell" / "src" / "annotation_dialog.h").read_text(encoding="utf-8")
+        print_cpp = (ROOT / "native" / "qt_shell" / "src" / "print_dialog.cpp").read_text(encoding="utf-8")
+        tools_h = (ROOT / "native" / "qt_shell" / "src" / "pdf_tools_dialogs.h").read_text(encoding="utf-8")
+
+        self.assertIn("pendingLinkPages_", canvas_h)
+        self.assertIn("linkLoadGen_", canvas_h)
+        self.assertIn("bool syncFallback = false", canvas_h)
+        links_idx = canvas_cpp.index("Dx12Canvas::linksForPage(")
+        links_block = canvas_cpp[links_idx:links_idx + 1400]
+        self.assertIn("QThreadPool::globalInstance()->start(", links_block)
+        self.assertIn("linkAtViewportPos(event->position(), lp, link, true)", canvas_cpp)
+
+        self.assertIn("loadGen_", annot_h)
+        self.assertIn("chunkInFlight_", annot_h)
+        chunk_idx = annot_h.index("void loadNextChunk()")
+        chunk_block = annot_h[chunk_idx:chunk_idx + 1600]
+        self.assertIn("QThreadPool::globalInstance()->start(", chunk_block)
+        self.assertIn("QMetaObject::invokeMethod(", chunk_block)
+
+        paint_idx = print_cpp.index("auto paintDocument =")
+        paint_block = print_cpp[paint_idx:paint_idx + 5500]
+        self.assertIn("QThreadPool::globalInstance()->start(", paint_block)
+        self.assertIn("QPointer<QEventLoop>", paint_block)
+        self.assertIn("targetPrinter->abort();", paint_block)
+
+        sync_idx = tools_h.index("inline bool runEditorWorkerSync(")
+        sync_block = tools_h[sync_idx:sync_idx + 2200]
+        self.assertIn("QEventLoop::ExcludeUserInputEvents", sync_block)
+        self.assertIn("QTimer", sync_block)
+        self.assertNotIn("proc.waitForFinished(timeoutMs)", sync_block)
+
 
 if __name__ == "__main__":
     unittest.main()

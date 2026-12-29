@@ -457,6 +457,7 @@ void MainWindow::showLicensesDialog() {
     const QString summaryHtml = trKo(
         "<h3>Leaflet v%1</h3>"
         "<p>Copyright (c) 2026 loselessss and contributors · MIT License</p>"
+        "<p>제작자 문의: <a href='mailto:loseless@naver.com'>loseless@naver.com</a></p>"
         "<p>이 소프트웨어는 PDF 문서 처리 및 렌더링을 위해 오픈소스 라이브러리를 사용합니다. "
         "해당 버전의 소스 코드 및 의존성 안내는 아래에서 확인할 수 있습니다.</p>"
         "<p><a href='%2'>%2</a></p>"

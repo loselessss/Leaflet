@@ -536,6 +536,7 @@ struct EditorWindow::Impl {
             {QStringLiteral("source"), currentPdf},
             {QStringLiteral("operations"), delta},
             {QStringLiteral("output"), output},
+            {QStringLiteral("preserve_xrefs"), true},
         }, &reply, &err);
         busy = false;
         if (!ok) {
@@ -543,6 +544,7 @@ struct EditorWindow::Impl {
             warn(err);
             return;
         }
+        PdfBridge::instance().propagatePassword(opts.pdfPath, output);
         const int editedPage = targetPageFromOp(op);
         QString reloadErr;
         if (!reloadPreservingView(output, editedPage, targetPage, &reloadErr)) {
@@ -576,6 +578,7 @@ struct EditorWindow::Impl {
             {QStringLiteral("source"), sourceCopy},
             {QStringLiteral("operations"), ops},
             {QStringLiteral("output"), output},
+            {QStringLiteral("preserve_xrefs"), true},
         }, &reply, &err);
         busy = false;
         if (!ok) {
@@ -583,6 +586,7 @@ struct EditorWindow::Impl {
             warn(err);
             return;
         }
+        PdfBridge::instance().propagatePassword(opts.pdfPath, output);
         QString reloadErr;
         if (!reloadPreservingView(output, -1, targetPage, &reloadErr)) {
             QFile::remove(output);
@@ -680,14 +684,22 @@ struct EditorWindow::Impl {
             }
         }
 
-        // Fallback to worker in_place write if direct atomic save failed (e.g. locked / special rewrite).
+        // Fallback to worker write if direct atomic save failed (e.g. locked / special rewrite).
         if (!savedOk) {
             QJsonObject reply;
-            savedOk = worker.request(self, QJsonObject{
-                {QStringLiteral("source"), opts.pdfPath},
-                {QStringLiteral("in_place"), true},
-                {QStringLiteral("operations"), prefix(cursor)},
-            }, &reply, &err);
+            if (organizerBaselineDirty) {
+                savedOk = worker.request(self, QJsonObject{
+                    {QStringLiteral("source"), sourceCopy},
+                    {QStringLiteral("output"), opts.pdfPath},
+                    {QStringLiteral("operations"), prefix(cursor)},
+                }, &reply, &err);
+            } else {
+                savedOk = worker.request(self, QJsonObject{
+                    {QStringLiteral("source"), opts.pdfPath},
+                    {QStringLiteral("in_place"), true},
+                    {QStringLiteral("operations"), prefix(cursor)},
+                }, &reply, &err);
+            }
         }
 
         busy = false;
@@ -1340,6 +1352,7 @@ struct EditorWindow::Impl {
             // Page organizer updates currentPdf in place; rebase snapshot history cleanly.
             const QString rebased = tmp.filePath(QStringLiteral("rev_%1.pdf").arg(++revision));
             QFile::copy(currentPdf, rebased);
+            PdfBridge::instance().propagatePassword(opts.pdfPath, rebased);
             sourceCopy = rebased;
             currentPdf = rebased;
             history = QJsonArray{};
@@ -1350,6 +1363,7 @@ struct EditorWindow::Impl {
             spanCache.clear();
             organizerBaselineDirty = true;
             dirty = true;
+            QFile::remove(recoveryPath);
             QString err;
             reader->reloadEditedPdf(currentPdf, -1, &err);
             updateTitleAndState();
@@ -1489,11 +1503,13 @@ struct EditorWindow::Impl {
 
         saveAct = new QAction(fluentIcon(QStringLiteral("save")), trKo("저장"), self);
         saveAct->setShortcut(QKeySequence::Save);
+        saveAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         saveAct->setToolTip(trKo("원본 파일에 변경 사항 저장 (Ctrl+S)"));
         QObject::connect(saveAct, &QAction::triggered, self, [this]() { saveInPlace(); });
 
         saveAsAct = new QAction(trKo("다른 이름으로 저장..."), self);
         saveAsAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
+        saveAsAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(saveAsAct, &QAction::triggered, self, [this]() { saveAs(); });
 
         savePdfAAct = new QAction(trKo("PDF/A로 저장..."), self);
@@ -1511,10 +1527,12 @@ struct EditorWindow::Impl {
 
         undoAct = new QAction(fluentIcon(QStringLiteral("undo")), trKo("실행 취소"), self);
         undoAct->setShortcut(QKeySequence::Undo);
+        undoAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(undoAct, &QAction::triggered, self, [this]() { jumpToCursor(cursor - 1); });
 
         redoAct = new QAction(fluentIcon(QStringLiteral("redo")), trKo("다시 실행"), self);
         redoAct->setShortcut(QKeySequence::Redo);
+        redoAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(redoAct, &QAction::triggered, self, [this]() { jumpToCursor(cursor + 1); });
 
         selectToolAct = new QAction(fluentIcon(QStringLiteral("text_select")), trKo("텍스트 선택"), self);
@@ -1683,6 +1701,7 @@ struct EditorWindow::Impl {
 
         sidebarAct = new QAction(fluentIcon(QStringLiteral("sidebar_left")), trKo("왼쪽 패널"), self);
         sidebarAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_B));
+        sidebarAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         sidebarAct->setCheckable(true);
         sidebarAct->setChecked(reader->isSidebarVisible());
         QObject::connect(sidebarAct, &QAction::triggered, self, [this](bool on) {
@@ -1691,34 +1710,41 @@ struct EditorWindow::Impl {
 
         zoomInAct = new QAction(fluentIcon(QStringLiteral("zoom_in")), trKo("확대"), self);
         zoomInAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Equal));
+        zoomInAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(zoomInAct, &QAction::triggered, self, [this]() {
             reader->canvas()->setZoom(std::clamp(reader->canvas()->zoom() * 1.15, 0.25, 32.0));
         });
 
         zoomOutAct = new QAction(fluentIcon(QStringLiteral("zoom_out")), trKo("축소"), self);
         zoomOutAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Minus));
+        zoomOutAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(zoomOutAct, &QAction::triggered, self, [this]() {
             reader->canvas()->setZoom(std::clamp(reader->canvas()->zoom() / 1.15, 0.25, 32.0));
         });
 
         fitWidthAct = new QAction(fluentIcon(QStringLiteral("fit_width")), trKo("폭 맞춤"), self);
         fitWidthAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_0));
+        fitWidthAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(fitWidthAct, &QAction::triggered, self, [this]() { reader->canvas()->fitWidth(); });
 
         fitPageAct = new QAction(fluentIcon(QStringLiteral("fit_page")), trKo("쪽 맞춤"), self);
         fitPageAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_9));
+        fitPageAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(fitPageAct, &QAction::triggered, self, [this]() { reader->canvas()->fitPage(); });
 
         actualSizeAct = new QAction(fluentIcon(QStringLiteral("actual_size")), trKo("실제 크기 (100%)"), self);
         actualSizeAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_1));
+        actualSizeAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(actualSizeAct, &QAction::triggered, self, [this]() { reader->canvas()->actualSize(); });
 
         rotateCcwAct = new QAction(fluentIcon(QStringLiteral("rotate_ccw")), trKo("왼쪽으로 보기 회전"), self);
         rotateCcwAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_BracketLeft));
+        rotateCcwAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(rotateCcwAct, &QAction::triggered, self, [this]() { reader->canvas()->rotateViewCcw(); });
 
         rotateCwAct = new QAction(fluentIcon(QStringLiteral("rotate_cw")), trKo("오른쪽으로 보기 회전"), self);
         rotateCwAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_BracketRight));
+        rotateCwAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(rotateCwAct, &QAction::triggered, self, [this]() { reader->canvas()->rotateViewCw(); });
 
         // 4. Fluent MenuBar
@@ -2114,6 +2140,7 @@ EditorWindow::EditorWindow(EditorLaunchOptions options, QWidget* parent)
         d_->warn(trKo("작업 복사본을 만들 수 없습니다."));
         return;
     }
+    PdfBridge::instance().propagatePassword(sourcePath_, d_->sourceCopy);
     d_->currentPdf = d_->sourceCopy;
     d_->snapshots.insert(0, d_->sourceCopy);
 

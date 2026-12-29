@@ -219,7 +219,7 @@ private:
     bool annotSidecarLoaded_ = false;
     bool isHwpx_ = false;
     bool preparing_ = false;
-    std::unique_ptr<QTemporaryDir> hwpxTempDir_;
+    std::shared_ptr<QTemporaryDir> hwpxTempDir_;
     QProcess* rhwpProcess_ = nullptr;
     QFileSystemWatcher* hwpxWatcher_ = nullptr;
     QTimer hwpxReloadTimer_;

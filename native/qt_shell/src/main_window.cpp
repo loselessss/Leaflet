@@ -969,7 +969,12 @@ void MainWindow::setupUi() {
         QMessageBox::about(
             this,
             trKo("Leaflet 정보"),
-            trKo("Leaflet v%1\nPDF 리더 · 편집기").arg(QStringLiteral(LEAFLET_APP_VERSION))
+            trKo(
+                "<h3>Leaflet v%1</h3>"
+                "<p>PDF 리더 · 편집기</p>"
+                "<p>제작자: loselessss (<a href='mailto:loseless@naver.com'>loseless@naver.com</a>)</p>"
+                "<p>GitHub: <a href='https://github.com/loselessss/Leaflet'>https://github.com/loselessss/Leaflet</a></p>"
+            ).arg(QStringLiteral(LEAFLET_APP_VERSION))
         );
     });
 
@@ -1061,9 +1066,9 @@ void MainWindow::setupUi() {
     stack_->setCurrentWidget(homePage_);
     setCentralWidget(stack_);
 
-    auto* escShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this);
-    escShortcut->setContext(Qt::WindowShortcut);
-    connect(escShortcut, &QShortcut::activated, this, [this]() {
+    escShortcut_ = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    escShortcut_->setContext(Qt::WindowShortcut);
+    connect(escShortcut_, &QShortcut::activated, this, [this]() {
         if (presentationActive_) {
             togglePresentationMode();
             return;
@@ -1512,24 +1517,53 @@ void MainWindow::buildMenus() {
     viewMenu->addAction(fullAct_);
 
     QMenu* toolsMenu = menuBar_->addMenu(trKo("도구(&T)"));
+    auto resolveUnsavedForTool = [this](ReaderTab* tab) -> bool {
+        if (!tab || !tab->hasUnsavedAnnotations()) return true;
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Question);
+        box.setWindowTitle(trKo("저장하지 않은 주석"));
+        box.setText(trKo("편집기를 열기 전에 리더의 주석 변경 사항을 어떻게 처리할까요?"));
+        QPushButton* saveBtn = box.addButton(trKo("저장 후 편집기 열기"), QMessageBox::AcceptRole);
+        QPushButton* discardBtn = box.addButton(trKo("주석 버리고 열기"), QMessageBox::DestructiveRole);
+        box.addButton(trKo("취소"), QMessageBox::RejectRole);
+        box.exec();
+        if (box.clickedButton() == saveBtn) {
+            return tab->saveReaderAnnotations();
+        }
+        if (box.clickedButton() == discardBtn) {
+            tab->discardReaderAnnotations();
+            return true;
+        }
+        return false;
+    };
     pageOrganizerAct_ = toolsMenu->addAction(fluentIcon(QStringLiteral("pages")), trKo("페이지 구성기..."));
     pageOrganizerAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P));
     pageOrganizerAct_->setShortcutContext(Qt::WindowShortcut);
     pageOrganizerAct_->setToolTip(trKo("페이지 순서 변경·회전·병합(삽입)·추출·분할·삭제"));
-    connect(pageOrganizerAct_, &QAction::triggered, this, [this]() {
+    connect(pageOrganizerAct_, &QAction::triggered, this, [this, resolveUnsavedForTool]() {
         auto* tab = currentTab();
         if (!tab || !tab->canvas()->hasDocument() || tab->isHwpx()) return;
-        showPageOrganizerDialog(this, tab->renderPdfPath(), tab->canvas()->pageCount(), darkTheme_, [tab]() {
+        if (!tab->editRestrictionReason().isEmpty()) {
+            QMessageBox::warning(this, trKo("편집할 수 없는 문서"), tab->editRestrictionReason());
+            return;
+        }
+        if (!resolveUnsavedForTool(tab)) return;
+        showPageOrganizerDialog(this, tab->displayPath(), tab->canvas()->pageCount(), darkTheme_, [tab]() {
             tab->reloadFromDiskPreservingView();
         }, QFileInfo(tab->displayPath()).fileName());
     });
     fullOcrAct_ = toolsMenu->addAction(fluentIcon(QStringLiteral("search")), trKo("문서 OCR..."));
     fullOcrAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R));
     fullOcrAct_->setShortcutContext(Qt::WindowShortcut);
-    connect(fullOcrAct_, &QAction::triggered, this, [this]() {
+    connect(fullOcrAct_, &QAction::triggered, this, [this, resolveUnsavedForTool]() {
         auto* tab = currentTab();
         if (!tab || !tab->canvas()->hasDocument() || tab->isHwpx()) return;
-        if (showFullOcrDialog(this, tab->renderPdfPath(), tab->canvas()->pageCount(), tab->canvas()->currentPage(),
+        if (!tab->editRestrictionReason().isEmpty()) {
+            QMessageBox::warning(this, trKo("편집할 수 없는 문서"), tab->editRestrictionReason());
+            return;
+        }
+        if (!resolveUnsavedForTool(tab)) return;
+        if (showFullOcrDialog(this, tab->displayPath(), tab->canvas()->pageCount(), tab->canvas()->currentPage(),
                               nullptr, QFileInfo(tab->displayPath()).fileName())) {
             tab->reloadFromDiskPreservingView();
         }
@@ -1538,14 +1572,14 @@ void MainWindow::buildMenus() {
     compressPdfAct_ = toolsMenu->addAction(trKo("PDF 압축..."));
     connect(compressPdfAct_, &QAction::triggered, this, [this]() {
         auto* tab = currentTab();
-        const QString src = (tab && !tab->isHwpx()) ? tab->renderPdfPath() : QString();
+        const QString src = (tab && !tab->isHwpx()) ? tab->displayPath() : QString();
         const QString out = showCompressPdfDialog(this, src);
         if (!out.isEmpty()) openDocument(out);
     });
     pdfToImagesAct_ = toolsMenu->addAction(trKo("PDF → 이미지..."));
     connect(pdfToImagesAct_, &QAction::triggered, this, [this]() {
         auto* tab = currentTab();
-        const QString src = (tab && !tab->isHwpx()) ? tab->renderPdfPath() : QString();
+        const QString src = (tab && !tab->isHwpx()) ? tab->displayPath() : QString();
         showPdfToImagesDialog(this, src, tab ? tab->canvas()->pageCount() : 0,
                               tab ? tab->canvas()->currentPage() : 0);
     });
@@ -2703,6 +2737,67 @@ void MainWindow::onTabBarContextMenu(const QPoint& pos) {
     }
 }
 
+void MainWindow::setReaderActionsForEditorMode(bool inEditor) {
+    if (escShortcut_) {
+        escShortcut_->setEnabled(!inEditor);
+    }
+    if (!inEditor) {
+        return;
+    }
+    for (QAction* act : {
+             openLocationAct_,
+             closeTabAct_,
+             printAct_,
+             openEditorAct_,
+             savePdfAAct_,
+             exportPdfAct_,
+             pageOrganizerAct_,
+             fullOcrAct_,
+             saveOptionsAct_,
+             copyAct_,
+             copyReadingOrderAct_,
+             selectAllAct_,
+             highlightAct_,
+             noteAct_,
+             annotUndoAct_,
+             annotRedoAct_,
+             annotSaveAct_,
+             annotSaveAsAct_,
+             signStampAct_,
+             formHighlightAct_,
+             annotManagerAct_,
+             addBookmarkAct_,
+             searchAct_,
+             findNextAct_,
+             findPrevAct_,
+             rotateCcwAct_,
+             rotateCwAct_,
+             backViewAct_,
+             forwardViewAct_,
+             zoomInAct_,
+             zoomOutAct_,
+             zoomInFineAct_,
+             zoomOutFineAct_,
+             fitWidthAct_,
+             fitPageAct_,
+             actualSizeAct_,
+             twoPageAct_,
+             scrollModeRibbonAct_,
+             sidebarCycleAct_,
+             presentationAct_,
+             gotoPageAct_,
+             nextAct_,
+             prevAct_,
+             selectToolAct_,
+             handAct_,
+             favAct_,
+         }) {
+        if (act) {
+            act->setEnabled(false);
+        }
+    }
+}
+
 void MainWindow::syncToolbar() {
     ReaderTab* tab = currentTab();
     const bool onDoc = (stack_->currentWidget() == tabs_);
@@ -2719,6 +2814,8 @@ void MainWindow::syncToolbar() {
         commandBarToggleAct_->blockSignals(false);
     }
 
+    setReaderActionsForEditorMode(inEditor);
+
     if (inEditor) {
         const int idx = tabs_->indexOf(tab);
         if (idx >= 0) {
@@ -2726,6 +2823,9 @@ void MainWindow::syncToolbar() {
             tabs_->setTabToolTip(idx, QDir::toNativeSeparators(tab->displayPath()));
         }
         setWindowTitle(tab->embeddedEditor()->windowTitle());
+        if (!tab->embeddedEditor()->isAncestorOf(QApplication::focusWidget())) {
+            tab->embeddedEditor()->setFocus(Qt::OtherFocusReason);
+        }
         return;
     }
 

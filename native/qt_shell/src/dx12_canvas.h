@@ -263,8 +263,8 @@ private:
     void markMotion();
     void emitScrollMetrics();
     bool viewportToPagePoint(const QPointF& vpPos, int& outPage, QPointF& outPagePt) const;
-    const QVector<PdfLink>& linksForPage(int pageIndex) const;
-    bool linkAtViewportPos(const QPointF& vpPos, int& outPage, PdfLink& outLink) const;
+    const QVector<PdfLink>& linksForPage(int pageIndex, bool syncFallback = false) const;
+    bool linkAtViewportPos(const QPointF& vpPos, int& outPage, PdfLink& outLink, bool syncFallback = false) const;
     void updateSelectionTo(const QPointF& vpPos, bool force);
 
     QSizeF displayPageSize(int pageIndex) const;
@@ -368,6 +368,8 @@ private:
     QElapsedTimer singlePageWheelTimer_;
 
     mutable QHash<int, QVector<PdfLink>> pageLinksCache_;
+    mutable QSet<int> pendingLinkPages_;
+    int linkLoadGen_ = 0;
     int hoveredLinkPage_ = -1;
     QRectF hoveredLinkRect_;
     int activeAnnotPage_ = -1;

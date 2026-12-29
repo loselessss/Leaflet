@@ -99,6 +99,7 @@ private slots:
     void onCurrentTabChanged(int index);
     void onTabBarContextMenu(const QPoint& pos);
     void syncToolbar();
+    void setReaderActionsForEditorMode(bool inEditor);
 
 private:
     ReaderTab* currentTab() const;
@@ -294,6 +295,7 @@ private:
     QAction* checkUpdateAct_ = nullptr;
     QAction* aboutAct_ = nullptr;
 
+    QShortcut* escShortcut_ = nullptr;
     QShortcut* fullscreenExitShortcut_ = nullptr;
     QShortcut* presentationExitShortcut_ = nullptr;
 

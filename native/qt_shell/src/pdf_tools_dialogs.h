@@ -1,5 +1,6 @@
 #pragma once
 #include "i18n.h"
+#include "pdf_bridge.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -9,6 +10,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -28,6 +30,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QSpinBox>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <functional>
 
@@ -69,11 +72,19 @@ inline bool resolveOcrWorkerCommand(QString& program, QStringList& args, QString
 
 inline bool runEditorWorkerSync(
     QWidget* parent,
-    const QJsonObject& req,
+    const QJsonObject& rawReq,
     QJsonObject* replyOut = nullptr,
     QString* errorOut = nullptr,
     int timeoutMs = 120000) {
     Q_UNUSED(parent);
+    QJsonObject req = rawReq;
+    if (!req.contains(QStringLiteral("password"))) {
+        const QString src = req.value(QStringLiteral("source")).toString();
+        if (!src.isEmpty()) {
+            const QString pw = PdfBridge::instance().passwordFor(src);
+            if (!pw.isEmpty()) req.insert(QStringLiteral("password"), pw);
+        }
+    }
     QString program;
     QStringList args;
     QString workDir;
@@ -91,9 +102,36 @@ inline bool runEditorWorkerSync(
     }
     proc.write(QJsonDocument(req).toJson(QJsonDocument::Compact));
     proc.closeWriteChannel();
-    const bool finished = proc.waitForFinished(timeoutMs);
+    bool finished = false;
+    bool timedOut = false;
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                     &loop, [&](int, QProcess::ExitStatus) {
+                         finished = true;
+                         loop.quit();
+                     });
+    QObject::connect(&proc, &QProcess::errorOccurred,
+                     &loop, [&](QProcess::ProcessError) {
+                         if (proc.state() == QProcess::NotRunning) {
+                             finished = true;
+                             loop.quit();
+                         }
+                     });
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
+        timedOut = true;
+        loop.quit();
+    });
+    if (proc.state() != QProcess::NotRunning) {
+        timer.start(timeoutMs);
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+        timer.stop();
+    } else {
+        finished = true;
+    }
     QApplication::restoreOverrideCursor();
-    if (!finished) {
+    if (timedOut || !finished) {
         proc.kill();
         proc.waitForFinished(3000);
         if (errorOut) *errorOut = trKo("작업 시간이 초과되었습니다.");
@@ -248,14 +286,24 @@ inline QString showMergePdfsDialog(QWidget* parent, const QString& initialPdfPat
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
 
     QJsonArray files;
-    for (int i = 0; i < list->count(); ++i) files.append(list->item(i)->text());
+    QJsonObject passwords;
+    for (int i = 0; i < list->count(); ++i) {
+        const QString f = list->item(i)->text();
+        files.append(f);
+        const QString pw = PdfBridge::instance().passwordFor(f);
+        if (!pw.isEmpty()) passwords.insert(f, pw);
+    }
+    QJsonObject mergeReq{
+        {QStringLiteral("tool"), QStringLiteral("merge")},
+        {QStringLiteral("files"), files},
+        {QStringLiteral("output"), dest},
+    };
+    if (!passwords.isEmpty()) {
+        mergeReq.insert(QStringLiteral("passwords"), passwords);
+    }
     QJsonObject reply;
     QString err;
-    if (!runEditorWorkerSync(parent, QJsonObject{
-            {QStringLiteral("tool"), QStringLiteral("merge")},
-            {QStringLiteral("files"), files},
-            {QStringLiteral("output"), dest},
-        }, &reply, &err)) {
+    if (!runEditorWorkerSync(parent, mergeReq, &reply, &err)) {
         QMessageBox::warning(parent, trKo("PDF 병합"), err);
         return {};
     }

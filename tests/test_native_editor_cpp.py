@@ -1004,3 +1004,408 @@ class NativeEditorCppTests(unittest.TestCase):
         with pymupdf.open(out_ins) as doc:
             texts = [p.get_text().strip() for p in doc]
         self.assertEqual(texts, ["Front1", "Front2", "PageA", "PageB", "PageC"])
+
+    def test_p0_overlay_and_ocr_do_not_nest_q_or_corrupt_multistream(self):
+        import re
+
+        src = self.root / "multistream.pdf"
+        out = self.root / "multistream_ocr.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=600)
+            s0 = doc.get_new_xref()
+            doc.update_object(s0, "<<>>")
+            doc.update_stream(s0, b"q\n1 0 0 1 10 10 cm\n")
+            s1 = doc.get_new_xref()
+            doc.update_object(s1, "<<>>")
+            doc.update_stream(s1, b"0 0 100 50 re S\nQ\n")
+            doc.xref_set_key(page.xref, "Contents", f"[{s0} 0 R {s1} 0 R]")
+            doc.save(src)
+
+        items = [[40, 40 + i * 12, 200, 52 + i * 12, f"OCR Line {i}"] for i in range(40)]
+        ops = [{"action": "ocr", "page": 0, "items": items}]
+        for i in range(5):
+            ops.append({"action": "text", "page": 0, "x": 40, "y": 540 + i * 10, "text": f"Extra {i}", "size": 9})
+
+        run_editor(dict(source=str(src), output=str(out), operations=ops))
+        with pymupdf.open(out) as doc:
+            page = doc[0]
+            content_xrefs = page.get_contents()
+            self.assertGreaterEqual(len(content_xrefs), 2)
+            # Original stream 0 must not accumulate repeated q wrappers.
+            for xref in content_xrefs:
+                data = doc.xref_stream(xref)
+                if b"1 0 0 1 10 10 cm" in data:
+                    leading_q = len(re.findall(rb"\bq\b", data.split(b"1 0 0 1 10 10 cm")[0]))
+                    self.assertLessEqual(leading_q, 2, f"Stream rewritten with {leading_q} leading q tokens")
+            full_bytes = page.read_contents()
+            tokens = re.findall(rb"(?:^|[\s\[\]()<>/{}%])([qQ])(?=$|[\s\[\]()<>/{}%])", full_bytes)
+            depth = 0
+            max_depth = 0
+            for tok in tokens:
+                if tok == b"q":
+                    depth += 1
+                    if depth > max_depth:
+                        max_depth = depth
+                else:
+                    depth -= 1
+                    self.assertGreaterEqual(depth, 0, "Unbalanced Q before q in concatenated contents")
+            self.assertEqual(depth, 0, f"Unbalanced q/Q in contents: final depth={depth}")
+            self.assertLessEqual(max_depth, 3, f"Excessive q/Q nesting depth={max_depth}")
+            text = page.get_text()
+            for i in range(40):
+                self.assertIn(f"OCR Line {i}", text)
+            for i in range(5):
+                self.assertIn(f"Extra {i}", text)
+
+    def test_p0_bleed_and_canvas_size_preserve_rotation_and_crop_origin(self):
+        src = self.root / "rot_crop.pdf"
+        bled = self.root / "rot_crop_bled.pdf"
+        resized = self.root / "rot_crop_resized.pdf"
+        with pymupdf.open() as doc:
+            p0 = doc.new_page(width=400, height=600)
+            p0.insert_text((120, 200), "CroppedText")
+            p0.set_cropbox(pymupdf.Rect(50, 60, 350, 540))  # 300x480 non-origin CropBox
+            p1 = doc.new_page(width=400, height=600)
+            p1.insert_text((120, 200), "RotatedText")
+            p1.set_rotation(90)  # displayed 600x400
+            doc.save(src)
+
+        with pymupdf.open(src) as orig:
+            orig_p0_bbox = orig[0].search_for("CroppedText")[0]
+            orig_p1_bbox = orig[1].search_for("RotatedText")[0]
+
+        run_editor(dict(
+            source=str(src),
+            output=str(bled),
+            operations=[{"action": "bleed", "pages": [0, 1], "left": 10.0, "top": 20.0, "right": 30.0, "bottom": 40.0}],
+        ))
+        with pymupdf.open(bled) as doc:
+            # Page 0: rot=0, cropped 300x480
+            self.assertAlmostEqual(doc[0].rect.width, 300.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].rect.height, 480.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].mediabox.width, 340.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].mediabox.height, 540.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].trimbox.width, 300.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].trimbox.height, 480.0, delta=1.0)
+            hits0 = doc[0].search_for("CroppedText")
+            self.assertTrue(hits0, "CroppedText missing after bleed")
+            self.assertAlmostEqual(hits0[0].x0, orig_p0_bbox.x0, delta=2.0)
+            self.assertAlmostEqual(hits0[0].y0, orig_p0_bbox.y0, delta=2.0)
+
+            # Page 1: rot=90, displayed 600x400 -> unrotated width 400+20+40=460, height 600+10+30=640
+            self.assertAlmostEqual(doc[1].rect.width, 600.0, delta=1.0)
+            self.assertAlmostEqual(doc[1].rect.height, 400.0, delta=1.0)
+            self.assertAlmostEqual(doc[1].mediabox.width, 460.0, delta=1.0)
+            self.assertAlmostEqual(doc[1].mediabox.height, 640.0, delta=1.0)
+            self.assertAlmostEqual(doc[1].trimbox.width, 400.0, delta=1.0)
+            self.assertAlmostEqual(doc[1].trimbox.height, 600.0, delta=1.0)
+            hits1 = doc[1].search_for("RotatedText")
+            self.assertTrue(hits1, "RotatedText missing after bleed")
+            self.assertAlmostEqual(hits1[0].x0, orig_p1_bbox.x0, delta=2.0)
+            self.assertAlmostEqual(hits1[0].y0, orig_p1_bbox.y0, delta=2.0)
+
+        run_editor(dict(
+            source=str(src),
+            output=str(resized),
+            operations=[{"action": "canvas_size", "pages": [0, 1], "width": 500.0, "height": 700.0}],
+        ))
+        with pymupdf.open(resized) as doc:
+            # Page 0: cropped origin preserved so CroppedText stays visible
+            self.assertAlmostEqual(doc[0].rect.width, 500.0, delta=1.0)
+            self.assertAlmostEqual(doc[0].rect.height, 700.0, delta=1.0)
+            self.assertIn("CroppedText", doc[0].get_text())
+            # Page 1: rot=90 displayed size must be 500x700 (not swapped to 700x500)
+            self.assertAlmostEqual(doc[1].rect.width, 500.0, delta=1.0)
+            self.assertAlmostEqual(doc[1].rect.height, 700.0, delta=1.0)
+
+    def test_p0_xref_preserved_across_intermediate_save_and_replay(self):
+        src = self.root / "xref_src.pdf"
+        rev1 = self.root / "xref_rev1.pdf"
+        replayed = self.root / "xref_replayed.pdf"
+
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 4, 4), False)
+        pix.set_rect(pix.irect, (20, 120, 220))
+        png_bytes = pix.tobytes("png")
+
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=500)
+            a1 = page.add_text_annot((80, 80), "note A")
+            a2 = page.add_text_annot((160, 160), "note B")
+            w = pymupdf.Widget()
+            w.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+            w.field_name = "field1"
+            w.rect = pymupdf.Rect(80, 220, 220, 245)
+            w.field_value = "initial"
+            page.add_widget(w)
+            page.insert_image(pymupdf.Rect(80, 280, 140, 340), stream=png_bytes)
+            doc.save(src)
+
+        with pymupdf.open(src) as doc:
+            annots = list(doc[0].annots())
+            note_a_xref = next(a.xref for a in annots if a.info.get("content") == "note A")
+            note_b_xref_orig = next(a.xref for a in annots if a.info.get("content") == "note B")
+            widget_xref_orig = next(w.xref for w in doc[0].widgets() if w.field_name == "field1")
+
+        # Step A: delete note A and save intermediate revision.
+        run_editor(dict(
+            source=str(src),
+            output=str(rev1),
+            operations=[{"action": "delete_annot", "page": 0, "xref": note_a_xref}],
+        ))
+        with pymupdf.open(rev1) as doc:
+            note_b_xref_rev1 = next(a.xref for a in doc[0].annots() if a.info.get("content") == "note B")
+            widget_xref_rev1 = next(w.xref for w in doc[0].widgets() if w.field_name == "field1")
+        self.assertEqual(note_b_xref_rev1, note_b_xref_orig)
+        self.assertEqual(widget_xref_rev1, widget_xref_orig)
+
+        _, obj_res = run_editor(dict(tool="inspect_objects", source=str(rev1), page=0))
+        img_objs = [o for o in obj_res["objects"] if o.get("existing") and o.get("kind") == "image"]
+        self.assertEqual(len(img_objs), 1)
+        img_id = img_objs[0]["id"]
+        new_rect = [200.0, 300.0, 260.0, 360.0]
+
+        # Step B: replay ops from original source using xrefs/ids observed on rev1.
+        run_editor(dict(
+            source=str(src),
+            output=str(replayed),
+            operations=[
+                {"action": "delete_annot", "page": 0, "xref": note_a_xref},
+                {"action": "edit_note", "page": 0, "xref": note_b_xref_rev1, "text": "note B edited"},
+                {"action": "set_form_field", "page": 0, "xref": widget_xref_rev1, "name": "field1", "value": "hello"},
+                {"action": "move_object", "page": 0, "id": img_id, "rect": new_rect},
+            ],
+        ))
+        with pymupdf.open(replayed) as doc:
+            annots = list(doc[0].annots())
+            self.assertEqual(len(annots), 1)
+            self.assertEqual(annots[0].info.get("content"), "note B edited")
+            widgets = list(doc[0].widgets())
+            self.assertEqual(len(widgets), 1)
+            self.assertEqual(widgets[0].field_value, "hello")
+            info = doc[0].get_image_info()
+            self.assertEqual(len(info), 1)
+            bbox = info[0]["bbox"]
+            self.assertAlmostEqual(bbox[0], new_rect[0], delta=2.0)
+            self.assertAlmostEqual(bbox[1], new_rect[1], delta=2.0)
+
+    def test_p0_encrypted_pdf_merge_and_pdf_to_images_with_password(self):
+        enc_pdf = self.root / "enc_two.pdf"
+        plain_pdf = self.root / "plain_one.pdf"
+        img_dir = self.root / "enc_imgs"
+        merged_pdf = self.root / "merged_enc.pdf"
+        merged_map_pdf = self.root / "merged_enc_map.pdf"
+
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((72, 72), "Secret P1")
+            doc.new_page().insert_text((72, 72), "Secret P2")
+            doc.save(enc_pdf, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="open123", owner_pw="own123")
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((72, 72), "Plain P3")
+            doc.save(plain_pdf)
+
+        # pdf_to_images: fails without password, succeeds with password.
+        rc, err = run_editor(
+            dict(tool="pdf_to_images", source=str(enc_pdf), output_dir=str(img_dir), format="png", dpi=100),
+            check=False,
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", err)
+
+        _, res_img = run_editor(
+            dict(tool="pdf_to_images", source=str(enc_pdf), output_dir=str(img_dir), format="png", dpi=100, password="open123")
+        )
+        self.assertEqual(len(res_img["files"]), 2)
+        for fp in res_img["files"]:
+            self.assertTrue(Path(fp).is_file())
+
+        # merge: fails without password, succeeds with password or passwords map.
+        rc, err = run_editor(
+            dict(tool="merge", files=[str(enc_pdf), str(plain_pdf)], output=str(merged_pdf)),
+            check=False,
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", err)
+
+        _, res_m = run_editor(
+            dict(tool="merge", files=[str(enc_pdf), str(plain_pdf)], output=str(merged_pdf), password="open123")
+        )
+        self.assertEqual(res_m["pages"], 3)
+        with pymupdf.open(merged_pdf) as doc:
+            texts = [p.get_text().strip() for p in doc]
+        self.assertEqual(texts, ["Secret P1", "Secret P2", "Plain P3"])
+
+        _, res_m2 = run_editor(
+            dict(
+                tool="merge",
+                files=[str(enc_pdf), str(plain_pdf)],
+                output=str(merged_map_pdf),
+                passwords={str(enc_pdf): "open123"},
+            )
+        )
+        self.assertEqual(res_m2["pages"], 3)
+
+    def test_p0_hwpx_multiparagraph_memo_delete_child_tags_entities_and_fieldid(self):
+        import xml.etree.ElementTree as ET
+        import zipfile
+
+        hwpx_path = self.root / "p0_sample.hwpx"
+        out_path = self.root / "p0_edited.hwpx"
+        section_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" '
+            'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">'
+            '<hp:p><hp:run><hp:t>앞부분<hp:tab/>뒷부분 &#160; &#x2022; &amp;lt;</hp:t>'
+            '<hp:ctrl><hp:fieldBegin id="100000" type="MEMO" name="" editable="1" dirty="0" zorder="-1" fieldid="100000" metaTag="">'
+            '<hp:parameters cnt="2" name="">'
+            '<hp:integerParam name="Number">1</hp:integerParam>'
+            '<hp:stringParam name="Author">테스터</hp:stringParam>'
+            '</hp:parameters>'
+            '<hp:subList id=""><hp:p paraPrIDRef="3"><hp:run charPrIDRef="5"><hp:t>첫째줄</hp:t></hp:run></hp:p>'
+            '<hp:p><hp:run><hp:t>둘째줄</hp:t></hp:run></hp:p></hp:subList>'
+            '</hp:fieldBegin></hp:ctrl>'
+            '<hp:ctrl><hp:fieldEnd beginIDRef="100000" fieldid="100000"/></hp:ctrl>'
+            '<hp:ctrl><hp:fieldBegin id="100001" type="MEMO" name="" editable="1" dirty="0" zorder="-1" fieldid="100001" metaTag="">'
+            '<hp:parameters cnt="2" name="">'
+            '<hp:integerParam name="Number">2</hp:integerParam>'
+            '<hp:stringParam name="Author">테스터</hp:stringParam>'
+            '</hp:parameters>'
+            '<hp:subList id=""><hp:p><hp:run><hp:t>삭제할 메모</hp:t></hp:run></hp:p></hp:subList>'
+            '</hp:fieldBegin></hp:ctrl>'
+            '<hp:ctrl><hp:fieldEnd beginIDRef="100001" fieldid="100001"/></hp:ctrl>'
+            '</hp:run></hp:p>'
+            '</hs:sec>'
+        ).encode("utf-8")
+        with zipfile.ZipFile(hwpx_path, "w") as zf:
+            zf.writestr("mimetype", "application/hwp+zip", compress_type=zipfile.ZIP_STORED)
+            zf.writestr("Contents/section0.xml", section_xml, compress_type=zipfile.ZIP_DEFLATED)
+
+        _, insp = run_editor(dict(tool="hwpx_inspect", source=str(hwpx_path)))
+        joined_runs = " | ".join(r["text"] for r in insp["runs"])
+        self.assertNotIn("<hp:tab/>", joined_runs)
+        self.assertIn("\u00a0", joined_runs)
+        self.assertIn("\u2022", joined_runs)
+        self.assertIn("&lt;", joined_runs)
+        self.assertEqual(len(insp["memos"]), 2)
+        self.assertEqual(insp["memos"][0]["text"], "첫째줄\n둘째줄")
+
+        run_editor(dict(
+            tool="hwpx_save",
+            source=str(hwpx_path),
+            output=str(out_path),
+            text_edits=[{"index": 0, "text": "앞부분수정"}],
+            memo_edits=[{"index": 0, "text": "수정1\n수정2"}],
+            memo_deletes=[1],
+            memo_adds=[{"run_index": 0, "author": "편집자", "text": "새 메모\n둘째줄"}],
+        ))
+
+        with zipfile.ZipFile(out_path, "r") as zf:
+            raw_xml = zf.read("Contents/section0.xml").decode("utf-8")
+        root = ET.fromstring(raw_xml)
+        ns = {"hp": "http://www.hancom.co.kr/hwpml/2011/paragraph"}
+        self.assertIsNotNone(root.find(".//hp:tab", ns), "Child tag <hp:tab/> was lost or escaped")
+        self.assertNotIn("&amp;#160;", raw_xml)
+        self.assertIsNone(
+            root.find('.//hp:fieldEnd[@beginIDRef="100001"]', ns),
+            "Orphan fieldEnd left after deleting memo 1",
+        )
+        field_ids = [int(el.attrib["fieldid"]) for el in root.findall(".//hp:fieldBegin", ns)]
+        self.assertEqual(len(field_ids), len(set(field_ids)), f"Duplicate fieldid values: {field_ids}")
+        self.assertTrue(any(fid > 100001 for fid in field_ids), f"Expected new memo fieldid > 100001, got {field_ids}")
+
+        _, reinsp = run_editor(dict(tool="hwpx_inspect", source=str(out_path)))
+        self.assertEqual(len(reinsp["memos"]), 2)
+        self.assertEqual(reinsp["memos"][0]["text"], "수정1\n수정2")
+        self.assertEqual(reinsp["memos"][1]["text"], "새 메모\n둘째줄")
+
+    def test_p0_user_password_pdf_editable_and_inspectable_with_password(self):
+        enc_edit = self.root / "enc_editable.pdf"
+        enc_ro = self.root / "enc_readonly.pdf"
+        out_edit = self.root / "enc_editable_out.pdf"
+        out_ro = self.root / "enc_readonly_out.pdf"
+
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 4, 4), False)
+        pix.set_rect(pix.irect, (200, 40, 40))
+        png_bytes = pix.tobytes("png")
+
+        with pymupdf.open() as doc:
+            p = doc.new_page(width=400, height=500)
+            p.insert_text((40, 80), "Encrypted Editable")
+            w = pymupdf.Widget()
+            w.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+            w.field_name = "f1"
+            w.rect = pymupdf.Rect(40, 120, 200, 145)
+            w.field_value = "val"
+            p.add_widget(w)
+            p.insert_image(pymupdf.Rect(40, 180, 100, 240), stream=png_bytes)
+            perms = (
+                pymupdf.PDF_PERM_PRINT
+                | pymupdf.PDF_PERM_MODIFY
+                | pymupdf.PDF_PERM_COPY
+                | pymupdf.PDF_PERM_ANNOTATE
+                | pymupdf.PDF_PERM_FORM
+            )
+            doc.save(
+                enc_edit,
+                encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                user_pw="open123",
+                owner_pw="own123",
+                permissions=perms,
+            )
+
+        with pymupdf.open() as doc:
+            p = doc.new_page(width=400, height=500)
+            p.insert_text((40, 80), "Encrypted ReadOnly")
+            doc.save(
+                enc_ro,
+                encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                user_pw="open123",
+                owner_pw="own123",
+                permissions=pymupdf.PDF_PERM_PRINT,
+            )
+
+        _, widgets = run_editor(dict(tool="inspect_widgets", source=str(enc_edit), password="open123"))
+        self.assertFalse(widgets.get("encrypted", True), widgets)
+        self.assertEqual([w["name"] for w in widgets.get("widgets", [])], ["f1"])
+
+        _, objs = run_editor(dict(tool="inspect_objects", source=str(enc_edit), page=0, password="open123"))
+        self.assertFalse(objs.get("encrypted", True), objs)
+        self.assertTrue(any(o.get("existing") and o.get("kind") == "image" for o in objs.get("objects", [])))
+
+        _, pdfa = run_editor(dict(tool="inspect_pdfa", source=str(enc_edit), password="open123"))
+        self.assertFalse(pdfa.get("encrypted", True), pdfa)
+
+        run_editor(dict(
+            source=str(enc_edit),
+            output=str(out_edit),
+            password="open123",
+            operations=[{"action": "text", "page": 0, "x": 40, "y": 300, "text": "UnlockedEdit", "size": 12}],
+        ))
+        with pymupdf.open(out_edit) as doc:
+            if doc.needs_pass:
+                self.assertTrue(doc.authenticate("open123"))
+            self.assertIn("UnlockedEdit", doc[0].get_text())
+
+        # Without password: must fail.
+        rc, err = run_editor(
+            dict(
+                source=str(enc_edit),
+                output=str(self.root / "enc_no_pw_out.pdf"),
+                operations=[{"action": "text", "page": 0, "x": 40, "y": 300, "text": "Nope", "size": 12}],
+            ),
+            check=False,
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", err)
+
+        # Read-only encrypted PDF with user password: must still reject editing.
+        rc, err = run_editor(
+            dict(
+                source=str(enc_ro),
+                output=str(out_ro),
+                password="open123",
+                operations=[{"action": "text", "page": 0, "x": 40, "y": 300, "text": "Nope", "size": 12}],
+            ),
+            check=False,
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", err)

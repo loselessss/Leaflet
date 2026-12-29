@@ -71,6 +71,7 @@ class OrganizerGridList : public QListWidget {
 public:
     std::function<void()> onViewportChanged;
     std::function<void(const QStringList& paths, int insertAt)> onExternalPdfsDropped;
+    std::function<void(const QVector<int>& newOrder)> onInternalReorderRequested;
     std::function<void(const QPoint& pos)> onContextMenu;
 
     explicit OrganizerGridList(bool darkTheme, QWidget* parent = nullptr)
@@ -135,11 +136,15 @@ protected:
             event->acceptProposedAction();
             return;
         }
+        if (event->source() == this) {
+            event->acceptProposedAction();
+            return;
+        }
         QListWidget::dragEnterEvent(event);
     }
 
     void dragMoveEvent(QDragMoveEvent* event) override {
-        if (!extractPdfPaths(event->mimeData()).isEmpty()) {
+        if (!extractPdfPaths(event->mimeData()).isEmpty() || event->source() == this) {
             dropInsertAt_ = insertionIndexAt(event->position().toPoint());
             viewport()->update();
             event->acceptProposedAction();
@@ -163,6 +168,42 @@ protected:
             viewport()->update();
             event->acceptProposedAction();
             if (onExternalPdfsDropped) onExternalPdfsDropped(paths, at);
+            return;
+        }
+        if (event->source() == this) {
+            const int insertAt = insertionIndexAt(event->position().toPoint());
+            QVector<int> moved;
+            for (int r = 0; r < count(); ++r) {
+                if (item(r)->isSelected()) moved.append(r);
+            }
+            dropInsertAt_ = -1;
+            viewport()->update();
+            event->setDropAction(Qt::IgnoreAction);
+            event->accept();
+            if (!moved.isEmpty()) {
+                QSet<int> movedSet;
+                int before = 0;
+                for (int r : moved) {
+                    movedSet.insert(r);
+                    if (r < insertAt) ++before;
+                }
+                QVector<int> remaining;
+                remaining.reserve(count() - moved.size());
+                for (int r = 0; r < count(); ++r) {
+                    if (!movedSet.contains(r)) remaining.append(r);
+                }
+                const int adjInsert = qBound(0, insertAt - before, remaining.size());
+                QVector<int> newOrder;
+                newOrder.reserve(count());
+                for (int i = 0; i < adjInsert; ++i) newOrder.append(remaining[i]);
+                for (int r : moved) newOrder.append(r);
+                for (int i = adjInsert; i < remaining.size(); ++i) newOrder.append(remaining[i]);
+                if (onInternalReorderRequested) {
+                    QTimer::singleShot(0, this, [cb = onInternalReorderRequested, newOrder]() {
+                        if (cb) cb(newOrder);
+                    });
+                }
+            }
             return;
         }
         dropInsertAt_ = -1;
@@ -316,6 +357,7 @@ inline bool showPageOrganizerDialog(
         QMessageBox::warning(parent, trKo("페이지 구성기"), trKo("작업 복사본을 만들 수 없습니다."));
         return false;
     }
+    PdfBridge::instance().propagatePassword(pdfPath, sourceCopy);
 
     QDialog dialog(parent);
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
@@ -616,11 +658,13 @@ inline bool showPageOrganizerDialog(
             {QStringLiteral("source"), sourceCopy},
             {QStringLiteral("output"), output},
             {QStringLiteral("operations"), ops},
+            {QStringLiteral("preserve_xrefs"), true},
         };
         if (!runEditorWorkerSync(&dialog, req, &reply, &err)) {
             QMessageBox::warning(&dialog, trKo("페이지 구성기"), err);
             return false;
         }
+        PdfBridge::instance().propagatePassword(pdfPath, output);
         currentPdf = output;
         currentPageCount = reply.value(QStringLiteral("pages")).toInt(currentPageCount);
         if (append) history = ops;
@@ -634,13 +678,17 @@ inline bool showPageOrganizerDialog(
         for (const QString& file : files) {
             const QString copy = tmp.filePath(QStringLiteral("ins_%1.pdf").arg(++revision));
             if (!QFile::copy(file, copy)) continue;
+            PdfBridge::instance().propagatePassword(file, copy);
             const int before = currentPageCount;
             QJsonArray next = prefixOps(cursor);
-            next.append(QJsonObject{
+            QJsonObject insOp{
                 {QStringLiteral("action"), QStringLiteral("insert_pdf")},
                 {QStringLiteral("at"), at},
                 {QStringLiteral("file"), copy},
-            });
+            };
+            const QString filePw = PdfBridge::instance().passwordFor(file);
+            if (!filePw.isEmpty()) insOp.insert(QStringLiteral("password"), filePw);
+            next.append(insOp);
             if (!applyOps(next, true)) return;
             const int added = currentPageCount - before;
             if (added > 0) at += added;
@@ -832,22 +880,21 @@ inline bool showPageOrganizerDialog(
     };
 
     QObject::connect(list, &QListWidget::itemSelectionChanged, &dialog, syncStatus);
-    QObject::connect(list->model(), &QAbstractItemModel::rowsMoved, &dialog, [&]() {
+    list->onInternalReorderRequested = [&](const QVector<int>& newOrder) {
         QJsonArray order;
         bool changed = false;
-        for (int i = 0; i < list->count(); ++i) {
-            const int orig = list->item(i)->data(Qt::UserRole).toInt();
-            order.append(orig);
-            if (orig != i) changed = true;
+        for (int i = 0; i < newOrder.size(); ++i) {
+            order.append(newOrder[i]);
+            if (newOrder[i] != i) changed = true;
         }
-        if (!changed) return;
+        if (!changed || newOrder.size() != currentPageCount) return;
         QJsonArray next = prefixOps(cursor);
         next.append(QJsonObject{
             {QStringLiteral("action"), QStringLiteral("reorder_pages")},
             {QStringLiteral("order"), order},
         });
         applyOps(next, true);
-    });
+    };
 
     QObject::connect(rotLeftBtn, &QToolButton::clicked, &dialog, [&]() { doRotate(-90); });
     QObject::connect(rotRightBtn, &QToolButton::clicked, &dialog, [&]() { doRotate(90); });

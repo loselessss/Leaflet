@@ -5,6 +5,7 @@
 #include "pdf_bridge.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QComboBox>
 #include <QDialog>
 #include <QFileInfo>
@@ -18,15 +19,20 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMetaObject>
+#include <QPointer>
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSplitter>
 #include <QTextEdit>
+#include <QThreadPool>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
+#include <atomic>
 #include <functional>
+#include <memory>
 
 class AnnotationTreeItem : public QTreeWidgetItem {
 public:
@@ -193,6 +199,8 @@ public:
     }
 
     ~AnnotationManagerDialog() override {
+        loadGen_->fetch_add(1, std::memory_order_relaxed);
+        chunkInFlight_ = false;
         if (loadTimer_) loadTimer_->stop();
     }
 
@@ -232,6 +240,8 @@ public:
     }
 
     void refresh() {
+        loadGen_->fetch_add(1, std::memory_order_relaxed);
+        chunkInFlight_ = false;
         loadTimer_->stop();
         if (const PdfAnnot* cur = selectedAnnot()) {
             savedKeyPage_ = cur->pageIndex;
@@ -269,6 +279,8 @@ protected:
     }
 
     void hideEvent(QHideEvent* event) override {
+        loadGen_->fetch_add(1, std::memory_order_relaxed);
+        chunkInFlight_ = false;
         loadTimer_->stop();
         if (cb_.onClosed) cb_.onClosed();
         QDialog::hideEvent(event);
@@ -345,25 +357,41 @@ private:
     }
 
     void loadNextChunk() {
-        if (!isVisible() || pdfPath_.isEmpty() || nextPage_ >= pageCount_) return;
+        if (!isVisible() || pdfPath_.isEmpty() || nextPage_ >= pageCount_ || chunkInFlight_) return;
         constexpr int kChunkPages = 4;
+        const int startPage = nextPage_;
         const int endPage = qMin(pageCount_, nextPage_ + kChunkPages);
-        for (int p = nextPage_; p < endPage; ++p) {
-            const QVector<PdfAnnot> pageAnnots = PdfBridge::instance().pageAnnots(pdfPath_, p);
-            for (const PdfAnnot& a : pageAnnots) {
-                addAnnotationRow(a);
+        const QString path = pdfPath_;
+        const auto token = loadGen_;
+        const int gen = token->load(std::memory_order_relaxed);
+        chunkInFlight_ = true;
+        QPointer<AnnotationManagerDialog> self(this);
+        QThreadPool::globalInstance()->start([self, path, startPage, endPage, token, gen]() {
+            QVector<PdfAnnot> batch;
+            for (int p = startPage; p < endPage; ++p) {
+                if (token->load(std::memory_order_relaxed) != gen) return;
+                const QVector<PdfAnnot> pageAnnots = PdfBridge::instance().pageAnnots(path, p);
+                batch.append(pageAnnots);
             }
-        }
-        nextPage_ = endPage;
-        if (nextPage_ < pageCount_) {
-            updateCount();
-            loadTimer_->start(1);
-        } else {
-            table_->setSortingEnabled(true);
-            table_->sortItems(0, Qt::AscendingOrder);
-            updateCount();
-            onSelectionChanged();
-        }
+            if (token->load(std::memory_order_relaxed) != gen || !qApp) return;
+            QMetaObject::invokeMethod(qApp, [self, token, gen, endPage, batch = std::move(batch)]() {
+                if (!self || token->load(std::memory_order_relaxed) != gen) return;
+                self->chunkInFlight_ = false;
+                for (const PdfAnnot& a : batch) {
+                    self->addAnnotationRow(a);
+                }
+                self->nextPage_ = endPage;
+                if (self->nextPage_ < self->pageCount_) {
+                    self->updateCount();
+                    self->loadTimer_->start(1);
+                } else {
+                    self->table_->setSortingEnabled(true);
+                    self->table_->sortItems(0, Qt::AscendingOrder);
+                    self->updateCount();
+                    self->onSelectionChanged();
+                }
+            }, Qt::QueuedConnection);
+        });
     }
 
     void applyFilter() {
@@ -514,4 +542,6 @@ private:
     QPushButton* saveBtn_ = nullptr;
     QPushButton* closeBtn_ = nullptr;
     QTimer* loadTimer_ = nullptr;
+    std::shared_ptr<std::atomic<int>> loadGen_ = std::make_shared<std::atomic<int>>(0);
+    bool chunkInFlight_ = false;
 };

@@ -4,8 +4,23 @@
 
 ### 개선
 
+- **Leaflet 정보** 및 **오픈소스 라이선스** 창에 제작자 이메일(`loseless@naver.com`)과 저장소 링크를 추가했습니다.
 - 검색 패널의 썸네일 필터 토글 버튼을 텍스트(`T...s` 잘림) 대신 이전/다음 버튼과 동일한 16px 아이콘 전용 버튼(`thumbnails`)으로 통일했습니다.
 - **워커 풀 부하 분산·절전 동시성 유지 및 프로파일 분리**: `RasterWorkerPool`에 유휴 워커 라운드 로빈 배정, `notify_all()` 깨우기, 실행 중 워커 `EcoQoS` 반영을 적용하고 절전 모드에서도 워커 수를 줄이지 않고 Windows `EcoQoS` 기반으로 전체 동시성을 유지하도록 개선했습니다. `leaflet-gpu-scene-worker`(`orchestrator.rs`)도 유휴 `Pool` 스레드(`scene-render-0..N`) 라운드 로빈 배정과 실제 실행 스레드 인덱스 `.lanes` 기록을 지원하도록 수정했으며, 장면 워커 프로파일 행을 `CPU Worker #N`과 구분되는 `GPU Scene Worker` / `GPU Scene Worker #N`으로 분리했습니다.
+
+### 버그 수정
+
+- 네이티브 Qt 6 전수검사에서 확인된 잔여 P0 치명적 버그·데이터 유실·프리징 항목을 모두 해결했습니다(15/15 완료):
+  - **리더 미저장 주석·제자리 편집 유실 방지**: 페이지 구성기·전체 OCR 실행 시 편집 제한 확인 및 미저장 주석 처리를 거쳐 `displayPath()`를 대상으로 작업하도록 수정하고(`compressPdfAct_`/`pdfToImagesAct_` 포함), `applyInPlaceEdit`가 `displayPath_`에 기록한 뒤 활성 주석 작업 사본과 사이드카를 재동기화하도록 개선했습니다.
+  - **중간 저장 Xref 보존**: 주석·편집기·구성기의 중간 리비전 저장에 `preserve_xrefs`(`do_garbage=1`)를 전달하고 `applyFormField`에 이름 폴백을 추가해 주석 수정/삭제·실행 취소 재생·복구 깨짐을 방지했습니다.
+  - **암호 보호 PDF 작업 전반 복구**: 인증 후에도 `ll_pdf_needs_password()`가 유지되던 MuPDF 동작을 `unlocked` 플래그로 보정하고, `PdfBridge::propagatePassword`로 임시 사본·리비전에 암호를 전파하며 `runEditorWorkerSync` 자동 암호 주입 및 병합 `passwords` 맵 전달을 적용했습니다.
+  - **GUI 스레드 블로킹 제거**: 링크 호버 조회(`linksForPage`), 주석 관리 창 청크 로딩, 인쇄 진행 중 페이지 렌더링(취소 가능한 `QEventLoop`), `runEditorWorkerSync` 대기(`QEventLoop::ExcludeUserInputEvents` + `QTimer`)를 비차단 경로로 전환했습니다.
+  - **임베디드 편집기 단축키 충돌 차단**: `MainWindow::setReaderActionsForEditorMode`로 편집 중 `Esc` 및 리더 단축키 액션을 비활성화하고 포커스를 편집기로 이동시키며, 편집기 12개 단축키 액션에 `Qt::WidgetWithChildrenShortcut`을 적용했습니다.
+  - **$O(1)$ 콘텐츠 격리 및 OCR 통합**: 중첩 `q...Q` 스트림 재작성을 경계 래핑(`%leaflet-iso` 1회 격리 가드)으로 교체하고 `insertOcrText`를 페이지당 단일 오버레이 스트림으로 통합했습니다.
+  - **편집기 구성기 리베이스·복구 정리**: 리베이스 시 이전 `recoveryPath`를 제거하고, `organizerBaselineDirty` 상태에서 `saveInPlace` 폴백이 `sourceCopy`를 기준으로 저장하도록 수정했습니다.
+  - **페이지 구성기 내부 드래그 안전성**: `rowsMoved` 내부 `clear()`를 제거하고 `OrganizerGridList::dropEvent`(`Qt::IgnoreAction`)와 지연 `reorder_pages` 호출로 교체했습니다.
+  - **HWPX 편집 손상 및 미적용 유실 방지**: 단일 패스 XML 언이스케이프, 자식 태그 보존, 다문단 메모 `subList` 수정, 매칭 `fieldEnd` 제거, ID 충돌 방지, 저장 시 미적용 편집 자동 확정 및 `nextDir` 안전 재변환을 적용했습니다.
+  - **회전·크롭 페이지 도련/캔버스 좌표 보정**: 회전 페이지 도련 좌표를 `cm` 이동 없이 역회전 매핑하고 `canvas_size`에서 회전 치수와 기존 `CropBox` 원점을 보존하도록 수정했습니다.
 
 ## 1.43.2 - 2026-12-27
 
