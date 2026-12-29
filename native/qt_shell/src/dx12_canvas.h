@@ -42,6 +42,10 @@ public:
         QString kind; // "rectangle" or "image"
         QRectF rect;  // PDF display coords
         bool existing = false;
+        QColor strokeColor = QColor(38, 99, 235);
+        bool hasFill = false;
+        QColor fillColor = QColor(255, 255, 255);
+        double lineWidth = 1.5;
     };
 
     struct SearchHit {
@@ -74,6 +78,7 @@ public:
     bool isGpuHardwareAvailable() const;
     void setMemoryCacheLimitMb(int mb);
     int memoryCacheLimitMb() const { return memoryCacheLimitMb_; }
+    void clearRenderCache();
     void setDisplayColor(const QString& mode);
     qint64 videoUsage() const;
     bool isCmyk() const { return isCmyk_; }
@@ -134,10 +139,12 @@ public:
     void setEditorObjects(int pageIndex, const QVector<CanvasEditorObject>& objects);
     void setSelectedObjectId(const QString& id);
     void setObjectSnapping(bool enabled);
+    void setObjectAspectLocked(bool locked);
     QRect pageRectToGlobalRect(int pageIndex, const QRectF& pageRect) const;
     QRect pageRectToCanvasRect(int pageIndex, const QRectF& pageRect) const;
     void setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect);
     void clearActiveAnnotationHighlight();
+    void invalidatePageAnnotsCache();
     std::int32_t lastSharpRequestHr() const { return lastSharpRequestHr_; }
     bool hasBaseScene(int pageIndex) const { return baseSceneCache_.contains(pageIndex); }
 
@@ -176,6 +183,9 @@ signals:
     void objectGeometryCommitted(int pageIndex, const QString& id, const QRectF& newRect);
     void objectDeleteRequested(int pageIndex, const QString& id);
     void highlightSelectionRequested();
+    void noteAnnotClicked(const PdfAnnot& annot);
+    void annotEditRequested(const PdfAnnot& annot);
+    void annotDeleteRequested(const PdfAnnot& annot);
     void navigateBackRequested();
     void navigateForwardRequested();
 
@@ -267,6 +277,8 @@ private:
     bool viewportToPagePoint(const QPointF& vpPos, int& outPage, QPointF& outPagePt) const;
     const QVector<PdfLink>& linksForPage(int pageIndex, bool syncFallback = false) const;
     bool linkAtViewportPos(const QPointF& vpPos, int& outPage, PdfLink& outLink, bool syncFallback = false) const;
+    const QVector<PdfAnnot>& annotsForPage(int pageIndex, bool syncFallback = false) const;
+    bool annotAtViewportPos(const QPointF& vpPos, int& outPage, PdfAnnot& outAnnot, bool syncFallback = false) const;
     void updateSelectionTo(const QPointF& vpPos, bool force);
 
     QSizeF displayPageSize(int pageIndex) const;
@@ -353,12 +365,16 @@ private:
     int editorObjectsPage_ = -1;
     QVector<CanvasEditorObject> editorObjects_;
     QString selectedObjectId_;
+    QString hoveredObjectId_;
+    int hoveredObjHandle_ = 0; // 0=none, 1=body, 2=tl, 3=tr, 4=bl, 5=br, 6=top, 7=bottom, 8=left, 9=right
     bool objectSnapping_ = true;
-    int objDragMode_ = 0; // 0=none, 1=move, 2=tl, 3=tr, 4=bl, 5=br
+    bool objectAspectLocked_ = false;
+    int objDragMode_ = 0; // 0=none, 1=move, 2=tl, 3=tr, 4=bl, 5=br, 6=top, 7=bottom, 8=left, 9=right
     QPointF objDragStartPt_;
     QRectF objDragOrigRect_;
     QRectF objDragCurRect_;
     QVector<QPair<bool, double>> snapGuides_; // (isVertical, pageCoord)
+    int hitTestObjectHandle(const QRectF& rr, const QPointF& pagePt, double tol) const;
 
     int selectionPage_ = -1;
     QPointF selectAnchorPage_;
@@ -375,6 +391,14 @@ private:
     int linkLoadGen_ = 0;
     int hoveredLinkPage_ = -1;
     QRectF hoveredLinkRect_;
+    mutable QHash<int, QVector<PdfAnnot>> pageAnnotsCache_;
+    mutable QSet<int> pendingAnnotPages_;
+    int annotLoadGen_ = 0;
+    int hoveredAnnotPage_ = -1;
+    int hoveredAnnotXref_ = -1;
+    bool pressedAnnotValid_ = false;
+    PdfAnnot pressedAnnot_;
+    QPointF pressedAnnotVp_;
     int activeAnnotPage_ = -1;
     QRectF activeAnnotRect_;
 

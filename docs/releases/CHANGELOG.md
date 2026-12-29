@@ -4,10 +4,22 @@
 
 ### Added
 
+- Added **File → Export...** reusing the **Page Organizer** visual thumbnail grid for multi-page selection (click/drag selection, select odd/even/invert/current, and range input like `1-3, 5`) with three modes: **Page Images** (`PNG`/`JPEG` with `72 / 150 / 200 / 300 / Original Resolution`, replacing **Tools → PDF → Images...**), **Text** (`.txt` / `.md` reading-order export with optional page headers), and **Extract Original Images** (lossless, deduplicated embedded JPEG/PNG extraction respecting copy permissions).
+- Added **Clear cache** with live disk usage display under **Preferences → Renderer & Performance** to safely stop scene workers, delete the SQLite scene cache (including `-wal`/`-shm`/`-journal` files) and Home preview cache, and clear in-memory render and preview caches without touching documents, settings, favorites, or annotations.
 - Added **Share...** to the **File** menu and the Reader command bar (with a new Fluent share icon) using the native Windows Share dialog (`DataTransferManager`), including an unsaved-annotation prompt (**Save and share** / **Share current file as-is** / **Cancel**) and a clipboard file-URL fallback if Windows Share is unavailable.
 
 ### Improved
 
+- Upgraded **PDF Editor** object arrangement and layout dialogs:
+  - Added 8-handle object resizing (4 corners + 4 edge midpoints), aspect-ratio locking (panel toggle and `Shift`-drag on corners), hover highlight/cursor feedback, `Shift+Arrow` 10 mm coarse nudging, and live rectangle style editing (line width, stroke color, fill toggle/color) integrated with Undo/Redo.
+  - Added **Current page size** preset, independent 4-side bleed controls, and page-range targeting to **Canvas Size / Bleed**.
+  - Added a live single/facing-spread preview (`BindingGuidePreviewWidget`) to **Binding / Fold Guides** and a live thumbnail margin-overlay preview (`CropPreviewWidget`) to **Crop Margins**, both with page-range targeting.
+- Completed P2 Reader parity recovery:
+  - Added physical monitor DPI calculation (`physicalDotsPerInch` with EDID fallback) to **Actual Size (100%)**.
+  - Added secondary spread-page highlighting in two-page mode, view-rotation-aware thumbnail rendering and hit-box/viewport-marker transforms, and crimson search-hit tick marks on the thumbnail scrollbar (`SearchTickScrollBar`).
+  - Added drag-and-drop bookmark reordering (`OutlineTreeWidget`), `F2` inline bookmark renaming, and automatic current-section outline selection tracking while scrolling.
+  - Added asynchronous canvas annotation caching for note hover tooltips, short-click note viewing/editing, and right-click annotation edit/delete actions.
+  - Added non-destructive **Temp OCR search** (`leaflet-ocr` in-memory recognition available even on read-only or PDF/A-protected scanned PDFs) and HWPX memo listing, editing, and deletion in **Annotation Manager**.
 - Added **Page Organizer** file insertion from the `+` button menu (**Add from File (PDF / Image)...** / **Add Blank Page**), expanded drag-and-drop and the file picker to accept PDF and image files (PNG, JPEG, BMP, TIFF, WebP, GIF), batched consecutive images in mixed selections into exact order, removed the redundant footer **Save As...** button, and labeled the primary button **Apply** in the Editor (vs **Save (Apply)** when opened directly from the Reader).
 - Replaced **Print Settings** page-range and copies spinbox arrows with Fluent `- [ value ] +` steppers matching the zoom control, and widened the settings panel to prevent text clipping.
 - Enabled **File → Save As...** (`Ctrl+Shift+S`, moving **Insert signature/stamp...** to `Ctrl+Alt+S`) for unmodified PDFs (including read-only PDF/A and encrypted originals) as well as HWP/HWPX documents (removing **File → Export to PDF...**), embedded **Save Options...** directly inside the native Windows Save As dialog as a frameless downward-unfolding Fluent flyout (`IFileSaveDialog` / `IFileDialogCustomize`, removing standalone **Save Options** and **Save as PDF/A...** menu entries from Reader and Editor), removed duplicate Editor **Tools** entries (**Crop margins (numeric)**, **Edit text from list**, **Add text at coordinates**), removed **Open PDF Editor** and **New Tab** (`Ctrl+T` shortcut preserved) duplicates from **File**, removed the duplicate annotation sidecar toggle from **Edit** (kept in **Preferences**), and capped **File → Recent Files** at 10 middle-elided items (with **Show all in Home** and elided Favorites labels).

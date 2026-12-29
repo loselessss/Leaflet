@@ -34,10 +34,16 @@ class EditorWindow;
 class AnnotationManagerDialog;
 class SceneService;
 class ThumbnailList;
+class OutlineTreeWidget;
 
 class ReaderTab : public QWidget {
     Q_OBJECT
 public:
+    struct InMemoryOcrItem {
+        QRectF rect;
+        QString text;
+    };
+
     explicit ReaderTab(
         SceneService* service, int sidebarWidth, bool cpuDefault, bool darkTheme, bool docNight,
         QWidget* parent = nullptr);
@@ -123,6 +129,7 @@ public:
     void syncSearchHitRotation();
     bool isSearchOcrOfferVisible() const;
     int searchHitCount() const { return searchHits_.size(); }
+    int inMemoryOcrPageCount() const { return inMemoryOcrByPage_.size(); }
     int visibleThumbnailCount() const;
     int renderedVisibleThumbnailCount() const;
 
@@ -141,8 +148,16 @@ private:
     bool openPdfInternal(const QString& pdfPath, QString* errorOut);
     bool startHwpxConversion(const QString& hwpxPath, QString* errorOut);
     void populateThumbnails();
+    void syncThumbnailHighlight();
     void requestVisibleThumbnails();
     void startOutlineLoad();
+    void updateOutlineEditability();
+    void syncOutlineToPage(int page);
+    void commitOutlineDragOrder();
+    void editCanvasAnnotation(const PdfAnnot& annot);
+    void deleteCanvasAnnotation(const PdfAnnot& annot);
+    void startInMemorySearchOcr();
+    void cancelInMemorySearchOcr();
     void startFormWidgetLoad();
     void updateInfoBanner();
     void runSearch();
@@ -171,7 +186,7 @@ private:
     QStackedWidget* sidebarStack_ = nullptr;
     ThumbnailList* thumbs_ = nullptr;
     QListWidget* pageList_ = nullptr;
-    QTreeWidget* outlineTree_ = nullptr;
+    OutlineTreeWidget* outlineTree_ = nullptr;
     QListWidget* searchResultList_ = nullptr;
     Dx12Canvas* canvas_ = nullptr;
     QScrollBar* vScroll_ = nullptr;
@@ -185,7 +200,13 @@ private:
     QToolButton* searchNextBtn_ = nullptr;
     QFrame* searchOcrBanner_ = nullptr;
     QLabel* searchOcrLabel_ = nullptr;
+    QPushButton* searchTempOcrBtn_ = nullptr;
     QPushButton* searchOcrBtn_ = nullptr;
+    QHash<int, QVector<InMemoryOcrItem>> inMemoryOcrByPage_;
+    QPointer<QProcess> searchOcrProc_;
+    QByteArray searchOcrLineBuf_;
+    int searchOcrTotalPages_ = 0;
+    int searchOcrDonePages_ = 0;
     QTimer searchDebounce_;
     QString lastSearchedQuery_;
 
@@ -238,6 +259,7 @@ private:
     static constexpr qint64 kMaxThumbCacheBytes = 48LL * 1024 * 1024;
     QImage seededPage0Thumb_;
     int outlineGen_ = 0;
+    bool populatingOutline_ = false;
     int searchGen_ = 0;
     std::shared_ptr<std::atomic<int>> searchGenToken_;
     QVector<Dx12Canvas::SearchHit> searchHits_;

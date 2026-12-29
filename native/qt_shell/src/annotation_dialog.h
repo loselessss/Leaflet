@@ -63,6 +63,10 @@ public:
         std::function<QString()> pdfPath;
         std::function<QString()> displayPath;
         std::function<int()> pageCount;
+        std::function<bool()> isHwpx;
+        std::function<QVector<PdfAnnot>(QString* errOut)> loadHwpxMemos;
+        std::function<bool(int memoIndex, const QString& newText)> onEditHwpxMemo;
+        std::function<bool(int memoIndex)> onDeleteHwpxMemo;
         std::function<State()> state;
         std::function<void(int pageIndex, const QRectF& rect)> onJump;
         std::function<void(const QJsonArray& ops, const QString& statusMsg)> onEdit;
@@ -252,12 +256,17 @@ public:
         table_->clear();
         pdfPath_ = cb_.pdfPath ? cb_.pdfPath() : QString();
         pageCount_ = cb_.pageCount ? cb_.pageCount() : 0;
+        isHwpxMode_ = cb_.isHwpx && cb_.isHwpx();
         nextPage_ = 0;
         updateTitle();
         onSelectionChanged();
         updateCount();
-        if (isVisible() && !pdfPath_.isEmpty() && pageCount_ > 0) {
-            loadTimer_->start(0);
+        if (isVisible()) {
+            if (isHwpxMode_ && cb_.loadHwpxMemos) {
+                loadHwpxMemosAsync();
+            } else if (!pdfPath_.isEmpty() && pageCount_ > 0) {
+                loadTimer_->start(0);
+            }
         }
     }
 
@@ -339,7 +348,8 @@ private:
         if (preview.isEmpty()) preview = trKo("(내용 없음)");
         const QString oneLine = preview.simplified().left(160);
         auto* row = new AnnotationTreeItem({
-            QString::number(a.pageIndex + 1),
+            a.pageIndex < 0 ? (a.quote.isEmpty() ? trKo("메모 #%1").arg(a.xref) : a.quote)
+                            : QString::number(a.pageIndex + 1),
             kindLabel(a.type),
             oneLine,
             a.author,
@@ -354,6 +364,31 @@ private:
         if (visible && a.pageIndex == savedKeyPage_ && a.xref == savedKeyXref_ && savedKeyXref_ > 0) {
             table_->setCurrentItem(row);
         }
+    }
+
+    void loadHwpxMemosAsync() {
+        if (!isVisible() || !cb_.loadHwpxMemos || chunkInFlight_) return;
+        const auto token = loadGen_;
+        const int gen = token->load(std::memory_order_relaxed);
+        auto loader = cb_.loadHwpxMemos;
+        chunkInFlight_ = true;
+        QPointer<AnnotationManagerDialog> self(this);
+        QThreadPool::globalInstance()->start([self, token, gen, loader]() {
+            QString err;
+            QVector<PdfAnnot> batch = loader(&err);
+            if (token->load(std::memory_order_relaxed) != gen || !qApp) return;
+            QMetaObject::invokeMethod(qApp, [self, token, gen, batch = std::move(batch)]() {
+                if (!self || token->load(std::memory_order_relaxed) != gen) return;
+                self->chunkInFlight_ = false;
+                for (const PdfAnnot& a : batch) {
+                    self->addAnnotationRow(a);
+                }
+                self->table_->setSortingEnabled(true);
+                self->table_->sortItems(0, Qt::AscendingOrder);
+                self->updateCount();
+                self->onSelectionChanged();
+            }, Qt::QueuedConnection);
+        });
     }
 
     void loadNextChunk() {
@@ -412,7 +447,7 @@ private:
             if (!table_->topLevelItem(i)->isHidden()) ++visible;
         }
         QString text = trKo("%1 / %2개 주석").arg(visible).arg(total);
-        if (!pdfPath_.isEmpty() && nextPage_ < pageCount_) {
+        if (!isHwpxMode_ && !pdfPath_.isEmpty() && nextPage_ < pageCount_) {
             text += trKo(" · 페이지 읽는 중 (%1 / %2)...").arg(nextPage_ + 1).arg(pageCount_);
         }
         countLabel_->setText(text);
@@ -429,12 +464,12 @@ private:
     void updateActions() {
         const PdfAnnot* a = selectedAnnot();
         const State st = cb_.state ? cb_.state() : State{};
-        goBtn_->setEnabled(a != nullptr);
+        goBtn_->setEnabled(a != nullptr && a->pageIndex >= 0);
         editBtn_->setEnabled(st.editable && a != nullptr && a->xref > 0 && isEditableCommentType(a->type));
         deleteBtn_->setEnabled(st.editable && a != nullptr && a->xref > 0);
-        undoBtn_->setEnabled(st.editable && st.canUndo);
-        redoBtn_->setEnabled(st.editable && st.canRedo);
-        saveBtn_->setEnabled(st.editable && st.canSave);
+        undoBtn_->setEnabled(!isHwpxMode_ && st.editable && st.canUndo);
+        redoBtn_->setEnabled(!isHwpxMode_ && st.editable && st.canRedo);
+        saveBtn_->setEnabled(!isHwpxMode_ && st.editable && st.canSave);
     }
 
     void onSelectionChanged() {
@@ -445,9 +480,12 @@ private:
             return;
         }
         QString text = a->contents;
-        if (!a->quote.trimmed().isEmpty()) {
+        if (a->pageIndex >= 0 && !a->quote.trimmed().isEmpty()) {
             if (!text.isEmpty()) text += QStringLiteral("\n\n");
             text += trKo("하이라이트된 텍스트:") + QLatin1Char('\n') + a->quote;
+        } else if (a->pageIndex < 0 && !a->quote.trimmed().isEmpty()) {
+            if (!text.isEmpty()) text += QStringLiteral("\n\n");
+            text += a->quote;
         }
         details_->setPlainText(text);
     }
@@ -467,6 +505,12 @@ private:
         if (!ok || next == a->contents) return;
         savedKeyPage_ = a->pageIndex;
         savedKeyXref_ = a->xref;
+        if (isHwpxMode_) {
+            if (cb_.onEditHwpxMemo && cb_.onEditHwpxMemo(a->xref - 1, next)) {
+                refresh();
+            }
+            return;
+        }
         QJsonArray ops;
         ops.append(QJsonObject{
             {QStringLiteral("action"), QStringLiteral("edit_note")},
@@ -486,6 +530,12 @@ private:
         if (QMessageBox::question(
                 this, trKo("주석 삭제"),
                 trKo("선택한 주석을 삭제할까요?")) != QMessageBox::Yes) {
+            return;
+        }
+        if (isHwpxMode_) {
+            if (cb_.onDeleteHwpxMemo && cb_.onDeleteHwpxMemo(a->xref - 1)) {
+                refresh();
+            }
             return;
         }
         QJsonArray ops;
@@ -522,6 +572,7 @@ private:
 
     Callbacks cb_;
     bool darkTheme_ = false;
+    bool isHwpxMode_ = false;
     QString pdfPath_;
     int pageCount_ = 0;
     int nextPage_ = 0;

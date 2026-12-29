@@ -4944,6 +4944,292 @@ Click 'Enable Editing' on the top banner before adding annotations.</translation
       <source>페이지 내 원본 이미지 해상도 유지 (벡터 페이지는 300 DPI)</source>
       <translation>Preserve native image resolution on each page (300 DPI for vector pages)</translation>
     </message>
+    <message>
+      <source>메모 #%1</source>
+      <translation>Note #%1</translation>
+    </message>
+    <message>
+      <source>메모 (클릭하여 보기/편집)</source>
+      <translation>Note (click to view/edit)</translation>
+    </message>
+    <message>
+      <source>메모 편집...</source>
+      <translation>Edit note...</translation>
+    </message>
+    <message>
+      <source>임시 OCR 검색</source>
+      <translation>Temp OCR search</translation>
+    </message>
+    <message>
+      <source>원본 PDF를 수정하지 않고 메모리에만 텍스트를 인식해 검색합니다</source>
+      <translation>Recognize text in memory for searching without modifying the original PDF</translation>
+    </message>
+    <message>
+      <source>메모 보기</source>
+      <translation>View note</translation>
+    </message>
+    <message>
+      <source>메모를 수정했습니다 (Ctrl+S로 저장).</source>
+      <translation>Note updated (press Ctrl+S to save).</translation>
+    </message>
+    <message>
+      <source>읽기 전용 문서에서는 주석을 삭제할 수 없습니다.</source>
+      <translation>Cannot delete annotations in a read-only document.</translation>
+    </message>
+    <message>
+      <source>주석을 삭제했습니다 (Ctrl+S로 저장).</source>
+      <translation>Annotation deleted (press Ctrl+S to save).</translation>
+    </message>
+    <message>
+      <source>편집 워커를 시작할 수 없습니다.</source>
+      <translation>Failed to start the editor worker.</translation>
+    </message>
+    <message>
+      <source>HWPX 메모 읽기가 시간 초과되었습니다.</source>
+      <translation>Timed out reading HWPX memos.</translation>
+    </message>
+    <message>
+      <source>HWPX 메모 수정</source>
+      <translation>Edit HWPX memo</translation>
+    </message>
+    <message>
+      <source>HWPX 메모를 수정했습니다.</source>
+      <translation>Updated HWPX memo.</translation>
+    </message>
+    <message>
+      <source>HWPX 메모 삭제</source>
+      <translation>Delete HWPX memo</translation>
+    </message>
+    <message>
+      <source>HWPX 메모를 삭제했습니다.</source>
+      <translation>Deleted HWPX memo.</translation>
+    </message>
+    <message>
+      <source>인식 중지</source>
+      <translation>Stop OCR</translation>
+    </message>
+    <message>
+      <source>임시 OCR 인식 중... (0 / %1쪽)</source>
+      <translation>Running temp OCR... (0 / %1 pages)</translation>
+    </message>
+    <message>
+      <source>임시 OCR 인식 중... (%1 / %2쪽)</source>
+      <translation>Running temp OCR... (%1 / %2 pages)</translation>
+    </message>
+    <message>
+      <source>디스크 사용 중: %1</source>
+      <translation>Disk usage: %1</translation>
+    </message>
+    <message>
+      <source>캐시 비우기</source>
+      <translation>Clear cache</translation>
+    </message>
+    <message>
+      <source>캐시 관리</source>
+      <translation>Cache management</translation>
+    </message>
+    <message>
+      <source>디스크 장면 캐시, 홈 미리보기 캐시 및 메모리 렌더 캐시를 비울까요?
+(문서 파일과 설정·즐겨찾기·주석은 유지됩니다.)</source>
+      <translation>Clear the disk scene cache, Home preview cache, and in-memory render cache?
+(Your documents, settings, favorites, and annotations are kept.)</translation>
+    </message>
+    <message>
+      <source>메모리 캐시를 비웠습니다. 일부 디스크 캐시 파일은 다른 창에서 사용 중이어서 건너뛰었습니다.</source>
+      <translation>Cleared the in-memory cache. Some disk cache files were skipped because another window is using them.</translation>
+    </message>
+    <message>
+      <source>캐시를 비웠습니다 (%1 확보).</source>
+      <translation>Cache cleared (%1 freed).</translation>
+    </message>
+    <message>
+      <source>지원하지 않는 텍스트 형식입니다.</source>
+      <translation>Unsupported text format.</translation>
+    </message>
+    <message>
+      <source>## %1쪽</source>
+      <translation>## Page %1</translation>
+    </message>
+    <message>
+      <source>=== %1쪽 ===</source>
+      <translation>=== Page %1 ===</translation>
+    </message>
+    <message>
+      <source>텍스트 파일을 저장할 수 없습니다.</source>
+      <translation>Unable to save the text file.</translation>
+    </message>
+    <message>
+      <source>텍스트 파일 쓰기에 실패했습니다.</source>
+      <translation>Failed to write the text file.</translation>
+    </message>
+    <message>
+      <source>이 문서는 콘텐츠 추출이 제한되어 있습니다.</source>
+      <translation>Content extraction is restricted for this document.</translation>
+    </message>
+    <message>
+      <source>내보내기 · </source>
+      <translation>Export · </translation>
+    </message>
+    <message>
+      <source>내보내기</source>
+      <translation>Export</translation>
+    </message>
+    <message>
+      <source>페이지 이미지</source>
+      <translation>Page Images</translation>
+    </message>
+    <message>
+      <source>원본 이미지 추출</source>
+      <translation>Extract Original Images</translation>
+    </message>
+    <message>
+      <source>현재 쪽 (p.%1)</source>
+      <translation>Current page (p.%1)</translation>
+    </message>
+    <message>
+      <source>범위 예: 1-3, 5</source>
+      <translation>Range e.g. 1-3, 5</translation>
+    </message>
+    <message>
+      <source>선택 적용</source>
+      <translation>Select</translation>
+    </message>
+    <message>
+      <source>파일 형식</source>
+      <translation>File Format</translation>
+    </message>
+    <message>
+      <source>텍스트 (.txt)</source>
+      <translation>Plain Text (.txt)</translation>
+    </message>
+    <message>
+      <source>페이지 구분 머리글 포함</source>
+      <translation>Include page separator headers</translation>
+    </message>
+    <message>
+      <source>선택한 페이지 안의 원본 사진·그림을 화질 손실 없이 추출합니다.</source>
+      <translation>Extract embedded photos and images from selected pages without quality loss.</translation>
+    </message>
+    <message>
+      <source>내보내기...</source>
+      <translation>Export...</translation>
+    </message>
+    <message>
+      <source>내보내기 (%1쪽)...</source>
+      <translation>Export (%1 pages)...</translation>
+    </message>
+    <message>
+      <source>%1 · 총 %2쪽 · %3쪽 선택됨</source>
+      <translation>%1 · %2 pages · %3 selected</translation>
+    </message>
+    <message>
+      <source>선택한 %1쪽을 내보냅니다.</source>
+      <translation>Ready to export %1 selected page(s).</translation>
+    </message>
+    <message>
+      <source>내보낼 페이지를 선택하세요.</source>
+      <translation>Select pages to export.</translation>
+    </message>
+    <message>
+      <source>내보내기 · p.%1</source>
+      <translation>Export · p.%1</translation>
+    </message>
+    <message>
+      <source>이미지 저장 폴더 선택</source>
+      <translation>Select Image Output Folder</translation>
+    </message>
+    <message>
+      <source>Markdown 파일 (*.md)</source>
+      <translation>Markdown File (*.md)</translation>
+    </message>
+    <message>
+      <source>텍스트 파일 (*.txt)</source>
+      <translation>Text File (*.txt)</translation>
+    </message>
+    <message>
+      <source>텍스트 저장</source>
+      <translation>Save Text</translation>
+    </message>
+    <message>
+      <source>%1쪽의 텍스트를 저장했습니다.</source>
+      <translation>Saved text from %1 page(s).</translation>
+    </message>
+    <message>
+      <source>원본 이미지 저장 폴더 선택</source>
+      <translation>Select Folder for Extracted Images</translation>
+    </message>
+    <message>
+      <source>선택한 페이지에서 추출할 원본 이미지를 찾지 못했습니다.</source>
+      <translation>No embedded images were found on the selected pages.</translation>
+    </message>
+    <message>
+      <source>원본 이미지 %1장을 추출했습니다.</source>
+      <translation>Extracted %1 original image(s).</translation>
+    </message>
+    <message>
+      <source>선택한 페이지를 이미지, 텍스트 또는 포함된 원본 이미지로 내보내기</source>
+      <translation>Export selected pages as images, text, or embedded original images</translation>
+    </message>
+    <message>
+      <source>페이지 범위 지정</source>
+      <translation>Custom page range</translation>
+    </message>
+    <message>
+      <source>적용 범위</source>
+      <translation>Page scope</translation>
+    </message>
+    <message>
+      <source>현재 페이지 크기 (%1 × %2 mm)</source>
+      <translation>Current page size (%1 × %2 mm)</translation>
+    </message>
+    <message>
+      <source>사방 동일 도련</source>
+      <translation>Uniform bleed on all sides</translation>
+    </message>
+    <message>
+      <source>왼쪽 도련</source>
+      <translation>Left bleed</translation>
+    </message>
+    <message>
+      <source>위쪽 도련</source>
+      <translation>Top bleed</translation>
+    </message>
+    <message>
+      <source>오른쪽 도련</source>
+      <translation>Right bleed</translation>
+    </message>
+    <message>
+      <source>아래쪽 도련</source>
+      <translation>Bottom bleed</translation>
+    </message>
+    <message>
+      <source>비율 잠금</source>
+      <translation>Lock aspect ratio</translation>
+    </message>
+    <message>
+      <source>선 색상 선택</source>
+      <translation>Choose stroke color</translation>
+    </message>
+    <message>
+      <source>채우기</source>
+      <translation>Fill</translation>
+    </message>
+    <message>
+      <source>채우기 색상 선택</source>
+      <translation>Choose fill color</translation>
+    </message>
+    <message>
+      <source>선 두께</source>
+      <translation>Line width</translation>
+    </message>
+    <message>
+      <source>선 색상</source>
+      <translation>Stroke color</translation>
+    </message>
+    <message>
+      <source>채우기 색상</source>
+      <translation>Fill color</translation>
+    </message>
 </context>
   <context>
     <name>LeafletPattern</name>

@@ -798,6 +798,15 @@ void HomePage::invalidatePreview(const QString& path) {
     scheduleVisiblePreviews();
 }
 
+void HomePage::clearPreviewCache() {
+    previews_.clear();
+    if (favList_) favList_->viewport()->update();
+    if (recentList_) recentList_->viewport()->update();
+    if (isVisible()) {
+        scheduleVisiblePreviews();
+    }
+}
+
 bool HomePage::isFavoritePath(const QString& path) const {
     return favoriteKeys_.contains(pathKey(path));
 }

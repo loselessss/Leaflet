@@ -101,8 +101,10 @@
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QStyle>
+#include <QStyleOptionSlider>
 #include <QStyleOptionViewItem>
 #include <QStyledItemDelegate>
+#include <QTransform>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTextBrowser>
@@ -123,6 +125,75 @@
 #define LEAFLET_APP_VERSION "1.42.1"
 #endif
 namespace {
+
+QRectF rotateNormRect(const QRectF& nr, int viewRotation) {
+    const QRectF r = nr.normalized();
+    const int rot = ((viewRotation % 360) + 360) % 360;
+    if (rot == 90) {
+        return QRectF(1.0 - r.bottom(), r.left(), r.height(), r.width());
+    }
+    if (rot == 180) {
+        return QRectF(1.0 - r.right(), 1.0 - r.bottom(), r.width(), r.height());
+    }
+    if (rot == 270) {
+        return QRectF(r.top(), 1.0 - r.right(), r.height(), r.width());
+    }
+    return r;
+}
+
+QPointF unrotateNormPoint(const QPointF& p, int viewRotation) {
+    const int rot = ((viewRotation % 360) + 360) % 360;
+    if (rot == 90) {
+        return QPointF(p.y(), 1.0 - p.x());
+    }
+    if (rot == 180) {
+        return QPointF(1.0 - p.x(), 1.0 - p.y());
+    }
+    if (rot == 270) {
+        return QPointF(1.0 - p.y(), p.x());
+    }
+    return p;
+}
+
+class SearchTickScrollBar : public QScrollBar {
+public:
+    explicit SearchTickScrollBar(QWidget* parent = nullptr)
+        : QScrollBar(Qt::Vertical, parent) {}
+
+    void setHitPages(const QSet<int>& pages, int totalPages, bool active) {
+        hitPages_ = pages;
+        totalPages_ = totalPages;
+        active_ = active;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        QScrollBar::paintEvent(event);
+        if (!active_ || totalPages_ <= 0 || hitPages_.isEmpty()) return;
+        QStyleOptionSlider opt;
+        initStyleOption(&opt);
+        const QRect groove = style()->subControlRect(QStyle::CC_ScrollBar, &opt, QStyle::SC_ScrollBarGroove, this);
+        if (groove.height() <= 4 || groove.width() <= 4) return;
+        QPainter p(this);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(226, 33, 50, 210));
+        const int x0 = groove.left() + 2;
+        const int tickW = std::max(2, groove.width() - 4);
+        for (int page : hitPages_) {
+            if (page < 0 || page >= totalPages_) continue;
+            const double frac = (static_cast<double>(page) + 0.5) / static_cast<double>(totalPages_);
+            const int y = std::clamp(groove.top() + qRound(frac * groove.height()) - 1,
+                                     groove.top(), groove.bottom() - 1);
+            p.drawRect(x0, y, tickW, 2);
+        }
+    }
+
+private:
+    QSet<int> hitPages_;
+    int totalPages_ = 0;
+    bool active_ = false;
+};
 
 class ThumbnailDelegate : public QStyledItemDelegate {
 public:
@@ -197,14 +268,16 @@ struct SearchDocGuard {
 class SearchTask : public QRunnable {
 public:
     SearchTask(QPointer<ReaderTab> tab, int gen, std::shared_ptr<std::atomic<int>> genToken,
-               QString path, QVector<QSizeF> pageSizes, int currentPage, QString query)
+               QString path, QVector<QSizeF> pageSizes, int currentPage, QString query,
+               QHash<int, QVector<ReaderTab::InMemoryOcrItem>> ocrSnapshot = {})
         : tab_(std::move(tab))
         , gen_(gen)
         , genToken_(std::move(genToken))
         , path_(std::move(path))
         , pageSizes_(std::move(pageSizes))
         , currentPage_(currentPage)
-        , query_(std::move(query)) {}
+        , query_(std::move(query))
+        , ocrSnapshot_(std::move(ocrSnapshot)) {}
 
     void run() override {
         if (isCancelled()) return;
@@ -255,6 +328,42 @@ public:
         }
         if (isCancelled()) return;
 
+        if (!ocrSnapshot_.isEmpty() && hits.size() < totalHitsCap && !query_.isEmpty()) {
+            QSet<int> nativeHitPages;
+            for (const Dx12Canvas::SearchHit& h : hits) nativeHitPages.insert(h.pageIndex);
+            const QString qLower = query_.toCaseFolded();
+            const int qLen = qLower.size();
+            for (int p = 0; p < pageCount && hits.size() < totalHitsCap; ++p) {
+                if (isCancelled()) return;
+                if (nativeHitPages.contains(p)) continue;
+                const auto it = ocrSnapshot_.constFind(p);
+                if (it == ocrSnapshot_.cend()) continue;
+                for (const ReaderTab::InMemoryOcrItem& item : it.value()) {
+                    if (item.text.isEmpty() || !item.rect.isValid()) continue;
+                    const QString tLower = item.text.toCaseFolded();
+                    int from = 0;
+                    const int tLen = tLower.size();
+                    while (from <= tLen - qLen && hits.size() < totalHitsCap) {
+                        const int pos = tLower.indexOf(qLower, from);
+                        if (pos < 0) break;
+                        QRectF hr = item.rect;
+                        if (tLen > qLen && item.rect.width() > 1.0) {
+                            const double x0 = item.rect.left() + item.rect.width() * (static_cast<double>(pos) / tLen);
+                            const double x1 = item.rect.left() + item.rect.width() * (static_cast<double>(pos + qLen) / tLen);
+                            hr = QRectF(QPointF(x0, item.rect.top()), QPointF(x1, item.rect.bottom()));
+                        }
+                        hits.append(Dx12Canvas::SearchHit{p, hr});
+                        from = pos + std::max(1, qLen);
+                    }
+                }
+            }
+            std::sort(hits.begin(), hits.end(), [](const Dx12Canvas::SearchHit& a, const Dx12Canvas::SearchHit& b) {
+                if (a.pageIndex != b.pageIndex) return a.pageIndex < b.pageIndex;
+                if (std::abs(a.rect.top() - b.rect.top()) > 2.0) return a.rect.top() < b.rect.top();
+                return a.rect.left() < b.rect.left();
+            });
+        }
+
         bool likelyScanned = false;
         if (hits.isEmpty() && pageCount > 0) {
             QVector<int> probePages;
@@ -270,6 +379,7 @@ public:
             likelyScanned = !probePages.isEmpty();
             for (int p : probePages) {
                 if (isCancelled()) return;
+                if (ocrSnapshot_.contains(p)) continue;
                 const QSizeF sz = pageSizes_[p];
                 const PdfSelection sel = PdfBridge::instance().selectText(
                     path_, p, QPointF(0.0, 0.0),
@@ -278,6 +388,9 @@ public:
                     likelyScanned = false;
                     break;
                 }
+            }
+            if (likelyScanned && ocrSnapshot_.size() >= pageCount) {
+                likelyScanned = false;
             }
         }
         if (isCancelled()) return;
@@ -306,10 +419,39 @@ private:
     QVector<QSizeF> pageSizes_;
     int currentPage_;
     QString query_;
+    QHash<int, QVector<ReaderTab::InMemoryOcrItem>> ocrSnapshot_;
 };
 
 } // namespace
 
+class OutlineTreeWidget : public QTreeWidget {
+public:
+    std::function<void()> onOrderDropped;
+
+    explicit OutlineTreeWidget(QWidget* parent = nullptr) : QTreeWidget(parent) {
+        setObjectName(QStringLiteral("bookmarkTree"));
+        setHeaderHidden(true);
+        setIndentation(14);
+        setAnimated(true);
+        setEditTriggers(QAbstractItemView::EditKeyPressed);
+        setDefaultDropAction(Qt::MoveAction);
+    }
+
+    void setReorderEnabled(bool on) {
+        setDragEnabled(on);
+        setAcceptDrops(on);
+        setDropIndicatorShown(on);
+        setDragDropMode(on ? QAbstractItemView::InternalMove : QAbstractItemView::NoDragDrop);
+    }
+
+protected:
+    void dropEvent(QDropEvent* event) override {
+        QTreeWidget::dropEvent(event);
+        if (event->isAccepted() && onOrderDropped) {
+            QTimer::singleShot(0, this, [fn = onOrderDropped]() { fn(); });
+        }
+    }
+};
 
 class ThumbnailList : public QListWidget {
 public:
@@ -328,12 +470,27 @@ public:
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         setMouseTracking(true);
+        searchScrollBar_ = new SearchTickScrollBar(this);
+        setVerticalScrollBar(searchScrollBar_);
         setItemDelegate(new ThumbnailDelegate(this, this));
     }
 
     int viewportPage() const { return viewportPage_; }
     QRectF viewportRect() const { return viewportRect_; }
+    int secondaryHighlightPage() const { return secondaryHighlightPage_; }
+    void setSecondaryHighlightPage(int page) {
+        if (secondaryHighlightPage_ == page) return;
+        const int prev = secondaryHighlightPage_;
+        secondaryHighlightPage_ = page;
+        if (prev >= 0 && prev < count()) {
+            if (QListWidgetItem* it = item(prev)) viewport()->update(visualItemRect(it));
+        }
+        if (page >= 0 && page < count()) {
+            if (QListWidgetItem* it = item(page)) viewport()->update(visualItemRect(it));
+        }
+    }
     int searchHitRotation() const { return searchHitRotation_; }
+    int viewRotation() const { return searchHitRotation_; }
     bool hasActiveSearchOverlay() const { return !searchHitsByPage_.isEmpty(); }
     QVector<QRectF> searchHitsForPage(int page) const { return searchHitsByPage_.value(page); }
 
@@ -343,10 +500,9 @@ public:
         if (normHits.isEmpty()) return out;
         const QRectF imgRect = imageRectForRow(row);
         if (imgRect.isEmpty()) return out;
-        // Thumbnails are rendered unrotated; map normalized hit rects directly to imgRect.
         out.reserve(normHits.size());
         for (const QRectF& nr : normHits) {
-            const QRectF rn = nr.normalized();
+            const QRectF rn = rotateNormRect(nr, searchHitRotation_);
             out.append(QRectF(
                 imgRect.left() + rn.left() * imgRect.width(),
                 imgRect.top() + rn.top() * imgRect.height(),
@@ -356,19 +512,35 @@ public:
         return out;
     }
 
+    void syncScrollBarTicks() {
+        if (!searchScrollBar_) return;
+        QSet<int> pages;
+        for (auto it = searchHitsByPage_.constBegin(); it != searchHitsByPage_.constEnd(); ++it) {
+            if (!it.value().isEmpty()) pages.insert(it.key());
+        }
+        searchScrollBar_->setHitPages(pages, count(), !filterActive_ && !pages.isEmpty());
+    }
+
     void setSearchHitOverlay(const QHash<int, QVector<QRectF>>& normHits, int viewRotation) {
         searchHitsByPage_ = normHits;
-        searchHitRotation_ = ((viewRotation % 360) + 360) % 360;
+        const int rot = ((viewRotation % 360) + 360) % 360;
+        const bool rotChanged = (searchHitRotation_ != rot);
+        searchHitRotation_ = rot;
+        if (rotChanged) updateItemSizes(false);
+        syncScrollBarTicks();
         viewport()->update();
     }
 
     void setSearchHitRotation(int viewRotation) {
+        setViewRotation(viewRotation);
+    }
+
+    void setViewRotation(int viewRotation) {
         const int rot = ((viewRotation % 360) + 360) % 360;
         if (searchHitRotation_ == rot) return;
         searchHitRotation_ = rot;
-        if (!searchHitsByPage_.isEmpty()) {
-            viewport()->update();
-        }
+        updateItemSizes(false);
+        viewport()->update();
     }
 
     void setPageFilter(const QSet<int>& pages) {
@@ -378,6 +550,7 @@ public:
         for (int row = 0; row < count(); ++row) {
             setRowHidden(row, !pages.contains(row));
         }
+        syncScrollBarTicks();
         doItemsLayout();
     }
 
@@ -389,6 +562,7 @@ public:
         for (int row = 0; row < count(); ++row) {
             setRowHidden(row, false);
         }
+        syncScrollBarTicks();
         doItemsLayout();
     }
 
@@ -455,7 +629,10 @@ public:
         for (int row = 0; row < count(); ++row) {
             if (QListWidgetItem* it = item(row)) {
                 const double aspectRaw = it->data(Qt::UserRole + 1).toDouble();
-                const double aspect = (aspectRaw > 0.05) ? aspectRaw : 1.414;
+                double aspect = (aspectRaw > 0.05) ? aspectRaw : 1.414;
+                if (searchHitRotation_ == 90 || searchHitRotation_ == 270) {
+                    aspect = 1.0 / aspect;
+                }
                 const int imgH = std::clamp(qRound(imgW * aspect), 32, qRound(imgW * 2.2));
                 const QSize nextHint(itemW, imgH + ThumbnailDelegate::kExtraVertical);
                 if (it->sizeHint() != nextHint) {
@@ -595,27 +772,31 @@ private:
         if (viewportPage_ < 0 || viewportRect_.isEmpty()) return {};
         const QRectF imgRect = imageRectForRow(viewportPage_);
         if (imgRect.isEmpty()) return {};
-        const double mw = std::max(4.0, viewportRect_.width() * imgRect.width());
-        const double mh = std::max(4.0, viewportRect_.height() * imgRect.height());
+        const QRectF rotVf = rotateNormRect(viewportRect_, searchHitRotation_);
+        const double mw = std::max(4.0, rotVf.width() * imgRect.width());
+        const double mh = std::max(4.0, rotVf.height() * imgRect.height());
         return QRectF(
-            imgRect.left() + viewportRect_.x() * imgRect.width(),
-            imgRect.top() + viewportRect_.y() * imgRect.height(),
+            imgRect.left() + rotVf.x() * imgRect.width(),
+            imgRect.top() + rotVf.y() * imgRect.height(),
             mw,
             mh);
     }
 
     void navigateMarkerTo(const QPointF& pos, const QRectF& imgRect) {
         if (!onNavigateFraction || viewportRect_.isEmpty()) return;
+        const QRectF rotVf = rotateNormRect(viewportRect_, searchHitRotation_);
         const double fx = (pos.x() - imgRect.left()) / std::max(1.0, imgRect.width());
         const double fy = (pos.y() - imgRect.top()) / std::max(1.0, imgRect.height());
-        const double w = std::clamp(viewportRect_.width(), 0.0, 1.0);
-        const double h = std::clamp(viewportRect_.height(), 0.0, 1.0);
+        const double w = std::clamp(rotVf.width(), 0.0, 1.0);
+        const double h = std::clamp(rotVf.height(), 0.0, 1.0);
         const double left = std::clamp(fx - dragOffset_.x(), 0.0, 1.0 - w);
         const double top = std::clamp(fy - dragOffset_.y(), 0.0, 1.0 - h);
-        onNavigateFraction(viewportPage_, QPointF(left + w * 0.5, top + h * 0.5));
+        const QPointF origCenter = unrotateNormPoint(QPointF(left + w * 0.5, top + h * 0.5), searchHitRotation_);
+        onNavigateFraction(viewportPage_, origCenter);
     }
 
     int viewportPage_ = -1;
+    int secondaryHighlightPage_ = -1;
     QRectF viewportRect_;
     bool draggingMarker_ = false;
     QPointF dragOffset_;
@@ -624,6 +805,7 @@ private:
     QSet<int> filteredPages_;
     bool filterActive_ = false;
     bool updatingItemSizes_ = false;
+    SearchTickScrollBar* searchScrollBar_ = nullptr;
 };
 
 void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
@@ -634,11 +816,14 @@ void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
 
     const QPalette pal = option.palette;
     const bool selected = (option.state & QStyle::State_Selected) != 0;
+    const bool secondary = list_ && !selected && (list_->secondaryHighlightPage() == index.row());
+    const bool highlighted = selected || secondary;
     const bool hovered = (option.state & QStyle::State_MouseOver) != 0;
+    const int rot = list_ ? list_->searchHitRotation() : 0;
 
-    if (selected || hovered) {
+    if (highlighted || hovered) {
         QColor bg = pal.color(QPalette::Highlight);
-        bg.setAlpha(selected ? 45 : 22);
+        bg.setAlpha(selected ? 45 : (secondary ? 30 : 22));
         painter->setPen(Qt::NoPen);
         painter->setBrush(bg);
         painter->drawRoundedRect(QRectF(option.rect.adjusted(2, 1, -2, -1)), 6.0, 6.0);
@@ -654,12 +839,25 @@ void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
 
     const QImage thumb = index.data(Qt::UserRole).value<QImage>();
     if (!thumb.isNull()) {
-        painter->drawImage(imgRect, thumb);
+        if (rot == 0) {
+            painter->drawImage(imgRect, thumb);
+        } else {
+            painter->save();
+            painter->setClipRect(imgRect);
+            painter->translate(QRectF(imgRect).center());
+            painter->rotate(rot);
+            const double dw = (rot == 90 || rot == 270) ? static_cast<double>(imgRect.height())
+                                                        : static_cast<double>(imgRect.width());
+            const double dh = (rot == 90 || rot == 270) ? static_cast<double>(imgRect.width())
+                                                        : static_cast<double>(imgRect.height());
+            painter->drawImage(QRectF(-dw * 0.5, -dh * 0.5, dw, dh), thumb);
+            painter->restore();
+        }
     }
 
     painter->setBrush(Qt::NoBrush);
-    painter->setPen(QPen(pal.color(selected ? QPalette::Highlight : QPalette::Mid),
-                         selected ? 1.5 : 1.0));
+    painter->setPen(QPen(pal.color(highlighted ? QPalette::Highlight : QPalette::Mid),
+                         selected ? 1.5 : (secondary ? 1.3 : 1.0)));
     painter->drawRect(QRectF(imgRect).adjusted(0.5, 0.5, -0.5, -0.5));
 
     if (list_) {
@@ -670,7 +868,7 @@ void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
             painter->setBrush(QColor(226, 33, 50, 28));
             painter->setPen(QPen(QColor(QStringLiteral("#e22132")), 1.5));
             for (const QRectF& nr : normHits) {
-                const QRectF rn = nr.normalized();
+                const QRectF rn = rotateNormRect(nr, rot);
                 const QRectF tr(
                     imgRect.left() + rn.left() * imgRect.width(),
                     imgRect.top() + rn.top() * imgRect.height(),
@@ -684,7 +882,7 @@ void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
 
     if (list_ && !list_->hasActiveSearchOverlay() &&
         list_->viewportPage() == index.row() && !list_->viewportRect().isEmpty()) {
-        const QRectF vf = list_->viewportRect();
+        const QRectF vf = rotateNormRect(list_->viewportRect(), rot);
         const double mw = std::max(4.0, vf.width() * imgRect.width());
         const double mh = std::max(4.0, vf.height() * imgRect.height());
         const QRectF marker(
@@ -708,9 +906,9 @@ void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opt
         kLabelH);
     QFont font = option.font;
     font.setPointSizeF(std::max(8.0, font.pointSizeF() - 0.5));
-    if (selected) font.setBold(true);
+    if (highlighted) font.setBold(true);
     painter->setFont(font);
-    painter->setPen(pal.color(selected ? QPalette::Highlight : QPalette::Text));
+    painter->setPen(pal.color(highlighted ? QPalette::Highlight : QPalette::Text));
     painter->drawText(labelRect, Qt::AlignHCenter | Qt::AlignVCenter,
                       index.data(Qt::DisplayRole).toString());
 
@@ -859,10 +1057,18 @@ ReaderTab::ReaderTab(
     ocrBannerLayout->setSpacing(4);
     searchOcrLabel_ = new QLabel(trKo("텍스트가 없는 스캔 문서일 수 있습니다."), searchOcrBanner_);
     searchOcrLabel_->setWordWrap(true);
+    searchTempOcrBtn_ = new QPushButton(trKo("임시 OCR 검색"), searchOcrBanner_);
+    searchTempOcrBtn_->setToolTip(trKo("원본 PDF를 수정하지 않고 메모리에만 텍스트를 인식해 검색합니다"));
+    searchTempOcrBtn_->setCursor(Qt::PointingHandCursor);
     searchOcrBtn_ = new QPushButton(trKo("문서 OCR..."), searchOcrBanner_);
     searchOcrBtn_->setCursor(Qt::PointingHandCursor);
     ocrBannerLayout->addWidget(searchOcrLabel_);
-    ocrBannerLayout->addWidget(searchOcrBtn_);
+    auto* ocrBtnRow = new QHBoxLayout();
+    ocrBtnRow->setContentsMargins(0, 0, 0, 0);
+    ocrBtnRow->setSpacing(4);
+    ocrBtnRow->addWidget(searchTempOcrBtn_);
+    ocrBtnRow->addWidget(searchOcrBtn_);
+    ocrBannerLayout->addLayout(ocrBtnRow);
     searchLayout->addWidget(searchOcrBanner_);
     sidebarLayout->addWidget(searchBar_);
 
@@ -878,11 +1084,8 @@ ReaderTab::ReaderTab(
         }
     });
 
-    outlineTree_ = new QTreeWidget(sidebarStack_);
-    outlineTree_->setObjectName(QStringLiteral("bookmarkTree"));
-    outlineTree_->setHeaderHidden(true);
-    outlineTree_->setIndentation(14);
-    outlineTree_->setAnimated(true);
+    outlineTree_ = new OutlineTreeWidget(sidebarStack_);
+    outlineTree_->onOrderDropped = [this]() { commitOutlineDragOrder(); };
 
     searchResultList_ = new QListWidget(sidebarStack_);
     searchResultList_->setObjectName(QStringLiteral("searchResultList"));
@@ -960,6 +1163,13 @@ ReaderTab::ReaderTab(
         applySearchThumbnailFilter();
     });
     connect(searchOcrBtn_, &QPushButton::clicked, this, &ReaderTab::requestOcr);
+    connect(searchTempOcrBtn_, &QPushButton::clicked, this, [this]() {
+        if (searchOcrProc_) {
+            cancelInMemorySearchOcr();
+        } else {
+            startInMemorySearchOcr();
+        }
+    });
     connect(searchResultList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (!item) return;
         const int idx = item->data(Qt::UserRole).toInt();
@@ -1008,6 +1218,27 @@ ReaderTab::ReaderTab(
             goToPageWithHistory(page);
         }
     });
+    connect(outlineTree_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int col) {
+        if (populatingOutline_ || !item || col != 0 || item->isDisabled()) return;
+        if (!item->data(0, Qt::UserRole + 1).isValid()) return;
+        const QString prevTitle = item->data(0, Qt::UserRole + 3).toString();
+        const QString nextTitle = item->text(0).trimmed();
+        if (nextTitle.isEmpty() || nextTitle == prevTitle) {
+            populatingOutline_ = true;
+            item->setText(0, prevTitle);
+            populatingOutline_ = false;
+            return;
+        }
+        const int idx = item->data(0, Qt::UserRole + 1).toInt();
+        item->setData(0, Qt::UserRole + 3, nextTitle);
+        QJsonArray ops;
+        ops.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("rename_bookmark")},
+            {QStringLiteral("index"), idx},
+            {QStringLiteral("title"), nextTitle},
+        });
+        applyInPlaceEdit(ops, trKo("책갈피 이름을 변경했습니다."), false);
+    });
     outlineTree_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(outlineTree_, &QTreeWidget::customContextMenuRequested,
             this, &ReaderTab::onOutlineContextMenu);
@@ -1045,6 +1276,9 @@ ReaderTab::ReaderTab(
         applyReaderAnnotationOp(op, trKo("메모를 추가했습니다 (Ctrl+S로 저장)."));
     });
     connect(canvas_, &Dx12Canvas::highlightSelectionRequested, this, &ReaderTab::highlightSelection);
+    connect(canvas_, &Dx12Canvas::noteAnnotClicked, this, &ReaderTab::editCanvasAnnotation);
+    connect(canvas_, &Dx12Canvas::annotEditRequested, this, &ReaderTab::editCanvasAnnotation);
+    connect(canvas_, &Dx12Canvas::annotDeleteRequested, this, &ReaderTab::deleteCanvasAnnotation);
     connect(infoBannerToggleBtn_, &QToolButton::toggled, this, [this](bool on) {
         if (canvas_) canvas_->setFormHighlightEnabled(on);
     });
@@ -1161,10 +1395,15 @@ ReaderTab::ReaderTab(
             pageList_->setCurrentRow(page);
             pageList_->blockSignals(false);
         }
+        syncThumbnailHighlight();
+        syncOutlineToPage(page);
         requestVisibleThumbnails();
         emit tabUpdated();
     });
-    connect(canvas_, &Dx12Canvas::diagnosticsChanged, this, &ReaderTab::tabUpdated);
+    connect(canvas_, &Dx12Canvas::diagnosticsChanged, this, [this]() {
+        syncThumbnailHighlight();
+        emit tabUpdated();
+    });
     connect(canvas_, &Dx12Canvas::zoomChanged, this, &ReaderTab::tabUpdated);
     connect(canvas_, &Dx12Canvas::toolModeChanged, this, [this]() { emit tabUpdated(); });
     connect(canvas_, &Dx12Canvas::selectionChanged, this, [this]() { emit tabUpdated(); });
@@ -1222,6 +1461,7 @@ ReaderTab::~ReaderTab() {
         annotManager_->close();
         delete annotManager_;
     }
+    cancelInMemorySearchOcr();
     if (rhwpProcess_ && rhwpProcess_->state() != QProcess::NotRunning) {
         rhwpProcess_->kill();
         rhwpProcess_->waitForFinished(1500);
@@ -1317,6 +1557,8 @@ void ReaderTab::applyViewState(const ReadingPosition& pos) {
     }
     if (!canvas_ || !canvas_->hasDocument()) return;
     canvas_->applyViewState(pos.page, pos.zoom, pos.scrollX, pos.scrollY, pos.twoPage, pos.rotation);
+    syncThumbnailHighlight();
+    syncSearchHitRotation();
 }
 
 bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
@@ -1360,6 +1602,8 @@ bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
         return false;
     }
     preparing_ = false;
+    cancelInMemorySearchOcr();
+    inMemoryOcrByPage_.clear();
     renderPdfPath_ = pdfPath;
     navHistory_ = {0};
     navHistoryIdx_ = 0;
@@ -1382,6 +1626,8 @@ bool ReaderTab::reloadEditedPdf(const QString& pdfPath, int editedPage, QString*
     }
     const bool samePageCount = (canvas_->pageCount() == info.pageCount && thumbs_->count() == info.pageCount);
     preparing_ = false;
+    cancelInMemorySearchOcr();
+    inMemoryOcrByPage_.clear();
     renderPdfPath_ = pdfPath;
     canvas_->setDocument(renderPdfPath_, info);
     if (samePageCount && editedPage >= 0 && editedPage < info.pageCount) {
@@ -1535,9 +1781,26 @@ void ReaderTab::populateThumbnails() {
         if (n > 0) pageList_->setCurrentRow(0);
         pageList_->blockSignals(false);
     }
+    thumbs_->setViewRotation(canvas_->viewRotation());
     thumbs_->updateItemSizes();
+    thumbs_->syncScrollBarTicks();
+    syncThumbnailHighlight();
     thumbs_->blockSignals(false);
     requestVisibleThumbnails();
+}
+
+void ReaderTab::syncThumbnailHighlight() {
+    if (!thumbs_ || !canvas_) return;
+    int companion = -1;
+    if (canvas_->isTwoPageMode() && canvas_->pageCount() > 1) {
+        const int cur = canvas_->currentPage();
+        const int rowStart = cur - (cur % 2);
+        const int cand = (cur == rowStart) ? (rowStart + 1) : rowStart;
+        if (cand >= 0 && cand < canvas_->pageCount()) {
+            companion = cand;
+        }
+    }
+    thumbs_->setSecondaryHighlightPage(companion);
 }
 
 void ReaderTab::requestVisibleThumbnails() {
@@ -1672,12 +1935,15 @@ void ReaderTab::startOutlineLoad() {
 
 void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
     if (gen != outlineGen_) return;
+    populatingOutline_ = true;
     outlineTree_->clear();
     if (items.isEmpty()) {
         auto* empty = new QTreeWidgetItem(outlineTree_);
         empty->setText(0, trKo("(목차 없음)"));
         empty->setData(0, Qt::UserRole, -1);
         empty->setDisabled(true);
+        outlineTree_->setReorderEnabled(false);
+        populatingOutline_ = false;
         return;
     }
 
@@ -1690,10 +1956,12 @@ void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
         QTreeWidgetItem* node = parents.empty()
                                     ? new QTreeWidgetItem(outlineTree_)
                                     : new QTreeWidgetItem(parents.top().second);
-        node->setText(0, item.title.isEmpty() ? trKo("(제목 없음)") : item.title);
+        const QString title = item.title.isEmpty() ? trKo("(제목 없음)") : item.title;
+        node->setText(0, title);
         node->setData(0, Qt::UserRole, item.page);
         node->setData(0, Qt::UserRole + 1, flatIndex);
         node->setData(0, Qt::UserRole + 2, item.level);
+        node->setData(0, Qt::UserRole + 3, title);
         if (item.page >= 0) {
             node->setToolTip(0, trKo("%1쪽").arg(item.page + 1));
         }
@@ -1701,6 +1969,134 @@ void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
         ++flatIndex;
     }
     outlineTree_->expandToDepth(0);
+    populatingOutline_ = false;
+    updateOutlineEditability();
+    syncOutlineToPage(canvas_ ? canvas_->currentPage() : 0);
+}
+
+void ReaderTab::updateOutlineEditability() {
+    if (!outlineTree_) return;
+    const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
+    const bool editable = !isHwpx_ && !isPdfAProtected() && editRestrictionReason_.isEmpty() && !ro;
+    outlineTree_->setReorderEnabled(editable);
+    populatingOutline_ = true;
+    std::function<void(QTreeWidgetItem*)> applyFlags = [&](QTreeWidgetItem* node) {
+        if (!node) return;
+        if (!node->isDisabled() && node->data(0, Qt::UserRole + 1).isValid()) {
+            Qt::ItemFlags f = node->flags();
+            if (editable) {
+                f |= Qt::ItemIsEditable | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled;
+            } else {
+                f &= ~(Qt::ItemIsEditable | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
+            }
+            node->setFlags(f);
+        }
+        for (int c = 0; c < node->childCount(); ++c) {
+            applyFlags(node->child(c));
+        }
+    };
+    for (int i = 0; i < outlineTree_->topLevelItemCount(); ++i) {
+        applyFlags(outlineTree_->topLevelItem(i));
+    }
+    populatingOutline_ = false;
+}
+
+void ReaderTab::syncOutlineToPage(int page) {
+    if (!outlineTree_ || outlineTree_->topLevelItemCount() == 0) return;
+    QTreeWidgetItem* best = nullptr;
+    std::function<void(QTreeWidgetItem*)> walk = [&](QTreeWidgetItem* node) {
+        if (!node || node->isDisabled() || !node->data(0, Qt::UserRole + 1).isValid()) return;
+        bool okPage = false;
+        const int ip = node->data(0, Qt::UserRole).toInt(&okPage);
+        if (okPage && ip >= 0 && ip <= page) {
+            best = node;
+        }
+        for (int c = 0; c < node->childCount(); ++c) {
+            walk(node->child(c));
+        }
+    };
+    for (int i = 0; i < outlineTree_->topLevelItemCount(); ++i) {
+        walk(outlineTree_->topLevelItem(i));
+    }
+    if (best && outlineTree_->currentItem() != best) {
+        const QSignalBlocker blocker(outlineTree_);
+        for (QTreeWidgetItem* anc = best->parent(); anc; anc = anc->parent()) {
+            anc->setExpanded(true);
+        }
+        outlineTree_->setCurrentItem(best);
+        if (outlineTree_->isVisible()) {
+            outlineTree_->scrollToItem(best, QAbstractItemView::EnsureVisible);
+        }
+    }
+}
+
+void ReaderTab::commitOutlineDragOrder() {
+    if (!outlineTree_ || populatingOutline_) return;
+    QJsonArray order;
+    std::function<void(QTreeWidgetItem*, int)> collect = [&](QTreeWidgetItem* node, int depth) {
+        if (!node || node->isDisabled() || !node->data(0, Qt::UserRole + 1).isValid()) return;
+        order.append(QJsonArray{depth, node->data(0, Qt::UserRole + 1).toInt()});
+        for (int c = 0; c < node->childCount(); ++c) {
+            collect(node->child(c), depth + 1);
+        }
+    };
+    for (int i = 0; i < outlineTree_->topLevelItemCount(); ++i) {
+        collect(outlineTree_->topLevelItem(i), 1);
+    }
+    if (order.isEmpty()) return;
+    QJsonArray ops;
+    ops.append(QJsonObject{
+        {QStringLiteral("action"), QStringLiteral("reorder_bookmarks")},
+        {QStringLiteral("order"), order},
+    });
+    applyInPlaceEdit(ops, trKo("책갈피 순서를 변경했습니다."), false);
+}
+
+void ReaderTab::editCanvasAnnotation(const PdfAnnot& annot) {
+    if (annot.xref <= 0) return;
+    const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
+    const bool editable = !isHwpx_ && !isPdfAProtected() && editRestrictionReason_.isEmpty() && !ro;
+    if (!editable) {
+        QString body = annot.contents.trimmed();
+        if (body.isEmpty()) body = trKo("(내용 없음)");
+        if (!annot.author.trimmed().isEmpty()) {
+            body = annot.author.trimmed() + QStringLiteral("\n\n") + body;
+        }
+        QMessageBox::information(this, trKo("메모 보기"), body);
+        return;
+    }
+    bool ok = false;
+    const QString next = QInputDialog::getMultiLineText(
+        this, trKo("메모 편집"), trKo("메모 내용"), annot.contents, &ok);
+    if (!ok || next == annot.contents) return;
+    QJsonObject op{
+        {QStringLiteral("action"), QStringLiteral("edit_note")},
+        {QStringLiteral("page"), annot.pageIndex},
+        {QStringLiteral("xref"), annot.xref},
+        {QStringLiteral("text"), next},
+    };
+    applyReaderAnnotationOp(op, trKo("메모를 수정했습니다 (Ctrl+S로 저장)."));
+}
+
+void ReaderTab::deleteCanvasAnnotation(const PdfAnnot& annot) {
+    if (annot.xref <= 0) return;
+    const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
+    const bool editable = !isHwpx_ && !isPdfAProtected() && editRestrictionReason_.isEmpty() && !ro;
+    if (!editable) {
+        if (canvas_) emit canvas_->statusMessage(trKo("읽기 전용 문서에서는 주석을 삭제할 수 없습니다."));
+        return;
+    }
+    if (QMessageBox::question(
+            this, trKo("주석 삭제"),
+            trKo("선택한 주석을 삭제할까요?")) != QMessageBox::Yes) {
+        return;
+    }
+    QJsonObject op{
+        {QStringLiteral("action"), QStringLiteral("delete_annot")},
+        {QStringLiteral("page"), annot.pageIndex},
+        {QStringLiteral("xref"), annot.xref},
+    };
+    applyReaderAnnotationOp(op, trKo("주석을 삭제했습니다 (Ctrl+S로 저장)."));
 }
 
 bool ReaderTab::applyInPlaceEdit(
@@ -1824,6 +2220,7 @@ void ReaderTab::unlockPdfAEditing() {
     if (canvas_ && !formWidgets_.isEmpty()) {
         canvas_->setFormWidgets(formWidgets_, formEditable_);
     }
+    updateOutlineEditability();
     updateInfoBanner();
     if (canvas_) {
         emit canvas_->statusMessage(
@@ -1951,20 +2348,124 @@ void ReaderTab::applyFormWidgets(int gen, const QVector<PdfFormWidget>& widgets,
     if (canvas_) {
         canvas_->setFormWidgets(widgets, editable && !isPdfAProtected());
     }
+    updateOutlineEditability();
     updateInfoBanner();
     emit tabUpdated();
 }
 
 void ReaderTab::openAnnotationManager() {
     if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty()) return;
+    if (isHwpx_ && !displayPath_.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)) return;
     if (!annotManager_) {
         AnnotationManagerDialog::Callbacks cb;
         cb.pdfPath = [this]() { return renderPdfPath_; };
         cb.displayPath = [this]() { return displayPath_.isEmpty() ? renderPdfPath_ : displayPath_; };
         cb.pageCount = [this]() { return canvas_ ? canvas_->pageCount() : 0; };
+        cb.isHwpx = [this]() { return isHwpx_; };
+        cb.loadHwpxMemos = [this](QString* errOut) -> QVector<PdfAnnot> {
+            QVector<PdfAnnot> out;
+            if (!displayPath_.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)) return out;
+            QString program, workDir;
+            QStringList args;
+            resolveEditorWorkerCommand(program, args, workDir);
+            QProcess proc;
+            if (!workDir.isEmpty()) proc.setWorkingDirectory(workDir);
+            proc.start(program, args);
+            if (!proc.waitForStarted(5000)) {
+                if (errOut) *errOut = trKo("편집 워커를 시작할 수 없습니다.");
+                return out;
+            }
+            const QJsonObject req{
+                {QStringLiteral("tool"), QStringLiteral("hwpx_inspect")},
+                {QStringLiteral("source"), displayPath_},
+            };
+            proc.write(QJsonDocument(req).toJson(QJsonDocument::Compact));
+            proc.closeWriteChannel();
+            if (!proc.waitForFinished(30000)) {
+                proc.kill();
+                if (errOut) *errOut = trKo("HWPX 메모 읽기가 시간 초과되었습니다.");
+                return out;
+            }
+            const QJsonObject reply = QJsonDocument::fromJson(proc.readAllStandardOutput()).object();
+            if (proc.exitCode() != 0 || !reply.value(QStringLiteral("ok")).toBool(true)) {
+                if (errOut) *errOut = reply.value(QStringLiteral("error")).toString();
+                return out;
+            }
+            for (const auto& v : reply.value(QStringLiteral("memos")).toArray()) {
+                const QJsonObject o = v.toObject();
+                PdfAnnot a;
+                a.pageIndex = -1;
+                a.xref = o.value(QStringLiteral("index")).toInt(out.size()) + 1;
+                a.type = QStringLiteral("note");
+                a.contents = o.value(QStringLiteral("text")).toString();
+                a.author = o.value(QStringLiteral("author")).toString();
+                a.quote = o.value(QStringLiteral("section")).toString();
+                out.append(a);
+            }
+            return out;
+        };
+        cb.onEditHwpxMemo = [this](int memoIndex, const QString& newText) -> bool {
+            if (!displayPath_.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)) return false;
+            QJsonObject reply;
+            QString err;
+            const QJsonArray mArr{QJsonObject{
+                {QStringLiteral("index"), memoIndex},
+                {QStringLiteral("text"), newText},
+            }};
+            if (!runEditorWorkerSync(
+                    this,
+                    QJsonObject{
+                        {QStringLiteral("tool"), QStringLiteral("hwpx_save")},
+                        {QStringLiteral("source"), displayPath_},
+                        {QStringLiteral("text_edits"), QJsonArray{}},
+                        {QStringLiteral("memo_edits"), mArr},
+                        {QStringLiteral("memo_deletes"), QJsonArray{}},
+                        {QStringLiteral("memo_adds"), QJsonArray{}},
+                    },
+                    &reply, &err, 60000)) {
+                QMessageBox::warning(this, trKo("HWPX 메모 수정"), err);
+                return false;
+            }
+            reloadFromDiskPreservingView();
+            if (canvas_) emit canvas_->statusMessage(trKo("HWPX 메모를 수정했습니다."));
+            return true;
+        };
+        cb.onDeleteHwpxMemo = [this](int memoIndex) -> bool {
+            if (!displayPath_.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)) return false;
+            QJsonObject reply;
+            QString err;
+            const QJsonArray dArr{memoIndex};
+            if (!runEditorWorkerSync(
+                    this,
+                    QJsonObject{
+                        {QStringLiteral("tool"), QStringLiteral("hwpx_save")},
+                        {QStringLiteral("source"), displayPath_},
+                        {QStringLiteral("text_edits"), QJsonArray{}},
+                        {QStringLiteral("memo_edits"), QJsonArray{}},
+                        {QStringLiteral("memo_deletes"), dArr},
+                        {QStringLiteral("memo_adds"), QJsonArray{}},
+                    },
+                    &reply, &err, 60000)) {
+                QMessageBox::warning(this, trKo("HWPX 메모 삭제"), err);
+                return false;
+            }
+            reloadFromDiskPreservingView();
+            if (canvas_) emit canvas_->statusMessage(trKo("HWPX 메모를 삭제했습니다."));
+            return true;
+        };
         cb.state = [this]() {
             AnnotationManagerDialog::State st;
-            st.editable = !isHwpx_ && !isPdfAProtected() && canvas_ && canvas_->hasDocument();
+            const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
+            if (isHwpx_) {
+                st.editable = displayPath_.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive) &&
+                              !ro && !embeddedInEditor_;
+                st.canUndo = false;
+                st.canRedo = false;
+                st.canSave = false;
+                return st;
+            }
+            st.editable = !isPdfAProtected() && editRestrictionReason_.isEmpty() && !ro &&
+                          canvas_ && canvas_->hasDocument();
             st.canUndo = canUndoReaderAnnotation();
             st.canRedo = canRedoReaderAnnotation();
             st.canSave = hasUnsavedAnnotations();
@@ -2842,7 +3343,117 @@ void ReaderTab::runSearch() {
     }
     searchThreadPool().start(
         new SearchTask(QPointer<ReaderTab>(this), searchGen_, searchGenToken_, renderPdfPath_,
-                       std::move(sizes), canvas_->currentPage(), query));
+                       std::move(sizes), canvas_->currentPage(), query, inMemoryOcrByPage_));
+}
+
+void ReaderTab::cancelInMemorySearchOcr() {
+    if (searchOcrProc_) {
+        QProcess* proc = searchOcrProc_.data();
+        searchOcrProc_ = nullptr;
+        if (proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(1500);
+        }
+        proc->deleteLater();
+    }
+    searchOcrLineBuf_.clear();
+    if (searchTempOcrBtn_) {
+        searchTempOcrBtn_->setText(trKo("임시 OCR 검색"));
+    }
+}
+
+void ReaderTab::startInMemorySearchOcr() {
+    if (isHwpx_ || renderPdfPath_.isEmpty() || !canvas_ || canvas_->pageCount() <= 0) return;
+    cancelInMemorySearchOcr();
+
+    const int pc = canvas_->pageCount();
+    const int start = std::clamp(canvas_->currentPage(), 0, pc - 1);
+    QJsonArray jsonPages;
+    for (int offset = 0; offset < pc; ++offset) {
+        const int p = (start + offset) % pc;
+        if (!inMemoryOcrByPage_.contains(p)) {
+            jsonPages.append(p);
+        }
+    }
+    if (jsonPages.isEmpty()) {
+        runSearch();
+        return;
+    }
+
+    QString program, workDir;
+    QStringList args;
+    resolveOcrWorkerCommand(program, args, workDir);
+    auto* proc = new QProcess(this);
+    if (!workDir.isEmpty()) proc->setWorkingDirectory(workDir);
+    searchOcrProc_ = proc;
+    searchOcrLineBuf_.clear();
+    searchOcrTotalPages_ = jsonPages.size();
+    searchOcrDonePages_ = 0;
+    if (searchTempOcrBtn_) searchTempOcrBtn_->setText(trKo("인식 중지"));
+    searchCountLabel_->setText(trKo("임시 OCR 인식 중... (0 / %1쪽)").arg(searchOcrTotalPages_));
+
+    connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc]() {
+        if (searchOcrProc_.data() != proc) return;
+        searchOcrLineBuf_.append(proc->readAllStandardOutput());
+        int nl = -1;
+        while ((nl = searchOcrLineBuf_.indexOf('\n')) >= 0) {
+            const QByteArray line = searchOcrLineBuf_.left(nl).trimmed();
+            searchOcrLineBuf_.remove(0, nl + 1);
+            if (!line.startsWith('{')) continue;
+            const QJsonObject obj = QJsonDocument::fromJson(line).object();
+            if (obj.value(QStringLiteral("type")).toString() == QLatin1String("page")) {
+                const int p = obj.value(QStringLiteral("page")).toInt(-1);
+                if (p >= 0) {
+                    QVector<InMemoryOcrItem> items;
+                    for (const auto& v : obj.value(QStringLiteral("items")).toArray()) {
+                        const QJsonArray arr = v.toArray();
+                        if (arr.size() < 5) continue;
+                        const QString txt = arr[4].toString().trimmed();
+                        if (txt.isEmpty()) continue;
+                        items.append(InMemoryOcrItem{
+                            QRectF(QPointF(arr[0].toDouble(), arr[1].toDouble()),
+                                   QPointF(arr[2].toDouble(), arr[3].toDouble())).normalized(),
+                            txt,
+                        });
+                    }
+                    inMemoryOcrByPage_.insert(p, std::move(items));
+                }
+                ++searchOcrDonePages_;
+                searchCountLabel_->setText(
+                    trKo("임시 OCR 인식 중... (%1 / %2쪽)")
+                        .arg(searchOcrDonePages_)
+                        .arg(searchOcrTotalPages_));
+            }
+        }
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError e) {
+        if (e != QProcess::FailedToStart || searchOcrProc_.data() != proc) return;
+        searchOcrProc_ = nullptr;
+        proc->deleteLater();
+        if (searchTempOcrBtn_) searchTempOcrBtn_->setText(trKo("임시 OCR 검색"));
+        if (canvas_) emit canvas_->statusMessage(trKo("OCR 워커를 시작할 수 없습니다."));
+    });
+    connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
+        if (searchOcrProc_.data() != proc) return;
+        searchOcrProc_ = nullptr;
+        proc->deleteLater();
+        if (searchTempOcrBtn_) searchTempOcrBtn_->setText(trKo("임시 OCR 검색"));
+        if (!lastSearchedQuery_.isEmpty()) {
+            runSearch();
+        }
+    });
+
+    QJsonObject job{
+        {QStringLiteral("path"), renderPdfPath_},
+        {QStringLiteral("pages"), jsonPages},
+        {QStringLiteral("engine"), QStringLiteral("rapidocr")},
+        {QStringLiteral("preprocess"), false},
+    };
+    const QString pw = PdfBridge::instance().passwordFor(renderPdfPath_);
+    if (!pw.isEmpty()) job.insert(QStringLiteral("password"), pw);
+    proc->start(program, args);
+    proc->write(QJsonDocument(job).toJson(QJsonDocument::Compact) + '\n');
+    proc->closeWriteChannel();
 }
 
 void ReaderTab::applySearchProgress(int gen, int donePages, int totalPages) {
@@ -2865,7 +3476,10 @@ void ReaderTab::applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>
         if (searchOcrBanner_) {
             const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
             const bool editable = editRestrictionReason_.isEmpty() && !isPdfAProtected();
-            searchOcrBanner_->setVisible(likelyScanned && !isHwpx_ && !ro && editable);
+            const bool canTempOcr = likelyScanned && !isHwpx_ && inMemoryOcrByPage_.size() < canvas_->pageCount();
+            searchOcrBanner_->setVisible(canTempOcr);
+            if (searchTempOcrBtn_) searchTempOcrBtn_->setVisible(canTempOcr);
+            if (searchOcrBtn_) searchOcrBtn_->setVisible(!ro && editable);
         }
         applySearchThumbnailFilter();
         return;
@@ -2959,7 +3573,7 @@ void ReaderTab::setSearchThumbnailFilter(bool enabled) {
 
 void ReaderTab::syncSearchHitRotation() {
     if (thumbs_ && canvas_) {
-        thumbs_->setSearchHitRotation(canvas_->viewRotation());
+        thumbs_->setViewRotation(canvas_->viewRotation());
     }
 }
 
@@ -3163,6 +3777,7 @@ void ReaderTab::setSidebarMode(const QString& mode) {
         searchBar_->setVisible(false);
         sidebarTitleBtn_->setText(trKo("책갈피"));
         sidebarStack_->setCurrentWidget(outlineTree_);
+        if (canvas_) syncOutlineToPage(canvas_->currentPage());
     } else if (normalized == QStringLiteral("search")) {
         sidebarContainer_->setVisible(true);
         searchBar_->setVisible(true);

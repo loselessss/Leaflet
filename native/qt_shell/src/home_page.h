@@ -41,6 +41,7 @@ public:
 
     PreviewEntry lookupPreview(const QString& path) const;
     void invalidatePreview(const QString& path);
+    void clearPreviewCache();
     bool isFavoritePath(const QString& path) const;
     void onPreviewReady(const QString& key, PreviewStatus status, const QImage& image);
 

@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QGuiApplication>
 #include <QHideEvent>
 #include <QKeyEvent>
 #include <QMenu>
@@ -19,7 +20,9 @@
 #include <QNativeGestureEvent>
 #include <QPointer>
 #include <QResizeEvent>
+#include <QScreen>
 #include <QThreadPool>
+#include <QToolTip>
 #include <QWheelEvent>
 #include <QWindow>
 #include <algorithm>
@@ -115,6 +118,9 @@ void Dx12Canvas::setDocument(const QString& path, const PdfInfo& info) {
     ++linkLoadGen_;
     hoveredLinkPage_ = -1;
     hoveredLinkRect_ = QRectF();
+    hoveredObjectId_.clear();
+    hoveredObjHandle_ = 0;
+    invalidatePageAnnotsCache();
     activeAnnotPage_ = -1;
     activeAnnotRect_ = QRectF();
     notePlacementMode_ = false;
@@ -162,6 +168,9 @@ void Dx12Canvas::clearDocument() {
     ++linkLoadGen_;
     hoveredLinkPage_ = -1;
     hoveredLinkRect_ = QRectF();
+    hoveredObjectId_.clear();
+    hoveredObjHandle_ = 0;
+    invalidatePageAnnotsCache();
     activeAnnotPage_ = -1;
     activeAnnotRect_ = QRectF();
     notePlacementMode_ = false;
@@ -814,6 +823,17 @@ qint64 Dx12Canvas::videoUsage() const {
     return fn && fn(surface_, &budget, &usage)==0 ? qint64(usage) : -1;
 }
 
+void Dx12Canvas::clearRenderCache() {
+    if (service_) service_->cancelGeneration(generation_);
+    generation_ = nextCanvasGeneration();
+    if (genToken_) {
+        genToken_->store(generation_, std::memory_order_relaxed);
+    }
+    releaseDocumentResources();
+    sharpRequested_ = false;
+    update();
+}
+
 void Dx12Canvas::setDisplayColor(const QString& mode) {
     const bool ink = mode=="cmyk" || (mode=="auto" && documentCmyk_);
     if (ink == isCmyk_) return;
@@ -1068,7 +1088,14 @@ void Dx12Canvas::fitPage() {
 
 void Dx12Canvas::actualSize() {
     pendingInitialFitWidth_ = false;
-    setZoom(1.0);
+    QScreen* scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    const double dpr = std::max(1.0, devicePixelRatioF());
+    double physDpi = scr ? (scr->physicalDotsPerInchX() + scr->physicalDotsPerInchY()) * 0.5 : (96.0 * dpr);
+    if (!std::isfinite(physDpi) || physDpi < 60.0 || physDpi > 600.0) {
+        physDpi = scr ? (scr->logicalDotsPerInch() * dpr) : (96.0 * dpr);
+    }
+    const double trueZoom = std::clamp((physDpi / dpr) / 72.0, 0.5, 4.0);
+    setZoom(trueZoom);
 }
 
 void Dx12Canvas::goToPage(int pageIndex) {
@@ -1240,6 +1267,8 @@ void Dx12Canvas::setEditOverlayMode(EditOverlayMode mode) {
         setCursor((toolMode_ == ToolMode::HandPan || spacePressed_) ? Qt::OpenHandCursor : Qt::IBeamCursor);
     }
     objDragMode_ = 0;
+    hoveredObjectId_.clear();
+    hoveredObjHandle_ = 0;
     snapGuides_.clear();
     emit editOverlayModeChanged(mode);
     update();
@@ -1308,6 +1337,8 @@ void Dx12Canvas::setEditorObjects(int pageIndex, const QVector<CanvasEditorObjec
     editorObjectsPage_ = pageIndex;
     editorObjects_ = objects;
     objDragMode_ = 0;
+    hoveredObjectId_.clear();
+    hoveredObjHandle_ = 0;
     snapGuides_.clear();
     update();
 }
@@ -1320,6 +1351,29 @@ void Dx12Canvas::setSelectedObjectId(const QString& id) {
 
 void Dx12Canvas::setObjectSnapping(bool enabled) {
     objectSnapping_ = enabled;
+}
+
+void Dx12Canvas::setObjectAspectLocked(bool locked) {
+    objectAspectLocked_ = locked;
+}
+
+int Dx12Canvas::hitTestObjectHandle(const QRectF& rr, const QPointF& pagePt, double tol) const {
+    const QPointF handles[8] = {
+        rr.topLeft(),                                // 2 = tl
+        rr.topRight(),                               // 3 = tr
+        rr.bottomLeft(),                             // 4 = bl
+        rr.bottomRight(),                            // 5 = br
+        QPointF(rr.center().x(), rr.top()),          // 6 = top
+        QPointF(rr.center().x(), rr.bottom()),       // 7 = bottom
+        QPointF(rr.left(), rr.center().y()),         // 8 = left
+        QPointF(rr.right(), rr.center().y()),        // 9 = right
+    };
+    for (int i = 0; i < 8; ++i) {
+        if ((handles[i] - pagePt).manhattanLength() <= tol) {
+            return i + 2;
+        }
+    }
+    return 0;
 }
 
 QRect Dx12Canvas::pageRectToGlobalRect(int pageIndex, const QRectF& pageRect) const {
@@ -2261,6 +2315,7 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                 if (r.index != editorObjectsPage_) continue;
                 for (const auto& obj : editorObjects_) {
                     const bool isSel = (obj.id == selectedObjectId_);
+                    const bool isHover = (!isSel && obj.id == hoveredObjectId_);
                     const QRectF displayR = (isSel && objDragMode_ != 0) ? objDragCurRect_ : obj.rect;
                     const QRectF vr = pageRectToViewport(r, displayR);
                     const float x0 = static_cast<float>(vr.left());
@@ -2271,7 +2326,17 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                         api.fill_rect(surface_, x0, y0, x1, y1, 0x1A2563EBu);
                         if (api.stroke_rect) api.stroke_rect(surface_, x0, y0, x1, y1, 0xFF2563EBu, 1.8f);
                         const float hs = 4.0f;
-                        for (const QPointF hp : {vr.topLeft(), vr.topRight(), vr.bottomLeft(), vr.bottomRight()}) {
+                        const QPointF handles[8] = {
+                            vr.topLeft(),
+                            vr.topRight(),
+                            vr.bottomLeft(),
+                            vr.bottomRight(),
+                            QPointF(vr.center().x(), vr.top()),
+                            QPointF(vr.center().x(), vr.bottom()),
+                            QPointF(vr.left(), vr.center().y()),
+                            QPointF(vr.right(), vr.center().y()),
+                        };
+                        for (const QPointF hp : handles) {
                             api.fill_rect(surface_, static_cast<float>(hp.x()) - hs, static_cast<float>(hp.y()) - hs,
                                           static_cast<float>(hp.x()) + hs, static_cast<float>(hp.y()) + hs, 0xFFFFFFFFu);
                             if (api.stroke_rect) {
@@ -2279,6 +2344,9 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                                                 static_cast<float>(hp.x()) + hs, static_cast<float>(hp.y()) + hs, 0xFF2563EBu, 1.4f);
                             }
                         }
+                    } else if (isHover) {
+                        api.fill_rect(surface_, x0, y0, x1, y1, 0x102563EBu);
+                        if (api.stroke_rect) api.stroke_rect(surface_, x0, y0, x1, y1, 0xCC2563EBu, 1.5f);
                     } else if (api.stroke_rect) {
                         api.stroke_rect(surface_, x0, y0, x1, y1, 0x662563EBu, 1.0f);
                     }
@@ -2473,6 +2541,82 @@ bool Dx12Canvas::linkAtViewportPos(const QPointF& vpPos, int& outPage, PdfLink& 
             outPage = pageIdx;
             outLink = link;
             return true;
+        }
+    }
+    return false;
+}
+
+void Dx12Canvas::invalidatePageAnnotsCache() {
+    pageAnnotsCache_.clear();
+    pendingAnnotPages_.clear();
+    ++annotLoadGen_;
+    hoveredAnnotPage_ = -1;
+    hoveredAnnotXref_ = -1;
+    pressedAnnotValid_ = false;
+    QToolTip::hideText();
+}
+
+const QVector<PdfAnnot>& Dx12Canvas::annotsForPage(int pageIndex, bool syncFallback) const {
+    static const QVector<PdfAnnot> kEmptyAnnots;
+    auto it = pageAnnotsCache_.constFind(pageIndex);
+    if (it != pageAnnotsCache_.cend()) {
+        return it.value();
+    }
+    if (pdfPath_.isEmpty() || pageIndex < 0 || pageIndex >= pageSizes_.size()) {
+        return kEmptyAnnots;
+    }
+    if (syncFallback) {
+        QVector<PdfAnnot> loaded = PdfBridge::instance().pageAnnots(pdfPath_, pageIndex);
+        pendingAnnotPages_.remove(pageIndex);
+        return pageAnnotsCache_.insert(pageIndex, std::move(loaded)).value();
+    }
+    if (!pendingAnnotPages_.contains(pageIndex)) {
+        pendingAnnotPages_.insert(pageIndex);
+        const QString path = pdfPath_;
+        const int gen = annotLoadGen_;
+        QPointer<Dx12Canvas> self(const_cast<Dx12Canvas*>(this));
+        QThreadPool::globalInstance()->start([self, path, pageIndex, gen]() {
+            QVector<PdfAnnot> loaded = PdfBridge::instance().pageAnnots(path, pageIndex);
+            if (!qApp) return;
+            QMetaObject::invokeMethod(qApp, [self, path, pageIndex, gen, loaded = std::move(loaded)]() mutable {
+                if (!self || self->annotLoadGen_ != gen || self->pdfPath_ != path) {
+                    return;
+                }
+                self->pendingAnnotPages_.remove(pageIndex);
+                self->pageAnnotsCache_.insert(pageIndex, std::move(loaded));
+            }, Qt::QueuedConnection);
+        });
+    }
+    return kEmptyAnnots;
+}
+
+bool Dx12Canvas::annotAtViewportPos(const QPointF& vpPos, int& outPage, PdfAnnot& outAnnot, bool syncFallback) const {
+    int pageIdx = -1;
+    QPointF pagePt;
+    if (!viewportToPagePoint(vpPos, pageIdx, pagePt)) {
+        return false;
+    }
+    const QVector<PdfAnnot>& annots = annotsForPage(pageIdx, syncFallback);
+    for (const PdfAnnot& a : annots) {
+        if (a.type == QLatin1String("note") && a.rect.adjusted(-3.0, -3.0, 3.0, 3.0).contains(pagePt)) {
+            outPage = pageIdx;
+            outAnnot = a;
+            return true;
+        }
+    }
+    for (const PdfAnnot& a : annots) {
+        if (a.type == QLatin1String("note")) continue;
+        if (a.rect.contains(pagePt)) {
+            outPage = pageIdx;
+            outAnnot = a;
+            return true;
+        }
+        for (const QRectF& q : a.quads) {
+            if (q.contains(pagePt)) {
+                outPage = pageIdx;
+                outAnnot = a;
+                return true;
+            }
         }
     }
     return false;
@@ -2778,17 +2922,13 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
                 const double handleTol = 7.0 / std::max(0.1, zoom_);
                 int hitMode = 0;
                 int hitIdx = -1;
-                // Check selected object's corner handles first.
+                // Check selected object's 8 resize handles first.
                 for (int i = editorObjects_.size() - 1; i >= 0; --i) {
                     if (editorObjects_[i].id != selectedObjectId_) continue;
-                    const QRectF& rr = editorObjects_[i].rect;
-                    const QPointF corners[4] = {rr.topLeft(), rr.topRight(), rr.bottomLeft(), rr.bottomRight()};
-                    for (int c = 0; c < 4; ++c) {
-                        if ((corners[c] - pagePt).manhattanLength() <= handleTol) {
-                            hitIdx = i;
-                            hitMode = c + 2;
-                            break;
-                        }
+                    const int h = hitTestObjectHandle(editorObjects_[i].rect, pagePt, handleTol);
+                    if (h > 0) {
+                        hitIdx = i;
+                        hitMode = h;
                     }
                     break;
                 }
@@ -2839,6 +2979,20 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
                     }
                 }
             }
+        }
+    }
+    if (event->button() == Qt::LeftButton && editOverlayMode_ == EditOverlayMode::None &&
+        !notePlacementMode_ && !spacePressed_ && !(event->modifiers() & Qt::ControlModifier) &&
+        hasDocument()) {
+        int ap = -1;
+        PdfAnnot annot;
+        if (annotAtViewportPos(event->position(), ap, annot, false) &&
+            annot.type == QLatin1String("note")) {
+            pressedAnnotValid_ = true;
+            pressedAnnot_ = annot;
+            pressedAnnotVp_ = event->position();
+            event->accept();
+            return;
         }
     }
     const bool linkActive = (event->button() == Qt::LeftButton) &&
@@ -2901,20 +3055,38 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
                 else dx = 0.0;
             }
             QRectF next = objDragOrigRect_;
+            const bool keepAspect = objectAspectLocked_ || ((event->modifiers() & Qt::ShiftModifier) != 0);
+            const double origRatio = objDragOrigRect_.width() / std::max(1.0, objDragOrigRect_.height());
             if (objDragMode_ == 1) {
                 next.translate(dx, dy);
-            } else if (objDragMode_ == 2) {
-                next.setTopLeft(QPointF(std::min(next.right() - 4.0, next.left() + dx),
-                                        std::min(next.bottom() - 4.0, next.top() + dy)));
-            } else if (objDragMode_ == 3) {
-                next.setTopRight(QPointF(std::max(next.left() + 4.0, next.right() + dx),
-                                         std::min(next.bottom() - 4.0, next.top() + dy)));
-            } else if (objDragMode_ == 4) {
-                next.setBottomLeft(QPointF(std::min(next.right() - 4.0, next.left() + dx),
-                                           std::max(next.top() + 4.0, next.bottom() + dy)));
-            } else if (objDragMode_ == 5) {
-                next.setBottomRight(QPointF(std::max(next.left() + 4.0, next.right() + dx),
-                                            std::max(next.top() + 4.0, next.bottom() + dy)));
+            } else if (objDragMode_ >= 2 && objDragMode_ <= 5) {
+                double nw = objDragOrigRect_.width();
+                double nh = objDragOrigRect_.height();
+                if (objDragMode_ == 2) { nw -= dx; nh -= dy; }
+                else if (objDragMode_ == 3) { nw += dx; nh -= dy; }
+                else if (objDragMode_ == 4) { nw -= dx; nh += dy; }
+                else if (objDragMode_ == 5) { nw += dx; nh += dy; }
+                nw = std::max(4.0, nw);
+                nh = std::max(4.0, nh);
+                if (keepAspect && origRatio > 0.01) {
+                    if (std::fabs(dx) >= std::fabs(dy)) {
+                        nh = std::max(4.0, nw / origRatio);
+                    } else {
+                        nw = std::max(4.0, nh * origRatio);
+                    }
+                }
+                if (objDragMode_ == 2) next = QRectF(objDragOrigRect_.right() - nw, objDragOrigRect_.bottom() - nh, nw, nh);
+                else if (objDragMode_ == 3) next = QRectF(objDragOrigRect_.left(), objDragOrigRect_.bottom() - nh, nw, nh);
+                else if (objDragMode_ == 4) next = QRectF(objDragOrigRect_.right() - nw, objDragOrigRect_.top(), nw, nh);
+                else next = QRectF(objDragOrigRect_.left(), objDragOrigRect_.top(), nw, nh);
+            } else if (objDragMode_ == 6) {
+                next.setTop(std::min(next.bottom() - 4.0, next.top() + dy));
+            } else if (objDragMode_ == 7) {
+                next.setBottom(std::max(next.top() + 4.0, next.bottom() + dy));
+            } else if (objDragMode_ == 8) {
+                next.setLeft(std::min(next.right() - 4.0, next.left() + dx));
+            } else if (objDragMode_ == 9) {
+                next.setRight(std::max(next.left() + 4.0, next.right() + dx));
             }
             snapGuides_.clear();
             const bool snapActive = objectSnapping_ && !(event->modifiers() & Qt::ControlModifier);
@@ -2958,6 +3130,46 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
             objDragCurRect_ = next;
             update();
             break;
+        }
+        event->accept();
+        return;
+    }
+    if (editOverlayMode_ == EditOverlayMode::ArrangeObjects && objDragMode_ == 0 && !panning_ && !selecting_) {
+        QString nextHoverId;
+        int nextHandle = 0;
+        int pageIdx = -1;
+        QPointF pagePt;
+        if (viewportToPagePoint(event->position(), pageIdx, pagePt) && pageIdx == editorObjectsPage_) {
+            const double handleTol = 7.0 / std::max(0.1, zoom_);
+            for (int i = editorObjects_.size() - 1; i >= 0; --i) {
+                if (editorObjects_[i].id != selectedObjectId_) continue;
+                const int h = hitTestObjectHandle(editorObjects_[i].rect, pagePt, handleTol);
+                if (h > 0) {
+                    nextHoverId = editorObjects_[i].id;
+                    nextHandle = h;
+                }
+                break;
+            }
+            if (nextHandle == 0) {
+                for (int i = editorObjects_.size() - 1; i >= 0; --i) {
+                    if (editorObjects_[i].rect.adjusted(-2, -2, 2, 2).contains(pagePt)) {
+                        nextHoverId = editorObjects_[i].id;
+                        nextHandle = 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if (nextHoverId != hoveredObjectId_ || nextHandle != hoveredObjHandle_) {
+            hoveredObjectId_ = nextHoverId;
+            hoveredObjHandle_ = nextHandle;
+            if (nextHandle == 2 || nextHandle == 5) setCursor(Qt::SizeFDiagCursor);
+            else if (nextHandle == 3 || nextHandle == 4) setCursor(Qt::SizeBDiagCursor);
+            else if (nextHandle == 6 || nextHandle == 7) setCursor(Qt::SizeVerCursor);
+            else if (nextHandle == 8 || nextHandle == 9) setCursor(Qt::SizeHorCursor);
+            else if (nextHandle == 1) setCursor(Qt::SizeAllCursor);
+            else setCursor(Qt::ArrowCursor);
+            update();
         }
         event->accept();
         return;
@@ -3054,6 +3266,36 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
             update();
         }
     }
+    if (!notePlacementMode_ && editOverlayMode_ == EditOverlayMode::None && !panning_ && !selecting_ && hasDocument()) {
+        int ap = -1;
+        PdfAnnot annot;
+        const bool overAnnot = annotAtViewportPos(event->position(), ap, annot, false) &&
+                               (annot.type == QLatin1String("note") || !annot.contents.trimmed().isEmpty());
+        if (overAnnot) {
+            QString tip = annot.contents.trimmed();
+            if (tip.isEmpty()) {
+                tip = trKo("메모 (클릭하여 보기/편집)");
+            }
+            if (!annot.author.trimmed().isEmpty()) {
+                tip = annot.author.trimmed() + QStringLiteral("\n") + tip;
+            }
+            QToolTip::showText(event->globalPosition().toPoint(), tip, this);
+            if (hoveredAnnotPage_ != ap || hoveredAnnotXref_ != annot.xref) {
+                hoveredAnnotPage_ = ap;
+                hoveredAnnotXref_ = annot.xref;
+                if (annot.type == QLatin1String("note") && hoveredWidgetPage_ < 0 && hoveredLinkPage_ < 0) {
+                    setCursor(Qt::PointingHandCursor);
+                }
+            }
+        } else if (hoveredAnnotPage_ >= 0) {
+            hoveredAnnotPage_ = -1;
+            hoveredAnnotXref_ = -1;
+            QToolTip::hideText();
+            if (hoveredWidgetPage_ < 0 && hoveredLinkPage_ < 0) {
+                setCursor((spacePressed_ || toolMode_ == ToolMode::HandPan) ? Qt::OpenHandCursor : Qt::IBeamCursor);
+            }
+        }
+    }
     if (!notePlacementMode_ && hasDocument()) {
         const bool canFollow = (toolMode_ == ToolMode::HandPan) ||
                                (event->modifiers() & Qt::ControlModifier);
@@ -3137,6 +3379,16 @@ void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
             setEditOverlayMode(EditOverlayMode::None);
         } else {
             setEditOverlayMode(EditOverlayMode::None);
+        }
+        event->accept();
+        return;
+    }
+    if (pressedAnnotValid_ && event->button() == Qt::LeftButton) {
+        const PdfAnnot annot = pressedAnnot_;
+        const bool shortClick = (event->position() - pressedAnnotVp_).manhattanLength() < 4.0;
+        pressedAnnotValid_ = false;
+        if (shortClick) {
+            emit noteAnnotClicked(annot);
         }
         event->accept();
         return;
@@ -3243,6 +3495,27 @@ void Dx12Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
 
 void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
     QMenu menu(this);
+    if (hasDocument()) {
+        int ap = -1;
+        PdfAnnot annot;
+        if (annotAtViewportPos(event->pos(), ap, annot, true) && annot.xref > 0) {
+            const bool canEditComment =
+                annot.type == QLatin1String("note") ||
+                annot.type == QLatin1String("highlight") ||
+                annot.type == QLatin1String("underline") ||
+                annot.type == QLatin1String("strikeout") ||
+                annot.type == QLatin1String("squiggly");
+            if (canEditComment) {
+                connect(menu.addAction(trKo("메모 편집...")), &QAction::triggered, this, [this, annot]() {
+                    emit annotEditRequested(annot);
+                });
+            }
+            connect(menu.addAction(trKo("주석 삭제")), &QAction::triggered, this, [this, annot]() {
+                emit annotDeleteRequested(annot);
+            });
+            menu.addSeparator();
+        }
+    }
     QAction* copyAct = menu.addAction(trKo("복사 (Ctrl+C)"));
     copyAct->setEnabled(!selectedText_.isEmpty());
     connect(copyAct, &QAction::triggered, this, &Dx12Canvas::copySelection);
@@ -3289,11 +3562,12 @@ void Dx12Canvas::keyPressEvent(QKeyEvent* event) {
             return;
         }
         constexpr double kNudgePt = 72.0 / 25.4; // 1 mm
+        const double step = (event->modifiers() & Qt::ShiftModifier) ? (10.0 * kNudgePt) : kNudgePt;
         double dx = 0.0, dy = 0.0;
-        if (event->key() == Qt::Key_Left) dx = -kNudgePt;
-        else if (event->key() == Qt::Key_Right) dx = kNudgePt;
-        else if (event->key() == Qt::Key_Up) dy = -kNudgePt;
-        else if (event->key() == Qt::Key_Down) dy = kNudgePt;
+        if (event->key() == Qt::Key_Left) dx = -step;
+        else if (event->key() == Qt::Key_Right) dx = step;
+        else if (event->key() == Qt::Key_Up) dy = -step;
+        else if (event->key() == Qt::Key_Down) dy = step;
         if (dx != 0.0 || dy != 0.0) {
             for (const auto& o : editorObjects_) {
                 if (o.id == selectedObjectId_) {

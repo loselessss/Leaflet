@@ -396,7 +396,7 @@ inline bool showPageOrganizerDialog(
     dialog.setStyleSheet(QStringLiteral(R"(
         QDialog#pageOrganizerDialog {
             background: %1;
-            color: %7;
+            color: %4;
         }
         QFrame#organizerHeader {
             background: %2;
@@ -425,16 +425,16 @@ inline bool showPageOrganizerDialog(
             min-height: 28px;
             max-height: 28px;
             padding: 0;
-            color: %7;
+            color: %4;
         }
         QToolButton#organizerBtn:hover {
-            background: %9;
+            background: %6;
         }
         QToolButton#organizerBtn:pressed {
-            background: %10;
+            background: %7;
         }
         QToolButton#organizerBtn:disabled {
-            color: %8;
+            color: %5;
         }
         QToolButton#organizerBtn::menu-indicator {
             image: none;
@@ -452,8 +452,7 @@ inline bool showPageOrganizerDialog(
             padding: 0;
             margin: 0;
         }
-    )").arg(bgCanvas, bgSurface, borderCol, hoverBg, hoverBorder, selBg,
-            textMain, textSub, btnHover, btnPress, selBorder));
+    )").arg(bgCanvas, bgSurface, borderCol, textMain, textSub, btnHover, btnPress));
 
     auto* rootLayout = new QVBoxLayout(&dialog);
     rootLayout->setContentsMargins(0, 0, 0, 0);

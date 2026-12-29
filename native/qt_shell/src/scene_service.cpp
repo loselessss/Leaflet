@@ -79,6 +79,10 @@ SceneService::SceneService(QObject* parent)
 }
 
 SceneService::~SceneService() {
+    stopWorkers();
+}
+
+void SceneService::stopWorkers() {
     cancelAll();
     if (process_ && process_->state() != QProcess::NotRunning) {
         process_->kill();
@@ -98,6 +102,9 @@ SceneService::~SceneService() {
             pipeProcess_->kill();
             pipeProcess_->waitForFinished(1000);
         }
+    }
+    if (inkService_) {
+        inkService_->stopWorkers();
     }
 }
 

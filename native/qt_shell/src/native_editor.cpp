@@ -48,6 +48,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPair>
 #include <QProcess>
 #include <QPushButton>
@@ -276,6 +277,189 @@ int targetPageFromOp(const QJsonObject& op) {
     return -1;
 }
 
+void updateColorSwatchButton(QPushButton* btn, const QColor& color) {
+    if (!btn) return;
+    QPixmap pm(14, 14);
+    pm.fill(color.isValid() ? color : QColor(Qt::transparent));
+    QPainter p(&pm);
+    p.setPen(QColor(0, 0, 0, 120));
+    p.drawRect(0, 0, 13, 13);
+    p.end();
+    btn->setIcon(QIcon(pm));
+    btn->setText(color.isValid() ? color.name().toUpper() : QString());
+}
+
+class BindingGuidePreviewWidget final : public QWidget {
+public:
+    explicit BindingGuidePreviewWidget(bool darkTheme, QWidget* parent = nullptr)
+        : QWidget(parent), darkTheme_(darkTheme) {
+        setFixedSize(220, 148);
+    }
+
+    void setParams(const QString& edge, double offsetMm, double insetMm, bool dashed, bool mirror) {
+        edge_ = edge;
+        offsetMm_ = std::max(0.0, offsetMm);
+        insetMm_ = std::max(0.0, insetMm);
+        dashed_ = dashed;
+        mirror_ = mirror;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.fillRect(rect(), darkTheme_ ? QColor(0x1f, 0x1f, 0x1f) : QColor(0xeb, 0xee, 0xf2));
+        p.setPen(QPen(darkTheme_ ? QColor(0x3a, 0x3a, 0x3a) : QColor(0xd0, 0xd4, 0xdc), 1.0));
+        p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 6, 6);
+
+        constexpr double kRefW = 210.0;
+        constexpr double kRefH = 297.0;
+        const auto drawOnePage = [&](const QRectF& pageRc, const QString& edgeName) {
+            p.setPen(QPen(darkTheme_ ? QColor(0x55, 0x55, 0x55) : QColor(0xb8, 0xbd, 0xc7), 1.0));
+            p.setBrush(Qt::white);
+            p.drawRect(pageRc);
+            QPen gp(QColor(0xe1, 0x1d, 0x48), 1.6, dashed_ ? Qt::DashLine : Qt::SolidLine);
+            p.setPen(gp);
+            const double fx = pageRc.width() / kRefW;
+            const double fy = pageRc.height() / kRefH;
+            const double offX = std::clamp(offsetMm_ * fx, 0.0, pageRc.width());
+            const double offY = std::clamp(offsetMm_ * fy, 0.0, pageRc.height());
+            const double insX = std::clamp(insetMm_ * fx, 0.0, pageRc.width() * 0.45);
+            const double insY = std::clamp(insetMm_ * fy, 0.0, pageRc.height() * 0.45);
+            if (edgeName == QLatin1String("left")) {
+                p.drawLine(QPointF(pageRc.left() + offX, pageRc.top() + insY),
+                           QPointF(pageRc.left() + offX, pageRc.bottom() - insY));
+            } else if (edgeName == QLatin1String("right")) {
+                p.drawLine(QPointF(pageRc.right() - offX, pageRc.top() + insY),
+                           QPointF(pageRc.right() - offX, pageRc.bottom() - insY));
+            } else if (edgeName == QLatin1String("top")) {
+                p.drawLine(QPointF(pageRc.left() + insX, pageRc.top() + offY),
+                           QPointF(pageRc.right() - insX, pageRc.top() + offY));
+            } else if (edgeName == QLatin1String("bottom")) {
+                p.drawLine(QPointF(pageRc.left() + insX, pageRc.bottom() - offY),
+                           QPointF(pageRc.right() - insX, pageRc.bottom() - offY));
+            } else if (edgeName == QLatin1String("vertical-center")) {
+                const double cx = pageRc.center().x();
+                p.drawLine(QPointF(cx, pageRc.top() + insY), QPointF(cx, pageRc.bottom() - insY));
+            } else if (edgeName == QLatin1String("horizontal-center")) {
+                const double cy = pageRc.center().y();
+                p.drawLine(QPointF(pageRc.left() + insX, cy), QPointF(pageRc.right() - insX, cy));
+            }
+        };
+
+        const double ph = height() - 28.0;
+        const double pw = ph * (kRefW / kRefH);
+        if (mirror_) {
+            const double gap = 12.0;
+            const double totalW = pw * 2.0 + gap;
+            const double x0 = (width() - totalW) * 0.5;
+            const double y0 = (height() - ph) * 0.5;
+            QString evenEdge = edge_;
+            if (edge_ == QLatin1String("left")) evenEdge = QStringLiteral("right");
+            else if (edge_ == QLatin1String("right")) evenEdge = QStringLiteral("left");
+            drawOnePage(QRectF(x0, y0, pw, ph), edge_);
+            drawOnePage(QRectF(x0 + pw + gap, y0, pw, ph), evenEdge);
+        } else {
+            const double x0 = (width() - pw) * 0.5;
+            const double y0 = (height() - ph) * 0.5;
+            drawOnePage(QRectF(x0, y0, pw, ph), edge_);
+        }
+    }
+
+private:
+    bool darkTheme_ = false;
+    QString edge_ = QStringLiteral("left");
+    double offsetMm_ = 15.0;
+    double insetMm_ = 5.0;
+    bool dashed_ = true;
+    bool mirror_ = false;
+};
+
+class CropPreviewWidget final : public QWidget {
+public:
+    explicit CropPreviewWidget(QImage thumb, bool darkTheme, QWidget* parent = nullptr)
+        : QWidget(parent), thumb_(std::move(thumb)), darkTheme_(darkTheme) {
+        setFixedSize(220, 240);
+    }
+
+    void setMarginsPct(double leftPct, double topPct, double rightPct, double bottomPct) {
+        l_ = std::clamp(leftPct / 100.0, 0.0, 0.49);
+        t_ = std::clamp(topPct / 100.0, 0.0, 0.49);
+        r_ = std::clamp(rightPct / 100.0, 0.0, 0.49);
+        b_ = std::clamp(bottomPct / 100.0, 0.0, 0.49);
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p.fillRect(rect(), darkTheme_ ? QColor(0x1f, 0x1f, 0x1f) : QColor(0xeb, 0xee, 0xf2));
+        p.setPen(QPen(darkTheme_ ? QColor(0x3a, 0x3a, 0x3a) : QColor(0xd0, 0xd4, 0xdc), 1.0));
+        p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 6, 6);
+
+        const QRect avail = rect().adjusted(14, 14, -14, -14);
+        QSize pageSz(avail.width(), avail.height());
+        if (!thumb_.isNull()) {
+            pageSz = thumb_.size().scaled(avail.size(), Qt::KeepAspectRatio);
+        } else {
+            pageSz = QSize(210, 297).scaled(avail.size(), Qt::KeepAspectRatio);
+        }
+        const QRectF pageRc(
+            avail.left() + (avail.width() - pageSz.width()) * 0.5,
+            avail.top() + (avail.height() - pageSz.height()) * 0.5,
+            pageSz.width(), pageSz.height());
+        p.fillRect(pageRc, Qt::white);
+        if (!thumb_.isNull()) {
+            p.drawImage(pageRc, thumb_);
+        }
+        const QRectF keep(
+            pageRc.left() + pageRc.width() * l_,
+            pageRc.top() + pageRc.height() * t_,
+            std::max(1.0, pageRc.width() * (1.0 - l_ - r_)),
+            std::max(1.0, pageRc.height() * (1.0 - t_ - b_)));
+        const QColor mask(0, 0, 0, 125);
+        p.fillRect(QRectF(pageRc.left(), pageRc.top(), pageRc.width(), keep.top() - pageRc.top()), mask);
+        p.fillRect(QRectF(pageRc.left(), keep.bottom(), pageRc.width(), pageRc.bottom() - keep.bottom()), mask);
+        p.fillRect(QRectF(pageRc.left(), keep.top(), keep.left() - pageRc.left(), keep.height()), mask);
+        p.fillRect(QRectF(keep.right(), keep.top(), pageRc.right() - keep.right(), keep.height()), mask);
+        p.setPen(QPen(QColor(0x0f, 0x6c, 0xbd), 2.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(keep);
+        p.setPen(QPen(darkTheme_ ? QColor(0x55, 0x55, 0x55) : QColor(0xb0, 0xb6, 0xc2), 1.0));
+        p.drawRect(pageRc);
+    }
+
+private:
+    QImage thumb_;
+    bool darkTheme_ = false;
+    double l_ = 0.0, t_ = 0.0, r_ = 0.0, b_ = 0.0;
+};
+
+bool buildPageScopeControls(
+    QDialog& dlg,
+    QFormLayout* form,
+    bool defaultAllPages,
+    QComboBox*& outScopeCombo,
+    QLineEdit*& outRangeEdit) {
+    outScopeCombo = new QComboBox(&dlg);
+    outScopeCombo->addItem(trKo("현재 페이지"), 0);
+    outScopeCombo->addItem(trKo("전체 페이지"), 1);
+    outScopeCombo->addItem(trKo("페이지 범위 지정"), 2);
+    outScopeCombo->setCurrentIndex(defaultAllPages ? 1 : 0);
+    outRangeEdit = new QLineEdit(&dlg);
+    outRangeEdit->setPlaceholderText(trKo("범위 예: 1-3, 5"));
+    outRangeEdit->setEnabled(false);
+    QObject::connect(outScopeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg, [outScopeCombo, outRangeEdit]() {
+        outRangeEdit->setEnabled(outScopeCombo->currentData().toInt() == 2);
+    });
+    form->addRow(trKo("적용 범위"), outScopeCombo);
+    form->addRow(trKo("페이지 범위"), outRangeEdit);
+    return true;
+}
+
 } // namespace
 
 struct EditorWindow::Impl {
@@ -357,7 +541,13 @@ struct EditorWindow::Impl {
     QFrame* objectPanel = nullptr;
     QLabel* objInfoLabel = nullptr;
     QCheckBox* objSnapCheck = nullptr;
+    QCheckBox* objAspectCheck = nullptr;
     QDoubleSpinBox* objSpins[4]{}; // X, Y, W, H in mm
+    QWidget* objStyleBox = nullptr;
+    QDoubleSpinBox* objLineWidthSpin = nullptr;
+    QPushButton* objStrokeColorBtn = nullptr;
+    QCheckBox* objFillCheck = nullptr;
+    QPushButton* objFillColorBtn = nullptr;
     QPushButton* objDeleteBtn = nullptr;
     Dx12Canvas::CanvasEditorObject selectedObj;
     bool updatingObjSpins = false;
@@ -382,6 +572,27 @@ struct EditorWindow::Impl {
         QJsonArray ops;
         for (int i = 0; i < n && i < history.size(); ++i) ops.append(history.at(i));
         return ops;
+    }
+
+    QJsonArray resolveEditorTargetPages(int curPage, int pageCount, int scopeIdx, const QString& rangeText, bool* okOut) const {
+        QJsonArray arr;
+        if (okOut) *okOut = true;
+        if (scopeIdx == 1) {
+            for (int i = 0; i < pageCount; ++i) arr.append(i);
+            return arr;
+        }
+        if (scopeIdx == 2) {
+            const QVector<int> sel = parseSimplePageSelection(rangeText, pageCount);
+            if (sel.isEmpty()) {
+                warn(trKo("올바른 페이지 범위를 입력하세요."));
+                if (okOut) *okOut = false;
+                return arr;
+            }
+            for (int p : sel) arr.append(p);
+            return arr;
+        }
+        arr.append(curPage);
+        return arr;
     }
 
     QJsonArray targetPagesFor(int page, int count, bool allPages) const {
@@ -772,9 +983,16 @@ struct EditorWindow::Impl {
 
     void openCropDialog(int page, double initL, double initT, double initR, double initB) {
         QDialog d(self);
-        styleSubDialog(d, darkTheme, trKo("여백 자르기"));
-        auto* f = new QFormLayout(&d);
-        f->setContentsMargins(16, 16, 16, 14);
+        styleSubDialog(d, darkTheme, trKo("여백 자르기"), 440);
+        auto* root = new QHBoxLayout(&d);
+        root->setContentsMargins(16, 16, 16, 14);
+        root->setSpacing(14);
+        const QImage thumb = PdfBridge::instance().renderBgra(currentPdf, page, 0.5f, 320);
+        auto* preview = new CropPreviewWidget(thumb, darkTheme, &d);
+        root->addWidget(preview, 0, Qt::AlignTop);
+
+        auto* rightCol = new QVBoxLayout();
+        auto* f = new QFormLayout();
         f->setSpacing(10);
         const double vals[4] = {initL, initT, initR, initB};
         QDoubleSpinBox* spins[4]{};
@@ -784,14 +1002,22 @@ struct EditorWindow::Impl {
             spins[i]->setDecimals(1);
             spins[i]->setValue(qBound(0.0, vals[i], 48.0));
             spins[i]->setSuffix(QStringLiteral(" %"));
+            QObject::connect(spins[i], qOverload<double>(&QDoubleSpinBox::valueChanged), &d, [preview, &spins]() {
+                preview->setMarginsPct(spins[0]->value(), spins[1]->value(), spins[2]->value(), spins[3]->value());
+            });
         }
-        auto* allChk = new QCheckBox(trKo("모든 페이지에 적용"), &d);
+        preview->setMarginsPct(spins[0]->value(), spins[1]->value(), spins[2]->value(), spins[3]->value());
+        QComboBox* scopeCombo = nullptr;
+        QLineEdit* rangeEdit = nullptr;
         f->addRow(trKo("왼쪽 제거"), spins[0]);
         f->addRow(trKo("위쪽 제거"), spins[1]);
         f->addRow(trKo("오른쪽 제거"), spins[2]);
         f->addRow(trKo("아래쪽 제거"), spins[3]);
-        f->addRow(allChk);
-        f->addRow(makeAccentButtons(d, trKo("자르기")));
+        buildPageScopeControls(d, f, false, scopeCombo, rangeEdit);
+        rightCol->addLayout(f);
+        rightCol->addStretch(1);
+        rightCol->addWidget(makeAccentButtons(d, trKo("자르기")));
+        root->addLayout(rightCol, 1);
         if (d.exec() != QDialog::Accepted) return;
         const double f0 = spins[0]->value() / 100.0;
         const double f1 = spins[1]->value() / 100.0;
@@ -801,22 +1027,48 @@ struct EditorWindow::Impl {
             warn(trKo("자를 여백이 너무 큽니다."));
             return;
         }
+        bool scopeOk = false;
+        const QJsonArray pages = resolveEditorTargetPages(
+            page, reader->canvas()->pageCount(), scopeCombo->currentData().toInt(), rangeEdit->text(), &scopeOk);
+        if (!scopeOk) return;
         applySingleOp(QJsonObject{
             {QStringLiteral("action"), QStringLiteral("crop_pages")},
-            {QStringLiteral("pages"), targetPagesFor(page, reader->canvas()->pageCount(), allChk->isChecked())},
+            {QStringLiteral("pages"), pages},
             {QStringLiteral("fractions"), QJsonArray{f0, f1, f2, f3}},
         }, page);
+    }
+
+    void commitObjectStyle() {
+        if (updatingObjSpins || selectedObj.id.isEmpty() || selectedObj.kind != QLatin1String("rectangle")) return;
+        const QColor sc = selectedObj.strokeColor.isValid() ? selectedObj.strokeColor : QColor(38, 99, 235);
+        const bool fillOn = objFillCheck && objFillCheck->isChecked();
+        const QColor fc = selectedObj.fillColor.isValid() ? selectedObj.fillColor : QColor(255, 255, 255);
+        const double lw = objLineWidthSpin ? objLineWidthSpin->value() : selectedObj.lineWidth;
+        QJsonObject op{
+            {QStringLiteral("action"), QStringLiteral("move_object")},
+            {QStringLiteral("page"), reader->canvas()->currentPage()},
+            {QStringLiteral("id"), selectedObj.id},
+            {QStringLiteral("rect"), QJsonArray{
+                selectedObj.rect.left(), selectedObj.rect.top(),
+                selectedObj.rect.right(), selectedObj.rect.bottom()}},
+            {QStringLiteral("stroke"), QJsonArray{sc.redF(), sc.greenF(), sc.blueF()}},
+            {QStringLiteral("fill"), fillOn ? QJsonValue(QJsonArray{fc.redF(), fc.greenF(), fc.blueF()})
+                                            : QJsonValue(QJsonValue::Null)},
+            {QStringLiteral("line_width"), lw},
+        };
+        applySingleOp(op, reader->canvas()->currentPage());
     }
 
     void syncObjectPanel(const Dx12Canvas::CanvasEditorObject& obj) {
         selectedObj = obj;
         const bool hasSel = !obj.id.isEmpty();
+        const bool isRect = hasSel && obj.kind == QLatin1String("rectangle");
         updatingObjSpins = true;
         if (objInfoLabel) {
             if (!hasSel) {
                 objInfoLabel->setText(trKo("페이지 위의 이미지나 사각형을 선택하세요."));
             } else {
-                const QString kindLbl = (obj.kind == QLatin1String("rectangle"))
+                const QString kindLbl = isRect
                                             ? trKo("사각형 개체")
                                             : (obj.existing ? trKo("기존 PDF 이미지") : trKo("이미지 개체"));
                 objInfoLabel->setText(kindLbl);
@@ -832,6 +1084,23 @@ struct EditorWindow::Impl {
             if (!objSpins[i]) continue;
             objSpins[i]->setEnabled(hasSel);
             objSpins[i]->setValue(hasSel ? vals[i] : 0.0);
+        }
+        if (objStyleBox) objStyleBox->setVisible(isRect);
+        if (objLineWidthSpin) {
+            objLineWidthSpin->setEnabled(isRect);
+            objLineWidthSpin->setValue(isRect ? std::clamp(obj.lineWidth, 0.25, 20.0) : 1.5);
+        }
+        if (objStrokeColorBtn) {
+            objStrokeColorBtn->setEnabled(isRect);
+            updateColorSwatchButton(objStrokeColorBtn, obj.strokeColor);
+        }
+        if (objFillCheck) {
+            objFillCheck->setEnabled(isRect);
+            objFillCheck->setChecked(isRect && obj.hasFill);
+        }
+        if (objFillColorBtn) {
+            objFillColorBtn->setEnabled(isRect && obj.hasFill);
+            updateColorSwatchButton(objFillColorBtn, obj.fillColor);
         }
         if (objDeleteBtn) objDeleteBtn->setEnabled(hasSel);
         updatingObjSpins = false;
@@ -862,6 +1131,24 @@ struct EditorWindow::Impl {
             item.rect = QRectF(QPointF(ra[0].toDouble(), ra[1].toDouble()),
                                QPointF(ra[2].toDouble(), ra[3].toDouble())).normalized();
             item.existing = o.value(QStringLiteral("existing")).toBool(false);
+            const auto sa = o.value(QStringLiteral("stroke")).toArray();
+            if (sa.size() >= 3) {
+                item.strokeColor = QColor::fromRgbF(
+                    std::clamp(sa[0].toDouble(), 0.0, 1.0),
+                    std::clamp(sa[1].toDouble(), 0.0, 1.0),
+                    std::clamp(sa[2].toDouble(), 0.0, 1.0));
+            }
+            const auto fa = o.value(QStringLiteral("fill")).toArray();
+            if (fa.size() >= 3) {
+                item.hasFill = true;
+                item.fillColor = QColor::fromRgbF(
+                    std::clamp(fa[0].toDouble(), 0.0, 1.0),
+                    std::clamp(fa[1].toDouble(), 0.0, 1.0),
+                    std::clamp(fa[2].toDouble(), 0.0, 1.0));
+            }
+            if (o.contains(QStringLiteral("line_width"))) {
+                item.lineWidth = std::clamp(o.value(QStringLiteral("line_width")).toDouble(1.5), 0.25, 20.0);
+            }
             if (item.id == selectedObj.id) matchSel = item;
             list.append(item);
         }
@@ -1247,42 +1534,81 @@ struct EditorWindow::Impl {
     }
 
     void openCanvasBleedDialog() {
+        const int page = reader->canvas()->currentPage();
+        const QSizeF curPt = reader->canvas()->pageSize(page);
+        const QSizeF curMm(curPt.width() / kMmToPt, curPt.height() / kMmToPt);
         QDialog d(self);
-        styleSubDialog(d, darkTheme, trKo("캔버스 크기 및 도련 설정"), 380);
+        styleSubDialog(d, darkTheme, trKo("캔버스 크기 및 도련 설정"), 410);
         auto* f = new QFormLayout(&d);
         f->setContentsMargins(16, 16, 16, 14);
-        f->setSpacing(10);
+        f->setSpacing(9);
         auto* preset = new QComboBox(&d);
+        preset->addItem(
+            trKo("현재 페이지 크기 (%1 × %2 mm)").arg(curMm.width(), 0, 'f', 1).arg(curMm.height(), 0, 'f', 1),
+            curMm);
         preset->addItem(QStringLiteral("A4 (210 × 297 mm)"), QSizeF(210, 297));
         preset->addItem(QStringLiteral("A3 (297 × 420 mm)"), QSizeF(297, 420));
         preset->addItem(QStringLiteral("B5 (176 × 250 mm)"), QSizeF(176, 250));
         preset->addItem(QStringLiteral("Letter (215.9 × 279.4 mm)"), QSizeF(215.9, 279.4));
         auto* wSpin = new QDoubleSpinBox(&d);
         auto* hSpin = new QDoubleSpinBox(&d);
-        auto* bleedSpin = new QDoubleSpinBox(&d);
-        wSpin->setRange(20, 2000); wSpin->setValue(210); wSpin->setSuffix(QStringLiteral(" mm"));
-        hSpin->setRange(20, 2000); hSpin->setValue(297); hSpin->setSuffix(QStringLiteral(" mm"));
-        bleedSpin->setRange(0, 50); bleedSpin->setValue(3.0); bleedSpin->setSuffix(QStringLiteral(" mm"));
+        wSpin->setRange(20, 2000); wSpin->setValue(curMm.width()); wSpin->setSuffix(QStringLiteral(" mm"));
+        hSpin->setRange(20, 2000); hSpin->setValue(curMm.height()); hSpin->setSuffix(QStringLiteral(" mm"));
         auto* applySize = new QCheckBox(trKo("캔버스 크기 변경"), &d);
         applySize->setChecked(true);
         auto* applyBleed = new QCheckBox(trKo("도련 여백 추가"), &d);
-        auto* allChk = new QCheckBox(trKo("모든 페이지에 적용"), &d);
+        auto* uniformBleed = new QCheckBox(trKo("사방 동일 도련"), &d);
+        uniformBleed->setChecked(true);
+        QDoubleSpinBox* bleedSpins[4]{};
+        for (int i = 0; i < 4; ++i) {
+            bleedSpins[i] = new QDoubleSpinBox(&d);
+            bleedSpins[i]->setRange(0, 50);
+            bleedSpins[i]->setValue(3.0);
+            bleedSpins[i]->setSuffix(QStringLiteral(" mm"));
+        }
+        auto syncBleedEnabled = [&]() {
+            const bool on = applyBleed->isChecked();
+            const bool uni = uniformBleed->isChecked();
+            uniformBleed->setEnabled(on);
+            bleedSpins[0]->setEnabled(on);
+            for (int i = 1; i < 4; ++i) bleedSpins[i]->setEnabled(on && !uni);
+            if (on && uni) {
+                const double v = bleedSpins[0]->value();
+                for (int i = 1; i < 4; ++i) bleedSpins[i]->setValue(v);
+            }
+        };
         QObject::connect(preset, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, [&]() {
             const QSizeF mm = preset->currentData().toSizeF();
             wSpin->setValue(mm.width());
             hSpin->setValue(mm.height());
         });
+        QObject::connect(applyBleed, &QCheckBox::toggled, &d, syncBleedEnabled);
+        QObject::connect(uniformBleed, &QCheckBox::toggled, &d, syncBleedEnabled);
+        QObject::connect(bleedSpins[0], qOverload<double>(&QDoubleSpinBox::valueChanged), &d, [&](double v) {
+            if (uniformBleed->isChecked()) {
+                for (int i = 1; i < 4; ++i) bleedSpins[i]->setValue(v);
+            }
+        });
+        syncBleedEnabled();
+        QComboBox* scopeCombo = nullptr;
+        QLineEdit* rangeEdit = nullptr;
         f->addRow(trKo("프리셋"), preset);
         f->addRow(applySize);
         f->addRow(trKo("너비"), wSpin);
         f->addRow(trKo("높이"), hSpin);
         f->addRow(applyBleed);
-        f->addRow(trKo("사방 도련"), bleedSpin);
-        f->addRow(allChk);
+        f->addRow(uniformBleed);
+        f->addRow(trKo("왼쪽 도련"), bleedSpins[0]);
+        f->addRow(trKo("위쪽 도련"), bleedSpins[1]);
+        f->addRow(trKo("오른쪽 도련"), bleedSpins[2]);
+        f->addRow(trKo("아래쪽 도련"), bleedSpins[3]);
+        buildPageScopeControls(d, f, false, scopeCombo, rangeEdit);
         f->addRow(makeAccentButtons(d));
         if (d.exec() != QDialog::Accepted) return;
-        const int page = reader->canvas()->currentPage();
-        const QJsonArray pages = targetPagesFor(page, reader->canvas()->pageCount(), allChk->isChecked());
+        bool scopeOk = false;
+        const QJsonArray pages = resolveEditorTargetPages(
+            page, reader->canvas()->pageCount(), scopeCombo->currentData().toInt(), rangeEdit->text(), &scopeOk);
+        if (!scopeOk) return;
         if (applySize->isChecked()) {
             applySingleOp(QJsonObject{
                 {QStringLiteral("action"), QStringLiteral("canvas_size")},
@@ -1291,14 +1617,17 @@ struct EditorWindow::Impl {
                 {QStringLiteral("height"), hSpin->value() * kMmToPt},
             }, page);
         }
-        if (applyBleed->isChecked() && bleedSpin->value() > 0.0) {
-            const double bPt = bleedSpin->value() * kMmToPt;
+        const double lPt = bleedSpins[0]->value() * kMmToPt;
+        const double tPt = (uniformBleed->isChecked() ? bleedSpins[0]->value() : bleedSpins[1]->value()) * kMmToPt;
+        const double rPt = (uniformBleed->isChecked() ? bleedSpins[0]->value() : bleedSpins[2]->value()) * kMmToPt;
+        const double bPt = (uniformBleed->isChecked() ? bleedSpins[0]->value() : bleedSpins[3]->value()) * kMmToPt;
+        if (applyBleed->isChecked() && (lPt > 0.0 || tPt > 0.0 || rPt > 0.0 || bPt > 0.0)) {
             applySingleOp(QJsonObject{
                 {QStringLiteral("action"), QStringLiteral("bleed")},
                 {QStringLiteral("pages"), pages},
-                {QStringLiteral("left"), bPt},
-                {QStringLiteral("top"), bPt},
-                {QStringLiteral("right"), bPt},
+                {QStringLiteral("left"), lPt},
+                {QStringLiteral("top"), tPt},
+                {QStringLiteral("right"), rPt},
                 {QStringLiteral("bottom"), bPt},
             }, page);
         }
@@ -1306,10 +1635,14 @@ struct EditorWindow::Impl {
 
     void openBindingGuidesDialog() {
         QDialog d(self);
-        styleSubDialog(d, darkTheme, trKo("제본/접지 안내선 추가"), 380);
-        auto* f = new QFormLayout(&d);
-        f->setContentsMargins(16, 16, 16, 14);
-        f->setSpacing(10);
+        styleSubDialog(d, darkTheme, trKo("제본/접지 안내선 추가"), 440);
+        auto* root = new QVBoxLayout(&d);
+        root->setContentsMargins(16, 16, 16, 14);
+        root->setSpacing(10);
+        auto* preview = new BindingGuidePreviewWidget(darkTheme, &d);
+        root->addWidget(preview, 0, Qt::AlignHCenter);
+        auto* f = new QFormLayout();
+        f->setSpacing(9);
         auto* edgeCombo = new QComboBox(&d);
         edgeCombo->addItem(trKo("왼쪽 기준"), QStringLiteral("left"));
         edgeCombo->addItem(trKo("오른쪽 기준"), QStringLiteral("right"));
@@ -1323,19 +1656,39 @@ struct EditorWindow::Impl {
         insetSpin->setRange(0.0, 100.0); insetSpin->setValue(5.0); insetSpin->setSuffix(QStringLiteral(" mm"));
         auto* dashedChk = new QCheckBox(trKo("점선으로 그리기"), &d); dashedChk->setChecked(true);
         auto* mirrorChk = new QCheckBox(trKo("홀/짝수 페이지 좌우 대칭"), &d);
-        auto* allChk = new QCheckBox(trKo("모든 페이지에 적용"), &d); allChk->setChecked(true);
+        auto syncPreview = [&]() {
+            preview->setParams(
+                edgeCombo->currentData().toString(),
+                offsetSpin->value(),
+                insetSpin->value(),
+                dashedChk->isChecked(),
+                mirrorChk->isChecked());
+        };
+        QObject::connect(edgeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, syncPreview);
+        QObject::connect(offsetSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), &d, syncPreview);
+        QObject::connect(insetSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), &d, syncPreview);
+        QObject::connect(dashedChk, &QCheckBox::toggled, &d, syncPreview);
+        QObject::connect(mirrorChk, &QCheckBox::toggled, &d, syncPreview);
+        syncPreview();
+        QComboBox* scopeCombo = nullptr;
+        QLineEdit* rangeEdit = nullptr;
         f->addRow(trKo("위치"), edgeCombo);
         f->addRow(trKo("가장자리 거리"), offsetSpin);
         f->addRow(trKo("끝 여백"), insetSpin);
         f->addRow(dashedChk);
         f->addRow(mirrorChk);
-        f->addRow(allChk);
-        f->addRow(makeAccentButtons(d));
+        buildPageScopeControls(d, f, true, scopeCombo, rangeEdit);
+        root->addLayout(f);
+        root->addWidget(makeAccentButtons(d));
         if (d.exec() != QDialog::Accepted) return;
         const int page = reader->canvas()->currentPage();
+        bool scopeOk = false;
+        const QJsonArray pages = resolveEditorTargetPages(
+            page, reader->canvas()->pageCount(), scopeCombo->currentData().toInt(), rangeEdit->text(), &scopeOk);
+        if (!scopeOk) return;
         applySingleOp(QJsonObject{
             {QStringLiteral("action"), QStringLiteral("binding_guides")},
-            {QStringLiteral("pages"), targetPagesFor(page, reader->canvas()->pageCount(), allChk->isChecked())},
+            {QStringLiteral("pages"), pages},
             {QStringLiteral("edge"), edgeCombo->currentData().toString()},
             {QStringLiteral("offset"), offsetSpin->value() * kMmToPt},
             {QStringLiteral("inset"), insetSpin->value() * kMmToPt},
@@ -1487,6 +1840,11 @@ struct EditorWindow::Impl {
                 snapToggleAct->blockSignals(false);
             }
         });
+        objAspectCheck = new QCheckBox(trKo("비율 잠금"), objectPanel);
+        objAspectCheck->setChecked(false);
+        QObject::connect(objAspectCheck, &QCheckBox::toggled, self, [this](bool on) {
+            reader->canvas()->setObjectAspectLocked(on);
+        });
         auto* geomForm = new QFormLayout();
         geomForm->setSpacing(6);
         const QString labels[4] = {QStringLiteral("X (mm)"), QStringLiteral("Y (mm)"),
@@ -1498,12 +1856,29 @@ struct EditorWindow::Impl {
             objSpins[i]->setKeyboardTracking(false);
             objSpins[i]->setEnabled(false);
             geomForm->addRow(labels[i], objSpins[i]);
-            QObject::connect(objSpins[i], qOverload<double>(&QDoubleSpinBox::valueChanged), self, [this](double) {
+            QObject::connect(objSpins[i], qOverload<double>(&QDoubleSpinBox::valueChanged), self, [this, i](double val) {
                 if (updatingObjSpins || selectedObj.id.isEmpty()) return;
+                double wMm = objSpins[2]->value();
+                double hMm = objSpins[3]->value();
+                if (objAspectCheck && objAspectCheck->isChecked() &&
+                    selectedObj.rect.width() > 1.0 && selectedObj.rect.height() > 1.0) {
+                    const double ratio = selectedObj.rect.width() / selectedObj.rect.height();
+                    if (i == 2) {
+                        hMm = std::max(1.0, val / ratio);
+                        updatingObjSpins = true;
+                        objSpins[3]->setValue(hMm);
+                        updatingObjSpins = false;
+                    } else if (i == 3) {
+                        wMm = std::max(1.0, val * ratio);
+                        updatingObjSpins = true;
+                        objSpins[2]->setValue(wMm);
+                        updatingObjSpins = false;
+                    }
+                }
                 const QRectF r(objSpins[0]->value() * kMmToPt,
                                objSpins[1]->value() * kMmToPt,
-                               objSpins[2]->value() * kMmToPt,
-                               objSpins[3]->value() * kMmToPt);
+                               wMm * kMmToPt,
+                               hMm * kMmToPt);
                 applySingleOp(QJsonObject{
                     {QStringLiteral("action"), QStringLiteral("move_object")},
                     {QStringLiteral("page"), reader->canvas()->currentPage()},
@@ -1512,6 +1887,49 @@ struct EditorWindow::Impl {
                 }, reader->canvas()->currentPage());
             });
         }
+        objStyleBox = new QWidget(objectPanel);
+        objStyleBox->setVisible(false);
+        auto* styleForm = new QFormLayout(objStyleBox);
+        styleForm->setContentsMargins(0, 4, 0, 0);
+        styleForm->setSpacing(6);
+        objLineWidthSpin = new QDoubleSpinBox(objStyleBox);
+        objLineWidthSpin->setRange(0.25, 20.0);
+        objLineWidthSpin->setSingleStep(0.25);
+        objLineWidthSpin->setSuffix(QStringLiteral(" pt"));
+        objLineWidthSpin->setKeyboardTracking(false);
+        QObject::connect(objLineWidthSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), self, [this](double) {
+            commitObjectStyle();
+        });
+        objStrokeColorBtn = new QPushButton(objStyleBox);
+        objStrokeColorBtn->setAutoDefault(false);
+        QObject::connect(objStrokeColorBtn, &QPushButton::clicked, self, [this]() {
+            if (selectedObj.id.isEmpty()) return;
+            const QColor c = QColorDialog::getColor(selectedObj.strokeColor, self, trKo("선 색상 선택"));
+            if (!c.isValid()) return;
+            selectedObj.strokeColor = c;
+            updateColorSwatchButton(objStrokeColorBtn, c);
+            commitObjectStyle();
+        });
+        objFillCheck = new QCheckBox(trKo("채우기"), objStyleBox);
+        QObject::connect(objFillCheck, &QCheckBox::toggled, self, [this](bool on) {
+            if (objFillColorBtn) objFillColorBtn->setEnabled(on);
+            commitObjectStyle();
+        });
+        objFillColorBtn = new QPushButton(objStyleBox);
+        objFillColorBtn->setAutoDefault(false);
+        QObject::connect(objFillColorBtn, &QPushButton::clicked, self, [this]() {
+            if (selectedObj.id.isEmpty()) return;
+            const QColor c = QColorDialog::getColor(selectedObj.fillColor, self, trKo("채우기 색상 선택"));
+            if (!c.isValid()) return;
+            selectedObj.fillColor = c;
+            selectedObj.hasFill = true;
+            updateColorSwatchButton(objFillColorBtn, c);
+            commitObjectStyle();
+        });
+        styleForm->addRow(trKo("선 두께"), objLineWidthSpin);
+        styleForm->addRow(trKo("선 색상"), objStrokeColorBtn);
+        styleForm->addRow(objFillCheck);
+        styleForm->addRow(trKo("채우기 색상"), objFillColorBtn);
         auto* btnAddRect = new QPushButton(fluentIcon(QStringLiteral("rectangle")), trKo("사각형 추가"), objectPanel);
         auto* btnAddImg = new QPushButton(fluentIcon(QStringLiteral("image")), trKo("이미지 배치…"), objectPanel);
         objDeleteBtn = new QPushButton(fluentIcon(QStringLiteral("delete")), trKo("선택 개체 삭제"), objectPanel);
@@ -1535,7 +1953,9 @@ struct EditorWindow::Impl {
         opLayout->addWidget(opTitle);
         opLayout->addWidget(objInfoLabel);
         opLayout->addWidget(objSnapCheck);
+        opLayout->addWidget(objAspectCheck);
         opLayout->addLayout(geomForm);
+        opLayout->addWidget(objStyleBox);
         opLayout->addSpacing(6);
         opLayout->addWidget(btnAddRect);
         opLayout->addWidget(btnAddImg);

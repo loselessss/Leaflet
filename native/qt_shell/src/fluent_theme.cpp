@@ -107,6 +107,12 @@ QPushButton[accent="true"]:pressed {
     background: #0c3b5e;
 }
 
+QPushButton[accent="true"]:disabled {
+    background: #e5e5e5;
+    border-color: #d6d6d6;
+    color: #9a9a9a;
+}
+
 QLineEdit, QSpinBox {
     min-height: 28px;
     padding: 0 8px;
@@ -719,6 +725,12 @@ QPushButton[accent="true"]:hover {
 
 QPushButton[accent="true"]:pressed {
     background: #0c3b5e;
+}
+
+QPushButton[accent="true"]:disabled {
+    background: #2f2f2f;
+    border-color: #3f3f3f;
+    color: #707070;
 }
 
 QLineEdit, QSpinBox {

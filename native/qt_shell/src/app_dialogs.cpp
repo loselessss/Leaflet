@@ -131,7 +131,89 @@ QString readTextAsset(const QString& relativePath) {
     return QString::fromUtf8(f.readAll());
 }
 
+QString formatCacheBytes(qint64 bytes) {
+    if (bytes <= 0) return QStringLiteral("0 B");
+    const double b = static_cast<double>(bytes);
+    if (bytes < 1024LL) return QStringLiteral("%1 B").arg(bytes);
+    if (bytes < 1024LL * 1024LL) return QStringLiteral("%1 KB").arg(b / 1024.0, 0, 'f', 1);
+    if (bytes < 1024LL * 1024LL * 1024LL) return QStringLiteral("%1 MB").arg(b / (1024.0 * 1024.0), 0, 'f', 1);
+    return QStringLiteral("%1 GB").arg(b / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
+}
+
+QStringList sceneCacheFilePaths(const QString& dbPath) {
+    if (dbPath.isEmpty()) return {};
+    return {
+        dbPath,
+        dbPath + QStringLiteral("-wal"),
+        dbPath + QStringLiteral("-shm"),
+        dbPath + QStringLiteral("-journal"),
+    };
+}
+
 } // namespace
+
+qint64 MainWindow::computeDiskCacheBytes() const {
+    qint64 total = 0;
+    for (const QString& fp : sceneCacheFilePaths(settings_.sceneCacheDbPath())) {
+        const QFileInfo fi(fp);
+        if (fi.exists() && fi.isFile()) {
+            total += fi.size();
+        }
+    }
+    const QString previewDir = settings_.homePreviewCacheDir();
+    if (!previewDir.isEmpty()) {
+        QDir dir(previewDir);
+        if (dir.exists()) {
+            const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+            for (const QFileInfo& fi : entries) {
+                total += fi.size();
+            }
+        }
+    }
+    return total;
+}
+
+qint64 MainWindow::clearAllCaches() {
+    if (sceneService_) {
+        sceneService_->stopWorkers();
+    }
+    qint64 freed = 0;
+    for (const QString& fp : sceneCacheFilePaths(settings_.sceneCacheDbPath())) {
+        const QFileInfo fi(fp);
+        if (fi.exists() && fi.isFile()) {
+            const qint64 sz = fi.size();
+            if (QFile::remove(fp)) {
+                freed += sz;
+            }
+        }
+    }
+    const QString previewDir = settings_.homePreviewCacheDir();
+    if (!previewDir.isEmpty()) {
+        QDir dir(previewDir);
+        if (dir.exists()) {
+            const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+            for (const QFileInfo& fi : entries) {
+                const qint64 sz = fi.size();
+                if (QFile::remove(fi.absoluteFilePath())) {
+                    freed += sz;
+                }
+            }
+        }
+    }
+    if (homePage_) {
+        homePage_->clearPreviewCache();
+    }
+    if (tabs_) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
+                if (tab->canvas()) {
+                    tab->canvas()->clearRenderCache();
+                }
+            }
+        }
+    }
+    return freed;
+}
 
 void MainWindow::showPreferencesDialog() {
     QDialog dlg(this);
@@ -234,6 +316,43 @@ void MainWindow::showPreferencesDialog() {
     const int dcIdx = diskCacheCombo->findData(settings_.diskCacheMb());
     diskCacheCombo->setCurrentIndex(dcIdx >= 0 ? dcIdx : 7);
     perfForm->addRow(trKo("디스크 캐시"), diskCacheCombo);
+
+    auto* cacheRow = new QWidget(perfGroup);
+    auto* cacheRowLayout = new QHBoxLayout(cacheRow);
+    cacheRowLayout->setContentsMargins(0, 0, 0, 0);
+    cacheRowLayout->setSpacing(8);
+    auto* cacheSizeLabel = new QLabel(
+        trKo("디스크 사용 중: %1").arg(formatCacheBytes(computeDiskCacheBytes())), cacheRow);
+    cacheSizeLabel->setProperty("role", QStringLiteral("secondary"));
+    auto* clearCacheBtn = new QPushButton(trKo("캐시 비우기"), cacheRow);
+    clearCacheBtn->setObjectName(QStringLiteral("clearCacheButton"));
+    clearCacheBtn->setAutoDefault(false);
+    cacheRowLayout->addWidget(cacheSizeLabel, 1);
+    cacheRowLayout->addWidget(clearCacheBtn);
+    connect(clearCacheBtn, &QPushButton::clicked, &dlg, [&]() {
+        if (QMessageBox::question(
+                &dlg,
+                trKo("캐시 비우기"),
+                trKo("디스크 장면 캐시, 홈 미리보기 캐시 및 메모리 렌더 캐시를 비울까요?\n(문서 파일과 설정·즐겨찾기·주석은 유지됩니다.)"),
+                QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::No) != QMessageBox::Yes) {
+            return;
+        }
+        const qint64 freed = clearAllCaches();
+        const qint64 remaining = computeDiskCacheBytes();
+        cacheSizeLabel->setText(trKo("디스크 사용 중: %1").arg(formatCacheBytes(remaining)));
+        if (remaining > 0 && freed == 0) {
+            QMessageBox::information(
+                &dlg,
+                trKo("캐시 비우기"),
+                trKo("메모리 캐시를 비웠습니다. 일부 디스크 캐시 파일은 다른 창에서 사용 중이어서 건너뛰었습니다."));
+        } else {
+            const QString msg = trKo("캐시를 비웠습니다 (%1 확보).").arg(formatCacheBytes(freed));
+            statusBar()->showMessage(msg, 4000);
+            QMessageBox::information(&dlg, trKo("캐시 비우기"), msg);
+        }
+    });
+    perfForm->addRow(trKo("캐시 관리"), cacheRow);
     bodyLayout->addWidget(perfGroup);
 
     // 3. 시작 및 언어

@@ -581,7 +581,9 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertNotIn("prevAct_->setShortcut(QKeySequence(Qt::Key_PageUp));", mw_cpp)
         tab_sc_idx = mw_cpp.index("nextTabSc = new QShortcut")
         self.assertIn("presentationActive_", mw_cpp[tab_sc_idx:tab_sc_idx + 900])
-        self.assertIn("annotManagerAct_->setEnabled(hasDoc && tab && !tab->isHwpx());", mw_cpp)
+        self.assertIn("annotManagerAct_->setEnabled(", mw_cpp)
+        am_idx = mw_cpp.index("if (annotManagerAct_) {")
+        self.assertIn('endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)', mw_cpp[am_idx:am_idx + 240])
 
         # 2. dx12_canvas: signals, focusOutEvent, wheel accum, two-page tie, setZoom layout anchor,
         # scroll emits viewportFractionChanged, snap guide endpoints, union reading order, prefetch scale 1.0.
@@ -1047,6 +1049,404 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("replace(QLatin1Char('_'), QLatin1Char('-'))", i18n_h)
         self.assertIn("normalizeUiLangToken", settings_cpp)
         self.assertIn("replace(QLatin1Char('_'), QLatin1Char('-'))", settings_cpp)
+
+    def test_p2_wave2_reader_parity_features(self):
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        rt_h = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.h").read_text(encoding="utf-8")
+        rt_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        ad_h = (ROOT / "native" / "qt_shell" / "src" / "annotation_dialog.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+
+        # 1. Physical DPI 100% actualSize().
+        act_idx = canvas_cpp.index("void Dx12Canvas::actualSize()")
+        act_block = canvas_cpp[act_idx:act_idx + 700]
+        self.assertIn("physicalDotsPerInchX", act_block)
+        self.assertIn("physicalDotsPerInchY", act_block)
+        self.assertIn("72.0", act_block)
+
+        # 2. Async canvas annotation cache, hover tooltip, click open, right-click menu.
+        self.assertIn("pageAnnotsCache_", canvas_h)
+        self.assertIn("void noteAnnotClicked(const PdfAnnot& annot);", canvas_h)
+        self.assertIn("void annotEditRequested(const PdfAnnot& annot);", canvas_h)
+        self.assertIn("void annotDeleteRequested(const PdfAnnot& annot);", canvas_h)
+        self.assertIn("QToolTip::showText", canvas_cpp)
+        self.assertIn("annotAtViewportPos(event->pos(), ap, annot, true)", canvas_cpp)
+        self.assertIn("void ReaderTab::editCanvasAnnotation", rt_cpp)
+        self.assertIn("void ReaderTab::deleteCanvasAnnotation", rt_cpp)
+
+        # 3. Two-page secondary thumbnail highlight, rotated thumbnails, scrollbar search ticks.
+        self.assertIn("class SearchTickScrollBar", rt_cpp)
+        self.assertIn("setSecondaryHighlightPage", rt_cpp)
+        self.assertIn("void ReaderTab::syncThumbnailHighlight()", rt_cpp)
+        self.assertIn("rotateNormRect", rt_cpp)
+        self.assertIn("unrotateNormPoint", rt_cpp)
+        self.assertIn("painter->rotate(rot);", rt_cpp)
+
+        # 4. Bookmark drag reorder, inline F2 rename, and current-section sync.
+        self.assertIn("class OutlineTreeWidget", rt_cpp)
+        self.assertIn("QAbstractItemView::EditKeyPressed", rt_cpp)
+        self.assertIn("QAbstractItemView::InternalMove", rt_cpp)
+        self.assertIn("void ReaderTab::syncOutlineToPage(int page)", rt_cpp)
+        self.assertIn("void ReaderTab::commitOutlineDragOrder()", rt_cpp)
+        self.assertIn("populatingOutline_", rt_h)
+
+        # 5. Non-destructive in-memory search OCR.
+        self.assertIn("inMemoryOcrByPage_", rt_h)
+        self.assertIn("searchTempOcrBtn_", rt_h)
+        self.assertIn("void ReaderTab::startInMemorySearchOcr()", rt_cpp)
+        self.assertIn("void ReaderTab::cancelInMemorySearchOcr()", rt_cpp)
+        self.assertIn("const bool canTempOcr = likelyScanned && !isHwpx_", rt_cpp)
+
+        # 6. HWPX memo support in Annotation Manager.
+        self.assertIn("loadHwpxMemos", ad_h)
+        self.assertIn("onEditHwpxMemo", ad_h)
+        self.assertIn("onDeleteHwpxMemo", ad_h)
+        self.assertIn("cb.loadHwpxMemos =", rt_cpp)
+        self.assertIn("cb.onEditHwpxMemo =", rt_cpp)
+        self.assertIn("cb.onDeleteHwpxMemo =", rt_cpp)
+        self.assertIn('endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)', mw_cpp[mw_cpp.index("if (annotManagerAct_)"):mw_cpp.index("if (annotManagerAct_)") + 260])
+
+    def test_editor_worker_hwpx_memo_roundtrip_for_annotation_manager(self):
+        import json, shutil, subprocess, tempfile, zipfile
+
+        editor_exe = ROOT / "native" / "bin" / "qt_shell" / "leaflet-editor.exe"
+        sample_hwpx = next((ROOT / "editor example").glob("*.hwpx"), None)
+        if not editor_exe.exists() or sample_hwpx is None:
+            self.skipTest("leaflet-editor.exe or sample HWPX not available")
+
+        def call_worker(payload: dict) -> dict:
+            r = subprocess.run(
+                [str(editor_exe)],
+                input=json.dumps(payload).encode("utf-8"),
+                capture_output=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", errors="replace"))
+            data = json.loads(r.stdout.decode("utf-8"))
+            self.assertTrue(data.get("ok", True), data)
+            return data
+
+        with tempfile.TemporaryDirectory() as td:
+            dst = Path(td) / "memo_test.hwpx"
+            shutil.copy2(sample_hwpx, dst)
+            info = call_worker({"tool": "hwpx_inspect", "source": str(dst)})
+            runs = info.get("runs", [])
+            if not runs:
+                self.skipTest("Sample HWPX has no text runs")
+            call_worker({
+                "tool": "hwpx_save",
+                "source": str(dst),
+                "text_edits": [],
+                "memo_edits": [],
+                "memo_deletes": [],
+                "memo_adds": [{"run_index": runs[0]["index"], "author": "Tester", "text": "Initial memo"}],
+            })
+            inspected = call_worker({"tool": "hwpx_inspect", "source": str(dst)})
+            memos = inspected.get("memos", [])
+            self.assertGreaterEqual(len(memos), 1)
+            target_idx = memos[-1]["index"]
+            call_worker({
+                "tool": "hwpx_save",
+                "source": str(dst),
+                "text_edits": [],
+                "memo_edits": [{"index": target_idx, "text": "Edited memo"}],
+                "memo_deletes": [],
+                "memo_adds": [],
+            })
+            inspected2 = call_worker({"tool": "hwpx_inspect", "source": str(dst)})
+            self.assertTrue(any(m.get("text") == "Edited memo" for m in inspected2.get("memos", [])))
+            call_worker({
+                "tool": "hwpx_save",
+                "source": str(dst),
+                "text_edits": [],
+                "memo_edits": [],
+                "memo_deletes": [target_idx],
+                "memo_adds": [],
+            })
+            inspected3 = call_worker({"tool": "hwpx_inspect", "source": str(dst)})
+            self.assertFalse(any(m.get("text") == "Edited memo" for m in inspected3.get("memos", [])))
+            self.assertTrue(zipfile.is_zipfile(dst))
+
+    def test_preferences_clear_cache_wiring(self):
+        dlg_cpp = (ROOT / "native" / "qt_shell" / "src" / "app_dialogs.cpp").read_text(encoding="utf-8")
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        ss_h = (ROOT / "native" / "qt_shell" / "src" / "scene_service.h").read_text(encoding="utf-8")
+        ss_cpp = (ROOT / "native" / "qt_shell" / "src" / "scene_service.cpp").read_text(encoding="utf-8")
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        home_h = (ROOT / "native" / "qt_shell" / "src" / "home_page.h").read_text(encoding="utf-8")
+        home_cpp = (ROOT / "native" / "qt_shell" / "src" / "home_page.cpp").read_text(encoding="utf-8")
+
+        self.assertIn("void stopWorkers();", ss_h)
+        self.assertIn("void SceneService::stopWorkers()", ss_cpp)
+        self.assertIn("inkService_->stopWorkers();", ss_cpp)
+        self.assertIn("void clearRenderCache();", canvas_h)
+        self.assertIn("void Dx12Canvas::clearRenderCache()", canvas_cpp)
+        self.assertIn("void clearPreviewCache();", home_h)
+        self.assertIn("void HomePage::clearPreviewCache()", home_cpp)
+        self.assertIn("qint64 computeDiskCacheBytes() const;", mw_h)
+        self.assertIn("qint64 clearAllCaches();", mw_h)
+        self.assertIn('setObjectName(QStringLiteral("clearCacheButton"))', dlg_cpp)
+        self.assertIn("sceneService_->stopWorkers();", dlg_cpp)
+        self.assertIn('QStringLiteral("-wal")', dlg_cpp)
+        self.assertIn('QStringLiteral("-shm")', dlg_cpp)
+        self.assertIn('QStringLiteral("-journal")', dlg_cpp)
+        self.assertIn("homePage_->clearPreviewCache();", dlg_cpp)
+        self.assertIn("tab->canvas()->clearRenderCache();", dlg_cpp)
+
+    def test_export_dialog_and_worker_tools(self):
+        import json, subprocess, tempfile, fitz
+
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        exp_h = (ROOT / "native" / "qt_shell" / "src" / "export_dialog.h").read_text(encoding="utf-8")
+
+        # File -> Export replaces Tools -> PDF -> Images and reuses Page Organizer grid.
+        self.assertIn("exportAct_", mw_h)
+        self.assertNotIn("pdfToImagesAct_", mw_h)
+        self.assertIn("fileMenu->addAction(exportAct_);", mw_cpp)
+        self.assertIn("OrganizerGridList", exp_h)
+        self.assertIn("OrganizerCardDelegate", exp_h)
+        self.assertIn('QAbstractItemView::NoDragDrop', exp_h)
+        self.assertIn('parseSimplePageSelection', exp_h)
+        for tool in ("pdf_to_images", "export_text", "extract_images"):
+            self.assertIn(f'"{tool}"', exp_h)
+
+        # Ensure dialog stylesheets use contiguous %1..%N placeholders (no QString::arg shift).
+        import re
+        for hdr_name in ("export_dialog.h", "page_organizer_dialog.h"):
+            hdr_src = (ROOT / "native" / "qt_shell" / "src" / hdr_name).read_text(encoding="utf-8")
+            ss_match = re.search(r'dialog\.setStyleSheet\(QStringLiteral\(R"\((.*?)\)"\)\.arg\((.*?)\)\);', hdr_src, re.S)
+            self.assertIsNotNone(ss_match, f"Stylesheet block not found in {hdr_name}")
+            nums = sorted({int(n) for n in re.findall(r"%(\d+)", ss_match.group(1))})
+            self.assertEqual(nums, list(range(1, len(nums) + 1)), f"Non-contiguous %N in {hdr_name}: {nums}")
+            args_count = len([a.strip() for a in ss_match.group(2).split(",") if a.strip()])
+            self.assertEqual(args_count, len(nums), f"Arg count mismatch in {hdr_name}: {args_count} vs {nums}")
+
+        # Ensure accent buttons have disabled styling in both light and dark themes,
+        # mode chips keep fixed font weight & measured minimum width, and initial selection uses selectAll().
+        theme_cpp = (ROOT / "native" / "qt_shell" / "src" / "fluent_theme.cpp").read_text(encoding="utf-8")
+        self.assertEqual(theme_cpp.count('QPushButton[accent="true"]:disabled'), 2)
+        self.assertIn("QFontMetrics", exp_h)
+        self.assertIn("setMinimumWidth", exp_h)
+        self.assertIn("list->selectAll();", exp_h)
+        checked_block = exp_h[exp_h.index('exportModeChip="true"]:checked'):exp_h.index('exportModeChip="true"]:checked') + 200]
+        self.assertNotIn("font-weight:", checked_block)
+        self.assertIn("QButtonGroup::idToggled", exp_h)
+
+    def test_p2_wave3a_editor_objects_and_layout_previews(self):
+        import json, subprocess, tempfile, fitz
+
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        ed_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+
+        # 8-handle resize, aspect lock, hover highlight, Shift+Arrow 10mm nudge.
+        self.assertIn("setObjectAspectLocked", canvas_h)
+        self.assertIn("hitTestObjectHandle", canvas_cpp)
+        self.assertIn("hoveredObjectId_", canvas_h)
+        self.assertIn("10.0 * kNudgePt", canvas_cpp)
+        self.assertIn("objectAspectLocked_", canvas_cpp)
+
+        # Object style/aspect controls & layout dialog previews.
+        self.assertIn("objAspectCheck", ed_cpp)
+        self.assertIn("objStyleBox", ed_cpp)
+        self.assertIn("commitObjectStyle", ed_cpp)
+        self.assertIn("BindingGuidePreviewWidget", ed_cpp)
+        self.assertIn("CropPreviewWidget", ed_cpp)
+        self.assertIn("buildPageScopeControls", ed_cpp)
+        self.assertIn("uniformBleed", ed_cpp)
+        self.assertIn("현재 페이지 크기", ed_cpp)
+
+        # Runtime worker test: rectangle style update + inspect_objects roundtrip + individual bleed.
+        editor_exe = ROOT / "native" / "bin" / "qt_shell" / "leaflet-editor.exe"
+        if not editor_exe.exists():
+            self.skipTest("leaflet-editor.exe not built")
+
+        def run_worker(payload: dict) -> dict:
+            r = subprocess.run(
+                [str(editor_exe)],
+                input=json.dumps(payload).encode("utf-8"),
+                capture_output=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", errors="replace"))
+            data = json.loads(r.stdout.decode("utf-8"))
+            self.assertTrue(data.get("ok", True), data)
+            return data
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            src = td_path / "obj.pdf"
+            out1 = td_path / "obj1.pdf"
+            out2 = td_path / "obj2.pdf"
+            doc = fitz.open()
+            doc.new_page(width=400, height=400)
+            doc.save(src)
+            doc.close()
+
+            run_worker({
+                "source": str(src),
+                "output": str(out1),
+                "operations": [
+                    {
+                        "action": "add_rect",
+                        "page": 0,
+                        "id": "rect-style-test",
+                        "rect": [40, 40, 140, 100],
+                        "stroke": [0.1, 0.2, 0.8],
+                        "line_width": 1.5,
+                    },
+                    {
+                        "action": "move_object",
+                        "page": 0,
+                        "id": "rect-style-test",
+                        "rect": [50, 60, 170, 130],
+                        "stroke": [0.9, 0.1, 0.1],
+                        "fill": [0.2, 0.8, 0.3],
+                        "line_width": 3.5,
+                    },
+                ],
+            })
+            insp = run_worker({"tool": "inspect_objects", "source": str(out1), "page": 0})
+            objs = [o for o in insp.get("objects", []) if o.get("id") == "rect-style-test"]
+            self.assertEqual(len(objs), 1)
+            self.assertAlmostEqual(objs[0]["line_width"], 3.5, places=2)
+            self.assertAlmostEqual(objs[0]["stroke"][0], 0.9, places=2)
+            self.assertAlmostEqual(objs[0]["fill"][1], 0.8, places=2)
+
+            # Clear fill and apply individual 4-side bleed.
+            run_worker({
+                "source": str(out1),
+                "output": str(out2),
+                "operations": [
+                    {
+                        "action": "move_object",
+                        "page": 0,
+                        "id": "rect-style-test",
+                        "rect": [50, 60, 170, 130],
+                        "fill": None,
+                    },
+                    {
+                        "action": "bleed",
+                        "pages": [0],
+                        "left": 10.0,
+                        "top": 20.0,
+                        "right": 30.0,
+                        "bottom": 40.0,
+                    },
+                ],
+            })
+            insp2 = run_worker({"tool": "inspect_objects", "source": str(out2), "page": 0})
+            objs2 = [o for o in insp2.get("objects", []) if o.get("id") == "rect-style-test"]
+            self.assertNotIn("fill", objs2[0])
+            with fitz.open(out2) as d2:
+                mb = d2[0].mediabox
+                bb = d2[0].bleedbox
+                self.assertAlmostEqual(mb.width, 440.0, delta=0.5)
+                self.assertAlmostEqual(mb.height, 460.0, delta=0.5)
+                self.assertAlmostEqual(bb.width, 440.0, delta=0.5)
+                self.assertAlmostEqual(bb.height, 460.0, delta=0.5)
+                self.assertAlmostEqual(d2[0].trimbox.width, 400.0, delta=0.5)
+                self.assertAlmostEqual(d2[0].trimbox.height, 400.0, delta=0.5)
+
+
+        # Runtime worker test against leaflet-editor.exe
+        editor_exe = ROOT / "native" / "bin" / "qt_shell" / "leaflet-editor.exe"
+        if not editor_exe.exists():
+            self.skipTest("leaflet-editor.exe not built")
+
+        def run_worker(payload: dict) -> dict:
+            r = subprocess.run(
+                [str(editor_exe)],
+                input=json.dumps(payload).encode("utf-8"),
+                capture_output=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", errors="replace"))
+            data = json.loads(r.stdout.decode("utf-8"))
+            self.assertTrue(data.get("ok", True), data)
+            return data
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            pdf = td_path / "sample.pdf"
+            doc = fitz.open()
+            p1 = doc.new_page(width=400, height=400)
+            p1.insert_text((40, 80), "Hello Export Page One", fontsize=14)
+            pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 64, 48), False)
+            pix.clear_with(128)
+            img_bytes = pix.tobytes("png")
+            xref = p1.insert_image(fitz.Rect(40, 120, 200, 240), stream=img_bytes)
+            p2 = doc.new_page(width=400, height=400)
+            p2.insert_text((40, 80), "Second Page Text", fontsize=14)
+            # Re-use same image xref on page 2 to verify deduplication.
+            p2.insert_image(fitz.Rect(40, 120, 200, 240), xref=xref)
+            doc.save(pdf)
+            doc.close()
+
+            # export_text (txt)
+            txt_out = td_path / "out.txt"
+            res_txt = run_worker({
+                "tool": "export_text",
+                "source": str(pdf),
+                "output": str(txt_out),
+                "format": "txt",
+                "page_headers": True,
+                "pages": [0, 1],
+            })
+            self.assertEqual(res_txt["pages"], 2)
+            txt_body = txt_out.read_text(encoding="utf-8")
+            self.assertIn("Hello Export Page One", txt_body)
+            self.assertIn("Second Page Text", txt_body)
+
+            # export_text (md)
+            md_out = td_path / "out.md"
+            run_worker({
+                "tool": "export_text",
+                "source": str(pdf),
+                "output": str(md_out),
+                "format": "md",
+                "page_headers": True,
+                "pages": [1],
+            })
+            md_body = md_out.read_text(encoding="utf-8")
+            self.assertIn("## ", md_body)
+            self.assertIn("Second Page Text", md_body)
+            self.assertNotIn("Hello Export Page One", md_body)
+
+            # extract_images (deduplicated across pages 1 & 2)
+            ext_dir = td_path / "orig_imgs"
+            res_ext = run_worker({
+                "tool": "extract_images",
+                "source": str(pdf),
+                "output_dir": str(ext_dir),
+                "pages": [0, 1],
+                "min_size": 16,
+                "stem": "customdoc",
+            })
+            self.assertEqual(res_ext["count"], 1)
+            ext_file = Path(res_ext["files"][0])
+            self.assertTrue(ext_file.exists())
+            self.assertTrue(ext_file.name.startswith("customdoc_p001_img01"))
+
+            # pdf_to_images with custom stem & subset pages
+            img_dir = td_path / "page_imgs"
+            res_img = run_worker({
+                "tool": "pdf_to_images",
+                "source": str(pdf),
+                "output_dir": str(img_dir),
+                "format": "png",
+                "dpi": 72,
+                "pages": [1],
+                "stem": "customdoc",
+            })
+            self.assertEqual(len(res_img["files"]), 1)
+            self.assertEqual(Path(res_img["files"][0]).name, "customdoc_p002.png")
+
+
+
 
 
 if __name__ == "__main__":

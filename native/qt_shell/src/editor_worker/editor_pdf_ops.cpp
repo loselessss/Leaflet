@@ -2618,14 +2618,49 @@ void applyMoveObject(pdf_document* doc, const QJsonObject& op) {
             double stroke[3] = {0.15, 0.39, 0.92};
             const auto sa = meta.value(QStringLiteral("stroke")).toArray();
             if (sa.size() >= 3) { stroke[0] = sa[0].toDouble(); stroke[1] = sa[1].toDouble(); stroke[2] = sa[2].toDouble(); }
+            if (op.contains(QStringLiteral("stroke")) && op.value(QStringLiteral("stroke")).isArray()) {
+                const auto nsa = op.value(QStringLiteral("stroke")).toArray();
+                if (nsa.size() >= 3) {
+                    stroke[0] = std::clamp(nsa[0].toDouble(), 0.0, 1.0);
+                    stroke[1] = std::clamp(nsa[1].toDouble(), 0.0, 1.0);
+                    stroke[2] = std::clamp(nsa[2].toDouble(), 0.0, 1.0);
+                    meta.insert(QStringLiteral("stroke"), QJsonArray{stroke[0], stroke[1], stroke[2]});
+                }
+            }
             bool hasFill = false;
             double fill[3] = {1.0, 1.0, 1.0};
             if (meta.value(QStringLiteral("fill")).isArray()) {
                 const auto fa = meta.value(QStringLiteral("fill")).toArray();
                 if (fa.size() >= 3) { hasFill = true; fill[0] = fa[0].toDouble(); fill[1] = fa[1].toDouble(); fill[2] = fa[2].toDouble(); }
             }
-            updateStreamBytesByXref(doc, sr, buildRectStream(doc, pageIdx, newRect, stroke, hasFill, fill,
-                                                             meta.value(QStringLiteral("line_width")).toDouble(1.5)));
+            if (op.contains(QStringLiteral("fill"))) {
+                const QJsonValue fv = op.value(QStringLiteral("fill"));
+                if (fv.isArray()) {
+                    const auto nfa = fv.toArray();
+                    if (nfa.size() >= 3) {
+                        hasFill = true;
+                        fill[0] = std::clamp(nfa[0].toDouble(), 0.0, 1.0);
+                        fill[1] = std::clamp(nfa[1].toDouble(), 0.0, 1.0);
+                        fill[2] = std::clamp(nfa[2].toDouble(), 0.0, 1.0);
+                        meta.insert(QStringLiteral("fill"), QJsonArray{fill[0], fill[1], fill[2]});
+                    } else {
+                        hasFill = false;
+                        meta.remove(QStringLiteral("fill"));
+                    }
+                } else if (fv.isNull()) {
+                    hasFill = false;
+                    meta.remove(QStringLiteral("fill"));
+                }
+            }
+            double lw = meta.value(QStringLiteral("line_width")).toDouble(1.5);
+            if (op.contains(QStringLiteral("line_width"))) {
+                const double nlw = op.value(QStringLiteral("line_width")).toDouble(-1.0);
+                if (nlw > 0.0) {
+                    lw = std::clamp(nlw, 0.25, 20.0);
+                    meta.insert(QStringLiteral("line_width"), lw);
+                }
+            }
+            updateStreamBytesByXref(doc, sr, buildRectStream(doc, pageIdx, newRect, stroke, hasFill, fill, lw));
         } else {
             const QByteArray resName = meta.value(QStringLiteral("res_name")).toString().toLatin1();
             updateStreamBytesByXref(doc, sr, buildImageObjectStream(doc, pageIdx, newRect, resName));
@@ -3714,7 +3749,8 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
             std::iota(pages.begin(), pages.end(), 0);
         }
 
-        const QString stem = QFileInfo(source).completeBaseName();
+        const QString stemArg = req.value(QStringLiteral("stem")).toString().trimmed();
+        const QString stem = stemArg.isEmpty() ? QFileInfo(source).completeBaseName() : stemArg;
         QJsonArray created;
         for (const int p : pages) {
             PageGuard page(mupdf::ll_pdf_load_page(doc.get(), p));
@@ -3749,6 +3785,274 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
             created.append(outFile);
         }
         return QJsonObject{{QStringLiteral("files"), created}};
+    }
+
+    if (tool == QLatin1String("export_text")) {
+        const QString source = req.value(QStringLiteral("source")).toString();
+        const QString output = req.value(QStringLiteral("output")).toString();
+        const QString fmt = req.value(QStringLiteral("format")).toString(QStringLiteral("txt")).toLower();
+        if (fmt != QLatin1String("txt") && fmt != QLatin1String("md")) {
+            fail(trKo("지원하지 않는 텍스트 형식입니다."));
+        }
+        const bool pageHeaders = req.value(QStringLiteral("page_headers")).toBool(true);
+
+        const std::string utf8Src = toUtf8(source);
+        DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        if (!authenticateIfProvided(doc.get(), req)) fail(describeEditRestriction(doc.get()));
+        if (!mupdf::ll_pdf_has_permission(doc.get(), FZ_PERMISSION_COPY)) {
+            fail(trKo("이 문서는 텍스트 복사가 제한되어 있습니다."));
+        }
+
+        const int pageCount = mupdf::ll_pdf_count_pages(doc.get());
+        std::vector<int> pages;
+        if (req.contains(QStringLiteral("pages")) && req.value(QStringLiteral("pages")).isArray() &&
+            !req.value(QStringLiteral("pages")).toArray().isEmpty()) {
+            pages = parsePageArray(req.value(QStringLiteral("pages")), pageCount);
+        } else {
+            pages.resize(static_cast<size_t>(pageCount));
+            std::iota(pages.begin(), pages.end(), 0);
+        }
+
+        struct TextBlockEntry {
+            fz_rect bbox{};
+            QString text;
+        };
+
+        QStringList pageSections;
+        for (const int p : pages) {
+            fz_stext_options opts{};
+            opts.flags = FZ_STEXT_PRESERVE_WHITESPACE | FZ_STEXT_PRESERVE_LIGATURES;
+            StextGuard stext(mupdf::ll_fz_new_stext_page_from_page_number(
+                reinterpret_cast<fz_document*>(doc.get()), p, &opts));
+
+            std::vector<TextBlockEntry> blocks;
+            if (stext.get()) {
+                for (fz_stext_block* blk = stext.get()->first_block; blk; blk = blk->next) {
+                    if (blk->type != FZ_STEXT_BLOCK_TEXT) continue;
+                    QStringList lines;
+                    for (fz_stext_line* line = blk->u.t.first_line; line; line = line->next) {
+                        QString lineStr;
+                        for (fz_stext_char* ch = line->first_char; ch; ch = ch->next) {
+                            const char32_t cp = static_cast<char32_t>(ch->c);
+                            lineStr.append(QString::fromUcs4(&cp, 1));
+                        }
+                        while (lineStr.endsWith(QLatin1Char(' ')) || lineStr.endsWith(QLatin1Char('\t'))) {
+                            lineStr.chop(1);
+                        }
+                        if (!lineStr.isEmpty()) {
+                            lines.append(lineStr);
+                        }
+                    }
+                    const QString btxt = lines.join(QLatin1Char('\n')).trimmed();
+                    if (!btxt.isEmpty()) {
+                        blocks.push_back(TextBlockEntry{blk->bbox, btxt});
+                    }
+                }
+            }
+
+            // Reading-order sort: group horizontally separated columns left-to-right, top-to-bottom.
+            std::sort(blocks.begin(), blocks.end(), [](const TextBlockEntry& a, const TextBlockEntry& b) {
+                const bool horizOverlap = !(a.bbox.x1 <= b.bbox.x0 + 4.0f || b.bbox.x1 <= a.bbox.x0 + 4.0f);
+                if (horizOverlap) {
+                    if (std::fabs(a.bbox.y0 - b.bbox.y0) > 2.0f) return a.bbox.y0 < b.bbox.y0;
+                    return a.bbox.x0 < b.bbox.x0;
+                }
+                const bool vertOverlap = !(a.bbox.y1 <= b.bbox.y0 + 4.0f || b.bbox.y1 <= a.bbox.y0 + 4.0f);
+                if (vertOverlap) {
+                    return a.bbox.x0 < b.bbox.x0;
+                }
+                return a.bbox.y0 < b.bbox.y0;
+            });
+
+            QStringList blockTexts;
+            blockTexts.reserve(static_cast<qsizetype>(blocks.size()));
+            for (const auto& b : blocks) blockTexts.append(b.text);
+
+            QString section;
+            if (pageHeaders) {
+                section = (fmt == QLatin1String("md"))
+                              ? trKo("## %1쪽").arg(p + 1)
+                              : trKo("=== %1쪽 ===").arg(p + 1);
+                if (!blockTexts.isEmpty()) {
+                    section += QStringLiteral("\n\n") + blockTexts.join(QStringLiteral("\n\n"));
+                }
+            } else {
+                section = blockTexts.join(QStringLiteral("\n\n"));
+            }
+            pageSections.append(section);
+        }
+
+        const QString fullText = pageSections.join(QStringLiteral("\n\n\n")) + QLatin1Char('\n');
+        const QString parentDir = QFileInfo(output).absolutePath();
+        if (!parentDir.isEmpty()) QDir().mkpath(parentDir);
+        const QString tmp = makeTempSibling(output, QStringLiteral("tmp"));
+        TempFileGuard guard(tmp);
+        QFile f(tmp);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            fail(trKo("텍스트 파일을 저장할 수 없습니다."));
+        }
+        const QByteArray utf8Bytes = fullText.toUtf8();
+        if (f.write(utf8Bytes) != utf8Bytes.size()) {
+            f.close();
+            fail(trKo("텍스트 파일 쓰기에 실패했습니다."));
+        }
+        f.close();
+        atomicReplaceFile(tmp, output);
+        guard.keep = true;
+        return QJsonObject{
+            {QStringLiteral("output"), output},
+            {QStringLiteral("pages"), static_cast<int>(pages.size())},
+            {QStringLiteral("chars"), static_cast<int>(fullText.size())},
+        };
+    }
+
+    if (tool == QLatin1String("extract_images")) {
+        const QString source = req.value(QStringLiteral("source")).toString();
+        const QString outDir = req.value(QStringLiteral("output_dir")).toString();
+        QDir().mkpath(outDir);
+        const int minSize = std::max(1, req.value(QStringLiteral("min_size")).toInt(16));
+        const QString stemArg = req.value(QStringLiteral("stem")).toString().trimmed();
+        const QString stem = stemArg.isEmpty() ? QFileInfo(source).completeBaseName() : stemArg;
+
+        const std::string utf8Src = toUtf8(source);
+        DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        if (!authenticateIfProvided(doc.get(), req)) fail(describeEditRestriction(doc.get()));
+        if (!mupdf::ll_pdf_has_permission(doc.get(), FZ_PERMISSION_COPY)) {
+            fail(trKo("이 문서는 콘텐츠 추출이 제한되어 있습니다."));
+        }
+
+        const int pageCount = mupdf::ll_pdf_count_pages(doc.get());
+        std::vector<int> pages;
+        if (req.contains(QStringLiteral("pages")) && req.value(QStringLiteral("pages")).isArray() &&
+            !req.value(QStringLiteral("pages")).toArray().isEmpty()) {
+            pages = parsePageArray(req.value(QStringLiteral("pages")), pageCount);
+        } else {
+            pages.resize(static_cast<size_t>(pageCount));
+            std::iota(pages.begin(), pages.end(), 0);
+        }
+
+        QSet<int> exportedXrefs;
+        QJsonArray created;
+
+        std::function<void(pdf_obj*, int, int&, QSet<int>&)> walkResources =
+            [&](pdf_obj* resDict, int pageIdx, int& imgIdx, QSet<int>& visitedForms) {
+                if (!resDict || !mupdf::ll_pdf_is_dict(resDict)) return;
+                pdf_obj* xobjs = mupdf::ll_pdf_dict_gets(resDict, "XObject");
+                if (!xobjs || !mupdf::ll_pdf_is_dict(xobjs)) return;
+                const int n = mupdf::ll_pdf_dict_len(xobjs);
+                for (int i = 0; i < n; ++i) {
+                    pdf_obj* val = mupdf::ll_pdf_dict_get_val(xobjs, i);
+                    if (!val || !mupdf::ll_pdf_is_dict(val)) continue;
+                    pdf_obj* sub = mupdf::ll_pdf_dict_gets(val, "Subtype");
+                    if (!sub || !mupdf::ll_pdf_is_name(sub)) continue;
+                    const QString subName = QString::fromUtf8(mupdf::ll_pdf_to_name(sub));
+                    const int xref = mupdf::ll_pdf_to_num(val);
+                    if (subName == QLatin1String("Form")) {
+                        if (xref > 0) {
+                            if (visitedForms.contains(xref)) continue;
+                            visitedForms.insert(xref);
+                        }
+                        pdf_obj* formRes = mupdf::ll_pdf_dict_gets(val, "Resources");
+                        walkResources(formRes, pageIdx, imgIdx, visitedForms);
+                        continue;
+                    }
+                    if (subName != QLatin1String("Image")) continue;
+                    if (xref > 0 && exportedXrefs.contains(xref)) continue;
+                    pdf_obj* isMask = mupdf::ll_pdf_dict_gets(val, "ImageMask");
+                    if (isMask && mupdf::ll_pdf_to_bool(isMask)) continue;
+                    pdf_obj* wObj = mupdf::ll_pdf_dict_gets(val, "Width");
+                    pdf_obj* hObj = mupdf::ll_pdf_dict_gets(val, "Height");
+                    const int iwDecl = wObj ? mupdf::ll_pdf_to_int(wObj) : 0;
+                    const int ihDecl = hObj ? mupdf::ll_pdf_to_int(hObj) : 0;
+                    if (iwDecl < minSize || ihDecl < minSize) continue;
+
+                    if (xref > 0) exportedXrefs.insert(xref);
+                    ImageGuard img;
+                    try {
+                        img.reset(mupdf::ll_pdf_load_image(doc.get(), val));
+                    } catch (...) {
+                        continue;
+                    }
+                    if (!img.get()) continue;
+
+                    pdf_obj* smask = mupdf::ll_pdf_dict_gets(val, "SMask");
+                    fz_compressed_buffer* cb = mupdf::ll_fz_compressed_image_buffer(img.get());
+                    const bool isCmyk = img.get()->colorspace &&
+                                        mupdf::ll_fz_colorspace_n(img.get()->colorspace) > 3;
+                    const bool saveRawJpeg =
+                        !smask && !isCmyk && cb && cb->buffer && cb->params.type == FZ_IMAGE_JPEG;
+
+                    ++imgIdx;
+                    if (saveRawJpeg) {
+                        unsigned char* raw = nullptr;
+                        const size_t rawLen = mupdf::ll_fz_buffer_storage(cb->buffer, &raw);
+                        if (raw && rawLen > 0) {
+                            const QString outFile = QDir(outDir).filePath(
+                                QStringLiteral("%1_p%2_img%3.jpg")
+                                    .arg(stem)
+                                    .arg(pageIdx + 1, 3, 10, QLatin1Char('0'))
+                                    .arg(imgIdx, 2, 10, QLatin1Char('0')));
+                            const QString tmp = makeTempSibling(outFile, QStringLiteral("tmp"));
+                            TempFileGuard guard(tmp);
+                            QFile f(tmp);
+                            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+                                f.write(reinterpret_cast<const char*>(raw), static_cast<qint64>(rawLen)) ==
+                                    static_cast<qint64>(rawLen)) {
+                                f.close();
+                                atomicReplaceFile(tmp, outFile);
+                                guard.keep = true;
+                                created.append(outFile);
+                                continue;
+                            }
+                        }
+                    }
+
+                    int decW = 0, decH = 0;
+                    fz_pixmap* rawPix = nullptr;
+                    try {
+                        rawPix = mupdf::ll_fz_get_pixmap_from_image(img.get(), nullptr, nullptr, &decW, &decH);
+                    } catch (...) {
+                        continue;
+                    }
+                    PixGuard pix(rawPix);
+                    if (!pix.get()) continue;
+                    fz_pixmap* rawRgb = nullptr;
+                    if (pix.get()->colorspace != mupdf::ll_fz_device_rgb() &&
+                        pix.get()->colorspace != mupdf::ll_fz_device_gray()) {
+                        fz_color_params cp{};
+                        cp.ri = FZ_RI_RELATIVE_COLORIMETRIC;
+                        rawRgb = mupdf::ll_fz_convert_pixmap(
+                            pix.get(), mupdf::ll_fz_device_rgb(), nullptr, nullptr, cp, pix.get()->alpha);
+                    }
+                    PixGuard rgbPix(rawRgb);
+                    fz_pixmap* savePix = rgbPix.get() ? rgbPix.get() : pix.get();
+                    const QString outFile = QDir(outDir).filePath(
+                        QStringLiteral("%1_p%2_img%3.png")
+                            .arg(stem)
+                            .arg(pageIdx + 1, 3, 10, QLatin1Char('0'))
+                            .arg(imgIdx, 2, 10, QLatin1Char('0')));
+                    const QString tmp = makeTempSibling(outFile, QStringLiteral("tmp"));
+                    TempFileGuard guard(tmp);
+                    const std::string utf8Tmp = toUtf8(tmp);
+                    mupdf::ll_fz_save_pixmap_as_png(savePix, utf8Tmp.c_str());
+                    atomicReplaceFile(tmp, outFile);
+                    guard.keep = true;
+                    created.append(outFile);
+                }
+            };
+
+        for (const int p : pages) {
+            pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc.get(), p);
+            if (!pageObj) continue;
+            pdf_obj* resDict = mupdf::ll_pdf_dict_gets(pageObj, "Resources");
+            int imgIdx = 0;
+            QSet<int> visitedForms;
+            walkResources(resDict, p, imgIdx, visitedForms);
+        }
+        return QJsonObject{
+            {QStringLiteral("files"), created},
+            {QStringLiteral("count"), static_cast<int>(created.size())},
+        };
     }
 
     if (tool == QLatin1String("images_to_pdf")) {

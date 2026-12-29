@@ -26,6 +26,7 @@ public:
     bool powerSaver() const { return powerSaver_; }
     void cancelGeneration(int generation);
     void cancelAll();
+    void stopWorkers();
 
 signals:
     void sceneReady(

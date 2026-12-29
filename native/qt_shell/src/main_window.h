@@ -133,6 +133,8 @@ private:
     void presentUpdateDialog(const AvailableUpdate& update);
     bool confirmUnsavedBeforeClosing();
     void applySceneDiskCacheSetting();
+    qint64 computeDiskCacheBytes() const;
+    qint64 clearAllCaches();
     void scheduleSessionSave();
     SessionState captureSessionState() const;
     void persistSessionAndPositions();
@@ -214,6 +216,7 @@ private:
     QAction* annotRedoAct_ = nullptr;
     QAction* annotSaveAct_ = nullptr;
     QAction* annotSaveAsAct_ = nullptr;
+    QAction* exportAct_ = nullptr;
     QAction* signStampAct_ = nullptr;
     QAction* formHighlightAct_ = nullptr;
     QAction* annotManagerAct_ = nullptr;
@@ -243,7 +246,6 @@ private:
     QAction* pageOrganizerAct_ = nullptr;
     QAction* fullOcrAct_ = nullptr;
     QAction* compressPdfAct_ = nullptr;
-    QAction* pdfToImagesAct_ = nullptr;
     QAction* imagesToPdfAct_ = nullptr;
 
     QActionGroup* tabBadgeGroup_ = nullptr;

@@ -2,6 +2,7 @@
 #include "hwpx_editor_dialog.h"
 #include "i18n.h"
 #include "page_organizer_dialog.h"
+#include "export_dialog.h"
 #include "pdf_tools_dialogs.h"
 #include "native_editor.h"
 #include "main_window.h"
@@ -729,6 +730,20 @@ void MainWindow::setupUi() {
         }
     });
 
+    exportAct_ = new QAction(fluentIcon(QStringLiteral("download")), trKo("내보내기..."), this);
+    exportAct_->setToolTip(trKo("선택한 페이지를 이미지, 텍스트 또는 포함된 원본 이미지로 내보내기"));
+    connect(exportAct_, &QAction::triggered, this, [this]() {
+        auto* tab = currentTab();
+        if (!tab || !tab->canvas() || !tab->canvas()->hasDocument()) return;
+        showExportDialog(
+            this,
+            tab->renderPdfPath(),
+            tab->canvas()->pageCount(),
+            tab->canvas()->currentPage(),
+            darkTheme_,
+            QFileInfo(tab->displayPath()).fileName());
+    });
+
     highlightAct_ = new QAction(fluentIcon(QStringLiteral("notes")), trKo("선택 영역 하이라이트"), this);
     highlightAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
     highlightAct_->setShortcutContext(Qt::WindowShortcut);
@@ -1307,6 +1322,7 @@ void MainWindow::buildMenus() {
     fileMenu->addAction(newWindowAct_);
     fileMenu->addAction(annotSaveAct_);
     fileMenu->addAction(annotSaveAsAct_);
+    fileMenu->addAction(exportAct_);
     fileMenu->addAction(printAct_);
     fileMenu->addAction(shareAct_);
     fileMenu->addSeparator();
@@ -1656,13 +1672,6 @@ void MainWindow::buildMenus() {
         const QString src = (tab && !tab->isHwpx()) ? tab->displayPath() : QString();
         const QString out = showCompressPdfDialog(this, src);
         if (!out.isEmpty()) openDocument(out);
-    });
-    pdfToImagesAct_ = toolsMenu->addAction(trKo("PDF → 이미지..."));
-    connect(pdfToImagesAct_, &QAction::triggered, this, [this]() {
-        auto* tab = currentTab();
-        const QString src = (tab && !tab->isHwpx()) ? tab->displayPath() : QString();
-        showPdfToImagesDialog(this, src, tab ? tab->canvas()->pageCount() : 0,
-                              tab ? tab->canvas()->currentPage() : 0);
     });
     imagesToPdfAct_ = toolsMenu->addAction(trKo("이미지 → PDF..."));
     connect(imagesToPdfAct_, &QAction::triggered, this, [this]() {
@@ -2986,7 +2995,7 @@ void MainWindow::syncToolbar() {
     if (pageOrganizerAct_) pageOrganizerAct_->setEnabled(editablePdf);
     if (fullOcrAct_) fullOcrAct_->setEnabled(editablePdf);
     if (compressPdfAct_) compressPdfAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && !tab->isHwpx());
-    if (pdfToImagesAct_) pdfToImagesAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && !tab->isHwpx());
+    if (exportAct_) exportAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && tab->canvas()->pageCount() > 0);
     if (imagesToPdfAct_) imagesToPdfAct_->setEnabled(!isEditorBlocked());
     copyAct_->setEnabled(hasDoc || qobject_cast<QLineEdit*>(QApplication::focusWidget()) != nullptr);
     if (copyReadingOrderAct_) copyReadingOrderAct_->setEnabled(hasDoc);
@@ -3005,7 +3014,11 @@ void MainWindow::syncToolbar() {
             formHighlightAct_->blockSignals(false);
         }
     }
-    if (annotManagerAct_) annotManagerAct_->setEnabled(hasDoc && tab && !tab->isHwpx());
+    if (annotManagerAct_) {
+        annotManagerAct_->setEnabled(
+            hasDoc && tab &&
+            (!tab->isHwpx() || tab->displayPath().endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)));
+    }
     if (addBookmarkAct_) addBookmarkAct_->setEnabled(editablePdf);
     selectAllAct_->setEnabled(hasDoc);
     rotateCcwAct_->setEnabled(hasDoc);
