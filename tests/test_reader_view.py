@@ -22,7 +22,7 @@ class ReaderViewTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def setUp(self):
-        import fitz
+        import pymupdf as fitz
         from pdfeditor.core import Document
         from pdfeditor.reader_view import ReaderPageView
         self.directory = tempfile.TemporaryDirectory()

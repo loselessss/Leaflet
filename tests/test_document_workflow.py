@@ -33,7 +33,7 @@ class DocumentWorkflowTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def setUp(self):
-        import fitz
+        import pymupdf as fitz
         from pdfeditor import settings
         from pdfeditor.app import AppWindow
         self.temp = tempfile.TemporaryDirectory()
@@ -195,7 +195,7 @@ class DocumentWorkflowTests(unittest.TestCase):
         self.assertEqual(tab.doc.page_size(0), (200, 300))
 
     def test_crop_rotated_and_already_cropped_pages(self):
-        import fitz
+        import pymupdf as fitz
         doc = self.tab.doc
         for index, rotation in enumerate((0, 90, 180, 270)):
             doc._doc[index].set_cropbox(fitz.Rect(10, 20, 190, 280))
@@ -283,7 +283,7 @@ class DocumentWorkflowTests(unittest.TestCase):
                 lock.unlock()
 
     def test_protected_pdf_is_not_written_as_plaintext_recovery(self):
-        import fitz
+        import pymupdf as fitz
         from pdfeditor.core import Document
         from pdfeditor.recovery import RecoveryStore
         path = self.root / "protected.pdf"

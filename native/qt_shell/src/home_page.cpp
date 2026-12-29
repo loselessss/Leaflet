@@ -657,6 +657,7 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
         const bool qaNoDiskCache = !qEnvironmentVariableIsEmpty("LEAFLET_QA_VERSION");
         const QString cacheDir = (!qaNoDiskCache && settings_) ? settings_->homePreviewCacheDir() : QString();
         auto cacheFileFor = [&cacheDir](const QString& path, const QFileInfo& fi) -> QString {
+            Q_UNUSED(path);
             if (cacheDir.isEmpty()) return {};
             const QString key = QStringLiteral("%1|%2|%3")
                                     .arg(QDir::cleanPath(fi.absoluteFilePath()).toLower())

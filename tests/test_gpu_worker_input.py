@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import fitz
+import pymupdf as fitz
 
 from pdfeditor.core import Document
 from pdfeditor.gpu_scene_worker import main

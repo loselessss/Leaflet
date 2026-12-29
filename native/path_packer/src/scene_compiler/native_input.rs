@@ -15,7 +15,7 @@ impl<'a> Reader<'a>{
     fn matrix(&mut self)->CompileResult<Matrix>{Ok([self.number()?,self.number()?,self.number()?,self.number()?,self.number()?,self.number()?])}
     fn done(&self)->CompileResult<()>{if self.at!=self.data.len(){Err(invalid("trailing native input"))}else{Ok(())}}
 }
-struct Raw{kind:u32,flags:u32,area:Rect,alpha:f64,end:usize,capture:usize,density:f64,root:usize,backdrop_depth:usize}
+struct Raw{kind:u32,flags:u32,area:Rect,end:usize,capture:usize,density:f64,root:usize,backdrop_depth:usize}
 fn intersect(a:Rect,b:Rect)->Rect {
     let x=a[0].max(b[0]);let y=a[1].max(b[1]);[x,y,a[2].min(b[2]).max(x),a[3].min(b[3]).max(y)]
 }
@@ -40,7 +40,7 @@ pub fn plan(metadata:&[u8],page:Rect,scale:f64,viewport:Option<Rect>)->CompileRe
             }else{64.};
             let i=raw.len();let root=scopes.iter().find(|(_,start)|matches!(raw[*start].kind,11|13|15|17)).map(|(_,s)|*s).unwrap_or(i);
             let backdrop_depth=scopes.iter().filter(|(_,s)|raw[*s].kind==15&&raw[*s].flags>>8!=0&&raw[*s].flags&1==0).count();
-            raw.push(Raw{kind,flags,area,alpha,end:i,capture:i,density,root,backdrop_depth});
+            raw.push(Raw{kind,flags,area,end:i,capture:i,density,root,backdrop_depth});
             match kind {
                 2|3|6|7|11=>scopes.push((1,i)),13=>scopes.push((2,i)),15=>scopes.push((3,i)),17=>scopes.push((4,i)),
                 14=>{let scope=scopes.last_mut().ok_or_else(||invalid("native mask underflow"))?;

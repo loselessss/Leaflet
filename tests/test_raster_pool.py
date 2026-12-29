@@ -47,8 +47,13 @@ class PoolTests(unittest.TestCase):
         self.assertIsNotNone(child.poll())
 
     def test_ocr_input_uses_parent_pool(self):
-        from pdfeditor.ocr import OcrWorker
-        from PyQt5.QtCore import QCoreApplication
+        try:
+            from pdfeditor.ocr import OcrWorker
+            from PyQt5.QtCore import QCoreApplication
+        except ModuleNotFoundError as exc:
+            if exc.name and exc.name.startswith("PyQt5"):
+                self.skipTest("PyQt5 not installed")
+            raise
         app = QCoreApplication.instance() or QCoreApplication([])
         script = """from pdfeditor import ocr_subprocess as o
 o._build_engine = lambda engine: None

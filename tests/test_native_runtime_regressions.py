@@ -31,6 +31,11 @@ def run_native_self_test(
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
         env = os.environ.copy()
+        if (
+            env.get("QT_QPA_PLATFORM", "").lower() == "offscreen"
+            and not (QT_SHELL_EXE.parent / "platforms" / "qoffscreen.dll").is_file()
+        ):
+            env.pop("QT_QPA_PLATFORM", None)
         env["LEAFLET_SMOKE_SETTINGS"] = str(td_path / "settings.json")
         env["LOCALAPPDATA"] = str(td_path / "localappdata")
         if env_extra:

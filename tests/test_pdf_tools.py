@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from pdfeditor.conversions import images_to_pdf, write_image_atomic
 from pdfeditor.core import Document

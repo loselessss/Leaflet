@@ -422,6 +422,9 @@ class NativeQtShellTests(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=5)
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
 
     def test_banded_clip_render_matches_full_page_without_seams(self):
         if not QT_SHELL_EXE.is_file():
@@ -501,6 +504,9 @@ class NativeQtShellTests(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
 
     def test_native_qt_smoke_gpu_render(self):
         if not QT_SHELL_EXE.is_file():
@@ -671,6 +677,9 @@ class NativeQtShellTests(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
 
     def test_mupdf_bridge_links_word_reading_order_and_annots(self):
         if not BRIDGE_DLL.is_file():

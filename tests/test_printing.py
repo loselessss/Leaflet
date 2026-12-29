@@ -209,7 +209,7 @@ class PrintingTests(unittest.TestCase):
     )
     def test_prints_multiple_pages_through_qt_printer(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        import fitz
+        import pymupdf as fitz
         from PyQt5 import QtPrintSupport
         from PyQt5.QtWidgets import QApplication, QDialog, QWidget
         import pdfeditor.printing as printing

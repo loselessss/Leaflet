@@ -4,7 +4,7 @@ import pickle
 import unittest
 from unittest.mock import patch
 
-import fitz
+import pymupdf as fitz
 
 from pdfeditor.core import Document
 

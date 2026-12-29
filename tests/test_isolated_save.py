@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-import fitz
+import pymupdf as fitz
 
 from pdfeditor.core import Document
 from pdfeditor.document_snapshot import DocumentSnapshot, cleanup_snapshots, file_revision

@@ -33,7 +33,7 @@ class LegacyEmbeddedModeTests(unittest.TestCase):
 
     @contextmanager
     def document_windows(self):
-        import fitz
+        import pymupdf as fitz
         from pdfeditor import legacy_app as app, settings
 
         with tempfile.TemporaryDirectory() as directory:
@@ -1094,7 +1094,7 @@ class LegacyEmbeddedModeTests(unittest.TestCase):
             self.assertTrue(target.exists())
 
     def test_editor_respects_pdf_edit_permissions(self):
-        import fitz
+        import pymupdf as fitz
         with self.document_windows() as (module, source):
             protected = source.with_name("protected.pdf")
             with fitz.open(source) as pdf:
@@ -1363,7 +1363,7 @@ class LegacyEmbeddedModeTests(unittest.TestCase):
         window.close()
 
     def test_status_bar_page_input_jumps_and_clamps(self):
-        import fitz
+        import pymupdf as fitz
         with self.document_windows() as (app_mod, source):
             with fitz.open(source) as pdf:
                 while pdf.page_count < 5:

@@ -419,7 +419,11 @@ fn import_scene(py:Python<'_>,input:&Bound<'_,PyAny>)->CompileResult<Scene> {
 }
 
 #[cfg_attr(feature="python",pyclass(frozen,module="pdfeditor._path_packer"))]
-pub struct RustCompiledScene {scene:Scene,source_count:usize}
+pub struct RustCompiledScene {
+    scene:Scene,
+    #[cfg_attr(not(feature="python"),allow(dead_code))]
+    source_count:usize,
+}
 
 #[cfg(feature="python")]
 #[pymethods]
@@ -520,6 +524,7 @@ impl RustCompiledScene {
         options.serialize_into(&mut bytes,&self.scene).map_err(|e|invalid(&e.to_string()))?;Ok(bytes)
     }
 }
+#[cfg(feature="python")]
 fn packed_bounds(data:&[u8],m:Matrix)->CompileResult<Option<Rect>>{
     validate_path(data)?;
     validated_path_bounds(data,m)

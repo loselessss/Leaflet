@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from pdfeditor.core import ANTIALIAS_LEVEL, Document, configure_antialiasing
 from pdfeditor.compression_core import compress_pdf_bytes

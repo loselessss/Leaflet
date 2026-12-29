@@ -32,6 +32,8 @@ SolidCompression=yes
 WizardStyle=modern
 ; 관리자면 시스템 전체(HKLM), 아니면 현재 사용자(HKCU)에 설치·등록
 PrivilegesRequiredOverridesAllowed=dialog
+; Dual admin/per-user install is intentional; suppress expected HKCU warning.
+UsedUserAreasWarning=no
 SetupIconFile=..\assets\spdf.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 ArchitecturesInstallIn64BitMode=x64compatible

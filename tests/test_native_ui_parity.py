@@ -1199,7 +1199,8 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("tab->canvas()->clearRenderCache();", dlg_cpp)
 
     def test_export_dialog_and_worker_tools(self):
-        import json, subprocess, tempfile, fitz
+        import json, subprocess, tempfile
+        import pymupdf as fitz
 
         mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
         mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
@@ -1239,7 +1240,8 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("QButtonGroup::idToggled", exp_h)
 
     def test_p2_wave3a_editor_objects_and_layout_previews(self):
-        import json, subprocess, tempfile, fitz
+        import json, subprocess, tempfile
+        import pymupdf as fitz
 
         canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
         canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
@@ -1523,7 +1525,7 @@ class NativeUiParityTests(unittest.TestCase):
         import json
         import subprocess
         import tempfile
-        import fitz
+        import pymupdf as fitz
 
         worker_exe = ROOT / "native" / "bin" / "qt_shell" / "leaflet-editor.exe"
         if not worker_exe.exists():

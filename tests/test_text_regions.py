@@ -2,7 +2,7 @@ import tempfile
 from pathlib import Path
 import unittest
 
-import fitz
+import pymupdf as fitz
 from pdfeditor.core import Document
 from pdfeditor.text_regions import text_lines, selected_region
 

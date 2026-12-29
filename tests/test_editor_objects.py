@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from pdfeditor.core import Document
 from pdfeditor import editor_objects as objects
