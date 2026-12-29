@@ -382,10 +382,12 @@ inline bool showPdfToImagesDialog(
     fmtCombo->addItem(trKo("PNG (무손실)"), QStringLiteral("png"));
     fmtCombo->addItem(trKo("JPEG (작은 용량)"), QStringLiteral("jpeg"));
     auto* dpiCombo = new QComboBox(&dialog);
+    dpiCombo->addItem(QStringLiteral("72 DPI"), 72);
     dpiCombo->addItem(QStringLiteral("150 DPI"), 150);
     dpiCombo->addItem(trKo("200 DPI (권장)"), 200);
     dpiCombo->addItem(trKo("300 DPI (고화질)"), 300);
-    dpiCombo->setCurrentIndex(1);
+    dpiCombo->addItem(trKo("원본 해상도"), 0);
+    dpiCombo->setCurrentIndex(2);
     auto* scopeCombo = new QComboBox(&dialog);
     scopeCombo->addItem(trKo("전체 페이지"), QStringLiteral("all"));
     if (pageCount > 0) {
@@ -569,10 +571,12 @@ inline QString showSaveOptionsDialog(
     dpiRow->setSpacing(8);
     auto* dpiLabel = new QLabel(trKo("이미지 해상도"), dpiRowWidget);
     auto* dpiCombo = new QComboBox(dpiRowWidget);
+    dpiCombo->addItem(QStringLiteral("72 DPI"), 72);
     dpiCombo->addItem(QStringLiteral("150 DPI"), 150);
     dpiCombo->addItem(trKo("200 DPI (권장)"), 200);
     dpiCombo->addItem(trKo("300 DPI (고화질)"), 300);
-    dpiCombo->setCurrentIndex(1);
+    dpiCombo->addItem(trKo("원본 해상도"), 0);
+    dpiCombo->setCurrentIndex(2);
     dpiRow->addWidget(dpiLabel);
     dpiRow->addWidget(dpiCombo, 1);
     dpiRowWidget->setEnabled(false);

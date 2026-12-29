@@ -1252,12 +1252,14 @@ void addImagePage(pdf_document* dst, fz_image* image, double pageW, double pageH
     mupdf::ll_pdf_insert_page(dst, -1, pageObj.get());
 }
 
+double detectPageOriginalDpi(pdf_document* doc, int pageIndex, double pageW, double pageH);
+
 void exportRasterizedPdf(pdf_document* src, const QString& destPath, int dpi, bool removeMetadata,
                          bool savePdfA = false, const QString& titleHint = QString()) {
     if (isDocEncrypted(src)) {
         fail(trKo("암호로 보호된 PDF는 보안 설정을 유지해야 하므로 이미지 PDF로 저장할 수 없습니다."));
     }
-    if (dpi < 72 || dpi > 600) {
+    if (dpi != 0 && (dpi < 72 || dpi > 600)) {
         fail(trKo("이미지 해상도는 72~600 DPI 사이여야 합니다."));
     }
     const int pageCount = mupdf::ll_pdf_count_pages(src);
@@ -1271,8 +1273,11 @@ void exportRasterizedPdf(pdf_document* src, const QString& destPath, int dpi, bo
         const fz_rect rect = mupdf::ll_pdf_bound_page(page.get(), FZ_CROP_BOX);
         const double w = std::max(1.0, static_cast<double>(rect.x1 - rect.x0));
         const double h = std::max(1.0, static_cast<double>(rect.y1 - rect.y0));
+        const double effectiveDpi = (dpi == 0)
+                                        ? detectPageOriginalDpi(src, i, w, h)
+                                        : static_cast<double>(dpi);
         double scale = std::min({
-            static_cast<double>(dpi) / 72.0,
+            effectiveDpi / 72.0,
             static_cast<double>(kMaxRasterizeDimension) / std::max(w, h),
             std::sqrt(kMaxRasterizePixels / (w * h)),
         });
@@ -2373,6 +2378,69 @@ std::vector<ExistingImageHit> scanExistingImagesOnPage(pdf_document* doc, int pa
         }
     }
     return hits;
+}
+
+double detectPageOriginalDpi(pdf_document* doc, int pageIndex, double pageW, double pageH) {
+    pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIndex);
+    pdf_obj* res = pageObj ? mupdf::ll_pdf_dict_gets(pageObj, "Resources") : nullptr;
+    pdf_obj* xobj = res ? mupdf::ll_pdf_dict_gets(res, "XObject") : nullptr;
+    if (!xobj || !mupdf::ll_pdf_is_dict(xobj)) {
+        return 300.0;
+    }
+
+    QHash<QByteArray, std::pair<int, int>> imgDims;
+    const int len = mupdf::ll_pdf_dict_len(xobj);
+    for (int i = 0; i < len; ++i) {
+        pdf_obj* k = mupdf::ll_pdf_dict_get_key(xobj, i);
+        pdf_obj* v = mupdf::ll_pdf_dict_get_val(xobj, i);
+        if (!k || !v) continue;
+        pdf_obj* sub = mupdf::ll_pdf_dict_gets(v, "Subtype");
+        const char* subName = sub ? mupdf::ll_pdf_to_name(sub) : nullptr;
+        if (!subName || std::strcmp(subName, "Image") != 0) continue;
+        const char* kn = mupdf::ll_pdf_to_name(k);
+        if (!kn || kn[0] == '\0') continue;
+        pdf_obj* wObj = mupdf::ll_pdf_dict_gets(v, "Width");
+        pdf_obj* hObj = mupdf::ll_pdf_dict_gets(v, "Height");
+        const int iw = wObj ? mupdf::ll_pdf_to_int(wObj) : 0;
+        const int ih = hObj ? mupdf::ll_pdf_to_int(hObj) : 0;
+        if (iw >= 16 && ih >= 16) {
+            imgDims.insert(QByteArray(kn), {iw, ih});
+        }
+    }
+    if (imgDims.isEmpty()) {
+        return 300.0;
+    }
+
+    double maxDpi = 0.0;
+    QSet<QByteArray> matched;
+    const auto hits = scanExistingImagesOnPage(doc, pageIndex);
+    for (const auto& hit : hits) {
+        const QByteArray name = decodePdfNameToken(hit.nameToken);
+        const auto it = imgDims.constFind(name);
+        if (it == imgDims.cend()) continue;
+        matched.insert(name);
+        const double dw = static_cast<double>(hit.displayRect.x1 - hit.displayRect.x0);
+        const double dh = static_cast<double>(hit.displayRect.y1 - hit.displayRect.y0);
+        if (dw > 0.5 && dh > 0.5) {
+            const double dpiX = static_cast<double>(it.value().first) * 72.0 / dw;
+            const double dpiY = static_cast<double>(it.value().second) * 72.0 / dh;
+            maxDpi = std::max(maxDpi, std::max(dpiX, dpiY));
+        }
+    }
+
+    if (pageW > 0.5 && pageH > 0.5) {
+        for (auto it = imgDims.cbegin(); it != imgDims.cend(); ++it) {
+            if (matched.contains(it.key())) continue;
+            const double dpiX = static_cast<double>(it.value().first) * 72.0 / pageW;
+            const double dpiY = static_cast<double>(it.value().second) * 72.0 / pageH;
+            maxDpi = std::max(maxDpi, std::max(dpiX, dpiY));
+        }
+    }
+
+    if (maxDpi <= 0.0) {
+        return 300.0;
+    }
+    return std::clamp(maxDpi, 72.0, 600.0);
 }
 
 QByteArray buildRectStream(pdf_document* doc, int pageIndex, const QRectF& dispRect,
@@ -3630,7 +3698,7 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
             fail(trKo("지원하지 않는 이미지 형식입니다."));
         }
         const int dpi = req.value(QStringLiteral("dpi")).toInt(200);
-        if (dpi < 72 || dpi > 600) fail(trKo("이미지 내보내기 설정이 올바르지 않습니다."));
+        if (dpi != 0 && (dpi < 72 || dpi > 600)) fail(trKo("이미지 내보내기 설정이 올바르지 않습니다."));
         const QString ext = (fmt == QLatin1String("jpeg")) ? QStringLiteral("jpg") : fmt;
 
         const std::string utf8Src = toUtf8(source);
@@ -3647,10 +3715,22 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         }
 
         const QString stem = QFileInfo(source).completeBaseName();
-        const float zoom = static_cast<float>(dpi) / 72.0f;
         QJsonArray created;
         for (const int p : pages) {
             PageGuard page(mupdf::ll_pdf_load_page(doc.get(), p));
+            const fz_rect rect = mupdf::ll_pdf_bound_page(page.get(), FZ_CROP_BOX);
+            const double w = std::max(1.0, static_cast<double>(rect.x1 - rect.x0));
+            const double h = std::max(1.0, static_cast<double>(rect.y1 - rect.y0));
+            const double effectiveDpi = (dpi == 0)
+                                            ? detectPageOriginalDpi(doc.get(), p, w, h)
+                                            : static_cast<double>(dpi);
+            double scale = std::min({
+                effectiveDpi / 72.0,
+                static_cast<double>(kMaxRasterizeDimension) / std::max(w, h),
+                std::sqrt(kMaxRasterizePixels / (w * h)),
+            });
+            scale = std::max(scale, 1.0 / std::max(w, h));
+            const float zoom = static_cast<float>(scale);
             PixGuard pix(mupdf::ll_fz_new_pixmap_from_page(
                 reinterpret_cast<fz_page*>(page.get()),
                 mupdf::ll_fz_scale(zoom, zoom), mupdf::ll_fz_device_rgb(), 0));

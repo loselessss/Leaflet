@@ -59,6 +59,7 @@ private:
     void toggleFavoritesExpanded();
     void scheduleVisiblePreviews();
     void showContextMenu(HomeCardList* list, const QPoint& pos, bool isFavoritesList);
+    void requestOpenPath(const QString& path);
     void revealInExplorer(const QString& path);
 
     static QString pathKey(const QString& path);

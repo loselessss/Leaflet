@@ -401,10 +401,20 @@ void SettingsStore::setStartupWorkspace(const QString& mode) {
     save(obj);
 }
 
+QString normalizeUiLangToken(const QString& raw) {
+    QString norm = raw.trimmed().toLower();
+    norm.replace(QLatin1Char('_'), QLatin1Char('-'));
+    const QString token = norm.section(QLatin1Char('-'), 0, 0);
+    if (token == QLatin1String("ko") || token == QLatin1String("en")) {
+        return token;
+    }
+    return {};
+}
+
 QString SettingsStore::uiLanguage() const {
     const QJsonObject obj = load();
     if (obj.contains(QStringLiteral("ui_language"))) {
-        const QString v = obj.value(QStringLiteral("ui_language")).toString().toLower();
+        const QString v = normalizeUiLangToken(obj.value(QStringLiteral("ui_language")).toString());
         return (v == QStringLiteral("ko")) ? QStringLiteral("ko") : QStringLiteral("en");
     }
     for (const QString& key : {
@@ -413,8 +423,8 @@ QString SettingsStore::uiLanguage() const {
              QStringLiteral("HKEY_CURRENT_USER\\Software\\Leaflet"),
          }) {
         QSettings reg(key, QSettings::NativeFormat);
-        const QString regLang = reg.value(QStringLiteral("UILanguage")).toString().trimmed().toLower();
-        if (regLang == QStringLiteral("ko") || regLang == QStringLiteral("en")) {
+        const QString regLang = normalizeUiLangToken(reg.value(QStringLiteral("UILanguage")).toString());
+        if (!regLang.isEmpty()) {
             return regLang;
         }
     }
@@ -424,7 +434,7 @@ QString SettingsStore::uiLanguage() const {
 }
 
 void SettingsStore::setUiLanguage(const QString& lang) {
-    const QString normalized = (lang.toLower() == QStringLiteral("ko"))
+    const QString normalized = (normalizeUiLangToken(lang) == QStringLiteral("ko"))
                                    ? QStringLiteral("ko")
                                    : QStringLiteral("en");
     QJsonObject obj = load();

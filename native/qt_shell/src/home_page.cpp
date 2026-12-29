@@ -88,8 +88,10 @@ public:
         }
         const QString hwpIco = findAssetPath(QStringLiteral("assets/leaflet_hwp.ico"));
         hwpIcon_ = hwpIco.isEmpty() ? hwpxIcon_ : QIcon(hwpIco);
-        favStarIcon_ = fluentIcon(QStringLiteral("star_filled"), QColor(QStringLiteral("#0f6cbd")), 16);
-        outlineStarIcon_ = fluentIcon(QStringLiteral("star"), QColor(QStringLiteral("#7a7a7a")), 16);
+        favStarLight_ = fluentIcon(QStringLiteral("star_filled"), QColor(QStringLiteral("#0f6cbd")), 16);
+        outlineStarLight_ = fluentIcon(QStringLiteral("star"), QColor(QStringLiteral("#7a7a7a")), 16);
+        favStarDark_ = fluentIcon(QStringLiteral("star_filled"), QColor(QStringLiteral("#60b4ff")), 16);
+        outlineStarDark_ = fluentIcon(QStringLiteral("star"), QColor(QStringLiteral("#d0d5dd")), 16);
     }
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option,
@@ -172,16 +174,20 @@ public:
 
         const bool isFav = home_ && home_->isFavoritePath(path);
         if (isFav || hovered) {
+            const bool dark = palette.color(QPalette::Window).lightness() < 128;
             const QRect hit = homeCardStarHitRect(option.rect);
             if (hovered) {
                 painter->setPen(Qt::NoPen);
-                QColor pill = palette.color(QPalette::Base);
-                pill.setAlpha(210);
+                QColor pill = dark ? QColor(QStringLiteral("#2d333b")) : palette.color(QPalette::Base);
+                pill.setAlpha(dark ? 230 : 210);
                 painter->setBrush(pill);
                 painter->drawRoundedRect(QRectF(hit), 5.0, 5.0);
             }
             const QRect iconRect(hit.center().x() - 8, hit.center().y() - 8, 16, 16);
-            (isFav ? favStarIcon_ : outlineStarIcon_).paint(painter, iconRect);
+            const QIcon& starIcon = isFav
+                                        ? (dark ? favStarDark_ : favStarLight_)
+                                        : (dark ? outlineStarDark_ : outlineStarLight_);
+            starIcon.paint(painter, iconRect);
         }
 
         const QRect titleRect(card.left() + 10, preview.bottom() + 8, card.width() - 20, 20);
@@ -216,8 +222,10 @@ private:
     HomePage* home_ = nullptr;
     QIcon hwpIcon_;
     QIcon hwpxIcon_;
-    QIcon favStarIcon_;
-    QIcon outlineStarIcon_;
+    QIcon favStarLight_;
+    QIcon outlineStarLight_;
+    QIcon favStarDark_;
+    QIcon outlineStarDark_;
 };
 
 } // namespace
@@ -764,28 +772,8 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
         scheduleVisiblePreviews();
     });
 
-    auto handleOpenRequest = [this](const QString& p) {
-        if (!QFileInfo::exists(p) && settings_) {
-            const auto btn = QMessageBox::question(
-                this,
-                trKo("파일을 찾을 수 없음"),
-                trKo("다음 파일이 이동되었거나 삭제되었습니다.\n\n%1\n\n목록에서 제거할까요?")
-                    .arg(QDir::toNativeSeparators(p)),
-                QMessageBox::Yes | QMessageBox::No,
-                QMessageBox::Yes);
-            if (btn == QMessageBox::Yes) {
-                settings_->removeRecent(p);
-                if (settings_->isFavorite(p)) {
-                    settings_->toggleFavorite(p);
-                }
-                refresh();
-            }
-            return;
-        }
-        emit openPathRequested(p);
-    };
-    connect(favList_, &HomeCardList::openRequested, this, handleOpenRequest);
-    connect(recentList_, &HomeCardList::openRequested, this, handleOpenRequest);
+    connect(favList_, &HomeCardList::openRequested, this, &HomePage::requestOpenPath);
+    connect(recentList_, &HomeCardList::openRequested, this, &HomePage::requestOpenPath);
     connect(favList_, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         showContextMenu(favList_, pos, true);
     });
@@ -952,7 +940,7 @@ void HomePage::showContextMenu(HomeCardList* list, const QPoint& pos, bool isFav
 
     QAction* chosen = menu.exec(list->viewport()->mapToGlobal(pos));
     if (chosen == openAct) {
-        emit openPathRequested(path);
+        requestOpenPath(path);
     } else if (chosen == favAct) {
         settings_->toggleFavorite(path);
         refresh();
@@ -966,6 +954,27 @@ void HomePage::showContextMenu(HomeCardList* list, const QPoint& pos, bool isFav
         }
         refresh();
     }
+}
+
+void HomePage::requestOpenPath(const QString& path) {
+    if (!QFileInfo::exists(path) && settings_) {
+        const auto btn = QMessageBox::question(
+            this,
+            trKo("파일을 찾을 수 없음"),
+            trKo("다음 파일이 이동되었거나 삭제되었습니다.\n\n%1\n\n목록에서 제거할까요?")
+                .arg(QDir::toNativeSeparators(path)),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::Yes);
+        if (btn == QMessageBox::Yes) {
+            settings_->removeRecent(path);
+            if (settings_->isFavorite(path)) {
+                settings_->toggleFavorite(path);
+            }
+            refresh();
+        }
+        return;
+    }
+    emit openPathRequested(path);
 }
 
 void HomePage::revealInExplorer(const QString& path) {

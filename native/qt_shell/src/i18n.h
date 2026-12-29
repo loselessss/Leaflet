@@ -16,8 +16,11 @@ inline QString trKo(const QString& text) {
 }
 
 inline void installLeafletWorkerTranslator(QCoreApplication& app, QTranslator& translator) {
-    const QString uiLang =
-        qEnvironmentVariable("SPDF_UI_LANGUAGE").trimmed().toLower().section(QLatin1Char('-'), 0, 0);
+    const QString uiLang = qEnvironmentVariable("SPDF_UI_LANGUAGE")
+                               .trimmed()
+                               .toLower()
+                               .replace(QLatin1Char('_'), QLatin1Char('-'))
+                               .section(QLatin1Char('-'), 0, 0);
     if (uiLang != QStringLiteral("en")) {
         return;
     }

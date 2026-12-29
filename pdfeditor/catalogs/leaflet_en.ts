@@ -4932,6 +4932,18 @@ Click 'Enable Editing' on the top banner before adding annotations.</translation
       <source>저장 옵션 (%1개 적용) ▴</source>
       <translation>Save Options (%1 active) ▴</translation>
     </message>
+    <message>
+      <source>원본</source>
+      <translation>Original</translation>
+    </message>
+    <message>
+      <source>원본 해상도</source>
+      <translation>Original Resolution</translation>
+    </message>
+    <message>
+      <source>페이지 내 원본 이미지 해상도 유지 (벡터 페이지는 300 DPI)</source>
+      <translation>Preserve native image resolution on each page (300 DPI for vector pages)</translation>
+    </message>
 </context>
   <context>
     <name>LeafletPattern</name>

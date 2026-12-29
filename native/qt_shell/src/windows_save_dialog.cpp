@@ -213,9 +213,12 @@ void showSaveOptionsFlyout(
         dpiRow->addWidget(btn);
         return btn;
     };
+    makeDpiBtn(QStringLiteral("72 DPI"), 72);
     makeDpiBtn(QStringLiteral("150 DPI"), 150);
-    makeDpiBtn(trKo("200 DPI (권장)"), 200);
-    makeDpiBtn(trKo("300 DPI (고화질)"), 300);
+    makeDpiBtn(QStringLiteral("200 DPI"), 200);
+    makeDpiBtn(QStringLiteral("300 DPI"), 300);
+    auto* origBtn = makeDpiBtn(trKo("원본"), 0);
+    origBtn->setToolTip(trKo("페이지 내 원본 이미지 해상도 유지 (벡터 페이지는 300 DPI)"));
     if (!dpiGroup->checkedButton()) {
         if (auto* defBtn = dpiGroup->button(200)) defBtn->setChecked(true);
     }
@@ -243,7 +246,7 @@ void showSaveOptionsFlyout(
         opts.savePdfA = pdfaCheck->isChecked();
         opts.rasterize = rasterCheck->isChecked();
         const int checkedDpi = dpiGroup->checkedId();
-        if (checkedDpi > 0) opts.rasterizeDpi = checkedDpi;
+        if (checkedDpi >= 0) opts.rasterizeDpi = checkedDpi;
         if (pfdc) {
             const std::wstring expLabel = formatSaveOptionsButtonLabel(opts, true).toStdWString();
             pfdc->SetControlLabel(kSaveOptionsBtnId, expLabel.c_str());

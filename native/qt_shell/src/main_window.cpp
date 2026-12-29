@@ -2607,11 +2607,16 @@ ReaderTab* MainWindow::currentTab() const {
 }
 
 bool MainWindow::openDocument(const QString& path, const ReadingPosition* overrideView) {
-    const QString targetCanon = QFileInfo(path).canonicalFilePath();
+    auto normDocPath = [](const QString& p) {
+        const QFileInfo fi(p);
+        const QString canon = fi.canonicalFilePath();
+        return canon.isEmpty() ? QDir::cleanPath(fi.absoluteFilePath()) : canon;
+    };
+    const QString targetCanon = normDocPath(path);
     for (int i = 0; i < tabs_->count(); ++i) {
         auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i));
         if (tab && !targetCanon.isEmpty() &&
-            QFileInfo(tab->displayPath()).canonicalFilePath() == targetCanon) {
+            normDocPath(tab->displayPath()).compare(targetCanon, Qt::CaseInsensitive) == 0) {
             tabs_->setCurrentIndex(i);
             if (overrideView && overrideView->valid) {
                 tab->applyViewState(*overrideView);

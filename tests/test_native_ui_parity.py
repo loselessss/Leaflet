@@ -778,6 +778,10 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("EnumChildWindows", win_save_cpp)
         self.assertIn("QButtonGroup", win_save_cpp)
         self.assertIn("lastFlyoutCloseTick_", win_save_cpp)
+        self.assertIn('"72 DPI"', win_save_cpp)
+        self.assertIn("checkedDpi >= 0", win_save_cpp)
+        self.assertIn('"72 DPI"', tools_h)
+        self.assertIn("원본 해상도", tools_h)
         self.assertIn("showWindowsSavePdfDialog(", win_save_h)
         self.assertIn("showWindowsSavePdfDialog(", reader_cpp)
         self.assertIn("showWindowsSavePdfDialog(", ed_cpp)
@@ -840,21 +844,57 @@ class NativeUiParityTests(unittest.TestCase):
             p.insert_text((36, 72), "DPI Check")
             d.save(str(src_one))
 
+        out_72 = self.root / "dpi_72.pdf"
         out_150 = self.root / "dpi_150.pdf"
         out_300 = self.root / "dpi_300.pdf"
+        out_orig_vec = self.root / "dpi_orig_vec.pdf"
+        run_worker({"source": str(src_one), "output": str(out_72), "operations": [], "rasterize_dpi": 72})
         run_worker({"source": str(src_one), "output": str(out_150), "operations": [], "rasterize_dpi": 150})
         run_worker({"source": str(src_one), "output": str(out_300), "operations": [], "rasterize_dpi": 300})
+        run_worker({"source": str(src_one), "output": str(out_orig_vec), "operations": [], "rasterize_dpi": 0})
 
-        with pymupdf.open(str(out_150)) as d150, pymupdf.open(str(out_300)) as d300:
-            im150 = d150[0].get_images(full=True)
-            im300 = d300[0].get_images(full=True)
-            self.assertTrue(im150 and im300)
-            w150, h150 = im150[0][2], im150[0][3]
-            w300, h300 = im300[0][2], im300[0][3]
+        with pymupdf.open(str(out_72)) as d72, pymupdf.open(str(out_150)) as d150, pymupdf.open(str(out_300)) as d300, pymupdf.open(str(out_orig_vec)) as dov:
+            w72, h72 = d72[0].get_images(full=True)[0][2:4]
+            w150, h150 = d150[0].get_images(full=True)[0][2:4]
+            w300, h300 = d300[0].get_images(full=True)[0][2:4]
+            wov, hov = dov[0].get_images(full=True)[0][2:4]
+            self.assertAlmostEqual(w72, 288, delta=4)
+            self.assertAlmostEqual(h72, 288, delta=4)
             self.assertAlmostEqual(w150, 600, delta=4)
             self.assertAlmostEqual(h150, 600, delta=4)
             self.assertAlmostEqual(w300, 1200, delta=4)
             self.assertAlmostEqual(h300, 1200, delta=4)
+            # Vector-only page falls back to 300 DPI for Original (0)
+            self.assertAlmostEqual(wov, 1200, delta=4)
+            self.assertAlmostEqual(hov, 1200, delta=4)
+
+        # A2. Verify Original (0) preserves native DPI of an image-backed PDF (480x360 px on 240x180 pt = 144 DPI)
+        pix_nat = pymupdf.Pixmap(pymupdf.csRGB, (0, 0, 480, 360), False)
+        pix_nat.set_rect(pix_nat.irect, (20, 140, 200))
+        nat_png = self.root / "nat_144.png"
+        pix_nat.save(str(nat_png))
+        src_img = self.root / "nat_img.pdf"
+        with pymupdf.open() as di:
+            pi = di.new_page(width=240, height=180)
+            pi.insert_image(pi.rect, filename=str(nat_png))
+            di.save(str(src_img))
+        out_orig_img = self.root / "dpi_orig_img.pdf"
+        run_worker({"source": str(src_img), "output": str(out_orig_img), "operations": [], "rasterize_dpi": 0})
+        with pymupdf.open(str(out_orig_img)) as doi:
+            wi, hi = doi[0].get_images(full=True)[0][2:4]
+            self.assertAlmostEqual(wi, 480, delta=4)
+            self.assertAlmostEqual(hi, 360, delta=4)
+
+        # A3. Verify pdf_to_images accepts 72 and 0 (Original)
+        img_out_dir = self.root / "p2i_out"
+        res72 = run_worker({"tool": "pdf_to_images", "source": str(src_img), "output_dir": str(img_out_dir), "format": "png", "dpi": 72})
+        p72 = pymupdf.Pixmap(res72["files"][0])
+        self.assertAlmostEqual(p72.width, 240, delta=4)
+        self.assertAlmostEqual(p72.height, 180, delta=4)
+        res0 = run_worker({"tool": "pdf_to_images", "source": str(src_img), "output_dir": str(self.root / "p2i_orig"), "format": "png", "dpi": 0})
+        p0 = pymupdf.Pixmap(res0["files"][0])
+        self.assertAlmostEqual(p0.width, 480, delta=4)
+        self.assertAlmostEqual(p0.height, 360, delta=4)
 
         # B. Verify images_to_pdf + insert_pdf inserts a PNG image page cleanly (1 -> 2 pages)
         pix = pymupdf.Pixmap(pymupdf.csRGB, (0, 0, 120, 90), False)
@@ -959,6 +999,54 @@ class NativeUiParityTests(unittest.TestCase):
                 ed_by_body[body].append(act_var)
         ed_dup_handlers = {b: vs for b, vs in ed_by_body.items() if len(set(vs)) > 1}
         self.assertEqual(ed_dup_handlers, {}, f"Editor menu actions share identical handlers: {ed_dup_handlers}")
+
+    def test_p2_wave1_ui_details_help_prefs_chrome_tabs_home_locale(self):
+        dlg_cpp = (ROOT / "native" / "qt_shell" / "src" / "app_dialogs.cpp").read_text(encoding="utf-8")
+        chrome_cpp = (ROOT / "native" / "qt_shell" / "src" / "window_chrome.cpp").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        home_h = (ROOT / "native" / "qt_shell" / "src" / "home_page.h").read_text(encoding="utf-8")
+        home_cpp = (ROOT / "native" / "qt_shell" / "src" / "home_page.cpp").read_text(encoding="utf-8")
+        i18n_h = (ROOT / "native" / "qt_shell" / "src" / "i18n.h").read_text(encoding="utf-8")
+        settings_cpp = (ROOT / "native" / "qt_shell" / "src" / "settings_store.cpp").read_text(encoding="utf-8")
+
+        # 1. Help dialog double-percent fix.
+        help_idx = dlg_cpp.index("void MainWindow::showHelpDialog()")
+        help_block = dlg_cpp[help_idx:help_idx + 5000]
+        self.assertNotIn("1%%", help_block)
+        self.assertNotIn("100%%", help_block)
+        self.assertNotIn("3200%%", help_block)
+
+        # 2. Preferences reset covers sidecarCheck and 1024 MB disk cache default.
+        pref_idx = dlg_cpp.index("auto* resetBtn = new QPushButton")
+        pref_block = dlg_cpp[pref_idx:pref_idx + 700]
+        self.assertIn("sidecarCheck->setChecked(false);", pref_block)
+        self.assertIn("diskCacheCombo->findData(1024)", pref_block)
+
+        # 3. Restore caption button transparent geometry & reduced top resize handle height.
+        rest_idx = chrome_cpp.index("case Kind::Restore:")
+        rest_block = chrome_cpp[rest_idx:rest_idx + 450]
+        self.assertNotIn("fillRect", rest_block)
+        rh_idx = chrome_cpp.index("void WindowChrome::syncResizeHandles()")
+        rh_block = chrome_cpp[rh_idx:rh_idx + 900]
+        self.assertIn("constexpr int topEdge = 2;", rh_block)
+
+        # 4. Case-insensitive duplicate tab check on Windows.
+        od_idx = mw_cpp.index("bool MainWindow::openDocument(")
+        od_block = mw_cpp[od_idx:od_idx + 900]
+        self.assertIn("Qt::CaseInsensitive", od_block)
+        self.assertIn("normDocPath", od_block)
+
+        # 5. Home dark-mode star contrast & missing-file prompt on context menu Open.
+        self.assertIn("favStarDark_", home_cpp)
+        self.assertIn("outlineStarDark_", home_cpp)
+        self.assertIn("void requestOpenPath(const QString& path);", home_h)
+        ctx_idx = home_cpp.index("if (chosen == openAct)")
+        self.assertIn("requestOpenPath(path);", home_cpp[ctx_idx:ctx_idx + 120])
+
+        # 6. Locale normalization handles underscores (e.g. en_US, ko_KR).
+        self.assertIn("replace(QLatin1Char('_'), QLatin1Char('-'))", i18n_h)
+        self.assertIn("normalizeUiLangToken", settings_cpp)
+        self.assertIn("replace(QLatin1Char('_'), QLatin1Char('-'))", settings_cpp)
 
 
 if __name__ == "__main__":

@@ -287,9 +287,10 @@ void MainWindow::showPreferencesDialog() {
         backendCombo->setCurrentIndex(0);
         diagCheck->setChecked(false);
         renderCacheCombo->setCurrentIndex(0);
-        diskCacheCombo->setCurrentIndex(5);
+        diskCacheCombo->setCurrentIndex(std::max(0, diskCacheCombo->findData(1024)));
         workspaceCombo->setCurrentIndex(0);
         silentCheck->setChecked(false);
+        sidecarCheck->setChecked(false);
     });
 
     auto* okBtn = new QPushButton(trKo("확인"), &dlg);
@@ -365,8 +366,8 @@ void MainWindow::showHelpDialog() {
             "</ul>"
             "<h3>보기 · 이동 · 검색</h3>"
             "<ul>"
-            "<li><b>Ctrl+= / Ctrl+- / Ctrl+휠</b>: 확대·축소 &nbsp;|&nbsp; <b>Alt+= / Alt+- / Alt+휠</b>: 1%% 미세 조절</li>"
-            "<li><b>Ctrl+0 / Ctrl+9 / Ctrl+1</b>: 폭 맞춤 / 쪽 맞춤 / 100%% (최대 3200%%)</li>"
+            "<li><b>Ctrl+= / Ctrl+- / Ctrl+휠</b>: 확대·축소 &nbsp;|&nbsp; <b>Alt+= / Alt+- / Alt+휠</b>: 1% 미세 조절</li>"
+            "<li><b>Ctrl+0 / Ctrl+9 / Ctrl+1</b>: 폭 맞춤 / 쪽 맞춤 / 100% (최대 3200%)</li>"
             "<li><b>Ctrl+Shift+2</b>: 두 장 보기 &nbsp;|&nbsp; <b>Ctrl+[ / Ctrl+]</b>: 보기 회전</li>"
             "<li><b>Ctrl+G</b>: 페이지 이동 &nbsp;|&nbsp; <b>Alt+← / Alt+→</b> (마우스 뒤로/앞으로): 보기 기록</li>"
             "<li><b>Ctrl+F / F3 / Shift+F3</b>: 문서 찾기 &nbsp;|&nbsp; <b>Ctrl+Shift+C</b>: 읽기 순서 복사</li>"
@@ -403,8 +404,8 @@ void MainWindow::showHelpDialog() {
             "</ul>"
             "<h3>View, Navigation, and Search</h3>"
             "<ul>"
-            "<li><b>Ctrl+= / Ctrl+- / Ctrl+Wheel</b>: Zoom &nbsp;|&nbsp; <b>Alt+= / Alt+- / Alt+Wheel</b>: 1%% step</li>"
-            "<li><b>Ctrl+0 / Ctrl+9 / Ctrl+1</b>: Fit width / Fit page / 100%% (up to 3200%%)</li>"
+            "<li><b>Ctrl+= / Ctrl+- / Ctrl+Wheel</b>: Zoom &nbsp;|&nbsp; <b>Alt+= / Alt+- / Alt+Wheel</b>: 1% step</li>"
+            "<li><b>Ctrl+0 / Ctrl+9 / Ctrl+1</b>: Fit width / Fit page / 100% (up to 3200%)</li>"
             "<li><b>Ctrl+Shift+2</b>: Two-page view &nbsp;|&nbsp; <b>Ctrl+[ / Ctrl+]</b>: Rotate view</li>"
             "<li><b>Ctrl+G</b>: Go to page &nbsp;|&nbsp; <b>Alt+Left / Alt+Right</b>: History navigation</li>"
             "<li><b>Ctrl+F / F3 / Shift+F3</b>: Find &nbsp;|&nbsp; <b>Ctrl+Shift+C</b>: Copy in reading order</li>"

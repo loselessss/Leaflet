@@ -211,13 +211,10 @@ void CaptionButton::paintEvent(QPaintEvent* event) {
         painter.drawLine(9, 0, 0, 9);
         break;
     case Kind::Restore: {
-        painter.drawRect(QRectF(2, 0, 7, 7));
-        const QString bgHex = captionParent_
-                                  ? captionParent_->property("captionBackground").toString()
-                                  : QString();
-        if (!bgHex.isEmpty()) {
-            painter.fillRect(QRectF(0, 2, 7, 7), QColor(bgHex));
-        }
+        painter.drawLine(QPointF(2, 2), QPointF(2, 0));
+        painter.drawLine(QPointF(2, 0), QPointF(9, 0));
+        painter.drawLine(QPointF(9, 0), QPointF(9, 7));
+        painter.drawLine(QPointF(9, 7), QPointF(7, 7));
         painter.drawRect(QRectF(0, 2, 7, 7));
         break;
     }
@@ -420,14 +417,15 @@ void WindowChrome::syncResizeHandles() {
     const bool visible = owner_->isVisible() && !owner_->isMaximized() && !owner_->isFullScreen();
     const int w = owner_->width();
     const int h = owner_->height();
-    constexpr int edge = 6;
+    constexpr int edge = 5;
+    constexpr int topEdge = 2;
     const QRect bounds[] = {
-        {edge, 0, std::max(0, w - 2 * edge), edge},
+        {edge, 0, std::max(0, w - 2 * edge), topEdge},
         {edge, h - edge, std::max(0, w - 2 * edge), edge},
-        {0, edge, edge, std::max(0, h - 2 * edge)},
-        {w - edge, edge, edge, std::max(0, h - 2 * edge)},
-        {0, 0, edge, edge},
-        {w - edge, 0, edge, edge},
+        {0, topEdge, edge, std::max(0, h - topEdge - edge)},
+        {w - edge, topEdge, edge, std::max(0, h - topEdge - edge)},
+        {0, 0, edge, topEdge},
+        {w - edge, 0, edge, topEdge},
         {0, h - edge, edge, edge},
         {w - edge, h - edge, edge, edge},
     };
