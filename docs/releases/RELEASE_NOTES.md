@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.44.1)
+
 ## 1.44.0 - 2026-12-29
 
 - Added a Chrome-style non-blocking **Session Restore** prompt banner on startup (asking before reopening previous tabs, distinguishing unexpected exits, and preserving a **Restore previous tabs on startup** option in **Preferences → Startup & Language**).
