@@ -2,6 +2,7 @@
 
 ## Unreleased (1.43.3)
 
+- Added **Share...** to the File menu and Reader command bar using the native Windows Share dialog (with an unsaved-annotation prompt and clipboard fallback if Windows Share is unavailable).
 - Added author contact email (`loseless@naver.com`) and repository link to the About Leaflet and Open-source licenses dialogs.
 - Replaced the truncated search thumbnail filter label with a matching 16px icon-only toggle button.
 - Improved worker pool load balancing with idle round-robin assignment, wake-all signaling, active-worker EcoQoS propagation, and full `RasterWorkerPool` concurrency in power-saver mode (relying on Windows EcoQoS instead of throttling worker count); updated `leaflet-gpu-scene-worker` to rotate idle pool threads and report actual executing worker indices under `GPU Scene Worker` / `GPU Scene Worker #N`, separate from `CPU Worker #N`.

@@ -377,6 +377,19 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         head.lineTo(19.8, 4.2);
         head.lineTo(19.8, 9.5);
         painter->drawPath(head);
+    } else if (name == QLatin1String("share")) {
+        QPainterPath tray(QPointF(4.4, 12.6));
+        tray.lineTo(4.4, 17.6);
+        tray.quadTo(4.4, 19.2, 6.0, 19.2);
+        tray.lineTo(18.0, 19.2);
+        tray.quadTo(19.6, 19.2, 19.6, 17.6);
+        tray.lineTo(19.6, 12.6);
+        painter->drawPath(tray);
+        line(12.0, 14.5, 12.0, 4.4);
+        QPainterPath head(QPointF(8.2, 8.2));
+        head.lineTo(12.0, 4.4);
+        head.lineTo(15.8, 8.2);
+        painter->drawPath(head);
     } else if (name == QLatin1String("pages")) {
         painter->setBrush(softFill);
         painter->drawRoundedRect(QRectF(4.2, 6.8, 11.6, 13.4), 1.6, 1.6);

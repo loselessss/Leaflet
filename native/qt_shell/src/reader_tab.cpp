@@ -15,6 +15,7 @@
 #include "raster_pool.h"
 #include "scene_service.h"
 #include "window_chrome.h"
+#include "windows_save_dialog.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -2339,11 +2340,48 @@ bool ReaderTab::saveReaderAnnotations() {
 }
 
 bool ReaderTab::saveReaderAnnotationsAs() {
-    if (annotWorkingPdf_.isEmpty()) return false;
-    const QString dest = QFileDialog::getSaveFileName(
-        this, trKo("주석 사본을 다른 이름으로 저장"), displayPath_, QStringLiteral("PDF (*.pdf)"));
-    if (dest.isEmpty()) return false;
-    QFile src(annotWorkingPdf_);
+    const bool hasAnnotWorking = !annotWorkingPdf_.isEmpty() && QFileInfo::exists(annotWorkingPdf_);
+    QString srcPath;
+    if (hasAnnotWorking) {
+        srcPath = annotWorkingPdf_;
+    } else if (!displayPath_.isEmpty() && QFileInfo::exists(displayPath_)) {
+        srcPath = displayPath_;
+    } else {
+        srcPath = renderPdfPath_;
+    }
+    if (srcPath.isEmpty() || !QFileInfo::exists(srcPath)) return false;
+    const SaveAsDialogResult res = showWindowsSavePdfDialog(
+        this,
+        hasAnnotWorking ? trKo("주석 사본을 다른 이름으로 저장") : trKo("다른 이름으로 저장"),
+        displayPath_.isEmpty() ? srcPath : displayPath_,
+        true);
+    if (!res.accepted || res.filePath.isEmpty()) return false;
+    QString dest = res.filePath;
+    if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
+        dest += QStringLiteral(".pdf");
+    }
+    if (res.options.hasAnyOption()) {
+        const QString basePath = displayPath_.isEmpty() ? srcPath : displayPath_;
+        if (!applySavePdfOptionsWithWorker(this, srcPath, dest, QJsonArray{}, basePath, res.options)) {
+            return false;
+        }
+        emit canvas_->statusMessage(
+            (hasAnnotWorking ? trKo("주석 사본을 저장했습니다: %1")
+                             : trKo("다른 이름으로 저장했습니다: %1"))
+                .arg(QFileInfo(dest).fileName()));
+        return true;
+    }
+    auto normPath = [](const QString& p) {
+        return QDir::cleanPath(QFileInfo(p).absoluteFilePath());
+    };
+    const QString normDest = normPath(dest);
+    const QString normSrc = normPath(srcPath);
+    if (!hasAnnotWorking && normDest.compare(normSrc, Qt::CaseInsensitive) == 0) {
+        emit canvas_->statusMessage(
+            trKo("다른 이름으로 저장했습니다: %1").arg(QFileInfo(dest).fileName()));
+        return true;
+    }
+    QFile src(srcPath);
     QSaveFile dst(dest);
     if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly)) {
         QMessageBox::warning(this, trKo("저장 실패"), trKo("대상 파일을 열 수 없습니다."));
@@ -2352,15 +2390,26 @@ bool ReaderTab::saveReaderAnnotationsAs() {
     while (!src.atEnd()) {
         const QByteArray chunk = src.read(1048576);
         if (chunk.isEmpty() || dst.write(chunk) != chunk.size()) {
+            src.close();
             QMessageBox::warning(this, trKo("저장 실패"), dst.errorString());
             return false;
         }
     }
+    src.close();
     if (!dst.commit()) {
         QMessageBox::warning(this, trKo("저장 실패"), dst.errorString());
         return false;
     }
-    emit canvas_->statusMessage(trKo("주석 사본을 저장했습니다: %1").arg(QFileInfo(dest).fileName()));
+    if (hasAnnotWorking && !displayPath_.isEmpty() &&
+        normDest.compare(normPath(displayPath_), Qt::CaseInsensitive) == 0) {
+        annotSavedCursor_ = annotCursor_;
+        if (annotManager_) annotManager_->syncExternalState();
+        emit tabUpdated();
+    }
+    emit canvas_->statusMessage(
+        (hasAnnotWorking ? trKo("주석 사본을 저장했습니다: %1")
+                         : trKo("다른 이름으로 저장했습니다: %1"))
+            .arg(QFileInfo(dest).fileName()));
     return true;
 }
 
@@ -2570,28 +2619,38 @@ void ReaderTab::exportHancomPdf() {
     if (!isHwpx_ || renderPdfPath_.isEmpty() || !QFileInfo::exists(renderPdfPath_)) return;
     const QFileInfo fi(displayPath_);
     const QString suggested = fi.dir().filePath(fi.completeBaseName() + QStringLiteral(".pdf"));
-    QString dest = QFileDialog::getSaveFileName(
-        this, trKo("PDF로 내보내기"), suggested, trKo("PDF 파일 (*.pdf)"));
-    if (dest.isEmpty()) return;
+    const SaveAsDialogResult res = showWindowsSavePdfDialog(
+        this, trKo("다른 이름으로 저장"), suggested, true);
+    if (!res.accepted || res.filePath.isEmpty()) return;
+    QString dest = res.filePath;
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
+    if (res.options.hasAnyOption()) {
+        if (!applySavePdfOptionsWithWorker(this, renderPdfPath_, dest, QJsonArray{}, suggested, res.options)) {
+            return;
+        }
+        emit canvas_->statusMessage(trKo("다른 이름으로 저장했습니다: %1").arg(QFileInfo(dest).fileName()));
+        return;
+    }
     QFile src(renderPdfPath_);
     QSaveFile dst(dest);
     if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly)) {
-        QMessageBox::warning(this, trKo("PDF로 내보내기"), trKo("파일을 저장할 수 없습니다."));
+        QMessageBox::warning(this, trKo("다른 이름으로 저장"), trKo("파일을 저장할 수 없습니다."));
         return;
     }
     while (!src.atEnd()) {
         const QByteArray chunk = src.read(1048576);
         if (chunk.isEmpty() || dst.write(chunk) != chunk.size()) {
-            QMessageBox::warning(this, trKo("PDF로 내보내기"), trKo("복사 중 오류가 발생했습니다."));
+            src.close();
+            QMessageBox::warning(this, trKo("다른 이름으로 저장"), trKo("복사 중 오류가 발생했습니다."));
             return;
         }
     }
+    src.close();
     if (!dst.commit()) {
-        QMessageBox::warning(this, trKo("PDF로 내보내기"), dst.errorString());
+        QMessageBox::warning(this, trKo("다른 이름으로 저장"), dst.errorString());
         return;
     }
-    emit canvas_->statusMessage(trKo("PDF로 내보냈습니다: %1").arg(QFileInfo(dest).fileName()));
+    emit canvas_->statusMessage(trKo("다른 이름으로 저장했습니다: %1").arg(QFileInfo(dest).fileName()));
 }
 
 void ReaderTab::reloadFromDiskPreservingView() {

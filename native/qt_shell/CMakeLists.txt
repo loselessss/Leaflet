@@ -64,6 +64,10 @@ add_executable(leaflet-qt WIN32
     src/updater.cpp
     src/window_chrome.h
     src/window_chrome.cpp
+    src/windows_save_dialog.h
+    src/windows_save_dialog.cpp
+    src/windows_share.h
+    src/windows_share.cpp
     src/home_page.h
     src/home_page.cpp
     src/dx12_canvas.h
@@ -93,6 +97,9 @@ target_link_libraries(leaflet-qt PRIVATE
     kernel32
     advapi32
     dwmapi
+    runtimeobject
+    ole32
+    uuid
 )
 
 if(MSVC)

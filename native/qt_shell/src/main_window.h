@@ -122,6 +122,7 @@ private:
     void togglePresentationMode();
     void revealInExplorer(const QString& path);
     void printCurrentDocument();
+    void shareCurrentDocument();
     void openEditor(const QString& pdfPath = QString());
     void closeTabEditor(ReaderTab* tab);
     void showPreferencesDialog();
@@ -194,12 +195,10 @@ private:
 
     QAction* reopenTabAct_ = nullptr;
     QAction* openAct_ = nullptr;
-    QAction* newTabAct_ = nullptr;
     QAction* newWindowAct_ = nullptr;
     QAction* printAct_ = nullptr;
+    QAction* shareAct_ = nullptr;
     QAction* openEditorAct_ = nullptr;
-    QAction* savePdfAAct_ = nullptr;
-    QAction* exportPdfAct_ = nullptr;
     QAction* homeAct_ = nullptr;
     QAction* openLocationAct_ = nullptr;
     QAction* preferencesAct_ = nullptr;
@@ -215,7 +214,6 @@ private:
     QAction* annotRedoAct_ = nullptr;
     QAction* annotSaveAct_ = nullptr;
     QAction* annotSaveAsAct_ = nullptr;
-    QAction* annotSidecarAct_ = nullptr;
     QAction* signStampAct_ = nullptr;
     QAction* formHighlightAct_ = nullptr;
     QAction* annotManagerAct_ = nullptr;
@@ -247,7 +245,6 @@ private:
     QAction* compressPdfAct_ = nullptr;
     QAction* pdfToImagesAct_ = nullptr;
     QAction* imagesToPdfAct_ = nullptr;
-    QAction* saveOptionsAct_ = nullptr;
 
     QActionGroup* tabBadgeGroup_ = nullptr;
     QAction* badgeColorDeviceAct_ = nullptr;

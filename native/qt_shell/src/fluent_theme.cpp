@@ -123,6 +123,12 @@ QLineEdit:focus, QSpinBox:focus {
     border-color: #0f6cbd;
 }
 
+QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {
+    background: #f5f5f5;
+    border-color: #e5e5e5;
+    color: #a0a0a0;
+}
+
 QLineEdit QToolButton {
     min-width: 0;
     max-width: 16777215px;
@@ -542,6 +548,40 @@ QWidget#statusZoomBox QToolButton:disabled {
     color: #a0a0a0;
 }
 
+QWidget[stepperBox="true"] QSpinBox {
+    padding: 0 4px;
+}
+
+QWidget[stepperBox="true"] QToolButton {
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 28px;
+    max-height: 28px;
+    background: #ffffff;
+    border: 1px solid #d5d5d5;
+    border-radius: 5px;
+    color: #242424;
+    padding: 0;
+    margin: 0;
+}
+
+QWidget[stepperBox="true"] QToolButton:hover {
+    background: #edf3fb;
+    border-color: #8ab4e8;
+    color: #0f6cbd;
+}
+
+QWidget[stepperBox="true"] QToolButton:pressed {
+    background: #dbe8f7;
+    border-color: #0f6cbd;
+}
+
+QWidget[stepperBox="true"] QToolButton:disabled {
+    background: #f3f3f3;
+    border-color: #e0e0e0;
+    color: #a0a0a0;
+}
+
 QSplitter::handle {
     background: #e5e5e5;
 }
@@ -695,6 +735,12 @@ QLineEdit:hover, QSpinBox:hover {
 
 QLineEdit:focus, QSpinBox:focus {
     border-color: #60b4ff;
+}
+
+QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {
+    background: #262626;
+    border-color: #383838;
+    color: #777777;
 }
 
 QLineEdit QToolButton {
@@ -1125,6 +1171,40 @@ QWidget#statusZoomBox QToolButton:pressed {
 }
 
 QWidget#statusZoomBox QToolButton:disabled {
+    background: #262626;
+    border-color: #3a3a3a;
+    color: #6b6b6b;
+}
+
+QWidget[stepperBox="true"] QSpinBox {
+    padding: 0 4px;
+}
+
+QWidget[stepperBox="true"] QToolButton {
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 28px;
+    max-height: 28px;
+    background: #2d2d2d;
+    border: 1px solid #4a4a4a;
+    border-radius: 5px;
+    color: #f0f0f0;
+    padding: 0;
+    margin: 0;
+}
+
+QWidget[stepperBox="true"] QToolButton:hover {
+    background: #3a3a3a;
+    border-color: #6ea8fe;
+    color: #9ec5fe;
+}
+
+QWidget[stepperBox="true"] QToolButton:pressed {
+    background: #464646;
+    border-color: #0f6cbd;
+}
+
+QWidget[stepperBox="true"] QToolButton:disabled {
     background: #262626;
     border-color: #3a3a3a;
     color: #6b6b6b;

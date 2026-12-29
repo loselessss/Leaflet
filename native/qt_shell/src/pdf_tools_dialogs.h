@@ -1,6 +1,7 @@
 #pragma once
 #include "i18n.h"
 #include "pdf_bridge.h"
+#include "windows_save_dialog.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -509,6 +510,42 @@ inline QString showSavePdfADialog(
     return dest;
 }
 
+inline bool applySavePdfOptionsWithWorker(
+    QWidget* parent,
+    const QString& sourcePdfPath,
+    const QString& dest,
+    const QJsonArray& ops,
+    const QString& basePath,
+    const SavePdfOptions& opts) {
+    if (isSameFilePath(dest, sourcePdfPath) || isSameFilePath(dest, basePath)) {
+        QMessageBox::warning(parent, trKo("옵션 저장"), trKo("원본과 다른 파일을 선택하세요."));
+        return false;
+    }
+    const QFileInfo fi(basePath.isEmpty() ? sourcePdfPath : basePath);
+    QJsonObject req{
+        {QStringLiteral("source"), sourcePdfPath},
+        {QStringLiteral("output"), dest},
+        {QStringLiteral("operations"), ops},
+        {QStringLiteral("remove_metadata"), opts.removeMetadata},
+        {QStringLiteral("remove_editing_data"), opts.removeEditingData},
+        {QStringLiteral("illustrator_compatible"), opts.illustratorCompatible},
+    };
+    if (opts.savePdfA) {
+        req.insert(QStringLiteral("save_pdfa"), true);
+        req.insert(QStringLiteral("title_hint"), fi.completeBaseName());
+    }
+    if (opts.rasterize) {
+        req.insert(QStringLiteral("rasterize_dpi"), opts.rasterizeDpi);
+    }
+    QJsonObject reply;
+    QString err;
+    if (!runEditorWorkerSync(parent, req, &reply, &err, 180000)) {
+        QMessageBox::warning(parent, trKo("옵션 저장"), err);
+        return false;
+    }
+    return true;
+}
+
 inline QString showSaveOptionsDialog(
     QWidget* parent,
     const QString& sourcePdfPath,
@@ -525,13 +562,21 @@ inline QString showSaveOptionsDialog(
     auto* rmAi = new QCheckBox(trKo("Illustrator 편집 사본 분리 (수정한 PDF 내용 기준)"), &dialog);
     auto* pdfaCheck = new QCheckBox(trKo("PDF/A-2b 보존 표준으로 저장 (장기 보관용)"), &dialog);
     auto* rasterCheck = new QCheckBox(trKo("이미지 PDF로 저장 (텍스트·객체 수정 불가)"), &dialog);
-    auto* dpiCombo = new QComboBox(&dialog);
+    auto* dpiRowWidget = new QWidget(&dialog);
+    dpiRowWidget->setToolTip(trKo("이미지 PDF로 저장을 선택하면 해상도를 설정할 수 있습니다."));
+    auto* dpiRow = new QHBoxLayout(dpiRowWidget);
+    dpiRow->setContentsMargins(24, 0, 0, 0);
+    dpiRow->setSpacing(8);
+    auto* dpiLabel = new QLabel(trKo("이미지 해상도"), dpiRowWidget);
+    auto* dpiCombo = new QComboBox(dpiRowWidget);
     dpiCombo->addItem(QStringLiteral("150 DPI"), 150);
     dpiCombo->addItem(trKo("200 DPI (권장)"), 200);
     dpiCombo->addItem(trKo("300 DPI (고화질)"), 300);
     dpiCombo->setCurrentIndex(1);
-    dpiCombo->setEnabled(false);
-    QObject::connect(rasterCheck, &QCheckBox::toggled, dpiCombo, &QComboBox::setEnabled);
+    dpiRow->addWidget(dpiLabel);
+    dpiRow->addWidget(dpiCombo, 1);
+    dpiRowWidget->setEnabled(false);
+    QObject::connect(rasterCheck, &QCheckBox::toggled, dpiRowWidget, &QWidget::setEnabled);
 
     layout->addWidget(rmMeta);
     layout->addWidget(rmEdit);
@@ -539,9 +584,7 @@ inline QString showSaveOptionsDialog(
     layout->addSpacing(6);
     layout->addWidget(pdfaCheck);
     layout->addWidget(rasterCheck);
-    auto* dpiRow = new QFormLayout();
-    dpiRow->addRow(trKo("이미지 해상도"), dpiCombo);
-    layout->addLayout(dpiRow);
+    layout->addWidget(dpiRowWidget);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(trKo("다른 이름으로 저장..."));

@@ -320,11 +320,6 @@ void MainWindow::showPreferencesDialog() {
         if (!embeddedMode_) settings_.setSilentInstallEnabled(silentCheck->isChecked());
     }
     applyRenderCacheSetting(renderCacheCombo->currentData().toInt());
-    if (annotSidecarAct_) {
-        annotSidecarAct_->blockSignals(true);
-        annotSidecarAct_->setChecked(sidecarCheck->isChecked());
-        annotSidecarAct_->blockSignals(false);
-    }
     for (int i = 0; i < tabs_->count(); ++i) {
         if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
             tab->setAnnotationSidecarMode(sidecarCheck->isChecked());
@@ -380,7 +375,8 @@ void MainWindow::showHelpDialog() {
             "<h3>양식(AcroForm) · 서명/도장 · 주석</h3>"
             "<ul>"
             "<li><b>양식 입력</b>: 입력 가능한 PDF 양식 필드를 클릭해 바로 입력(한글·여러 줄·체크박스·라디오·드롭다운·목록)하고 저장</li>"
-            "<li><b>Ctrl+Shift+S</b>: 서명/도장 삽입 (펜 그리기, 이미지 배경 자동 투명화, 보관함, 실시간 미리보기 배치)</li>"
+            "<li><b>Ctrl+Alt+S</b>: 서명/도장 삽입 (펜 그리기, 이미지 배경 자동 투명화, 보관함, 실시간 미리보기 배치)</li>"
+            "<li><b>Ctrl+Shift+S</b>: 다른 이름으로 저장 (저장 옵션 포함)</li>"
             "<li><b>Ctrl+H / Ctrl+M / Ctrl+Shift+M</b>: 하이라이트 / 메모 추가 / 주석 관리</li>"
             "<li><b>Ctrl+Z / Ctrl+Y</b>: 리더 주석 및 편집기 작업 실행 취소 / 다시 실행 (저장 전 원본 미변경)</li>"
             "</ul>"
@@ -417,7 +413,8 @@ void MainWindow::showHelpDialog() {
             "<h3>Forms (AcroForm), Signatures, and Annotations</h3>"
             "<ul>"
             "<li>Click form fields directly to fill Korean/multiline text, checkboxes, radios, combo and list boxes.</li>"
-            "<li><b>Ctrl+Shift+S</b>: Insert signature/stamp (pen pad, white-bg removal, saved library, live preview)</li>"
+            "<li><b>Ctrl+Alt+S</b>: Insert signature/stamp (pen pad, white-bg removal, saved library, live preview)</li>"
+            "<li><b>Ctrl+Shift+S</b>: Save As (with Save Options)</li>"
             "<li><b>Ctrl+H / Ctrl+M / Ctrl+Shift+M</b>: Highlight / Add note / Annotation Manager</li>"
             "<li><b>Ctrl+Z / Ctrl+Y</b>: Undo / Redo reader annotations (non-destructive until saved)</li>"
             "</ul>"

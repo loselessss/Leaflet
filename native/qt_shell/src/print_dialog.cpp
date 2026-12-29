@@ -16,6 +16,7 @@
 #include "scene_service.h"
 #include "window_chrome.h"
 
+#include <QAbstractSpinBox>
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
@@ -159,8 +160,8 @@ void MainWindow::printCurrentDocument() {
     auto* layout = new QHBoxLayout(&dlg);
     auto* controls = new QFrame(&dlg);
     controls->setObjectName(QStringLiteral("printSettingsCard"));
-    controls->setMinimumWidth(270);
-    controls->setMaximumWidth(340);
+    controls->setMinimumWidth(320);
+    controls->setMaximumWidth(395);
     auto* side = new QVBoxLayout(controls);
     side->setContentsMargins(18, 18, 18, 18);
     side->setSpacing(12);
@@ -211,18 +212,52 @@ void MainWindow::printCurrentDocument() {
     modeCombo->addItem(trKo("지정한 페이지"), QStringLiteral("range"));
     form->addRow(trKo("인쇄 범위:"), modeCombo);
 
+    auto makeStepper = [](QSpinBox* spin, QWidget* host, int spinWidth,
+                          const QString& decTip, const QString& incTip) {
+        spin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        spin->setAlignment(Qt::AlignCenter);
+        spin->setFixedWidth(spinWidth);
+        auto* box = new QWidget(host);
+        box->setProperty("stepperBox", true);
+        auto* row = new QHBoxLayout(box);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(2);
+        auto* minusBtn = new QToolButton(box);
+        minusBtn->setIcon(fluentIcon(QStringLiteral("minus"), QColor(), 12));
+        minusBtn->setIconSize(QSize(12, 12));
+        minusBtn->setAutoRepeat(true);
+        minusBtn->setFixedSize(28, 28);
+        minusBtn->setCursor(Qt::PointingHandCursor);
+        minusBtn->setToolTip(decTip);
+        auto* plusBtn = new QToolButton(box);
+        plusBtn->setIcon(fluentIcon(QStringLiteral("plus"), QColor(), 12));
+        plusBtn->setIconSize(QSize(12, 12));
+        plusBtn->setAutoRepeat(true);
+        plusBtn->setFixedSize(28, 28);
+        plusBtn->setCursor(Qt::PointingHandCursor);
+        plusBtn->setToolTip(incTip);
+        QObject::connect(minusBtn, &QToolButton::clicked, spin, &QSpinBox::stepDown);
+        QObject::connect(plusBtn, &QToolButton::clicked, spin, &QSpinBox::stepUp);
+        row->addWidget(minusBtn);
+        row->addWidget(spin);
+        row->addWidget(plusBtn);
+        return box;
+    };
+
     auto* rangeBox = new QWidget(controls);
     auto* rangeLayout = new QHBoxLayout(rangeBox);
     rangeLayout->setContentsMargins(0, 0, 0, 0);
+    rangeLayout->setSpacing(6);
     auto* fromSpin = new QSpinBox(rangeBox);
     auto* toSpin = new QSpinBox(rangeBox);
     fromSpin->setRange(1, pageCount);
     toSpin->setRange(1, pageCount);
     fromSpin->setValue(1);
     toSpin->setValue(pageCount);
-    rangeLayout->addWidget(fromSpin);
+    rangeLayout->addWidget(makeStepper(fromSpin, rangeBox, 44, trKo("감소"), trKo("증가")));
     rangeLayout->addWidget(new QLabel(QStringLiteral("–"), rangeBox));
-    rangeLayout->addWidget(toSpin);
+    rangeLayout->addWidget(makeStepper(toSpin, rangeBox, 44, trKo("감소"), trKo("증가")));
+    rangeLayout->addStretch(1);
     form->addRow(trKo("쪽 지정:"), rangeBox);
 
     auto* reverseCheck = new QCheckBox(trKo("역순 인쇄"), controls);
@@ -242,10 +277,15 @@ void MainWindow::printCurrentDocument() {
     duplexCombo->setCurrentIndex(std::max(0, duplexIdx));
     form->addRow(trKo("인쇄 방식:"), duplexCombo);
 
-    auto* copiesSpin = new QSpinBox(controls);
+    auto* copiesBox = new QWidget(controls);
+    auto* copiesLayout = new QHBoxLayout(copiesBox);
+    copiesLayout->setContentsMargins(0, 0, 0, 0);
+    auto* copiesSpin = new QSpinBox(copiesBox);
     copiesSpin->setRange(1, 999);
     copiesSpin->setValue(1);
-    form->addRow(trKo("매수:"), copiesSpin);
+    copiesLayout->addWidget(makeStepper(copiesSpin, copiesBox, 56, trKo("감소"), trKo("증가")));
+    copiesLayout->addStretch(1);
+    form->addRow(trKo("매수:"), copiesBox);
     side->addLayout(form);
     side->addStretch(1);
 

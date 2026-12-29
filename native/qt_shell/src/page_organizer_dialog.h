@@ -47,6 +47,19 @@
 #include <functional>
 #include <memory>
 
+inline bool isOrganizerImageFile(const QString& path) {
+    static const QStringList kExts = {
+        QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
+        QStringLiteral("bmp"), QStringLiteral("tif"), QStringLiteral("tiff"),
+        QStringLiteral("webp"), QStringLiteral("gif"),
+    };
+    return kExts.contains(QFileInfo(path).suffix().toLower());
+}
+
+inline bool isOrganizerInsertableFile(const QString& path) {
+    return path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) || isOrganizerImageFile(path);
+}
+
 inline QIcon organizerReverseIcon(const QColor& color, int size = 18) {
     QPixmap pm(size * 2, size * 2);
     pm.fill(Qt::transparent);
@@ -132,7 +145,7 @@ protected:
     }
 
     void dragEnterEvent(QDragEnterEvent* event) override {
-        if (!extractPdfPaths(event->mimeData()).isEmpty()) {
+        if (!extractInsertablePaths(event->mimeData()).isEmpty()) {
             event->acceptProposedAction();
             return;
         }
@@ -144,7 +157,7 @@ protected:
     }
 
     void dragMoveEvent(QDragMoveEvent* event) override {
-        if (!extractPdfPaths(event->mimeData()).isEmpty() || event->source() == this) {
+        if (!extractInsertablePaths(event->mimeData()).isEmpty() || event->source() == this) {
             dropInsertAt_ = insertionIndexAt(event->position().toPoint());
             viewport()->update();
             event->acceptProposedAction();
@@ -161,7 +174,7 @@ protected:
     }
 
     void dropEvent(QDropEvent* event) override {
-        const QStringList paths = extractPdfPaths(event->mimeData());
+        const QStringList paths = extractInsertablePaths(event->mimeData());
         if (!paths.isEmpty()) {
             const int at = insertionIndexAt(event->position().toPoint());
             dropInsertAt_ = -1;
@@ -223,13 +236,13 @@ protected:
     }
 
 private:
-    static QStringList extractPdfPaths(const QMimeData* mime) {
+    static QStringList extractInsertablePaths(const QMimeData* mime) {
         QStringList out;
         if (!mime || !mime->hasUrls()) return out;
         for (const QUrl& url : mime->urls()) {
             if (!url.isLocalFile()) continue;
             const QString local = url.toLocalFile();
-            if (local.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) && QFileInfo::exists(local)) {
+            if (isOrganizerInsertableFile(local) && QFileInfo::exists(local)) {
                 out.append(local);
             }
         }
@@ -342,7 +355,8 @@ inline bool showPageOrganizerDialog(
     int initialPageCount,
     bool darkTheme = false,
     const std::function<void()>& onSavedInPlace = nullptr,
-    const QString& displayFileName = QString()) {
+    const QString& displayFileName = QString(),
+    bool inPlaceFileSave = true) {
     if (pdfPath.isEmpty() || initialPageCount <= 0) return false;
 
     const QString docFileName = displayFileName.isEmpty() ? QFileInfo(pdfPath).fileName() : displayFileName;
@@ -494,10 +508,15 @@ inline bool showPageOrganizerDialog(
     auto* rotLeftBtn = makeNamedBtn(QStringLiteral("rotate_ccw"), trKo("왼쪽 회전"), trKo("선택한 페이지를 반시계 방향으로 90° 회전"));
     auto* rotRightBtn = makeNamedBtn(QStringLiteral("rotate_cw"), trKo("오른쪽 회전"), trKo("선택한 페이지를 시계 방향으로 90° 회전"));
     addSep();
-    auto* blankBtn = makeNamedBtn(QStringLiteral("plus"), trKo("빈 페이지"), trKo("선택한 페이지 뒤에 빈 페이지 추가"));
+    auto* addPageBtn = makeNamedBtn(QStringLiteral("plus"), trKo("페이지 추가"), trKo("파일(PDF / 이미지) 또는 빈 페이지 추가"));
+    addPageBtn->setPopupMode(QToolButton::InstantPopup);
+    auto* addPageMenu = new QMenu(addPageBtn);
+    auto* addFromFileAct = addPageMenu->addAction(fluentIcon(QStringLiteral("open"), iconColor, 16), trKo("파일에서 추가 (PDF / 이미지)..."));
+    auto* addBlankAct = addPageMenu->addAction(fluentIcon(QStringLiteral("plus"), iconColor, 16), trKo("빈 페이지 추가"));
+    addPageBtn->setMenu(addPageMenu);
     auto* dupBtn = makeNamedBtn(QStringLiteral("pages"), trKo("선택 복제"), trKo("선택한 페이지를 바로 뒤에 복제 (Ctrl+D)"));
     auto* reverseBtn = makeBtn(organizerReverseIcon(iconColor, 18), trKo("순서 뒤집기"), trKo("2쪽 이상 선택 시 선택 영역만, 아니면 전체 순서를 뒤집기"));
-    auto* insertBtn = makeNamedBtn(QStringLiteral("open"), trKo("PDF 삽입(병합)..."), trKo("다른 PDF 파일 하나 또는 여러 개를 순서대로 삽입하여 병합"));
+    auto* insertBtn = makeNamedBtn(QStringLiteral("open"), trKo("파일 삽입 (PDF / 이미지)..."), trKo("다른 PDF 또는 이미지 파일을 순서대로 삽입"));
     auto* extractBtn = makeNamedBtn(QStringLiteral("download"), trKo("선택 추출..."), trKo("선택한 페이지들을 새 PDF 파일로 저장"));
     auto* splitBtn = makeNamedBtn(QStringLiteral("copy"), trKo("범위 분할..."), trKo("페이지 범위를 지정해 여러 PDF 파일로 분할"));
     auto* deleteBtn = makeNamedBtn(QStringLiteral("delete"), trKo("삭제"), trKo("선택한 페이지 삭제 (Delete)"));
@@ -542,14 +561,13 @@ inline bool showPageOrganizerDialog(
     footerLayout->setSpacing(8);
     auto* dirtyLbl = new QLabel(footer);
     dirtyLbl->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(textSub));
-    auto* saveAsBtn = new QPushButton(trKo("다른 이름으로 저장..."), footer);
     auto* cancelBtn = new QPushButton(trKo("취소"), footer);
-    auto* applyBtn = new QPushButton(trKo("저장 (적용)"), footer);
+    auto* applyBtn = new QPushButton(
+        inPlaceFileSave ? trKo("저장 (적용)") : trKo("적용"), footer);
     applyBtn->setProperty("accent", true);
     applyBtn->setDefault(true);
     footerLayout->addWidget(dirtyLbl);
     footerLayout->addStretch(1);
-    footerLayout->addWidget(saveAsBtn);
     footerLayout->addWidget(cancelBtn);
     footerLayout->addWidget(applyBtn);
     rootLayout->addWidget(footer);
@@ -580,7 +598,7 @@ inline bool showPageOrganizerDialog(
         const QString selText = sel > 0
                                     ? trKo(" · %1쪽 선택됨").arg(sel)
                                     : QString();
-        subtitleLbl->setText(trKo("%1 · 총 %2쪽%3 · 드래그로 순서 변경 · 외부 PDF 끌어 놓아 삽입")
+        subtitleLbl->setText(trKo("%1 · 총 %2쪽%3 · 드래그로 순서 변경 · 외부 PDF·이미지 끌어 놓아 삽입")
                                  .arg(docFileName)
                                  .arg(currentPageCount)
                                  .arg(selText));
@@ -675,7 +693,42 @@ inline bool showPageOrganizerDialog(
 
     auto doInsertFilesAt = [&](const QStringList& files, int insertAt) {
         int at = qBound(0, insertAt, currentPageCount);
+        auto flushImageBatch = [&](QStringList& imgBatch) -> bool {
+            if (imgBatch.isEmpty()) return true;
+            QJsonArray imgArr;
+            for (const QString& imgPath : imgBatch) imgArr.append(imgPath);
+            imgBatch.clear();
+            const QString tmpImgPdf = tmp.filePath(QStringLiteral("ins_img_%1.pdf").arg(++revision));
+            QJsonObject imgReply;
+            QString imgErr;
+            if (!runEditorWorkerSync(&dialog, QJsonObject{
+                    {QStringLiteral("tool"), QStringLiteral("images_to_pdf")},
+                    {QStringLiteral("files"), imgArr},
+                    {QStringLiteral("output"), tmpImgPdf},
+                }, &imgReply, &imgErr)) {
+                QMessageBox::warning(&dialog, trKo("페이지 구성기"), imgErr);
+                return false;
+            }
+            const int before = currentPageCount;
+            QJsonArray next = prefixOps(cursor);
+            next.append(QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("insert_pdf")},
+                {QStringLiteral("at"), at},
+                {QStringLiteral("file"), tmpImgPdf},
+            });
+            if (!applyOps(next, true)) return false;
+            const int added = currentPageCount - before;
+            if (added > 0) at += added;
+            return true;
+        };
+
+        QStringList pendingImages;
         for (const QString& file : files) {
+            if (isOrganizerImageFile(file)) {
+                pendingImages.append(file);
+                continue;
+            }
+            if (!flushImageBatch(pendingImages)) return;
             const QString copy = tmp.filePath(QStringLiteral("ins_%1.pdf").arg(++revision));
             if (!QFile::copy(file, copy)) continue;
             PdfBridge::instance().propagatePassword(file, copy);
@@ -693,6 +746,7 @@ inline bool showPageOrganizerDialog(
             const int added = currentPageCount - before;
             if (added > 0) at += added;
         }
+        flushImageBatch(pendingImages);
     };
 
     auto doRotate = [&](int deg) {
@@ -758,7 +812,10 @@ inline bool showPageOrganizerDialog(
 
     auto doInsertDialog = [&]() {
         const QStringList files = QFileDialog::getOpenFileNames(
-            &dialog, trKo("삽입(병합)할 PDF 선택"), QString(), trKo("PDF 파일 (*.pdf)"));
+            &dialog,
+            trKo("추가할 파일 선택 (PDF / 이미지)"),
+            QString(),
+            trKo("PDF 및 이미지 (*.pdf *.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif);;PDF 파일 (*.pdf);;이미지 파일 (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif)"));
         if (files.isEmpty()) return;
         const auto pages = selectedPages();
         const int at = pages.isEmpty() ? currentPageCount : (pages.last() + 1);
@@ -861,8 +918,8 @@ inline bool showPageOrganizerDialog(
         aDup->setEnabled(hasSel);
         auto* aRev = menu.addAction(organizerReverseIcon(iconColor, 16), trKo("순서 뒤집기"));
         aRev->setEnabled(currentPageCount >= 2);
-        auto* aBlank = menu.addAction(fluentIcon(QStringLiteral("plus"), iconColor, 16), trKo("빈 페이지"));
-        auto* aIns = menu.addAction(fluentIcon(QStringLiteral("open"), iconColor, 16), trKo("PDF 삽입(병합)..."));
+        auto* aBlank = menu.addAction(fluentIcon(QStringLiteral("plus"), iconColor, 16), trKo("빈 페이지 추가"));
+        auto* aIns = menu.addAction(fluentIcon(QStringLiteral("open"), iconColor, 16), trKo("파일에서 추가 (PDF / 이미지)..."));
         auto* aExt = menu.addAction(fluentIcon(QStringLiteral("download"), iconColor, 16), trKo("선택 추출..."));
         aExt->setEnabled(hasSel);
         menu.addSeparator();
@@ -898,7 +955,8 @@ inline bool showPageOrganizerDialog(
 
     QObject::connect(rotLeftBtn, &QToolButton::clicked, &dialog, [&]() { doRotate(-90); });
     QObject::connect(rotRightBtn, &QToolButton::clicked, &dialog, [&]() { doRotate(90); });
-    QObject::connect(blankBtn, &QToolButton::clicked, &dialog, doBlank);
+    QObject::connect(addFromFileAct, &QAction::triggered, &dialog, doInsertDialog);
+    QObject::connect(addBlankAct, &QAction::triggered, &dialog, doBlank);
     QObject::connect(dupBtn, &QToolButton::clicked, &dialog, doDuplicate);
     QObject::connect(reverseBtn, &QToolButton::clicked, &dialog, doReverse);
     QObject::connect(insertBtn, &QToolButton::clicked, &dialog, doInsertDialog);
@@ -946,26 +1004,6 @@ inline bool showPageOrganizerDialog(
     addShortcut(QKeySequence(Qt::CTRL | Qt::Key_D), doDuplicate);
     addShortcut(QKeySequence::Save, doApplySave);
 
-    QObject::connect(saveAsBtn, &QPushButton::clicked, &dialog, [&]() {
-        QString dest = QFileDialog::getSaveFileName(
-            &dialog, trKo("다른 이름으로 저장"), QString(), trKo("PDF 파일 (*.pdf)"));
-        if (dest.isEmpty()) return;
-        if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
-        if (isSameFilePath(dest, pdfPath) || isSameFilePath(dest, sourceCopy)) {
-            QMessageBox::warning(&dialog, trKo("페이지 구성기"), trKo("원본과 다른 파일을 선택하세요."));
-            return;
-        }
-        QString err;
-        if (!runEditorWorkerSync(&dialog, QJsonObject{
-                {QStringLiteral("source"), sourceCopy},
-                {QStringLiteral("output"), dest},
-                {QStringLiteral("operations"), prefixOps(cursor)},
-            }, nullptr, &err)) {
-            QMessageBox::warning(&dialog, trKo("페이지 구성기"), err);
-            return;
-        }
-        QMessageBox::information(&dialog, trKo("페이지 구성기"), trKo("저장을 완료했습니다."));
-    });
     auto confirmDiscardClose = [&]() -> bool {
         if (modifiedSaved || cursor == 0) return true;
         return QMessageBox::question(

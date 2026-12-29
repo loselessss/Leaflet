@@ -3325,6 +3325,36 @@ Apply them to the document and close the Editor?</translation>
 Discard them and close?</translation>
     </message>
     <message>
+      <source>공유...</source>
+      <translation>Share...</translation>
+    </message>
+    <message>
+      <source>Windows 공유 창으로 문서 공유</source>
+      <translation>Share document with Windows Share</translation>
+    </message>
+    <message>
+      <source>문서 공유</source>
+      <translation>Share document</translation>
+    </message>
+    <message>
+      <source>저장하지 않은 주석 변경 사항이 있습니다.
+저장한 뒤 공유할까요?</source>
+      <translation>You have unsaved annotation changes.
+Save before sharing?</translation>
+    </message>
+    <message>
+      <source>저장 후 공유</source>
+      <translation>Save and share</translation>
+    </message>
+    <message>
+      <source>현재 파일 그대로 공유</source>
+      <translation>Share current file as-is</translation>
+    </message>
+    <message>
+      <source>Windows 공유 창을 열 수 없어 파일을 클립보드에 복사했습니다.</source>
+      <translation>Could not open Windows Share; copied the file to the clipboard instead.</translation>
+    </message>
+    <message>
       <source>미적용</source>
       <translation>Discard</translation>
     </message>
@@ -4817,6 +4847,90 @@ Click 'Enable Editing' on the top banner before adding annotations.</translation
     <message>
         <source>이 문서는 인쇄가 제한되어 있습니다.</source>
         <translation>Printing is restricted in this document.</translation>
+    </message>
+    <message>
+      <source>홈에서 모두 보기 (%1)...</source>
+      <translation>Show all in Home (%1)...</translation>
+    </message>
+    <message>
+      <source>다른 이름으로 저장했습니다: %1</source>
+      <translation>Saved copy as: %1</translation>
+    </message>
+    <message>
+      <source>감소</source>
+      <translation>Decrease</translation>
+    </message>
+    <message>
+      <source>증가</source>
+      <translation>Increase</translation>
+    </message>
+    <message>
+      <source>이미지 PDF로 저장을 선택하면 해상도를 설정할 수 있습니다.</source>
+      <translation>Select "Save as image PDF" to change the image resolution.</translation>
+    </message>
+    <message>
+      <source>페이지 추가</source>
+      <translation>Add Page</translation>
+    </message>
+    <message>
+      <source>파일(PDF / 이미지) 또는 빈 페이지 추가</source>
+      <translation>Add from file (PDF / Image) or insert a blank page</translation>
+    </message>
+    <message>
+      <source>파일에서 추가 (PDF / 이미지)...</source>
+      <translation>Add from File (PDF / Image)...</translation>
+    </message>
+    <message>
+      <source>빈 페이지 추가</source>
+      <translation>Add Blank Page</translation>
+    </message>
+    <message>
+      <source>파일 삽입 (PDF / 이미지)...</source>
+      <translation>Insert File (PDF / Image)...</translation>
+    </message>
+    <message>
+      <source>다른 PDF 또는 이미지 파일을 순서대로 삽입</source>
+      <translation>Insert PDF or image files in order</translation>
+    </message>
+    <message>
+      <source>추가할 파일 선택 (PDF / 이미지)</source>
+      <translation>Select Files to Add (PDF / Image)</translation>
+    </message>
+    <message>
+      <source>PDF 및 이미지 (*.pdf *.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif);;PDF 파일 (*.pdf);;이미지 파일 (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif)</source>
+      <translation>PDF &amp; Images (*.pdf *.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif);;PDF Files (*.pdf);;Image Files (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp *.gif)</translation>
+    </message>
+    <message>
+      <source>%1 · 총 %2쪽%3 · 드래그로 순서 변경 · 외부 PDF·이미지 끌어 놓아 삽입</source>
+      <translation>%1 · %2 pages%3 · Drag to reorder · Drop PDF or image files to insert</translation>
+    </message>
+    <message>
+      <source>저장 옵션</source>
+      <translation>Save Options</translation>
+    </message>
+    <message>
+      <source>저장 옵션...</source>
+      <translation>Save Options...</translation>
+    </message>
+    <message>
+      <source>저장 옵션... (%1개 적용)</source>
+      <translation>Save Options... (%1 active)</translation>
+    </message>
+    <message>
+      <source>저장 옵션 ▾</source>
+      <translation>Save Options ▾</translation>
+    </message>
+    <message>
+      <source>저장 옵션 ▴</source>
+      <translation>Save Options ▴</translation>
+    </message>
+    <message>
+      <source>저장 옵션 (%1개 적용) ▾</source>
+      <translation>Save Options (%1 active) ▾</translation>
+    </message>
+    <message>
+      <source>저장 옵션 (%1개 적용) ▴</source>
+      <translation>Save Options (%1 active) ▴</translation>
     </message>
 </context>
   <context>

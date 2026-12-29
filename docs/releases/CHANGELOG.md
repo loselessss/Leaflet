@@ -2,13 +2,23 @@
 
 ## Unreleased (1.43.3)
 
+### Added
+
+- Added **Share...** to the **File** menu and the Reader command bar (with a new Fluent share icon) using the native Windows Share dialog (`DataTransferManager`), including an unsaved-annotation prompt (**Save and share** / **Share current file as-is** / **Cancel**) and a clipboard file-URL fallback if Windows Share is unavailable.
+
 ### Improved
 
+- Added **Page Organizer** file insertion from the `+` button menu (**Add from File (PDF / Image)...** / **Add Blank Page**), expanded drag-and-drop and the file picker to accept PDF and image files (PNG, JPEG, BMP, TIFF, WebP, GIF), batched consecutive images in mixed selections into exact order, removed the redundant footer **Save As...** button, and labeled the primary button **Apply** in the Editor (vs **Save (Apply)** when opened directly from the Reader).
+- Replaced **Print Settings** page-range and copies spinbox arrows with Fluent `- [ value ] +` steppers matching the zoom control, and widened the settings panel to prevent text clipping.
+- Enabled **File → Save As...** (`Ctrl+Shift+S`, moving **Insert signature/stamp...** to `Ctrl+Alt+S`) for unmodified PDFs (including read-only PDF/A and encrypted originals) as well as HWP/HWPX documents (removing **File → Export to PDF...**), embedded **Save Options...** directly inside the native Windows Save As dialog as a frameless downward-unfolding Fluent flyout (`IFileSaveDialog` / `IFileDialogCustomize`, removing standalone **Save Options** and **Save as PDF/A...** menu entries from Reader and Editor), removed duplicate Editor **Tools** entries (**Crop margins (numeric)**, **Edit text from list**, **Add text at coordinates**), removed **Open PDF Editor** and **New Tab** (`Ctrl+T` shortcut preserved) duplicates from **File**, removed the duplicate annotation sidecar toggle from **Edit** (kept in **Preferences**), and capped **File → Recent Files** at 10 middle-elided items (with **Show all in Home** and elided Favorites labels).
+- Added global disabled styling for `QLineEdit`, `QSpinBox`, and `QComboBox`, and indented the **Save Options** image resolution label and dropdown together under **Save as image PDF** so it clearly dims until enabled.
 - Added author contact email (`loseless@naver.com`) and repository link to the **About Leaflet** and **Open-source licenses** dialogs.
 - Unified the search panel's thumbnail filter toggle button from truncated text (`T...s`) to a 16px icon-only button (`thumbnails`) matching the previous/next buttons.
 - **Worker pool load balancing, power-saver concurrency, and profiler separation**: Added idle-worker round-robin assignment, `notify_all()` wake-ups, and active-worker `EcoQoS` propagation in `RasterWorkerPool` while keeping full worker concurrency in power-saver mode (relying on Windows `EcoQoS` rather than throttling worker count). Updated `leaflet-gpu-scene-worker` (`orchestrator.rs`) to rotate idle `Pool` threads (`scene-render-0..N`) and record actual executing worker indices in `.lanes`, and separated all scene-worker profiling rows as `GPU Scene Worker` / `GPU Scene Worker #N` distinct from `CPU Worker #N`.
 
 ### Fixed
+
+- Fixed the **PDF Editor** jumping back to the top of the page after adding or editing text (or moving an object) inline on the canvas by preserving `scrollY` when remaining on the same page.
 
 - Resolved all remaining P0 reliability, data-integrity, and responsiveness issues identified in the native Qt 6 audit (15/15 complete):
   - **Reader unsaved annotations & in-place edits**: `pageOrganizerAct_`/`fullOcrAct_` now check edit restrictions and resolve unsaved annotations before targeting `displayPath()` (with `compressPdfAct_`/`pdfToImagesAct_` also passing `displayPath()`), and `applyInPlaceEdit` writes to `displayPath_` and resynchronizes active annotation working copies/sidecars.

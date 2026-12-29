@@ -9,6 +9,7 @@
 #include "pdf_tools_dialogs.h"
 #include "signature_dialog.h"
 #include "window_chrome.h"
+#include "windows_save_dialog.h"
 
 #include <QAbstractSpinBox>
 #include <QAction>
@@ -342,8 +343,6 @@ struct EditorWindow::Impl {
     QAction* backToReaderAct = nullptr;
     QAction* saveAct = nullptr;
     QAction* saveAsAct = nullptr;
-    QAction* savePdfAAct = nullptr;
-    QAction* saveOptionsAct = nullptr;
     QAction* undoAct = nullptr;
     QAction* redoAct = nullptr;
     QAction* selectToolAct = nullptr;
@@ -366,12 +365,10 @@ struct EditorWindow::Impl {
     bool hasPendingStamp = false;
     SignatureResult pendingStamp;
     QAction* pageOrganizerAct = nullptr;
-    QAction* cropDialogAct = nullptr;
     QAction* canvasBleedAct = nullptr;
     QAction* bindingGuidesAct = nullptr;
     QAction* watermarkAct = nullptr;
     QAction* fullOcrAct = nullptr;
-    QAction* replaceListAct = nullptr;
     QAction* sidebarAct = nullptr;
     QAction* zoomInAct = nullptr;
     QAction* zoomOutAct = nullptr;
@@ -514,8 +511,13 @@ struct EditorWindow::Impl {
             return false;
         }
         reader->applyViewState(savedView);
-        if (targetPage >= 0 && reader->canvas()->pageCount() > 0) {
-            reader->canvas()->goToPage(std::clamp(targetPage, 0, reader->canvas()->pageCount() - 1));
+        const int pageCount = reader->canvas()->pageCount();
+        if (targetPage >= 0 && pageCount > 0) {
+            const int clampedTarget = std::clamp(targetPage, 0, pageCount - 1);
+            const int clampedSaved = std::clamp(savedView.page, 0, pageCount - 1);
+            if (clampedTarget != clampedSaved) {
+                reader->canvas()->goToPage(clampedTarget);
+            }
         }
         return true;
     }
@@ -728,10 +730,19 @@ struct EditorWindow::Impl {
 
     void saveAs() {
         if (busy) return;
-        QString dest = QFileDialog::getSaveFileName(
-            self, trKo("다른 이름으로 저장"), opts.pdfPath, QStringLiteral("PDF (*.pdf)"));
-        if (dest.isEmpty()) return;
+        const SaveAsDialogResult res = showWindowsSavePdfDialog(
+            self, trKo("다른 이름으로 저장"), opts.pdfPath, true);
+        if (!res.accepted || res.filePath.isEmpty()) return;
+        QString dest = res.filePath;
         if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
+        if (res.options.hasAnyOption()) {
+            if (!applySavePdfOptionsWithWorker(self, currentPdf, dest, QJsonArray{}, opts.pdfPath, res.options)) {
+                return;
+            }
+            updateTitleAndState();
+            self->statusBar()->showMessage(trKo("저장했습니다: %1").arg(QFileInfo(dest).fileName()), 3500);
+            return;
+        }
         if (QFileInfo(dest) == QFileInfo(opts.pdfPath)) {
             warn(trKo("원본과 다른 파일을 선택하세요."));
             return;
@@ -745,10 +756,12 @@ struct EditorWindow::Impl {
         while (!src.atEnd()) {
             const QByteArray block = src.read(1048576);
             if (block.isEmpty() || dst.write(block) != block.size()) {
+                src.close();
                 warn(trKo("복사 오류가 발생했습니다."));
                 return;
             }
         }
+        src.close();
         if (!dst.commit()) {
             warn(dst.errorString());
             return;
@@ -940,7 +953,7 @@ struct EditorWindow::Impl {
             if (colorModified) op.insert(QStringLiteral("color"), colorArr);
             if (!customFont.isEmpty()) op.insert(QStringLiteral("fontfile"), customFont);
             else if (fontChanged && fontKey != QLatin1String("custom")) op.insert(QStringLiteral("font"), fontKey);
-            applySingleOp(op, page);
+            applySingleOp(op, -1);
         } else {
             QJsonObject op{
                 {QStringLiteral("action"), QStringLiteral("text")},
@@ -953,8 +966,8 @@ struct EditorWindow::Impl {
             };
             if (cleanBg) op.insert(QStringLiteral("bg"), QJsonArray{1.0, 1.0, 1.0});
             if (!customFont.isEmpty()) op.insert(QStringLiteral("fontfile"), customFont);
-            else if (fontKey != QLatin1String("custom")) op.insert(QStringLiteral("font"), fontKey);
-            applySingleOp(op, page);
+            else if (fontChanged && fontKey != QLatin1String("custom")) op.insert(QStringLiteral("font"), fontKey);
+            applySingleOp(op, -1);
         }
     }
 
@@ -1413,7 +1426,7 @@ struct EditorWindow::Impl {
             reader->reloadEditedPdf(currentPdf, -1, &err);
             updateTitleAndState();
             self->statusBar()->showMessage(trKo("페이지 구성이 반영되었습니다. Ctrl+S로 저장하세요."), 4000);
-        }, QFileInfo(opts.pdfPath).fileName());
+        }, QFileInfo(opts.pdfPath).fileName(), false);
     }
 
     void buildUi() {
@@ -1556,19 +1569,6 @@ struct EditorWindow::Impl {
         saveAsAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
         saveAsAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(saveAsAct, &QAction::triggered, self, [this]() { saveAs(); });
-
-        savePdfAAct = new QAction(trKo("PDF/A로 저장..."), self);
-        QObject::connect(savePdfAAct, &QAction::triggered, self, [this]() {
-            const QString out = showSavePdfADialog(self, currentPdf, opts.pdfPath);
-            if (!out.isEmpty()) {
-                self->statusBar()->showMessage(trKo("PDF/A-2b로 저장했습니다."), 3000);
-            }
-        });
-
-        saveOptionsAct = new QAction(trKo("옵션 저장 (메타데이터/이미지화)..."), self);
-        QObject::connect(saveOptionsAct, &QAction::triggered, self, [this]() {
-            showSaveOptionsDialog(self, currentPdf, QJsonArray{}, opts.pdfPath);
-        });
 
         undoAct = new QAction(fluentIcon(QStringLiteral("undo")), trKo("실행 취소"), self);
         undoAct->setShortcut(QKeySequence::Undo);
@@ -1713,11 +1713,6 @@ struct EditorWindow::Impl {
         pageOrganizerAct = new QAction(fluentIcon(QStringLiteral("pages")), trKo("페이지 구성"), self);
         QObject::connect(pageOrganizerAct, &QAction::triggered, self, [this]() { openPageOrganizer(); });
 
-        cropDialogAct = new QAction(fluentIcon(QStringLiteral("crop")), trKo("여백 자르기 (수치 입력)..."), self);
-        QObject::connect(cropDialogAct, &QAction::triggered, self, [this]() {
-            openCropDialog(reader->canvas()->currentPage(), 5.0, 5.0, 5.0, 5.0);
-        });
-
         canvasBleedAct = new QAction(trKo("캔버스 크기 / 도련..."), self);
         QObject::connect(canvasBleedAct, &QAction::triggered, self, [this]() { openCanvasBleedDialog(); });
 
@@ -1742,14 +1737,6 @@ struct EditorWindow::Impl {
                                   }
                               },
                               QFileInfo(opts.pdfPath).fileName());
-        });
-
-        replaceListAct = new QAction(trKo("목록에서 텍스트 수정..."), self);
-        QObject::connect(replaceListAct, &QAction::triggered, self, [this]() { openReplaceListDialog(); });
-
-        auto* addTextAtDialogAct = new QAction(trKo("좌표 지정 텍스트 추가..."), self);
-        QObject::connect(addTextAtDialogAct, &QAction::triggered, self, [this]() {
-            openAddTextDialog(reader->canvas()->currentPage(), 72.0, 72.0, true);
         });
 
         sidebarAct = new QAction(fluentIcon(QStringLiteral("sidebar_left")), trKo("왼쪽 패널"), self);
@@ -1804,8 +1791,6 @@ struct EditorWindow::Impl {
         auto* fileMenu = self->menuBar()->addMenu(trKo("파일(&F)"));
         fileMenu->addAction(saveAct);
         fileMenu->addAction(saveAsAct);
-        fileMenu->addAction(savePdfAAct);
-        fileMenu->addAction(saveOptionsAct);
         fileMenu->addSeparator();
         fileMenu->addAction(backToReaderAct);
 
@@ -1828,14 +1813,11 @@ struct EditorWindow::Impl {
         auto* toolsMenu = self->menuBar()->addMenu(trKo("도구(&T)"));
         toolsMenu->addAction(pageOrganizerAct);
         toolsMenu->addSeparator();
-        toolsMenu->addAction(cropDialogAct);
         toolsMenu->addAction(canvasBleedAct);
         toolsMenu->addAction(bindingGuidesAct);
         toolsMenu->addAction(watermarkAct);
         toolsMenu->addSeparator();
         toolsMenu->addAction(fullOcrAct);
-        toolsMenu->addAction(replaceListAct);
-        toolsMenu->addAction(addTextAtDialogAct);
 
         auto* viewMenu = self->menuBar()->addMenu(trKo("보기(&V)"));
         viewMenu->addAction(sidebarAct);
@@ -1886,8 +1868,6 @@ struct EditorWindow::Impl {
         saveMoreBtn->setPopupMode(QToolButton::InstantPopup);
         auto* saveMenu = new QMenu(saveMoreBtn);
         saveMenu->addAction(saveAsAct);
-        saveMenu->addAction(savePdfAAct);
-        saveMenu->addAction(saveOptionsAct);
         saveMoreBtn->setMenu(saveMenu);
         commandBar->addWidget(saveMoreBtn);
         commandBar->addSeparator();
@@ -2043,7 +2023,7 @@ struct EditorWindow::Impl {
                                  {QStringLiteral("page"), page},
                                  {QStringLiteral("id"), id},
                                  {QStringLiteral("rect"), QJsonArray{rect.left(), rect.top(), rect.right(), rect.bottom()}},
-                             }, page);
+                             }, -1);
                          });
         QObject::connect(reader->canvas(), &Dx12Canvas::objectDeleteRequested, self,
                          [this](int page, const QString& id) {

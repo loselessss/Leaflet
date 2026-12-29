@@ -14,6 +14,7 @@
 #include "raster_pool.h"
 #include "scene_service.h"
 #include "window_chrome.h"
+#include "windows_share.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -42,6 +43,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
+#include <QFontMetrics>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
@@ -579,10 +581,9 @@ void MainWindow::setupUi() {
     openAct_->setToolTip(trKo("열기... (Ctrl+O)"));
     connect(openAct_, &QAction::triggered, this, &MainWindow::onOpenDialog);
 
-    newTabAct_ = new QAction(fluentIcon(QStringLiteral("open")), trKo("새 탭"), this);
-    newTabAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
-    newTabAct_->setShortcutContext(Qt::WindowShortcut);
-    connect(newTabAct_, &QAction::triggered, this, &MainWindow::onOpenDialog);
+    auto* newTabSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_T), this);
+    newTabSc->setContext(Qt::WindowShortcut);
+    connect(newTabSc, &QShortcut::activated, this, &MainWindow::onOpenDialog);
 
     newWindowAct_ = new QAction(fluentIcon(QStringLiteral("external")), trKo("새 창"), this);
     newWindowAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
@@ -601,6 +602,10 @@ void MainWindow::setupUi() {
     printAct_->setShortcutContext(Qt::WindowShortcut);
     printAct_->setToolTip(trKo("인쇄... (Ctrl+P)"));
     connect(printAct_, &QAction::triggered, this, &MainWindow::printCurrentDocument);
+
+    shareAct_ = new QAction(fluentIcon(QStringLiteral("share")), trKo("공유..."), this);
+    shareAct_->setToolTip(trKo("Windows 공유 창으로 문서 공유"));
+    connect(shareAct_, &QAction::triggered, this, &MainWindow::shareCurrentDocument);
 
     openEditorAct_ = new QAction(fluentIcon(QStringLiteral("magic_wand")), trKo("편집 창에서 열기"), this);
     openEditorAct_->setVisible(!QCoreApplication::arguments().contains("--read-only"));
@@ -715,8 +720,13 @@ void MainWindow::setupUi() {
     });
 
     annotSaveAsAct_ = new QAction(fluentIcon(QStringLiteral("save")), trKo("다른 이름으로 저장..."), this);
+    annotSaveAsAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
+    annotSaveAsAct_->setShortcutContext(Qt::WindowShortcut);
     connect(annotSaveAsAct_, &QAction::triggered, this, [this]() {
-        if (auto* tab = currentTab()) tab->saveReaderAnnotationsAs();
+        if (auto* tab = currentTab()) {
+            if (tab->isHwpx()) tab->exportHancomPdf();
+            else tab->saveReaderAnnotationsAs();
+        }
     });
 
     highlightAct_ = new QAction(fluentIcon(QStringLiteral("notes")), trKo("선택 영역 하이라이트"), this);
@@ -738,7 +748,7 @@ void MainWindow::setupUi() {
     });
 
     signStampAct_ = new QAction(fluentIcon(QStringLiteral("signature")), trKo("서명/도장 삽입..."), this);
-    signStampAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
+    signStampAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_S));
     signStampAct_->setShortcutContext(Qt::WindowShortcut);
     connect(signStampAct_, &QAction::triggered, this, [this]() {
         if (auto* tab = currentTab()) {
@@ -1065,6 +1075,7 @@ void MainWindow::setupUi() {
     // Reader command bar layout
     commandBar_->addAction(openAct_);
     commandBar_->addAction(printAct_);
+    commandBar_->addAction(shareAct_);
 
     themeRibbonBtn_ = new QToolButton(commandBar_);
     themeRibbonBtn_->setObjectName(QStringLiteral("themeRibbonButton"));
@@ -1293,24 +1304,11 @@ void MainWindow::buildMenus() {
     QMenu* fileMenu = menuBar_->addMenu(trKo("파일(&F)"));
     fileMenu->addAction(reopenTabAct_);
     fileMenu->addAction(openAct_);
-    fileMenu->addAction(newTabAct_);
     fileMenu->addAction(newWindowAct_);
     fileMenu->addAction(annotSaveAct_);
     fileMenu->addAction(annotSaveAsAct_);
-    savePdfAAct_ = fileMenu->addAction(fluentIcon(QStringLiteral("save")), trKo("PDF/A로 저장..."));
-    connect(savePdfAAct_, &QAction::triggered, this, [this]() {
-        auto* tab = currentTab();
-        if (!tab || !tab->canvas()->hasDocument() || tab->isHwpx()) return;
-        const QString out = showSavePdfADialog(
-            this, tab->renderPdfPath(), tab->displayPath(), QJsonArray{},
-            PdfBridge::instance().passwordFor(tab->renderPdfPath()));
-        if (!out.isEmpty()) openDocument(out);
-    });
     fileMenu->addAction(printAct_);
-    exportPdfAct_ = fileMenu->addAction(fluentIcon(QStringLiteral("save")), trKo("PDF로 내보내기..."));
-    connect(exportPdfAct_, &QAction::triggered, this, [this]() {
-        if (auto* tab = currentTab()) tab->exportHancomPdf();
-    });
+    fileMenu->addAction(shareAct_);
     fileMenu->addSeparator();
     recentMenu_ = fileMenu->addMenu(fluentIcon(QStringLiteral("recent")), trKo("최근 파일"));
     recentMenu_->setToolTipsVisible(true);
@@ -1320,7 +1318,6 @@ void MainWindow::buildMenus() {
     favMenu_->setToolTipsVisible(true);
     favMenu_->menuAction()->setVisible(!embeddedMode_);
     connect(favMenu_, &QMenu::aboutToShow, this, &MainWindow::rebuildFavMenu);
-    fileMenu->addAction(openEditorAct_);
     fileMenu->addAction(homeAct_);
     fileMenu->addSeparator();
     fileMenu->addAction(openLocationAct_);
@@ -1344,17 +1341,6 @@ void MainWindow::buildMenus() {
     editMenu->addAction(signStampAct_);
     editMenu->addAction(formHighlightAct_);
     editMenu->addAction(annotManagerAct_);
-    annotSidecarAct_ = editMenu->addAction(trKo("원본 PDF 비수정 주석 보관 (사이드카 자동저장)"));
-    annotSidecarAct_->setCheckable(true);
-    annotSidecarAct_->setChecked(settings_.annotationSidecarAutosave());
-    connect(annotSidecarAct_, &QAction::toggled, this, [this](bool on) {
-        if (!smokeMode_) settings_.setAnnotationSidecarAutosave(on);
-        for (int i = 0; i < tabs_->count(); ++i) {
-            if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
-                tab->setAnnotationSidecarMode(on);
-            }
-        }
-    });
     editMenu->addAction(addBookmarkAct_);
     editMenu->addSeparator();
     editMenu->addAction(searchAct_);
@@ -1683,14 +1669,6 @@ void MainWindow::buildMenus() {
         const QString out = showImagesToPdfDialog(this);
         if (!out.isEmpty()) openDocument(out);
     });
-    toolsMenu->addSeparator();
-    saveOptionsAct_ = toolsMenu->addAction(trKo("옵션 저장 / 이미지 PDF..."));
-    connect(saveOptionsAct_, &QAction::triggered, this, [this]() {
-        auto* tab = currentTab();
-        if (!tab || !tab->canvas()->hasDocument() || tab->isHwpx()) return;
-        const QString out = showSaveOptionsDialog(this, tab->renderPdfPath(), QJsonArray{}, tab->displayPath());
-        if (!out.isEmpty()) openDocument(out);
-    });
 
     QMenu* helpMenu = menuBar_->addMenu(trKo("도움말(&H)"));
     helpMenu->addAction(helpAct_);
@@ -1707,23 +1685,32 @@ void MainWindow::buildMenus() {
 void MainWindow::rebuildRecentMenu() {
     if (!recentMenu_) return;
     recentMenu_->clear();
+    recentMenu_->setMaximumWidth(360);
     const QStringList paths = settings_.recentFiles();
     if (paths.isEmpty()) {
         QAction* empty = recentMenu_->addAction(trKo("(최근 파일 없음)"));
         empty->setEnabled(false);
         return;
     }
-    const int limit = std::min<int>(30, static_cast<int>(paths.size()));
+    constexpr int kMaxRecentMenuItems = 10;
+    const QFontMetrics fm(recentMenu_->font());
+    const int limit = std::min<int>(kMaxRecentMenuItems, static_cast<int>(paths.size()));
     for (int i = 0; i < limit; ++i) {
         const QString& path = paths[i];
         const QFileInfo fi(path);
         const QString parentName = fi.dir().dirName();
-        const QString label = parentName.isEmpty()
-                                  ? fi.fileName()
-                                  : QStringLiteral("%1 — %2").arg(fi.fileName(), parentName);
+        const QString rawLabel = parentName.isEmpty()
+                                     ? fi.fileName()
+                                     : QStringLiteral("%1 — %2").arg(fi.fileName(), parentName);
+        const QString label = fm.elidedText(rawLabel, Qt::ElideMiddle, 280);
         QAction* act = recentMenu_->addAction(label);
         act->setToolTip(QDir::toNativeSeparators(path));
         connect(act, &QAction::triggered, this, [this, path]() { openDocument(path); });
+    }
+    if (paths.size() > kMaxRecentMenuItems) {
+        QAction* showAllAct = recentMenu_->addAction(
+            trKo("홈에서 모두 보기 (%1)...").arg(paths.size()));
+        connect(showAllAct, &QAction::triggered, this, &MainWindow::showHome);
     }
     recentMenu_->addSeparator();
     QAction* clearAct = recentMenu_->addAction(trKo("목록 지우기"));
@@ -1739,6 +1726,7 @@ void MainWindow::rebuildRecentMenu() {
 void MainWindow::rebuildFavMenu() {
     if (!favMenu_) return;
     favMenu_->clear();
+    favMenu_->setMaximumWidth(360);
     if (auto* tab = currentTab(); tab && !tab->displayPath().isEmpty()) {
         const QString curPath = tab->displayPath();
         const bool isFav = settings_.isFavorite(curPath);
@@ -1760,12 +1748,14 @@ void MainWindow::rebuildFavMenu() {
         empty->setEnabled(false);
         return;
     }
+    const QFontMetrics fm(favMenu_->font());
     for (const QString& path : paths) {
         const QFileInfo fi(path);
         const QString parentName = fi.dir().dirName();
-        const QString label = parentName.isEmpty()
-                                  ? fi.fileName()
-                                  : QStringLiteral("%1 — %2").arg(fi.fileName(), parentName);
+        const QString rawLabel = parentName.isEmpty()
+                                     ? fi.fileName()
+                                     : QStringLiteral("%1 — %2").arg(fi.fileName(), parentName);
+        const QString label = fm.elidedText(rawLabel, Qt::ElideMiddle, 280);
         QAction* act = favMenu_->addAction(label);
         act->setToolTip(QDir::toNativeSeparators(path));
         connect(act, &QAction::triggered, this, [this, path]() { openDocument(path); });
@@ -2850,6 +2840,41 @@ void MainWindow::onTabBarContextMenu(const QPoint& pos) {
     }
 }
 
+void MainWindow::shareCurrentDocument() {
+    ReaderTab* tab = currentTab();
+    if (!tab || tab->displayPath().isEmpty() || !QFileInfo::exists(tab->displayPath())) {
+        return;
+    }
+    if (tab->hasUnsavedAnnotations()) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Question);
+        box.setWindowTitle(trKo("문서 공유"));
+        box.setText(trKo("저장하지 않은 주석 변경 사항이 있습니다.\n저장한 뒤 공유할까요?"));
+        QPushButton* saveBtn = box.addButton(trKo("저장 후 공유"), QMessageBox::AcceptRole);
+        QPushButton* asIsBtn = box.addButton(trKo("현재 파일 그대로 공유"), QMessageBox::DestructiveRole);
+        QPushButton* cancelBtn = box.addButton(trKo("취소"), QMessageBox::RejectRole);
+        box.setDefaultButton(saveBtn);
+        box.setEscapeButton(cancelBtn);
+        box.exec();
+        if (box.clickedButton() == saveBtn) {
+            if (!tab->saveReaderAnnotations()) return;
+        } else if (box.clickedButton() != asIsBtn) {
+            return;
+        }
+    }
+    QString shareErr;
+    if (!showWindowsShareUiForFile(this, tab->displayPath(), &shareErr)) {
+        auto* mime = new QMimeData();
+        mime->setUrls({QUrl::fromLocalFile(QFileInfo(tab->displayPath()).absoluteFilePath())});
+        if (auto* cb = QApplication::clipboard()) {
+            cb->setMimeData(mime);
+        } else {
+            delete mime;
+        }
+        statusBar()->showMessage(trKo("Windows 공유 창을 열 수 없어 파일을 클립보드에 복사했습니다."), 4000);
+    }
+}
+
 void MainWindow::setReaderActionsForEditorMode(bool inEditor) {
     if (escShortcut_) {
         escShortcut_->setEnabled(!inEditor);
@@ -2861,12 +2886,10 @@ void MainWindow::setReaderActionsForEditorMode(bool inEditor) {
              openLocationAct_,
              closeTabAct_,
              printAct_,
+             shareAct_,
              openEditorAct_,
-             savePdfAAct_,
-             exportPdfAct_,
              pageOrganizerAct_,
              fullOcrAct_,
-             saveOptionsAct_,
              copyAct_,
              copyReadingOrderAct_,
              selectAllAct_,
@@ -2947,18 +2970,19 @@ void MainWindow::syncToolbar() {
     if (printAct_) {
         printAct_->setEnabled(hasDoc);
     }
+    if (shareAct_) {
+        shareAct_->setEnabled(hasDoc && tab && !tab->displayPath().isEmpty() &&
+                              QFileInfo::exists(tab->displayPath()));
+    }
     const bool pdfaProtected = tab && tab->isPdfAProtected();
     const bool nonHwpxPdf = hasDoc && tab && !tab->isHwpx() && !isEditorBlocked();
     const bool editablePdf = nonHwpxPdf && !pdfaProtected;
     if (openEditorAct_) openEditorAct_->setEnabled(hasDoc && !isEditorBlocked());
-    if (savePdfAAct_) savePdfAAct_->setEnabled(nonHwpxPdf);
-    if (exportPdfAct_) exportPdfAct_->setEnabled(hasDoc && tab && tab->isHwpx());
     if (pageOrganizerAct_) pageOrganizerAct_->setEnabled(editablePdf);
     if (fullOcrAct_) fullOcrAct_->setEnabled(editablePdf);
     if (compressPdfAct_) compressPdfAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && !tab->isHwpx());
     if (pdfToImagesAct_) pdfToImagesAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && !tab->isHwpx());
     if (imagesToPdfAct_) imagesToPdfAct_->setEnabled(!isEditorBlocked());
-    if (saveOptionsAct_) saveOptionsAct_->setEnabled(nonHwpxPdf);
     copyAct_->setEnabled(hasDoc || qobject_cast<QLineEdit*>(QApplication::focusWidget()) != nullptr);
     if (copyReadingOrderAct_) copyReadingOrderAct_->setEnabled(hasDoc);
     if (highlightAct_) highlightAct_->setEnabled(editablePdf);
@@ -2966,7 +2990,7 @@ void MainWindow::syncToolbar() {
     if (annotUndoAct_) annotUndoAct_->setEnabled(editablePdf && tab->canUndoReaderAnnotation());
     if (annotRedoAct_) annotRedoAct_->setEnabled(editablePdf && tab->canRedoReaderAnnotation());
     if (annotSaveAct_) annotSaveAct_->setEnabled(editablePdf && tab->hasUnsavedAnnotations());
-    if (annotSaveAsAct_) annotSaveAsAct_->setEnabled(editablePdf && tab->canUndoReaderAnnotation());
+    if (annotSaveAsAct_) annotSaveAsAct_->setEnabled(hasDoc && tab);
     if (signStampAct_) signStampAct_->setEnabled(editablePdf);
     if (formHighlightAct_) {
         formHighlightAct_->setEnabled(hasDoc && tab && !tab->isHwpx());
@@ -3163,6 +3187,63 @@ QJsonObject MainWindow::runParitySmoke(
     out.insert(QStringLiteral("qtSaveButton"), QCoreApplication::translate("QPlatformTheme", "Save"));
     out.insert(QStringLiteral("menuBarFirst"),
                (menuBar_ && !menuBar_->actions().isEmpty()) ? menuBar_->actions().first()->text() : QString());
+
+    // 1b. Runtime QMenuBar duplicate audit (pointers, shortcuts, non-group labels)
+    {
+        QJsonArray dupPtrs;
+        QJsonArray dupShortcuts;
+        QJsonArray dupLabels;
+        QSet<QAction*> seenPtrs;
+        QHash<QString, QAction*> seenShortcuts;
+        QHash<QString, QString> seenLabels;
+        std::function<void(QMenu*, const QString&)> walkMenu = [&](QMenu* menu, const QString& pathPrefix) {
+            if (!menu || menu == recentMenu_ || menu == favMenu_) return;
+            for (QAction* act : menu->actions()) {
+                if (!act || act->isSeparator()) continue;
+                const QString cleanText = act->text().remove(QLatin1Char('&')).trimmed();
+                const QString fullPath = pathPrefix.isEmpty()
+                                             ? cleanText
+                                             : (pathPrefix + QStringLiteral(" > ") + cleanText);
+                if (QMenu* sub = act->menu()) {
+                    walkMenu(sub, fullPath);
+                    continue;
+                }
+                const bool firstPtr = !seenPtrs.contains(act);
+                if (!firstPtr) {
+                    dupPtrs.append(fullPath);
+                } else {
+                    seenPtrs.insert(act);
+                }
+                const QString sc = act->shortcut().toString(QKeySequence::PortableText);
+                if (!sc.isEmpty() && firstPtr) {
+                    if (seenShortcuts.contains(sc)) {
+                        dupShortcuts.append(sc + QStringLiteral(": ") + fullPath);
+                    } else {
+                        seenShortcuts.insert(sc, act);
+                    }
+                }
+                if (!cleanText.isEmpty() && act->actionGroup() == nullptr && firstPtr) {
+                    if (seenLabels.contains(cleanText)) {
+                        dupLabels.append(cleanText + QStringLiteral(" (") +
+                                         seenLabels.value(cleanText) + QStringLiteral(" | ") +
+                                         fullPath + QStringLiteral(")"));
+                    } else {
+                        seenLabels.insert(cleanText, fullPath);
+                    }
+                }
+            }
+        };
+        if (menuBar_) {
+            for (QAction* top : menuBar_->actions()) {
+                if (QMenu* m = top ? top->menu() : nullptr) {
+                    walkMenu(m, top->text().remove(QLatin1Char('&')).trimmed());
+                }
+            }
+        }
+        out.insert(QStringLiteral("duplicateMenuActionPtrs"), dupPtrs);
+        out.insert(QStringLiteral("duplicateMenuShortcuts"), dupShortcuts);
+        out.insert(QStringLiteral("duplicateMenuLabels"), dupLabels);
+    }
 
     // 2. Live renderer switch & cache settings
     selectRenderBackend(QStringLiteral("cpu"));

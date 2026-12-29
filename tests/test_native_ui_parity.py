@@ -82,6 +82,9 @@ class NativeUiParityTests(unittest.TestCase):
         # i18n (Korean)
         self.assertEqual(data["uiLanguage"], "ko")
         self.assertEqual(data["qtSaveButton"], "저장")
+        self.assertEqual(data["duplicateMenuActionPtrs"], [])
+        self.assertEqual(data["duplicateMenuShortcuts"], [])
+        self.assertEqual(data["duplicateMenuLabels"], [])
 
         # Live renderer switch & cache settings
         self.assertTrue(data["rendererSwitchedToCpu"])
@@ -154,13 +157,14 @@ class NativeUiParityTests(unittest.TestCase):
         editor_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
         tools_h = (ROOT / "native" / "qt_shell" / "src" / "pdf_tools_dialogs.h").read_text(encoding="utf-8")
 
+        win_save_cpp = (ROOT / "native" / "qt_shell" / "src" / "windows_save_dialog.cpp").read_text(encoding="utf-8")
         self.assertIn("isPdfAProtected()", reader_h)
         self.assertIn("unlockPdfAEditing()", reader_h)
         self.assertIn("infoBannerActionBtn_", reader_cpp)
         self.assertIn("unlockPdfAEditing", reader_cpp)
-        self.assertIn("savePdfAAct_", main_cpp)
-        self.assertIn("showSavePdfADialog", main_cpp)
-        self.assertIn("showSavePdfADialog", editor_cpp)
+        self.assertIn("savePdfA", win_save_cpp)
+        self.assertIn("PDF/A-2b", win_save_cpp)
+        self.assertIn("applySavePdfOptionsWithWorker", tools_h)
         self.assertIn("save_pdfa", tools_h)
         self.assertIn("PDF/A-2b", tools_h)
 
@@ -540,8 +544,8 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("readyReadStandardError", ocr_cpp)
         self.assertIn("QDialog::finished", ocr_cpp)
 
-        # 4. Page organizer saveAs overwrite guard and unsaved close confirm.
-        self.assertIn("isSameFilePath(dest, sourceCopy)", org_h)
+        # 4. Page organizer removes standalone Save As button and keeps unsaved close confirm.
+        self.assertNotIn("saveAsBtn", org_h)
         self.assertIn("저장하지 않은 변경 사항이 있습니다.", org_h)
 
         # 5. Form popup multiselect, editable combo commit, multiline maxLen, hide before commit.
@@ -676,6 +680,285 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("readyReadStandardError", scene_cpp)
         self.assertIn("payloadLen > static_cast<quint64>(blob.size() - kLfswHeaderBytes)", scene_cpp)
         self.assertIn('QStringLiteral(".req")', scene_cpp[scene_cpp.index("void SceneService::cancelGeneration("):scene_cpp.index("void SceneService::cancelGeneration(") + 900])
+
+    def test_share_action_in_file_menu_ribbon_and_windows_share(self):
+        share_h = (ROOT / "native" / "qt_shell" / "src" / "windows_share.h").read_text(encoding="utf-8")
+        share_cpp = (ROOT / "native" / "qt_shell" / "src" / "windows_share.cpp").read_text(encoding="utf-8")
+        cmake = (ROOT / "native" / "qt_shell" / "CMakeLists.txt").read_text(encoding="utf-8")
+        icons = (ROOT / "native" / "qt_shell" / "src" / "fluent_icons.cpp").read_text(encoding="utf-8")
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+
+        self.assertIn("showWindowsShareUiForFile(", share_h)
+        self.assertIn("IDataTransferManagerInterop", share_cpp)
+        self.assertIn("ShowShareUIForWindow", share_cpp)
+        self.assertIn("SetStorageItemsReadOnly", share_cpp)
+        self.assertIn("src/windows_share.cpp", cmake)
+        self.assertIn("runtimeobject", cmake)
+        self.assertIn('name == QLatin1String("share")', icons)
+
+        self.assertIn("QAction* shareAct_ = nullptr;", mw_h)
+        self.assertIn("void shareCurrentDocument();", mw_h)
+        self.assertIn("commandBar_->addAction(shareAct_);", mw_cpp)
+        self.assertIn("fileMenu->addAction(shareAct_);", mw_cpp)
+        self.assertIn("shareAct_,", mw_cpp[mw_cpp.index("void MainWindow::setReaderActionsForEditorMode"):mw_cpp.index("void MainWindow::syncToolbar")])
+        sync_idx = mw_cpp.index("void MainWindow::syncToolbar()")
+        self.assertIn("shareAct_->setEnabled(", mw_cpp[sync_idx:sync_idx + 1700])
+        sh_idx = mw_cpp.index("void MainWindow::shareCurrentDocument()")
+        sh_block = mw_cpp[sh_idx:sh_idx + 1600]
+        self.assertIn("hasUnsavedAnnotations()", sh_block)
+        self.assertIn("showWindowsShareUiForFile(", sh_block)
+        self.assertIn("setUrls(", sh_block)
+
+    def test_menu_save_as_print_stepper_save_options_and_organizer_add(self):
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        reader_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        theme_cpp = (ROOT / "native" / "qt_shell" / "src" / "fluent_theme.cpp").read_text(encoding="utf-8")
+        print_cpp = (ROOT / "native" / "qt_shell" / "src" / "print_dialog.cpp").read_text(encoding="utf-8")
+        tools_h = (ROOT / "native" / "qt_shell" / "src" / "pdf_tools_dialogs.h").read_text(encoding="utf-8")
+        org_h = (ROOT / "native" / "qt_shell" / "src" / "page_organizer_dialog.h").read_text(encoding="utf-8")
+        ops_cpp = (ROOT / "native" / "qt_shell" / "src" / "editor_worker" / "editor_pdf_ops.cpp").read_text(encoding="utf-8")
+
+        # 1. Compact Recent Files & Favorites submenus
+        rec_idx = mw_cpp.index("void MainWindow::rebuildRecentMenu()")
+        rec_block = mw_cpp[rec_idx:mw_cpp.index("void MainWindow::rebuildFavMenu()")]
+        self.assertIn("kMaxRecentMenuItems = 10", rec_block)
+        self.assertIn("setMaximumWidth(360)", rec_block)
+        self.assertIn("elidedText(", rec_block)
+        self.assertIn("홈에서 모두 보기 (%1)...", rec_block)
+        fav_idx = mw_cpp.index("void MainWindow::rebuildFavMenu()")
+        fav_block = mw_cpp[fav_idx:fav_idx + 1500]
+        self.assertIn("setMaximumWidth(360)", fav_block)
+        self.assertIn("elidedText(", fav_block)
+
+        # 2. Save As enabled for unmodified PDFs & HWP/HWPX; duplicate sidecar & Export to PDF removed
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        dlg_cpp = (ROOT / "native" / "qt_shell" / "src" / "app_dialogs.cpp").read_text(encoding="utf-8")
+        sync_idx = mw_cpp.index("void MainWindow::syncToolbar()")
+        sync_block = mw_cpp[sync_idx:sync_idx + 3400]
+        self.assertIn("annotSaveAsAct_->setEnabled(hasDoc && tab)", sync_block)
+        save_as_act_block = mw_cpp[mw_cpp.index("annotSaveAsAct_ = new QAction"):mw_cpp.index("annotSaveAsAct_ = new QAction") + 400]
+        self.assertIn("Qt::CTRL | Qt::SHIFT | Qt::Key_S", save_as_act_block)
+        self.assertIn("exportHancomPdf()", save_as_act_block)
+        self.assertNotIn("annotSidecarAct_", mw_cpp)
+        self.assertNotIn("annotSidecarAct_", mw_h)
+        self.assertNotIn("exportPdfAct_", mw_cpp)
+        self.assertNotIn("exportPdfAct_", mw_h)
+        self.assertIn("sidecarCheck", dlg_cpp)
+        save_as_idx = reader_cpp.index("bool ReaderTab::saveReaderAnnotationsAs()")
+        save_as_block = reader_cpp[save_as_idx:save_as_idx + 2800]
+        self.assertIn("displayPath_", save_as_block)
+        self.assertIn("renderPdfPath_", save_as_block)
+        self.assertIn("src.close();", save_as_block)
+
+        # 3. Save Options embedded in Windows native Save As dialog (removed from standalone menus)
+        ed_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+        win_save_h = (ROOT / "native" / "qt_shell" / "src" / "windows_save_dialog.h").read_text(encoding="utf-8")
+        win_save_cpp = (ROOT / "native" / "qt_shell" / "src" / "windows_save_dialog.cpp").read_text(encoding="utf-8")
+        self.assertNotIn("saveOptionsAct_", mw_cpp)
+        self.assertNotIn("saveOptionsAct_", mw_h)
+        self.assertNotIn("saveOptionsAct", ed_cpp)
+        self.assertNotIn("savePdfAAct_", mw_cpp)
+        self.assertNotIn("savePdfAAct_", mw_h)
+        self.assertNotIn("savePdfAAct", ed_cpp)
+        self.assertNotIn("cropDialogAct", ed_cpp)
+        self.assertNotIn("replaceListAct", ed_cpp)
+        self.assertNotIn("addTextAtDialogAct", ed_cpp)
+        self.assertNotIn("saveAsBtn", org_h)
+        self.assertIn("inPlaceFileSave ? trKo(\"저장 (적용)\") : trKo(\"적용\")", org_h)
+        self.assertIn("IFileSaveDialog", win_save_cpp)
+        self.assertIn("IFileDialogCustomize", win_save_cpp)
+        self.assertIn("AddPushButton", win_save_cpp)
+        self.assertIn("IFileDialogControlEvents", win_save_cpp)
+        self.assertIn("OnButtonClicked", win_save_cpp)
+        self.assertIn("SetControlLabel", win_save_cpp)
+        self.assertIn("dpiRowWidget", win_save_cpp)
+        self.assertIn("FramelessWindowHint", win_save_cpp)
+        self.assertIn("WindowDeactivate", win_save_cpp)
+        self.assertIn("EnumChildWindows", win_save_cpp)
+        self.assertIn("QButtonGroup", win_save_cpp)
+        self.assertIn("lastFlyoutCloseTick_", win_save_cpp)
+        self.assertIn("showWindowsSavePdfDialog(", win_save_h)
+        self.assertIn("showWindowsSavePdfDialog(", reader_cpp)
+        self.assertIn("showWindowsSavePdfDialog(", ed_cpp)
+
+        # 3b. Editor reloadPreservingView and inline text commit never jump to top of same page
+        rpv_idx = ed_cpp.index("bool reloadPreservingView(")
+        rpv_block = ed_cpp[rpv_idx:rpv_idx + 900]
+        self.assertIn("clampedTarget != clampedSaved", rpv_block)
+        cit_idx = ed_cpp.index("void commitInlineTextSession()")
+        cit_block = ed_cpp[cit_idx:cit_idx + 2400]
+        self.assertIn("applySingleOp(op, -1);", cit_block)
+        self.assertNotIn("applySingleOp(op, page);", cit_block)
+
+        # 4. Print Settings Fluent - [ value ] + steppers & disabled input theme
+        self.assertIn("QComboBox:disabled", theme_cpp)
+        self.assertIn('QWidget[stepperBox="true"] QToolButton', theme_cpp)
+        self.assertIn("QAbstractSpinBox::NoButtons", print_cpp)
+        self.assertIn('fluentIcon(QStringLiteral("minus"', print_cpp)
+        self.assertIn('fluentIcon(QStringLiteral("plus"', print_cpp)
+        self.assertIn("makeStepper(fromSpin,", print_cpp)
+        self.assertIn("makeStepper(toSpin,", print_cpp)
+        self.assertIn("makeStepper(copiesSpin,", print_cpp)
+
+        # 5. Save Options indented dpiRowWidget toggled together with rasterCheck
+        self.assertIn("dpiRowWidget->setEnabled(false);", tools_h)
+        self.assertIn("QObject::connect(rasterCheck, &QCheckBox::toggled, dpiRowWidget, &QWidget::setEnabled);", tools_h)
+        self.assertIn("setContentsMargins(24, 0, 0, 0)", tools_h)
+
+        # 6. Page Organizer + menu & image/PDF drag-drop
+        self.assertIn("isOrganizerImageFile", org_h)
+        self.assertIn("extractInsertablePaths", org_h)
+        self.assertIn("addPageBtn->setPopupMode(QToolButton::InstantPopup);", org_h)
+        self.assertIn("파일에서 추가 (PDF / 이미지)...", org_h)
+        self.assertIn("빈 페이지 추가", org_h)
+        self.assertIn("images_to_pdf", org_h)
+        self.assertIn('"webp"', ops_cpp)
+        self.assertIn('"gif"', ops_cpp)
+
+    def test_editor_worker_rasterize_dpi_and_organizer_image_insert(self):
+        editor_exe = ROOT / "native" / "bin" / "qt_shell" / "leaflet-editor.exe"
+        if not editor_exe.is_file():
+            self.skipTest("leaflet-editor.exe is not built")
+
+        def run_worker(payload: dict) -> dict:
+            proc = subprocess.run(
+                [str(editor_exe)],
+                input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                capture_output=True,
+                timeout=30,
+            )
+            data = json.loads(proc.stdout.decode("utf-8")) if proc.stdout else {}
+            self.assertEqual(proc.returncode, 0, f"{data}\n{proc.stderr.decode('utf-8', 'replace')}")
+            self.assertNotIn("error", data, data)
+            return data
+
+        # A. Verify rasterize_dpi scales output image pixel dimensions (300 DPI == 2x of 150 DPI)
+        src_one = self.root / "dpi_src.pdf"
+        with pymupdf.open() as d:
+            p = d.new_page(width=288, height=288)  # 4 x 4 inches
+            p.insert_text((36, 72), "DPI Check")
+            d.save(str(src_one))
+
+        out_150 = self.root / "dpi_150.pdf"
+        out_300 = self.root / "dpi_300.pdf"
+        run_worker({"source": str(src_one), "output": str(out_150), "operations": [], "rasterize_dpi": 150})
+        run_worker({"source": str(src_one), "output": str(out_300), "operations": [], "rasterize_dpi": 300})
+
+        with pymupdf.open(str(out_150)) as d150, pymupdf.open(str(out_300)) as d300:
+            im150 = d150[0].get_images(full=True)
+            im300 = d300[0].get_images(full=True)
+            self.assertTrue(im150 and im300)
+            w150, h150 = im150[0][2], im150[0][3]
+            w300, h300 = im300[0][2], im300[0][3]
+            self.assertAlmostEqual(w150, 600, delta=4)
+            self.assertAlmostEqual(h150, 600, delta=4)
+            self.assertAlmostEqual(w300, 1200, delta=4)
+            self.assertAlmostEqual(h300, 1200, delta=4)
+
+        # B. Verify images_to_pdf + insert_pdf inserts a PNG image page cleanly (1 -> 2 pages)
+        pix = pymupdf.Pixmap(pymupdf.csRGB, (0, 0, 120, 90), False)
+        pix.set_rect(pix.irect, (40, 120, 220))
+        img_path = self.root / "sample_add.png"
+        pix.save(str(img_path))
+
+        img_pdf = self.root / "img_converted.pdf"
+        res_img = run_worker({"tool": "images_to_pdf", "files": [str(img_path)], "output": str(img_pdf)})
+        self.assertEqual(res_img["pages"], 1)
+
+        merged_pdf = self.root / "merged_with_img.pdf"
+        res_ins = run_worker({
+            "source": str(src_one),
+            "output": str(merged_pdf),
+            "operations": [{"action": "insert_pdf", "at": 1, "file": str(img_pdf)}],
+        })
+        self.assertEqual(res_ins["pages"], 2)
+        with pymupdf.open(str(merged_pdf)) as dm:
+            self.assertEqual(len(dm), 2)
+            self.assertTrue(dm[1].get_images(full=True))
+
+    def test_no_duplicate_menu_actions_across_reader_and_editor(self):
+        import re
+        from collections import defaultdict
+
+        def extract_balanced_connect_bodies(src: str) -> dict[str, list[str]]:
+            handlers: dict[str, list[str]] = defaultdict(list)
+            pat = re.compile(r"(?:QObject::)?connect\(\s*(\w+)\s*,\s*&QAction::triggered\s*,")
+            for m in pat.finditer(src):
+                var = m.group(1)
+                start = m.start()
+                paren = 0
+                i = src.find("(", start)
+                if i < 0:
+                    continue
+                while i < len(src):
+                    ch = src[i]
+                    if ch == "(":
+                        paren += 1
+                    elif ch == ")":
+                        paren -= 1
+                        if paren == 0:
+                            break
+                    i += 1
+                call = src[m.end():i]
+                brace = call.find("{")
+                if brace >= 0:
+                    body = call[brace:]
+                else:
+                    body = call
+                norm = re.sub(r"\s+", " ", body).strip()
+                if norm:
+                    handlers[var].append(norm)
+            return handlers
+
+        # 1. Reader menu bar (MainWindow::buildMenus)
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        bm_start = mw_cpp.index("void MainWindow::buildMenus()")
+        bm_end = mw_cpp.index("void MainWindow::rebuildRecentMenu()", bm_start)
+        bm_src = mw_cpp[bm_start:bm_end]
+
+        ba_start = mw_cpp.index("void MainWindow::setupUi()")
+        ba_end = bm_start
+        reader_handlers = extract_balanced_connect_bodies(mw_cpp[ba_start:ba_end] + "\n" + bm_src)
+
+        reader_adds: dict[str, list[str]] = defaultdict(list)
+        for m in re.finditer(r"(\w*Menu_?)->addAction\(\s*(\w+Act_)\s*\)\s*;", bm_src):
+            menu_var, act_var = m.group(1), m.group(2)
+            reader_adds[act_var].append(menu_var)
+        reader_dup_ptrs = {k: v for k, v in reader_adds.items() if len(v) > 1}
+        self.assertEqual(reader_dup_ptrs, {}, f"Reader QActions added to multiple menus: {reader_dup_ptrs}")
+
+        # Check distinct Reader menu actions do not share the exact same triggered handler body.
+        reader_allowlist = {"sidebarSearchAct_"}  # part of View -> Sidebar radio group; Search lives in Edit
+        reader_by_body: dict[str, list[str]] = defaultdict(list)
+        for act_var in reader_adds:
+            if act_var in reader_allowlist:
+                continue
+            for body in reader_handlers.get(act_var, []):
+                reader_by_body[body].append(act_var)
+        reader_dup_handlers = {b: vs for b, vs in reader_by_body.items() if len(set(vs)) > 1}
+        self.assertEqual(reader_dup_handlers, {}, f"Reader menu actions share identical handlers: {reader_dup_handlers}")
+
+        # 2. Editor menu bar (NativePdfEditor)
+        ed_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+        ed_mb_start = ed_cpp.index("// 4. Fluent MenuBar")
+        ed_mb_end = ed_cpp.index("// 5. Fluent CommandBar", ed_mb_start)
+        ed_mb_src = ed_cpp[ed_mb_start:ed_mb_end]
+        ed_handlers = extract_balanced_connect_bodies(ed_cpp)
+
+        ed_adds: dict[str, list[str]] = defaultdict(list)
+        for m in re.finditer(r"(fileMenu|editMenu|toolsMenu|viewMenu)->addAction\(\s*(\w+)\s*\)\s*;", ed_mb_src):
+            menu_var, act_var = m.group(1), m.group(2)
+            ed_adds[act_var].append(menu_var)
+        ed_dup_ptrs = {k: v for k, v in ed_adds.items() if len(v) > 1}
+        self.assertEqual(ed_dup_ptrs, {}, f"Editor QActions added to multiple menus: {ed_dup_ptrs}")
+
+        ed_by_body: dict[str, list[str]] = defaultdict(list)
+        for act_var in ed_adds:
+            for body in ed_handlers.get(act_var, []):
+                ed_by_body[body].append(act_var)
+        ed_dup_handlers = {b: vs for b, vs in ed_by_body.items() if len(set(vs)) > 1}
+        self.assertEqual(ed_dup_handlers, {}, f"Editor menu actions share identical handlers: {ed_dup_handlers}")
 
 
 if __name__ == "__main__":

@@ -3676,7 +3676,8 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         if (files.isEmpty()) fail(trKo("변환할 이미지가 없습니다."));
         const QString output = req.value(QStringLiteral("output")).toString();
         static const QStringList kAllowed = {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
-                                             QStringLiteral("bmp"), QStringLiteral("tif"), QStringLiteral("tiff")};
+                                             QStringLiteral("bmp"), QStringLiteral("tif"), QStringLiteral("tiff"),
+                                             QStringLiteral("webp"), QStringLiteral("gif")};
         DocGuard doc(mupdf::ll_pdf_create_document());
         for (const auto& fv : files) {
             const QString path = fv.toString();
