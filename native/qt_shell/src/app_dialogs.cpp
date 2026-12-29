@@ -210,6 +210,9 @@ qint64 MainWindow::clearAllCaches() {
                 if (tab->canvas()) {
                     tab->canvas()->clearRenderCache();
                 }
+                if (tab->secondaryCanvas()) {
+                    tab->secondaryCanvas()->clearRenderCache();
+                }
             }
         }
     }
@@ -535,6 +538,15 @@ void MainWindow::showPreferencesDialog() {
     workspaceCombo->setCurrentIndex(wsIdx >= 0 ? wsIdx : 0);
     startupForm->addRow(trKo("기본 시작 작업 공간"), workspaceCombo);
 
+    auto* sessionRestoreCombo = new QComboBox(startupGroup);
+    sessionRestoreCombo->setObjectName(QStringLiteral("sessionRestoreCombo"));
+    sessionRestoreCombo->addItem(trKo("항상 물어보기 (권장)"), QStringLiteral("ask"));
+    sessionRestoreCombo->addItem(trKo("이전 탭 자동 복원"), QStringLiteral("auto"));
+    sessionRestoreCombo->addItem(trKo("복원 안 함 (비정상 종료 시에만 묻기)"), QStringLiteral("off"));
+    const int srIdx = sessionRestoreCombo->findData(settings_.sessionRestoreMode());
+    sessionRestoreCombo->setCurrentIndex(srIdx >= 0 ? srIdx : 0);
+    startupForm->addRow(trKo("시작 시 이전 탭 복원"), sessionRestoreCombo);
+
     auto* langCombo = new QComboBox(startupGroup);
     langCombo->addItem(trKo("한국어"), QStringLiteral("ko"));
     langCombo->addItem(QStringLiteral("English"), QStringLiteral("en"));
@@ -576,6 +588,7 @@ void MainWindow::showPreferencesDialog() {
         renderCacheCombo->setCurrentIndex(0);
         diskCacheCombo->setCurrentIndex(std::max(0, diskCacheCombo->findData(1024)));
         workspaceCombo->setCurrentIndex(0);
+        sessionRestoreCombo->setCurrentIndex(0);
         silentCheck->setChecked(false);
         sidecarCheck->setChecked(false);
         editedCalibrations.clear();
@@ -605,6 +618,7 @@ void MainWindow::showPreferencesDialog() {
         settings_.setDiskCacheMb(diskCacheCombo->currentData().toInt());
         applySceneDiskCacheSetting();
         settings_.setStartupWorkspace(workspaceCombo->currentData().toString());
+        settings_.setSessionRestoreMode(sessionRestoreCombo->currentData().toString());
         settings_.setUiLanguage(langCombo->currentData().toString());
         settings_.setAnnotationSidecarAutosave(sidecarCheck->isChecked());
         settings_.setDisplayCalibrations(editedCalibrations);

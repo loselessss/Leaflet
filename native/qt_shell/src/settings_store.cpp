@@ -247,7 +247,9 @@ void SettingsStore::setDocumentNight(bool enabled) {
 
 QString SettingsStore::sidebarMode() const {
     const QString v = load().value(QStringLiteral("sidebar_mode")).toString(QStringLiteral("thumbnails")).toLower();
-    if (v == QStringLiteral("none") || v == QStringLiteral("thumbnails") || v == QStringLiteral("bookmarks")) {
+    if (v == QStringLiteral("none") || v == QStringLiteral("thumbnails") ||
+        v == QStringLiteral("bookmarks") || v == QStringLiteral("pages") ||
+        v == QStringLiteral("annotations")) {
         return v;
     }
     return QStringLiteral("thumbnails");
@@ -255,7 +257,9 @@ QString SettingsStore::sidebarMode() const {
 
 void SettingsStore::setSidebarMode(const QString& mode) {
     const QString v = mode.toLower();
-    if (v != QStringLiteral("none") && v != QStringLiteral("thumbnails") && v != QStringLiteral("bookmarks")) {
+    if (v != QStringLiteral("none") && v != QStringLiteral("thumbnails") &&
+        v != QStringLiteral("bookmarks") && v != QStringLiteral("pages") &&
+        v != QStringLiteral("annotations")) {
         return;
     }
     QJsonObject obj = load();
@@ -400,6 +404,24 @@ void SettingsStore::setStartupWorkspace(const QString& mode) {
                                    : QStringLiteral("reader");
     QJsonObject obj = load();
     obj.insert(QStringLiteral("startup_workspace"), normalized);
+    save(obj);
+}
+
+QString SettingsStore::sessionRestoreMode() const {
+    const QString v = load().value(QStringLiteral("session_restore_mode")).toString(QStringLiteral("ask")).toLower();
+    if (v == QStringLiteral("ask") || v == QStringLiteral("auto") || v == QStringLiteral("off")) {
+        return v;
+    }
+    return QStringLiteral("ask");
+}
+
+void SettingsStore::setSessionRestoreMode(const QString& mode) {
+    const QString lower = mode.toLower();
+    const QString normalized = (lower == QStringLiteral("auto") || lower == QStringLiteral("off"))
+                                   ? lower
+                                   : QStringLiteral("ask");
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("session_restore_mode"), normalized);
     save(obj);
 }
 
@@ -644,6 +666,7 @@ QJsonObject sessionToJson(const SessionState& state) {
     obj.insert(QStringLiteral("tabs"), tabs);
     obj.insert(QStringLiteral("active_index"), state.activeIndex);
     obj.insert(QStringLiteral("maximized"), state.maximized);
+    obj.insert(QStringLiteral("clean_shutdown"), state.cleanShutdown);
     if (state.hasGeometry) {
         QJsonObject geom;
         geom.insert(QStringLiteral("x"), state.x);
@@ -660,6 +683,7 @@ SessionState sessionFromJson(const QJsonObject& obj) {
     if (obj.isEmpty()) return state;
     state.activeIndex = obj.value(QStringLiteral("active_index")).toInt(-1);
     state.maximized = obj.value(QStringLiteral("maximized")).toBool(false);
+    state.cleanShutdown = obj.value(QStringLiteral("clean_shutdown")).toBool(false);
     const QJsonValue geomVal = obj.value(QStringLiteral("geometry"));
     if (geomVal.isObject()) {
         const QJsonObject g = geomVal.toObject();

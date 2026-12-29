@@ -140,6 +140,9 @@ private:
     void scheduleSessionSave();
     SessionState captureSessionState() const;
     void persistSessionAndPositions();
+    void applyRestoredSession(const SessionState& state, bool switchToRestored);
+    void showSessionRestoreBanner(const SessionState& state, bool fromCrash);
+    void dismissSessionRestoreBanner(bool persistCurrent);
     void detachTabToNewWindow(int index);
     void updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc);
     void refreshPowerMode(bool force = false);
@@ -193,6 +196,11 @@ private:
     QToolBar* commandBar_ = nullptr;
     QToolButton* themeRibbonBtn_ = nullptr;
     QToolButton* sidebarRibbonBtn_ = nullptr;
+    QFrame* sessionRestoreBanner_ = nullptr;
+    QLabel* sessionRestoreLabel_ = nullptr;
+    QPushButton* sessionRestoreAcceptBtn_ = nullptr;
+    QToolButton* sessionRestoreDismissBtn_ = nullptr;
+    SessionState pendingRestoreSession_;
     QStackedWidget* stack_ = nullptr;
     HomePage* homePage_ = nullptr;
     DocumentTabs* tabs_ = nullptr;
@@ -213,6 +221,12 @@ private:
     QAction* copyReadingOrderAct_ = nullptr;
     QAction* selectAllAct_ = nullptr;
     QAction* highlightAct_ = nullptr;
+    QAction* underlineAct_ = nullptr;
+    QAction* strikeoutAct_ = nullptr;
+    QAction* annotRectAct_ = nullptr;
+    QAction* annotArrowAct_ = nullptr;
+    QAction* annotInkAct_ = nullptr;
+    QAction* exportAnnotsAct_ = nullptr;
     QAction* noteAct_ = nullptr;
     QAction* annotUndoAct_ = nullptr;
     QAction* annotRedoAct_ = nullptr;
@@ -249,6 +263,8 @@ private:
     QAction* fullOcrAct_ = nullptr;
     QAction* compressPdfAct_ = nullptr;
     QAction* imagesToPdfAct_ = nullptr;
+    QAction* visualDiffAct_ = nullptr;
+    QAction* sanitizeAct_ = nullptr;
 
     QActionGroup* tabBadgeGroup_ = nullptr;
     QAction* badgeColorDeviceAct_ = nullptr;
@@ -282,10 +298,15 @@ private:
     QAction* sidebarPagesAct_ = nullptr;
     QAction* sidebarBookmarkAct_ = nullptr;
     QAction* sidebarSearchAct_ = nullptr;
+    QAction* sidebarAnnotAct_ = nullptr;
     QAction* sidebarCycleAct_ = nullptr;
     QAction* commandBarToggleAct_ = nullptr;
     QAction* rulersAct_ = nullptr;
     QAction* gridAct_ = nullptr;
+    QActionGroup* splitGroup_ = nullptr;
+    QAction* splitNoneAct_ = nullptr;
+    QAction* splitHorizAct_ = nullptr;
+    QAction* splitVertAct_ = nullptr;
 
     QAction* presentationAct_ = nullptr;
     QAction* fullAct_ = nullptr;

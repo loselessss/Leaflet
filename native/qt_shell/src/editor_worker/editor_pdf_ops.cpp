@@ -1466,9 +1466,52 @@ void addImagePage(pdf_document* dst, fz_image* image, double pageW, double pageH
 
 double detectPageOriginalDpi(pdf_document* doc, int pageIndex, double pageW, double pageH);
 
+void applySecurityWriteOptions(pdf_write_options& wopts, const QString& action, const QJsonObject& req) {
+    if (action == QLatin1String("decrypt")) {
+        wopts.do_encrypt = PDF_ENCRYPT_NONE;
+        return;
+    }
+    if (action == QLatin1String("encrypt")) {
+        const QString userPw = req.value(QStringLiteral("user_password")).toString();
+        QString ownerPw = req.value(QStringLiteral("owner_password")).toString();
+        if (userPw.isEmpty() && ownerPw.isEmpty()) {
+            fail(trKo("열람 암호 또는 권한 암호를 입력하세요."));
+        }
+        if (ownerPw.isEmpty()) ownerPw = userPw;
+        const std::string uUtf8 = toUtf8(userPw);
+        const std::string oUtf8 = toUtf8(ownerPw);
+        if (uUtf8.size() >= sizeof(wopts.upwd_utf8) || oUtf8.size() >= sizeof(wopts.opwd_utf8)) {
+            fail(trKo("암호가 너무 깁니다 (최대 127바이트)."));
+        }
+        wopts.do_encrypt = PDF_ENCRYPT_AES_256;
+        std::memset(wopts.upwd_utf8, 0, sizeof(wopts.upwd_utf8));
+        std::memset(wopts.opwd_utf8, 0, sizeof(wopts.opwd_utf8));
+        std::memcpy(wopts.upwd_utf8, uUtf8.data(), uUtf8.size());
+        std::memcpy(wopts.opwd_utf8, oUtf8.data(), oUtf8.size());
+        int perms = PDF_PERM_ACCESSIBILITY;
+        if (req.value(QStringLiteral("allow_print")).toBool(true)) {
+            perms |= PDF_PERM_PRINT | PDF_PERM_PRINT_HQ;
+        }
+        if (req.value(QStringLiteral("allow_copy")).toBool(true)) {
+            perms |= PDF_PERM_COPY;
+        }
+        if (req.value(QStringLiteral("allow_modify")).toBool(true)) {
+            perms |= PDF_PERM_MODIFY | PDF_PERM_ASSEMBLE;
+        }
+        if (req.value(QStringLiteral("allow_annotate")).toBool(true)) {
+            perms |= PDF_PERM_ANNOTATE | PDF_PERM_FORM;
+        }
+        wopts.permissions = perms;
+        return;
+    }
+    fail(trKo("지원하지 않는 보안 작업입니다."));
+}
+
 void exportRasterizedPdf(pdf_document* src, const QString& destPath, int dpi, bool removeMetadata,
-                         bool savePdfA = false, const QString& titleHint = QString()) {
-    if (isDocEncrypted(src)) {
+                         bool savePdfA = false, const QString& titleHint = QString(),
+                         const pdf_write_options* securityOpts = nullptr,
+                         bool allowEncryptedSource = false) {
+    if (!allowEncryptedSource && isDocEncrypted(src)) {
         fail(trKo("암호로 보호된 PDF는 보안 설정을 유지해야 하므로 이미지 PDF로 저장할 수 없습니다."));
     }
     if (dpi != 0 && (dpi < 72 || dpi > 600)) {
@@ -1542,6 +1585,11 @@ void exportRasterizedPdf(pdf_document* src, const QString& destPath, int dpi, bo
     pdf_write_options wopts = defaultWriteOpts(3, true);
     if (savePdfA) {
         wopts.do_encrypt = PDF_ENCRYPT_NONE;
+    } else if (securityOpts) {
+        wopts.do_encrypt = securityOpts->do_encrypt;
+        wopts.permissions = securityOpts->permissions;
+        std::memcpy(wopts.upwd_utf8, securityOpts->upwd_utf8, sizeof(wopts.upwd_utf8));
+        std::memcpy(wopts.opwd_utf8, securityOpts->opwd_utf8, sizeof(wopts.opwd_utf8));
     }
     savePdfAtomic(out.get(), destPath, wopts);
 }
@@ -3689,6 +3737,126 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const float yellow[3] = {1.0f, 1.0f, 0.0f};
         mupdf::ll_pdf_set_annot_color(annot, 3, yellow);
         mupdf::ll_pdf_update_annot(annot);
+    } else if (action == QLatin1String("underline") || action == QLatin1String("strikeout")) {
+        const bool isUnderline = (action == QLatin1String("underline"));
+        PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
+        std::vector<fz_quad> quads;
+        for (const auto& rv : op.value(QStringLiteral("rects")).toArray()) {
+            const auto a = rv.toArray();
+            if (a.size() >= 4) {
+                const float x0 = static_cast<float>(a[0].toDouble());
+                const float y0 = static_cast<float>(a[1].toDouble());
+                const float x1 = static_cast<float>(a[2].toDouble());
+                const float y1 = static_cast<float>(a[3].toDouble());
+                quads.push_back({{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}});
+            }
+        }
+        if (quads.empty()) fail(trKo("표시할 텍스트 영역을 먼저 선택하세요."));
+        pdf_annot* annot = mupdf::ll_pdf_create_annot(
+            page.get(), isUnderline ? PDF_ANNOT_UNDERLINE : PDF_ANNOT_STRIKE_OUT);
+        mupdf::ll_pdf_set_annot_quad_points(annot, static_cast<int>(quads.size()), quads.data());
+        float col[3] = {
+            isUnderline ? 0.09f : 0.86f,
+            isUnderline ? 0.64f : 0.15f,
+            isUnderline ? 0.29f : 0.15f,
+        };
+        if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
+            const auto ca = op.value(QStringLiteral("color")).toArray();
+            if (ca.size() >= 3) {
+                col[0] = static_cast<float>(ca[0].toDouble());
+                col[1] = static_cast<float>(ca[1].toDouble());
+                col[2] = static_cast<float>(ca[2].toDouble());
+            }
+        }
+        mupdf::ll_pdf_set_annot_color(annot, 3, col);
+        mupdf::ll_pdf_update_annot(annot);
+    } else if (action == QLatin1String("annot_rect")) {
+        const auto ra = op.value(QStringLiteral("rect")).toArray();
+        if (ra.size() < 4) fail(trKo("올바르지 않은 사각형 좌표입니다."));
+        const float x0 = static_cast<float>(std::min(ra[0].toDouble(), ra[2].toDouble()));
+        const float y0 = static_cast<float>(std::min(ra[1].toDouble(), ra[3].toDouble()));
+        const float x1 = static_cast<float>(std::max(ra[0].toDouble(), ra[2].toDouble()));
+        const float y1 = static_cast<float>(std::max(ra[1].toDouble(), ra[3].toDouble()));
+        PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
+        pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_SQUARE);
+        mupdf::ll_pdf_set_annot_rect(annot, {x0, y0, x1, y1});
+        float col[3] = {0.15f, 0.39f, 0.92f};
+        if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
+            const auto ca = op.value(QStringLiteral("color")).toArray();
+            if (ca.size() >= 3) {
+                col[0] = static_cast<float>(ca[0].toDouble());
+                col[1] = static_cast<float>(ca[1].toDouble());
+                col[2] = static_cast<float>(ca[2].toDouble());
+            }
+        }
+        mupdf::ll_pdf_set_annot_color(annot, 3, col);
+        mupdf::ll_pdf_set_annot_border_width(annot, static_cast<float>(op.value(QStringLiteral("width")).toDouble(2.0)));
+        const QString contents = op.value(QStringLiteral("contents")).toString();
+        if (!contents.isEmpty()) {
+            const std::string cUtf8 = toUtf8(contents);
+            mupdf::ll_pdf_set_annot_contents(annot, cUtf8.c_str());
+        }
+        mupdf::ll_pdf_update_annot(annot);
+    } else if (action == QLatin1String("annot_arrow")) {
+        const float x0 = static_cast<float>(op.value(QStringLiteral("x0")).toDouble());
+        const float y0 = static_cast<float>(op.value(QStringLiteral("y0")).toDouble());
+        const float x1 = static_cast<float>(op.value(QStringLiteral("x1")).toDouble());
+        const float y1 = static_cast<float>(op.value(QStringLiteral("y1")).toDouble());
+        PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
+        pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_LINE);
+        mupdf::ll_pdf_set_annot_line(annot, {x0, y0}, {x1, y1});
+        mupdf::ll_pdf_set_annot_line_ending_styles(annot, PDF_ANNOT_LE_NONE, PDF_ANNOT_LE_OPEN_ARROW);
+        float col[3] = {0.86f, 0.15f, 0.15f};
+        if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
+            const auto ca = op.value(QStringLiteral("color")).toArray();
+            if (ca.size() >= 3) {
+                col[0] = static_cast<float>(ca[0].toDouble());
+                col[1] = static_cast<float>(ca[1].toDouble());
+                col[2] = static_cast<float>(ca[2].toDouble());
+            }
+        }
+        mupdf::ll_pdf_set_annot_color(annot, 3, col);
+        mupdf::ll_pdf_set_annot_border_width(annot, static_cast<float>(op.value(QStringLiteral("width")).toDouble(2.0)));
+        const QString contents = op.value(QStringLiteral("contents")).toString();
+        if (!contents.isEmpty()) {
+            const std::string cUtf8 = toUtf8(contents);
+            mupdf::ll_pdf_set_annot_contents(annot, cUtf8.c_str());
+        }
+        mupdf::ll_pdf_update_annot(annot);
+    } else if (action == QLatin1String("annot_ink")) {
+        const QJsonArray strokes = op.value(QStringLiteral("strokes")).toArray();
+        if (strokes.isEmpty()) fail(trKo("잉크 필기 경로가 비어 있습니다."));
+        PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
+        pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_INK);
+        int totalPts = 0;
+        for (const auto& sv : strokes) {
+            const QJsonArray pts = sv.toArray();
+            if (pts.size() < 2) continue;
+            mupdf::ll_pdf_add_annot_ink_list_stroke(annot);
+            for (const auto& pv : pts) {
+                const QJsonArray p = pv.toArray();
+                if (p.size() < 2) continue;
+                mupdf::ll_pdf_add_annot_ink_list_stroke_vertex(
+                    annot, {static_cast<float>(p[0].toDouble()), static_cast<float>(p[1].toDouble())});
+                ++totalPts;
+            }
+        }
+        if (totalPts < 2) {
+            mupdf::ll_pdf_delete_annot(page.get(), annot);
+            fail(trKo("잉크 필기 경로가 비어 있습니다."));
+        }
+        float col[3] = {0.86f, 0.15f, 0.15f};
+        if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
+            const auto ca = op.value(QStringLiteral("color")).toArray();
+            if (ca.size() >= 3) {
+                col[0] = static_cast<float>(ca[0].toDouble());
+                col[1] = static_cast<float>(ca[1].toDouble());
+                col[2] = static_cast<float>(ca[2].toDouble());
+            }
+        }
+        mupdf::ll_pdf_set_annot_color(annot, 3, col);
+        mupdf::ll_pdf_set_annot_border_width(annot, static_cast<float>(op.value(QStringLiteral("width")).toDouble(2.0)));
+        mupdf::ll_pdf_update_annot(annot);
     } else if (action == QLatin1String("note")) {
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
         // pdf_set_annot_rect expects doc (display) coordinates directly.
@@ -4643,6 +4811,228 @@ QJsonObject executeTool(const QString& tool, const QJsonObject& req) {
         };
     }
 
+    if (tool == QLatin1String("export_annotations")) {
+        const QString source = req.value(QStringLiteral("source")).toString();
+        const QString output = req.value(QStringLiteral("output")).toString();
+        const QString fmt = req.value(QStringLiteral("format")).toString(QStringLiteral("md")).toLower();
+        const QString title = req.value(QStringLiteral("title")).toString(QFileInfo(source).completeBaseName());
+        if (output.isEmpty()) fail(trKo("저장할 파일 경로를 지정하세요."));
+        const std::string utf8Src = toUtf8(source);
+        DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        const bool unlocked = authenticateIfProvided(doc.get(), req);
+        if (!unlocked) fail(describeEditRestriction(doc.get(), unlocked));
+        const int pageCount = mupdf::ll_pdf_count_pages(doc.get());
+
+        auto typeLabel = [](int t) -> QString {
+            switch (t) {
+            case PDF_ANNOT_TEXT: return trKo("메모");
+            case PDF_ANNOT_HIGHLIGHT: return trKo("하이라이트");
+            case PDF_ANNOT_UNDERLINE: return trKo("밑줄");
+            case PDF_ANNOT_STRIKE_OUT: return trKo("취소선");
+            case PDF_ANNOT_SQUIGGLY: return trKo("물결 밑줄");
+            case PDF_ANNOT_SQUARE: return trKo("사각형");
+            case PDF_ANNOT_CIRCLE: return trKo("타원");
+            case PDF_ANNOT_LINE: return trKo("화살표/선");
+            case PDF_ANNOT_INK: return trKo("자유 필기");
+            case PDF_ANNOT_FREE_TEXT: return trKo("텍스트 상자");
+            default: return QString::fromUtf8(mupdf::ll_pdf_string_from_annot_type(static_cast<enum pdf_annot_type>(t)));
+            }
+        };
+
+        auto extractQuote = [&](pdf_page* page, const fz_rect& rect) -> QString {
+            fz_stext_options opts{};
+            StextGuard st(mupdf::ll_fz_new_stext_page_from_page(reinterpret_cast<fz_page*>(page), &opts));
+            if (!st.get()) return {};
+            QStringList words;
+            for (fz_stext_block* blk = st.get()->first_block; blk; blk = blk->next) {
+                if (blk->type != FZ_STEXT_BLOCK_TEXT) continue;
+                for (fz_stext_line* line = blk->u.t.first_line; line; line = line->next) {
+                    QString lineBuf;
+                    for (fz_stext_char* ch = line->first_char; ch; ch = ch->next) {
+                        const float cx = 0.5f * (ch->quad.ul.x + ch->quad.lr.x);
+                        const float cy = 0.5f * (ch->quad.ul.y + ch->quad.lr.y);
+                        if (cx >= rect.x0 - 2.0f && cx <= rect.x1 + 2.0f &&
+                            cy >= rect.y0 - 2.0f && cy <= rect.y1 + 2.0f) {
+                            const char32_t cp = static_cast<char32_t>(ch->c);
+                            lineBuf.append(QString::fromUcs4(&cp, 1));
+                        }
+                    }
+                    const QString trimmed = lineBuf.simplified();
+                    if (!trimmed.isEmpty()) words.append(trimmed);
+                }
+            }
+            return words.join(QLatin1Char(' ')).trimmed();
+        };
+
+        QStringList outLines;
+        if (fmt == QLatin1String("md")) {
+            outLines.append(trKo("# %1 — 주석 요약").arg(title));
+            outLines.append(QString());
+        } else {
+            outLines.append(trKo("[%1 — 주석 요약]").arg(title));
+            outLines.append(QString());
+        }
+        int totalCount = 0;
+        for (int p = 0; p < pageCount; ++p) {
+            PageGuard page(mupdf::ll_pdf_load_page(doc.get(), p));
+            QStringList pageLines;
+            for (pdf_annot* a = mupdf::ll_pdf_first_annot(page.get()); a; a = mupdf::ll_pdf_next_annot(a)) {
+                const int t = mupdf::ll_pdf_annot_type(a);
+                if (t == PDF_ANNOT_LINK || t == PDF_ANNOT_WIDGET || t == PDF_ANNOT_POPUP) continue;
+                const QString kind = typeLabel(t);
+                const char* authRaw = mupdf::ll_pdf_annot_author(a);
+                const QString author = authRaw ? QString::fromUtf8(authRaw).trimmed() : QString();
+                const char* contRaw = mupdf::ll_pdf_annot_contents(a);
+                const QString contents = contRaw ? QString::fromUtf8(contRaw).trimmed() : QString();
+                QString quote;
+                if (t == PDF_ANNOT_HIGHLIGHT || t == PDF_ANNOT_UNDERLINE ||
+                    t == PDF_ANNOT_STRIKE_OUT || t == PDF_ANNOT_SQUIGGLY) {
+                    const fz_rect br = mupdf::ll_pdf_bound_annot(a);
+                    quote = extractQuote(page.get(), br);
+                }
+                ++totalCount;
+                if (fmt == QLatin1String("md")) {
+                    QString head = QStringLiteral("- **%1**").arg(kind);
+                    if (!author.isEmpty()) head += QStringLiteral(" (%1)").arg(author);
+                    pageLines.append(head);
+                    if (!quote.isEmpty()) pageLines.append(QStringLiteral("  > %1").arg(quote));
+                    if (!contents.isEmpty()) pageLines.append(QStringLiteral("  - %1").arg(contents));
+                } else {
+                    QString head = QStringLiteral("[%1]").arg(kind);
+                    if (!author.isEmpty()) head += QStringLiteral(" %1:").arg(author);
+                    pageLines.append(head);
+                    if (!quote.isEmpty()) pageLines.append(QStringLiteral("  \"%1\"").arg(quote));
+                    if (!contents.isEmpty()) pageLines.append(QStringLiteral("  %1").arg(contents));
+                }
+            }
+            if (!pageLines.isEmpty()) {
+                outLines.append(fmt == QLatin1String("md")
+                                    ? trKo("## %1쪽").arg(p + 1)
+                                    : trKo("=== %1쪽 ===").arg(p + 1));
+                outLines.append(pageLines);
+                outLines.append(QString());
+            }
+        }
+        if (totalCount == 0) {
+            outLines.append(trKo("(주석 없음)"));
+        }
+        const QString fullText = outLines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+        const QString parentDir = QFileInfo(output).absolutePath();
+        if (!parentDir.isEmpty()) QDir().mkpath(parentDir);
+        const QString tmp = makeTempSibling(output, QStringLiteral("tmp"));
+        TempFileGuard guard(tmp);
+        QFile f(tmp);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            fail(trKo("주석 요약 파일을 저장할 수 없습니다."));
+        }
+        const QByteArray utf8Bytes = fullText.toUtf8();
+        if (f.write(utf8Bytes) != utf8Bytes.size()) {
+            f.close();
+            fail(trKo("주석 요약 파일 쓰기에 실패했습니다."));
+        }
+        f.close();
+        atomicReplaceFile(tmp, output);
+        guard.keep = true;
+        return QJsonObject{
+            {QStringLiteral("output"), output},
+            {QStringLiteral("count"), totalCount},
+            {QStringLiteral("pages"), pageCount},
+        };
+    }
+
+    if (tool == QLatin1String("set_security")) {
+        const QString source = req.value(QStringLiteral("source")).toString();
+        const QString output = req.value(QStringLiteral("output")).toString();
+        const QString action = req.value(QStringLiteral("action")).toString(QStringLiteral("encrypt")).toLower();
+        if (!output.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) || pathsEqual(output, source)) {
+            fail(trKo("원본과 다른 새 PDF 파일을 지정하세요."));
+        }
+        const std::string utf8Src = toUtf8(source);
+        DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        const bool unlocked = authenticateIfProvided(doc.get(), req);
+        if (!unlocked) fail(describeEditRestriction(doc.get(), unlocked));
+        ensureEditable(doc.get(), unlocked);
+        const int pageCount = mupdf::ll_pdf_count_pages(doc.get());
+
+        pdf_write_options wopts = defaultWriteOpts(3, true);
+        applySecurityWriteOptions(wopts, action, req);
+        savePdfAtomic(doc.get(), output, wopts);
+        return QJsonObject{
+            {QStringLiteral("output"), output},
+            {QStringLiteral("encrypted"), action == QLatin1String("encrypt")},
+            {QStringLiteral("pages"), pageCount},
+        };
+    }
+
+    if (tool == QLatin1String("sanitize")) {
+        const QString source = req.value(QStringLiteral("source")).toString();
+        const QString output = req.value(QStringLiteral("output")).toString();
+        if (!output.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) || pathsEqual(output, source)) {
+            fail(trKo("원본과 다른 새 PDF 파일을 지정하세요."));
+        }
+        const bool rmMeta = req.value(QStringLiteral("remove_metadata")).toBool(true);
+        const bool rmEdit = req.value(QStringLiteral("remove_editing_data")).toBool(true);
+        const bool rmAnnots = req.value(QStringLiteral("remove_annotations")).toBool(true);
+        const bool rmAttach = req.value(QStringLiteral("remove_attachments_scripts")).toBool(true);
+
+        const std::string utf8Src = toUtf8(source);
+        DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
+        const bool unlocked = authenticateIfProvided(doc.get(), req);
+        if (!unlocked) fail(describeEditRestriction(doc.get(), unlocked));
+        ensureEditable(doc.get(), unlocked);
+        const int pageCount = mupdf::ll_pdf_count_pages(doc.get());
+
+        stripSaveInformation(doc.get(), rmMeta, rmEdit, rmEdit);
+        if (rmEdit) {
+            pdf_obj* root = mupdf::ll_pdf_dict_gets(mupdf::ll_pdf_trailer(doc.get()), "Root");
+            if (root) mupdf::ll_pdf_dict_dels(root, "PieceInfo");
+            for (int p = 0; p < pageCount; ++p) {
+                pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc.get(), p);
+                if (pageObj) mupdf::ll_pdf_dict_dels(pageObj, "PieceInfo");
+            }
+        }
+        if (rmAttach) {
+            pdf_obj* root = mupdf::ll_pdf_dict_gets(mupdf::ll_pdf_trailer(doc.get()), "Root");
+            if (root) {
+                mupdf::ll_pdf_dict_dels(root, "JavaScript");
+                mupdf::ll_pdf_dict_dels(root, "AA");
+                mupdf::ll_pdf_dict_dels(root, "Collection");
+                pdf_obj* names = mupdf::ll_pdf_dict_gets(root, "Names");
+                if (names && mupdf::ll_pdf_is_dict(names)) {
+                    mupdf::ll_pdf_dict_dels(names, "JavaScript");
+                    mupdf::ll_pdf_dict_dels(names, "EmbeddedFiles");
+                }
+            }
+        }
+        int removedAnnots = 0;
+        if (rmAnnots) {
+            for (int p = 0; p < pageCount; ++p) {
+                PageGuard page(mupdf::ll_pdf_load_page(doc.get(), p));
+                std::vector<pdf_annot*> toDelete;
+                for (pdf_annot* a = mupdf::ll_pdf_first_annot(page.get()); a; a = mupdf::ll_pdf_next_annot(a)) {
+                    const int t = mupdf::ll_pdf_annot_type(a);
+                    if (t != PDF_ANNOT_LINK && t != PDF_ANNOT_WIDGET) {
+                        toDelete.push_back(a);
+                    }
+                }
+                for (pdf_annot* a : toDelete) {
+                    mupdf::ll_pdf_delete_annot(page.get(), a);
+                    ++removedAnnots;
+                }
+            }
+        }
+        pdf_write_options wopts = defaultWriteOpts(4, true);
+        wopts.do_clean = 1;
+        wopts.do_sanitize = 1;
+        savePdfAtomic(doc.get(), output, wopts);
+        return QJsonObject{
+            {QStringLiteral("output"), output},
+            {QStringLiteral("pages"), pageCount},
+            {QStringLiteral("removed_annotations"), removedAnnots},
+            {QStringLiteral("removed_metadata"), rmMeta},
+        };
+    }
+
     if (tool == QLatin1String("inspect_spans")) {
         const QString source = req.value(QStringLiteral("source")).toString();
         const int pageIdx = req.value(QStringLiteral("page")).toInt(-1);
@@ -4719,7 +5109,11 @@ QJsonObject executeRequest(const QJsonObject& req) {
     DocGuard doc(mupdf::ll_pdf_open_document(utf8Src.c_str()));
     const bool unlocked = authenticateIfProvided(doc.get(), req);
     const bool savePdfA = req.value(QStringLiteral("save_pdfa")).toBool(false);
-    if (savePdfA && isDocEncrypted(doc.get())) {
+    const QString securityAction = req.value(QStringLiteral("security_action")).toString().toLower();
+    if (savePdfA && securityAction == QLatin1String("encrypt")) {
+        fail(trKo("PDF/A 규격은 암호화를 지원하지 않습니다. PDF/A와 암호 보호는 함께 선택할 수 없습니다."));
+    }
+    if (savePdfA && isDocEncrypted(doc.get()) && securityAction != QLatin1String("decrypt")) {
         fail(trKo("암호로 보호된 PDF는 PDF/A 규격상 암호화가 금지되어 저장할 수 없습니다."));
     }
     ensureEditable(doc.get(), unlocked);
@@ -4748,6 +5142,9 @@ QJsonObject executeRequest(const QJsonObject& req) {
     if (savePdfA && inPlace) {
         fail(trKo("PDF/A 저장은 원본을 덮어쓸 수 없습니다. 다른 파일을 지정하세요."));
     }
+    if (!securityAction.isEmpty() && inPlace) {
+        fail(trKo("암호 설정 또는 해제는 원본을 덮어쓸 수 없습니다. 다른 파일을 지정하세요."));
+    }
 
     if (req.contains(QStringLiteral("rasterize_dpi")) && !req.value(QStringLiteral("rasterize_dpi")).isNull()) {
         if (inPlace) {
@@ -4757,14 +5154,21 @@ QJsonObject executeRequest(const QJsonObject& req) {
         if (!output.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) || pathsEqual(output, source)) {
             fail(trKo("새 PDF 파일을 지정하세요."));
         }
+        pdf_write_options secOpts = defaultWriteOpts(3, true);
+        if (!securityAction.isEmpty()) {
+            applySecurityWriteOptions(secOpts, securityAction, req);
+        }
         exportRasterizedPdf(doc.get(), output, req.value(QStringLiteral("rasterize_dpi")).toInt(kDefaultRasterizeDpi),
-                            removeMetadata, savePdfA, titleHint);
+                            removeMetadata, savePdfA, titleHint,
+                            securityAction.isEmpty() ? nullptr : &secOpts,
+                            !securityAction.isEmpty());
         QJsonObject res{
             {QStringLiteral("pages"), mupdf::ll_pdf_count_pages(doc.get())},
             {QStringLiteral("output"), output},
             {QStringLiteral("rasterized"), true},
         };
         if (savePdfA) res.insert(QStringLiteral("pdfa"), QStringLiteral("PDF/A-2b"));
+        if (!securityAction.isEmpty()) res.insert(QStringLiteral("encrypted"), securityAction == QLatin1String("encrypt"));
         return res;
     }
 
@@ -4788,6 +5192,8 @@ QJsonObject executeRequest(const QJsonObject& req) {
     pdf_write_options wopts = defaultWriteOpts((savePdfA && !preserveXrefs) ? 3 : 1, true);
     if (savePdfA) {
         wopts.do_encrypt = PDF_ENCRYPT_NONE;
+    } else if (!securityAction.isEmpty()) {
+        applySecurityWriteOptions(wopts, securityAction, req);
     }
     mupdf::ll_pdf_save_document(doc.get(), utf8Tmp.c_str(), &wopts);
     // Close source document before replacing destination on Windows.
@@ -4804,6 +5210,9 @@ QJsonObject executeRequest(const QJsonObject& req) {
         if (!unembeddedAfter.isEmpty()) {
             res.insert(QStringLiteral("unembedded_fonts"), QJsonArray::fromStringList(unembeddedAfter));
         }
+    }
+    if (!securityAction.isEmpty()) {
+        res.insert(QStringLiteral("encrypted"), securityAction == QLatin1String("encrypt"));
     }
     return res;
 }

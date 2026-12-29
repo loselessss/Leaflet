@@ -1053,7 +1053,8 @@ struct EditorWindow::Impl {
     void saveAs() {
         if (busy) return;
         const SaveAsDialogResult res = showWindowsSavePdfDialog(
-            self, trKo("다른 이름으로 저장"), opts.pdfPath, true);
+            self, trKo("다른 이름으로 저장"), opts.pdfPath, true,
+            PdfBridge::instance().isEncrypted(opts.pdfPath));
         if (!res.accepted || res.filePath.isEmpty()) return;
         QString dest = res.filePath;
         if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");

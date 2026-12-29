@@ -37,6 +37,7 @@ struct SessionState {
     int height = 0;
     bool hasGeometry = false;
     bool maximized = false;
+    bool cleanShutdown = false;
 };
 
 class SettingsStore {
@@ -86,6 +87,9 @@ public:
 
     QString startupWorkspace() const;
     void setStartupWorkspace(const QString& mode);
+
+    QString sessionRestoreMode() const;
+    void setSessionRestoreMode(const QString& mode);
 
     QString uiLanguage() const;
     void setUiLanguage(const QString& lang);

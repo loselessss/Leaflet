@@ -300,6 +300,48 @@ QFrame#editorModeBanner QToolButton:hover {
     background: #dbeafe;
 }
 
+QFrame#sessionRestoreBanner {
+    background: #eff6ff;
+    border: 0;
+    border-bottom: 1px solid #bfdbfe;
+}
+
+QFrame#sessionRestoreBanner[crash="true"] {
+    background: #fffbeb;
+    border-bottom: 1px solid #fde68a;
+}
+
+QFrame#sessionRestoreBanner QLabel {
+    color: #1e3a8a;
+    font-weight: 500;
+}
+
+QFrame#sessionRestoreBanner[crash="true"] QLabel {
+    color: #92400e;
+}
+
+QFrame#sessionRestoreBanner QPushButton {
+    min-height: 24px;
+    max-height: 24px;
+    padding: 0 12px;
+    border-radius: 5px;
+}
+
+QFrame#sessionRestoreBanner QToolButton#sessionRestoreCloseBtn {
+    min-width: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    max-height: 24px;
+    border: 0;
+    background: transparent;
+    border-radius: 5px;
+    padding: 0;
+}
+
+QFrame#sessionRestoreBanner QToolButton#sessionRestoreCloseBtn:hover {
+    background: rgba(0, 0, 0, 0.08);
+}
+
 QToolBar#command_bar QToolButton:hover {
     background: #f0f3f7;
     border-color: transparent;
@@ -937,6 +979,48 @@ QFrame#editorModeBanner QToolButton {
 
 QFrame#editorModeBanner QToolButton:hover {
     background: #2c4661;
+}
+
+QFrame#sessionRestoreBanner {
+    background: #1b2a3a;
+    border: 0;
+    border-bottom: 1px solid #2f4763;
+}
+
+QFrame#sessionRestoreBanner[crash="true"] {
+    background: #332712;
+    border-bottom: 1px solid #6b4e16;
+}
+
+QFrame#sessionRestoreBanner QLabel {
+    color: #dbeafe;
+    font-weight: 500;
+}
+
+QFrame#sessionRestoreBanner[crash="true"] QLabel {
+    color: #fde68a;
+}
+
+QFrame#sessionRestoreBanner QPushButton {
+    min-height: 24px;
+    max-height: 24px;
+    padding: 0 12px;
+    border-radius: 5px;
+}
+
+QFrame#sessionRestoreBanner QToolButton#sessionRestoreCloseBtn {
+    min-width: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    max-height: 24px;
+    border: 0;
+    background: transparent;
+    border-radius: 5px;
+    padding: 0;
+}
+
+QFrame#sessionRestoreBanner QToolButton#sessionRestoreCloseBtn:hover {
+    background: rgba(255, 255, 255, 0.10);
 }
 
 QToolBar#command_bar QToolButton:checked {

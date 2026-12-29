@@ -523,6 +523,12 @@ inline bool applySavePdfOptionsWithWorker(
         QMessageBox::warning(parent, trKo("옵션 저장"), trKo("원본과 다른 파일을 선택하세요."));
         return false;
     }
+    if (opts.securityAction == QLatin1String("encrypt") &&
+        opts.userPassword.isEmpty() && opts.ownerPassword.isEmpty()) {
+        QMessageBox::warning(parent, trKo("옵션 저장"),
+                             trKo("열람 암호 또는 권한 암호 중 하나 이상을 입력하세요."));
+        return false;
+    }
     const QFileInfo fi(basePath.isEmpty() ? sourcePdfPath : basePath);
     QJsonObject req{
         {QStringLiteral("source"), sourcePdfPath},
@@ -532,12 +538,24 @@ inline bool applySavePdfOptionsWithWorker(
         {QStringLiteral("remove_editing_data"), opts.removeEditingData},
         {QStringLiteral("illustrator_compatible"), opts.illustratorCompatible},
     };
+    QString pw = basePath.isEmpty() ? QString() : PdfBridge::instance().passwordFor(basePath);
+    if (pw.isEmpty()) pw = PdfBridge::instance().passwordFor(sourcePdfPath);
+    if (!pw.isEmpty()) req.insert(QStringLiteral("password"), pw);
     if (opts.savePdfA) {
         req.insert(QStringLiteral("save_pdfa"), true);
         req.insert(QStringLiteral("title_hint"), fi.completeBaseName());
     }
     if (opts.rasterize) {
         req.insert(QStringLiteral("rasterize_dpi"), opts.rasterizeDpi);
+    }
+    if (!opts.securityAction.isEmpty()) {
+        req.insert(QStringLiteral("security_action"), opts.securityAction);
+        req.insert(QStringLiteral("user_password"), opts.userPassword);
+        req.insert(QStringLiteral("owner_password"), opts.ownerPassword);
+        req.insert(QStringLiteral("allow_print"), opts.allowPrint);
+        req.insert(QStringLiteral("allow_copy"), opts.allowCopy);
+        req.insert(QStringLiteral("allow_modify"), opts.allowModify);
+        req.insert(QStringLiteral("allow_annotate"), opts.allowAnnotate);
     }
     QJsonObject reply;
     QString err;

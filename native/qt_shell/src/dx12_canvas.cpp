@@ -1384,18 +1384,22 @@ void Dx12Canvas::setNotePlacementMode(bool enabled) {
 }
 
 void Dx12Canvas::setEditOverlayMode(EditOverlayMode mode) {
-    if (editOverlayMode_ == mode && !cropDragging_ && !stampDragging_) return;
+    if (editOverlayMode_ == mode && !cropDragging_ && !stampDragging_ && !annotDrawing_) return;
     editOverlayMode_ = mode;
     cropDragging_ = false;
     cropDragPage_ = -1;
     stampDragging_ = false;
     stampDragPage_ = -1;
     stampHoverPage_ = -1;
+    annotDrawing_ = false;
+    annotDrawPage_ = -1;
+    annotInkPts_.clear();
     pressedWidgetValid_ = false;
     if (mode == EditOverlayMode::ClickText) {
         setCursor(Qt::IBeamCursor);
     } else if (mode == EditOverlayMode::AddText || mode == EditOverlayMode::DragCrop ||
-               mode == EditOverlayMode::PlaceStamp) {
+               mode == EditOverlayMode::PlaceStamp || mode == EditOverlayMode::DrawAnnotRect ||
+               mode == EditOverlayMode::DrawAnnotArrow || mode == EditOverlayMode::DrawAnnotInk) {
         setCursor(Qt::CrossCursor);
     } else if (mode == EditOverlayMode::ArrangeObjects) {
         setCursor(Qt::ArrowCursor);
@@ -2499,6 +2503,60 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
             }
         }
 
+        // Draw live preview for interactive annotation shapes/ink.
+        if (annotDrawing_ && annotDrawPage_ >= 0) {
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            for (const PageRect& r : visibleRects) {
+                if (r.index != annotDrawPage_) continue;
+                if (editOverlayMode_ == EditOverlayMode::DrawAnnotRect) {
+                    const QRectF vr = pageRectToViewport(r, QRectF(annotDrawStartPt_, annotDrawCurPt_).normalized());
+                    api.fill_rect(surface_, static_cast<float>(vr.left()), static_cast<float>(vr.top()),
+                                  static_cast<float>(vr.right()), static_cast<float>(vr.bottom()), 0x1A2563EBu);
+                    if (api.stroke_rect) {
+                        api.stroke_rect(surface_, static_cast<float>(vr.left()), static_cast<float>(vr.top()),
+                                        static_cast<float>(vr.right()), static_cast<float>(vr.bottom()),
+                                        0xFF2563EBu, 2.0f);
+                    }
+                } else if (editOverlayMode_ == EditOverlayMode::DrawAnnotArrow) {
+                    const QPointF p0 = pageToViewport(r, annotDrawStartPt_);
+                    const QPointF p1 = pageToViewport(r, annotDrawCurPt_);
+                    auto drawSeg = [&](const QPointF& a, const QPointF& b, std::uint32_t col, float half) {
+                        const double dx = b.x() - a.x();
+                        const double dy = b.y() - a.y();
+                        const double len = std::hypot(dx, dy);
+                        const int steps = std::max(1, static_cast<int>(len / 3.0));
+                        for (int s = 0; s <= steps; ++s) {
+                            const double t = static_cast<double>(s) / steps;
+                            const float x = static_cast<float>(a.x() + dx * t);
+                            const float y = static_cast<float>(a.y() + dy * t);
+                            api.fill_rect(surface_, x - half, y - half, x + half, y + half, col);
+                        }
+                    };
+                    drawSeg(p0, p1, 0xFFDC2626u, 1.3f);
+                    const double ang = std::atan2(p1.y() - p0.y(), p1.x() - p0.x());
+                    const double headLen = 12.0;
+                    const QPointF h1(p1.x() - headLen * std::cos(ang - 0.5), p1.y() - headLen * std::sin(ang - 0.5));
+                    const QPointF h2(p1.x() - headLen * std::cos(ang + 0.5), p1.y() - headLen * std::sin(ang + 0.5));
+                    drawSeg(p1, h1, 0xFFDC2626u, 1.3f);
+                    drawSeg(p1, h2, 0xFFDC2626u, 1.3f);
+                } else if (editOverlayMode_ == EditOverlayMode::DrawAnnotInk && annotInkPts_.size() >= 2) {
+                    for (int i = 1; i < annotInkPts_.size(); ++i) {
+                        const QPointF a = pageToViewport(r, annotInkPts_[i - 1]);
+                        const QPointF b = pageToViewport(r, annotInkPts_[i]);
+                        const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
+                        const int steps = std::max(1, static_cast<int>(len / 2.5));
+                        for (int s = 0; s <= steps; ++s) {
+                            const double t = static_cast<double>(s) / steps;
+                            const float x = static_cast<float>(a.x() + (b.x() - a.x()) * t);
+                            const float y = static_cast<float>(a.y() + (b.y() - a.y()) * t);
+                            api.fill_rect(surface_, x - 1.3f, y - 1.3f, x + 1.3f, y + 1.3f, 0xFFDC2626u);
+                        }
+                    }
+                }
+                break;
+            }
+        }
+
         // Draw editor object arrangement overlays, corner handles, and magnetic snap guides.
         if (editOverlayMode_ == EditOverlayMode::ArrangeObjects && editorObjectsPage_ >= 0) {
             api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
@@ -3096,6 +3154,18 @@ void Dx12Canvas::mousePressEvent(QMouseEvent* event) {
                 cropStartPagePt_ = pagePt;
                 cropCurrentPagePt_ = pagePt;
                 update();
+            } else if (editOverlayMode_ == EditOverlayMode::DrawAnnotRect ||
+                       editOverlayMode_ == EditOverlayMode::DrawAnnotArrow ||
+                       editOverlayMode_ == EditOverlayMode::DrawAnnotInk) {
+                annotDrawing_ = true;
+                annotDrawPage_ = pageIdx;
+                annotDrawStartPt_ = pagePt;
+                annotDrawCurPt_ = pagePt;
+                annotInkPts_.clear();
+                if (editOverlayMode_ == EditOverlayMode::DrawAnnotInk) {
+                    annotInkPts_.append(pagePt);
+                }
+                update();
             } else if (editOverlayMode_ == EditOverlayMode::PlaceStamp) {
                 stampDragging_ = true;
                 stampDragFreeform_ = (event->modifiers() & Qt::ShiftModifier) != 0;
@@ -3407,6 +3477,27 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
         event->accept();
         return;
     }
+    if (annotDrawing_ && annotDrawPage_ >= 0) {
+        for (const PageRect& r : computeLayout()) {
+            if (r.index != annotDrawPage_) continue;
+            const QPointF p = viewportToPage(r, event->position());
+            const QSizeF ps = pageSize(annotDrawPage_);
+            const QPointF clamped(std::clamp(p.x(), 0.0, ps.width()),
+                                  std::clamp(p.y(), 0.0, ps.height()));
+            annotDrawCurPt_ = clamped;
+            if (editOverlayMode_ == EditOverlayMode::DrawAnnotInk) {
+                if (annotInkPts_.isEmpty() ||
+                    std::hypot(clamped.x() - annotInkPts_.last().x(),
+                               clamped.y() - annotInkPts_.last().y()) >= 1.5) {
+                    annotInkPts_.append(clamped);
+                }
+            }
+            update();
+            break;
+        }
+        event->accept();
+        return;
+    }
     if (panning_) {
         const QPointF delta = event->position() - lastPanPos_;
         lastPanPos_ = event->position();
@@ -3625,6 +3716,34 @@ void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
         event->accept();
         return;
     }
+    if (annotDrawing_ && event->button() == Qt::LeftButton) {
+        annotDrawing_ = false;
+        const int page = annotDrawPage_;
+        annotDrawPage_ = -1;
+        const QPointF p0 = annotDrawStartPt_;
+        const QPointF p1 = annotDrawCurPt_;
+        const QVector<QPointF> inkPts = annotInkPts_;
+        annotInkPts_.clear();
+        if (page >= 0) {
+            if (editOverlayMode_ == EditOverlayMode::DrawAnnotRect) {
+                const QRectF rr = QRectF(p0, p1).normalized();
+                if (rr.width() >= 4.0 && rr.height() >= 4.0) {
+                    emit annotRectDrawn(page, rr);
+                }
+            } else if (editOverlayMode_ == EditOverlayMode::DrawAnnotArrow) {
+                if (std::hypot(p1.x() - p0.x(), p1.y() - p0.y()) >= 6.0) {
+                    emit annotArrowDrawn(page, p0, p1);
+                }
+            } else if (editOverlayMode_ == EditOverlayMode::DrawAnnotInk) {
+                if (inkPts.size() >= 2) {
+                    emit annotInkDrawn(page, inkPts);
+                }
+            }
+        }
+        update();
+        event->accept();
+        return;
+    }
     if (panning_ && (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton)) {
         panning_ = false;
         const bool shortClick = (event->button() == Qt::LeftButton) &&
@@ -3720,6 +3839,9 @@ void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
     QAction* selectAllAct = menu.addAction(trKo("현재 페이지 모두 선택 (Ctrl+A)"));
     selectAllAct->setEnabled(hasDocument());
     connect(selectAllAct, &QAction::triggered, this, &Dx12Canvas::selectAllOnCurrentPage);
+    QAction* addBookmarkAct = menu.addAction(trKo("책갈피 추가 (Ctrl+B)"));
+    addBookmarkAct->setEnabled(hasDocument());
+    connect(addBookmarkAct, &QAction::triggered, this, &Dx12Canvas::addBookmarkRequested);
 
     menu.addSeparator();
     connect(menu.addAction(trKo("폭 맞춤 (Ctrl+0)")), &QAction::triggered,

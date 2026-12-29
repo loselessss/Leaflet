@@ -5388,6 +5388,128 @@ For strict archival compliance, also enable &apos;Save as image PDF&apos;.</tran
       <source>실제 크기 눈금선 (mm) (Ctrl+&apos;)</source>
       <translation>Real-size grid (mm) (Ctrl+&apos;)</translation>
     </message>
+    <message><source>요약 내보내기...</source><translation>Export summary...</translation></message>
+    <message><source>표시할 텍스트 영역을 먼저 선택하세요.</source><translation>Select text to mark up first.</translation></message>
+    <message><source>올바르지 않은 사각형 좌표입니다.</source><translation>Invalid rectangle coordinates.</translation></message>
+    <message><source>잉크 필기 경로가 비어 있습니다.</source><translation>Ink stroke path is empty.</translation></message>
+    <message><source>저장할 파일 경로를 지정하세요.</source><translation>Specify an output file path.</translation></message>
+    <message><source>사각형</source><translation>Rectangle</translation></message>
+    <message><source>타원</source><translation>Circle</translation></message>
+    <message><source>화살표/선</source><translation>Arrow / Line</translation></message>
+    <message><source>자유 필기</source><translation>Freehand ink</translation></message>
+    <message><source>텍스트 상자</source><translation>Text box</translation></message>
+    <message><source># %1 — 주석 요약</source><translation># %1 — Annotation Summary</translation></message>
+    <message><source>[%1 — 주석 요약]</source><translation>[%1 — Annotation Summary]</translation></message>
+    <message><source>(주석 없음)</source><translation>(No annotations)</translation></message>
+    <message><source>주석 요약 파일을 저장할 수 없습니다.</source><translation>Could not save annotation summary file.</translation></message>
+    <message><source>주석 요약 파일 쓰기에 실패했습니다.</source><translation>Failed to write annotation summary file.</translation></message>
+    <message><source>원본과 다른 새 PDF 파일을 지정하세요.</source><translation>Choose a new PDF file different from the original.</translation></message>
+    <message><source>열람 암호 또는 권한 암호를 입력하세요.</source><translation>Enter an open password or a permissions password.</translation></message>
+    <message><source>암호가 너무 깁니다 (최대 127바이트).</source><translation>Password is too long (maximum 127 bytes).</translation></message>
+    <message><source>지원하지 않는 보안 작업입니다.</source><translation>Unsupported security operation.</translation></message>
+    <message><source>선택 영역 밑줄</source><translation>Underline selection</translation></message>
+    <message><source>선택 영역 취소선</source><translation>Strikeout selection</translation></message>
+    <message><source>사각형 주석</source><translation>Rectangle annotation</translation></message>
+    <message><source>화살표 주석</source><translation>Arrow annotation</translation></message>
+    <message><source>자유 필기 (잉크)</source><translation>Freehand ink</translation></message>
+    <message><source>주석 요약 내보내기...</source><translation>Export annotation summary...</translation></message>
+    <message><source>주석 목록</source><translation>Annotations</translation></message>
+    <message><source>분할 보기</source><translation>Split view</translation></message>
+    <message><source>분할 해제</source><translation>Single view</translation></message>
+    <message><source>좌우 분할</source><translation>Split left / right</translation></message>
+    <message><source>상하 분할</source><translation>Split top / bottom</translation></message>
+    <message><source>문서 비교 (시각적 차이)...</source><translation>Compare documents (Visual Diff)...</translation></message>
+    <message><source>PDF 암호 설정 / 해제...</source><translation>PDF password &amp; permissions...</translation></message>
+    <message><source>제출 전 개인정보 정리...</source><translation>Sanitize document...</translation></message>
+    <message><source>새로 고침</source><translation>Refresh</translation></message>
+    <message><source>사각형 주석을 추가했습니다 (Ctrl+S로 저장).</source><translation>Added rectangle annotation (save with Ctrl+S).</translation></message>
+    <message><source>화살표 주석을 추가했습니다 (Ctrl+S로 저장).</source><translation>Added arrow annotation (save with Ctrl+S).</translation></message>
+    <message><source>자유 필기 주석을 추가했습니다 (Ctrl+S로 저장).</source><translation>Added freehand ink annotation (save with Ctrl+S).</translation></message>
+    <message><source>밑줄을 그을 텍스트를 먼저 선택하세요.</source><translation>Select text to underline first.</translation></message>
+    <message><source>밑줄을 추가했습니다 (Ctrl+S로 저장).</source><translation>Added underline (save with Ctrl+S).</translation></message>
+    <message><source>취소선을 그을 텍스트를 먼저 선택하세요.</source><translation>Select text to strike out first.</translation></message>
+    <message><source>취소선을 추가했습니다 (Ctrl+S로 저장).</source><translation>Added strikeout (save with Ctrl+S).</translation></message>
+    <message><source>페이지에 드래그해 사각형 주석을 그리세요 (Esc 취소).</source><translation>Drag on the page to draw a rectangle annotation (Esc to cancel).</translation></message>
+    <message><source>페이지에 드래그해 화살표 주석을 그리세요 (Esc 취소).</source><translation>Drag on the page to draw an arrow annotation (Esc to cancel).</translation></message>
+    <message><source>페이지에 자유롭게 필기하세요 (Esc 종료).</source><translation>Draw freely on the page (Esc to finish).</translation></message>
+    <message><source>Markdown 문서 (*.md);;텍스트 문서 (*.txt)</source><translation>Markdown document (*.md);;Text document (*.txt)</translation></message>
+    <message><source>주석 요약 내보내기</source><translation>Export annotation summary</translation></message>
+    <message><source>주석 %1건을 내보냈습니다:
+%2</source><translation>Exported %1 annotation(s):
+%2</translation></message>
+    <message><source>%1쪽 · [%2]</source><translation>Page %1 · [%2]</translation></message>
+    <message><source>%1쪽 · [%2] %3</source><translation>Page %1 · [%2] %3</translation></message>
+    <message><source>PDF 암호 설정 / 해제</source><translation>PDF password &amp; permissions</translation></message>
+    <message><source>현재 상태: 암호화됨</source><translation>Current status: Encrypted</translation></message>
+    <message><source>현재 상태: 암호화되지 않음</source><translation>Current status: Not encrypted</translation></message>
+    <message><source>AES-256 암호 설정</source><translation>Set AES-256 encryption</translation></message>
+    <message><source>암호 해제</source><translation>Remove password</translation></message>
+    <message><source>암호 및 권한</source><translation>Password &amp; permissions</translation></message>
+    <message><source>문서를 열 때 입력할 암호 (선택)</source><translation>Password required to open document (optional)</translation></message>
+    <message><source>권한 변경·편집용 암호 (선택)</source><translation>Password for permissions &amp; editing (optional)</translation></message>
+    <message><source>암호 표시</source><translation>Show passwords</translation></message>
+    <message><source>인쇄 허용</source><translation>Allow printing</translation></message>
+    <message><source>텍스트·이미지 복사 허용</source><translation>Allow copying text &amp; images</translation></message>
+    <message><source>문서 편집 허용</source><translation>Allow modifying document</translation></message>
+    <message><source>주석·양식 입력 허용</source><translation>Allow annotations &amp; form filling</translation></message>
+    <message><source>열람 암호</source><translation>Open password</translation></message>
+    <message><source>권한 암호</source><translation>Permissions password</translation></message>
+    <message><source>PDF 암호 설정</source><translation>PDF encryption</translation></message>
+    <message><source>열람 암호 또는 권한 암호 중 하나 이상을 입력하세요.</source><translation>Enter an open password or a permissions password.</translation></message>
+    <message><source>보안 PDF 저장</source><translation>Save protected PDF</translation></message>
+    <message><source>AES-256 암호를 설정해 새 파일로 저장했습니다.</source><translation>Saved a new PDF encrypted with AES-256.</translation></message>
+    <message><source>암호를 해제해 새 파일로 저장했습니다.</source><translation>Saved a new PDF with encryption removed.</translation></message>
+    <message><source>제출 전 개인정보 정리</source><translation>Sanitize document</translation></message>
+    <message><source>원본은 보존하고 선택한 숨은 정보·주석·스크립트를 제거한 새 PDF로 저장합니다.</source><translation>Preserves the original and saves a new PDF with selected hidden data, annotations, and scripts removed.</translation></message>
+    <message><source>문서 메타데이터 제거 (작성자·제목·XMP 등)</source><translation>Remove document metadata (author, title, XMP, etc.)</translation></message>
+    <message><source>숨은 편집 데이터 제거 (PieceInfo·Illustrator 등)</source><translation>Remove hidden editing data (PieceInfo, Illustrator, etc.)</translation></message>
+    <message><source>모든 주석·메모·하이라이트 제거</source><translation>Remove all annotations, notes, and highlights</translation></message>
+    <message><source>첨부 파일 및 JavaScript 제거</source><translation>Remove attachments and JavaScript</translation></message>
+    <message><source>정리해서 저장...</source><translation>Sanitize &amp; save...</translation></message>
+    <message><source>정리된 PDF 저장</source><translation>Save sanitized PDF</translation></message>
+    <message><source>개인정보 정리를 완료했습니다 (제거된 주석: %1건).</source><translation>Document sanitized (removed %1 annotation(s)).</translation></message>
+    <message><source>문서 비교 (시각적 차이)</source><translation>Compare documents (Visual Diff)</translation></message>
+    <message><source>(문서 A 없음)</source><translation>(No Document A)</translation></message>
+    <message><source>문서 A 선택...</source><translation>Choose Document A...</translation></message>
+    <message><source>비교할 PDF를 선택하세요</source><translation>Select a PDF to compare</translation></message>
+    <message><source>문서 B 선택...</source><translation>Choose Document B...</translation></message>
+    <message><source>나란히 비교</source><translation>Side by side</translation></message>
+    <message><source>차이 강조 오버레이</source><translation>Diff overlay</translation></message>
+    <message><source>이전</source><translation>Previous</translation></message>
+    <message><source>다음</source><translation>Next</translation></message>
+    <message><source>다음 차이 페이지</source><translation>Next changed page</translation></message>
+    <message><source>비교 대기 중</source><translation>Waiting to compare</translation></message>
+    <message><source>렌더링 및 비교 중...</source><translation>Rendering and comparing...</translation></message>
+    <message><source>페이지 없음</source><translation>No page</translation></message>
+    <message><source>페이지 수 불일치</source><translation>Page count mismatch</translation></message>
+    <message><source>동일함</source><translation>Identical</translation></message>
+    <message><source>차이 있음 · 변경률 %1%</source><translation>Differences found · %1% changed</translation></message>
+    <message><source>비교 A · p.%1</source><translation>Diff A · p.%1</translation></message>
+    <message><source>비교 B · p.%1</source><translation>Diff B · p.%1</translation></message>
+    <message><source>문서 A 선택</source><translation>Select Document A</translation></message>
+    <message><source>문서 B 선택</source><translation>Select Document B</translation></message>
+    <message><source>모든 페이지가 동일합니다.</source><translation>All pages are identical.</translation></message>
+    <message><source>탭 복원</source><translation>Restore tabs</translation></message>
+    <message><source>이전 세션이 정상 종료되지 않았습니다. 탭 1개(%1)를 복원할까요?</source><translation>Leaflet didn't shut down correctly. Restore 1 tab (%1)?</translation></message>
+    <message><source>이전 세션이 정상 종료되지 않았습니다. 탭 %1개(%2 외 %3개)를 복원할까요?</source><translation>Leaflet didn't shut down correctly. Restore %1 tabs (%2 and %3 more)?</translation></message>
+    <message><source>이전 세션의 탭 1개(%1)를 다시 열까요?</source><translation>Reopen 1 tab (%1) from your previous session?</translation></message>
+    <message><source>이전 세션의 탭 %1개(%2 외 %3개)를 다시 열까요?</source><translation>Reopen %1 tabs (%2 and %3 more) from your previous session?</translation></message>
+    <message><source>외 %1개</source><translation>and %1 more</translation></message>
+    <message><source>항상 물어보기 (권장)</source><translation>Always ask (Recommended)</translation></message>
+    <message><source>이전 탭 자동 복원</source><translation>Restore tabs automatically</translation></message>
+    <message><source>복원 안 함 (비정상 종료 시에만 묻기)</source><translation>Don't restore (ask only after unexpected exit)</translation></message>
+    <message><source>시작 시 이전 탭 복원</source><translation>Restore previous tabs on startup</translation></message>
+    <message><source>문서 A 복제</source><translation>Duplicate Document A</translation></message>
+    <message><source>현재 문서 A를 B에 복제해 같은 문서의 다른 위치나 페이지를 함께 봅니다</source><translation>Duplicate Document A into B to view another page or area of the same document</translation></message>
+    <message><source>상하 분할</source><translation>Top / Bottom</translation></message>
+    <message><source>좌우 나란히 보기와 상하 위아래 보기를 전환합니다</source><translation>Toggle between side-by-side and top/bottom split view</translation></message>
+    <message><source>동기화</source><translation>Sync</translation></message>
+    <message><source>A와 B의 페이지 이동 및 스크롤을 함께 맞춥니다</source><translation>Synchronize page navigation and scrolling between A and B</translation></message>
+    <message><source>AES-256 암호 보호 설정</source><translation>Protect with AES-256 password</translation></message>
+    <message><source>기존 PDF 암호 해제 (암호 없이 저장)</source><translation>Remove existing PDF password (save unencrypted)</translation></message>
+    <message><source>PDF/A 규격은 암호화를 지원하지 않습니다. PDF/A와 암호 보호는 함께 선택할 수 없습니다.</source><translation>PDF/A does not allow encryption. PDF/A and password protection cannot be enabled together.</translation></message>
+    <message><source>암호 설정 또는 해제는 원본을 덮어쓸 수 없습니다. 다른 파일을 지정하세요.</source><translation>Setting or removing encryption cannot overwrite the original file. Choose a different output path.</translation></message>
+    <message><source>책갈피 추가 (Ctrl+B)</source><translation>Add Bookmark (Ctrl+B)</translation></message>
 </context>
   <context>
     <name>LeafletPattern</name>

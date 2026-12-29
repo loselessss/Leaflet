@@ -36,6 +36,9 @@ public:
         DragCrop,
         PlaceStamp,
         ArrangeObjects,
+        DrawAnnotRect,
+        DrawAnnotArrow,
+        DrawAnnotInk,
     };
 
     struct CanvasEditorObject {
@@ -202,7 +205,11 @@ signals:
     void objectSelected(int pageIndex, const CanvasEditorObject& obj);
     void objectGeometryCommitted(int pageIndex, const QString& id, const QRectF& newRect);
     void objectDeleteRequested(int pageIndex, const QString& id);
+    void annotRectDrawn(int pageIndex, const QRectF& pageRect);
+    void annotArrowDrawn(int pageIndex, const QPointF& startPt, const QPointF& endPt);
+    void annotInkDrawn(int pageIndex, const QVector<QPointF>& strokePts);
     void highlightSelectionRequested();
+    void addBookmarkRequested();
     void noteAnnotClicked(const PdfAnnot& annot);
     void annotEditRequested(const PdfAnnot& annot);
     void annotDeleteRequested(const PdfAnnot& annot);
@@ -363,6 +370,12 @@ private:
     int cropDragPage_ = -1;
     QPointF cropStartPagePt_;
     QPointF cropCurrentPagePt_;
+
+    bool annotDrawing_ = false;
+    int annotDrawPage_ = -1;
+    QPointF annotDrawStartPt_;
+    QPointF annotDrawCurPt_;
+    QVector<QPointF> annotInkPts_;
 
     QHash<int, QVector<PdfFormWidget>> formWidgetsByPage_;
     bool formEditable_ = false;

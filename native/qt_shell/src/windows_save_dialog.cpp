@@ -12,10 +12,13 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPalette>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -125,6 +128,7 @@ void showSaveOptionsFlyout(
     HWND parentHwnd,
     IFileDialogCustomize* pfdc,
     SavePdfOptions& opts,
+    bool sourceEncrypted,
     bool& outDismissedByKey) {
     outDismissedByKey = false;
     const bool darkTheme = QApplication::palette().color(QPalette::Window).lightness() < 128;
@@ -159,6 +163,11 @@ void showSaveOptionsFlyout(
         "QFrame#saveOptionsFlyout QCheckBox:disabled { color: %9; }"
         "QFrame#saveOptionsFlyout QLabel { color: %4; }"
         "QFrame#saveOptionsFlyout QLabel:disabled { color: %9; }"
+        "QFrame#saveOptionsFlyout QLineEdit {"
+        "  background: %5; border: 1px solid %6; border-radius: 4px;"
+        "  padding: 3px 6px; color: %3; min-height: 22px;"
+        "}"
+        "QFrame#saveOptionsFlyout QLineEdit:focus { border-color: #0f6cbd; }"
         "QFrame#saveOptionsFlyout QPushButton[dpiChip=\"true\"] {"
         "  background: %5; border: 1px solid %6; border-radius: 5px; color: %3;"
         "  padding: 4px 10px; min-height: 22px;"
@@ -230,6 +239,71 @@ void showSaveOptionsFlyout(
     sep->setFixedHeight(1);
     sep->setStyleSheet(QStringLiteral("background: %1; border: 0; margin: 2px 0;").arg(border));
 
+    auto* sep2 = new QFrame(card);
+    sep2->setFrameShape(QFrame::HLine);
+    sep2->setFixedHeight(1);
+    sep2->setStyleSheet(QStringLiteral("background: %1; border: 0; margin: 2px 0;").arg(border));
+
+    auto* encryptCheck = new QCheckBox(trKo("AES-256 암호 보호 설정"), card);
+    encryptCheck->setObjectName(QStringLiteral("saveOptEncryptCheck"));
+    encryptCheck->setChecked(opts.securityAction == QLatin1String("encrypt"));
+
+    auto* secBox = new QWidget(card);
+    secBox->setObjectName(QStringLiteral("saveOptSecurityBox"));
+    auto* secLayout = new QVBoxLayout(secBox);
+    secLayout->setContentsMargins(24, 2, 0, 2);
+    secLayout->setSpacing(6);
+
+    auto* pwForm = new QFormLayout();
+    pwForm->setContentsMargins(0, 0, 0, 0);
+    pwForm->setHorizontalSpacing(8);
+    pwForm->setVerticalSpacing(5);
+    auto* userPwEdit = new QLineEdit(secBox);
+    userPwEdit->setEchoMode(QLineEdit::Password);
+    userPwEdit->setText(opts.userPassword);
+    userPwEdit->setPlaceholderText(trKo("문서를 열 때 입력할 암호 (선택)"));
+    auto* ownerPwEdit = new QLineEdit(secBox);
+    ownerPwEdit->setEchoMode(QLineEdit::Password);
+    ownerPwEdit->setText(opts.ownerPassword);
+    ownerPwEdit->setPlaceholderText(trKo("권한 변경·편집용 암호 (선택)"));
+    pwForm->addRow(trKo("열람 암호"), userPwEdit);
+    pwForm->addRow(trKo("권한 암호"), ownerPwEdit);
+    secLayout->addLayout(pwForm);
+
+    auto* showPwChk = new QCheckBox(trKo("암호 표시"), secBox);
+    secLayout->addWidget(showPwChk);
+    QObject::connect(showPwChk, &QCheckBox::toggled, &flyout, [userPwEdit, ownerPwEdit](bool on) {
+        const auto mode = on ? QLineEdit::Normal : QLineEdit::Password;
+        userPwEdit->setEchoMode(mode);
+        ownerPwEdit->setEchoMode(mode);
+    });
+
+    auto* permGrid = new QGridLayout();
+    permGrid->setContentsMargins(0, 2, 0, 0);
+    permGrid->setHorizontalSpacing(14);
+    permGrid->setVerticalSpacing(4);
+    auto* allowPrintChk = new QCheckBox(trKo("인쇄 허용"), secBox);
+    allowPrintChk->setChecked(opts.allowPrint);
+    auto* allowCopyChk = new QCheckBox(trKo("텍스트·이미지 복사 허용"), secBox);
+    allowCopyChk->setChecked(opts.allowCopy);
+    auto* allowModifyChk = new QCheckBox(trKo("문서 편집 허용"), secBox);
+    allowModifyChk->setChecked(opts.allowModify);
+    auto* allowAnnotateChk = new QCheckBox(trKo("주석·양식 입력 허용"), secBox);
+    allowAnnotateChk->setChecked(opts.allowAnnotate);
+    permGrid->addWidget(allowPrintChk, 0, 0);
+    permGrid->addWidget(allowCopyChk, 0, 1);
+    permGrid->addWidget(allowModifyChk, 1, 0);
+    permGrid->addWidget(allowAnnotateChk, 1, 1);
+    secLayout->addLayout(permGrid);
+    secBox->setVisible(encryptCheck->isChecked());
+
+    QCheckBox* decryptCheck = nullptr;
+    if (sourceEncrypted) {
+        decryptCheck = new QCheckBox(trKo("기존 PDF 암호 해제 (암호 없이 저장)"), card);
+        decryptCheck->setObjectName(QStringLiteral("saveOptDecryptCheck"));
+        decryptCheck->setChecked(opts.securityAction == QLatin1String("decrypt"));
+    }
+
     layout->addWidget(rmMeta);
     layout->addWidget(rmEdit);
     layout->addWidget(rmAi);
@@ -237,6 +311,10 @@ void showSaveOptionsFlyout(
     layout->addWidget(pdfaCheck);
     layout->addWidget(rasterCheck);
     layout->addWidget(dpiRowWidget);
+    layout->addWidget(sep2);
+    layout->addWidget(encryptCheck);
+    layout->addWidget(secBox);
+    if (decryptCheck) layout->addWidget(decryptCheck);
     outer->addWidget(card);
 
     auto syncLiveOptions = [&]() {
@@ -247,16 +325,63 @@ void showSaveOptionsFlyout(
         opts.rasterize = rasterCheck->isChecked();
         const int checkedDpi = dpiGroup->checkedId();
         if (checkedDpi >= 0) opts.rasterizeDpi = checkedDpi;
+        if (encryptCheck->isChecked()) {
+            opts.securityAction = QStringLiteral("encrypt");
+        } else if (decryptCheck && decryptCheck->isChecked()) {
+            opts.securityAction = QStringLiteral("decrypt");
+        } else {
+            opts.securityAction.clear();
+        }
+        opts.userPassword = userPwEdit->text();
+        opts.ownerPassword = ownerPwEdit->text();
+        opts.allowPrint = allowPrintChk->isChecked();
+        opts.allowCopy = allowCopyChk->isChecked();
+        opts.allowModify = allowModifyChk->isChecked();
+        opts.allowAnnotate = allowAnnotateChk->isChecked();
         if (pfdc) {
             const std::wstring expLabel = formatSaveOptionsButtonLabel(opts, true).toStdWString();
             pfdc->SetControlLabel(kSaveOptionsBtnId, expLabel.c_str());
         }
     };
 
+    const HWND subHwnd = reinterpret_cast<HWND>(flyout.winId());
+    auto repositionFlyout = [&]() {
+        flyout.ensurePolished();
+        flyout.adjustSize();
+        RECT flyRc{};
+        GetWindowRect(subHwnd, &flyRc);
+        const int physW = std::max(1L, flyRc.right - flyRc.left);
+        const int physH = std::max(1L, flyRc.bottom - flyRc.top);
+
+        POINT anchorPt{btnRect.left, btnRect.bottom};
+        HMONITOR hMon = MonitorFromPoint(anchorPt, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        int physX = btnRect.left;
+        int physY = btnRect.bottom + 4;
+        if (GetMonitorInfoW(hMon, &mi)) {
+            if (physX + physW > mi.rcWork.right - 8) {
+                physX = mi.rcWork.right - physW - 8;
+            }
+            if (physX < mi.rcWork.left + 8) {
+                physX = mi.rcWork.left + 8;
+            }
+            if (physY + physH > mi.rcWork.bottom - 8 && btnRect.top - physH - 4 >= mi.rcWork.top + 8) {
+                physY = btnRect.top - physH - 4;
+            }
+        }
+        SetWindowPos(subHwnd, HWND_TOP, physX, physY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    };
+
     QObject::connect(rmMeta, &QCheckBox::toggled, &flyout, syncLiveOptions);
     QObject::connect(rmEdit, &QCheckBox::toggled, &flyout, syncLiveOptions);
     QObject::connect(rmAi, &QCheckBox::toggled, &flyout, syncLiveOptions);
-    QObject::connect(pdfaCheck, &QCheckBox::toggled, &flyout, syncLiveOptions);
+    QObject::connect(pdfaCheck, &QCheckBox::toggled, &flyout, [&](bool on) {
+        if (on && encryptCheck->isChecked()) {
+            encryptCheck->setChecked(false);
+        }
+        syncLiveOptions();
+    });
     QObject::connect(rasterCheck, &QCheckBox::toggled, &flyout, [&](bool on) {
         dpiRowWidget->setEnabled(on);
         syncLiveOptions();
@@ -264,10 +389,33 @@ void showSaveOptionsFlyout(
     QObject::connect(dpiGroup, &QButtonGroup::idClicked, &flyout, [&](int) {
         syncLiveOptions();
     });
+    QObject::connect(encryptCheck, &QCheckBox::toggled, &flyout, [&](bool on) {
+        if (on) {
+            if (pdfaCheck->isChecked()) pdfaCheck->setChecked(false);
+            if (decryptCheck && decryptCheck->isChecked()) decryptCheck->setChecked(false);
+        }
+        secBox->setVisible(on);
+        syncLiveOptions();
+        if (flyout.isVisible()) {
+            repositionFlyout();
+            if (on) userPwEdit->setFocus();
+        }
+    });
+    if (decryptCheck) {
+        QObject::connect(decryptCheck, &QCheckBox::toggled, &flyout, [&](bool on) {
+            if (on && encryptCheck->isChecked()) encryptCheck->setChecked(false);
+            syncLiveOptions();
+        });
+    }
+    QObject::connect(userPwEdit, &QLineEdit::textChanged, &flyout, [&](const QString&) { syncLiveOptions(); });
+    QObject::connect(ownerPwEdit, &QLineEdit::textChanged, &flyout, [&](const QString&) { syncLiveOptions(); });
+    QObject::connect(allowPrintChk, &QCheckBox::toggled, &flyout, syncLiveOptions);
+    QObject::connect(allowCopyChk, &QCheckBox::toggled, &flyout, syncLiveOptions);
+    QObject::connect(allowModifyChk, &QCheckBox::toggled, &flyout, syncLiveOptions);
+    QObject::connect(allowAnnotateChk, &QCheckBox::toggled, &flyout, syncLiveOptions);
 
     flyout.ensurePolished();
     flyout.adjustSize();
-    const HWND subHwnd = reinterpret_cast<HWND>(flyout.winId());
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
@@ -288,29 +436,7 @@ void showSaveOptionsFlyout(
     flyout.installEventFilter(filter);
 
     flyout.show();
-    RECT flyRc{};
-    GetWindowRect(subHwnd, &flyRc);
-    const int physW = flyRc.right - flyRc.left;
-    const int physH = flyRc.bottom - flyRc.top;
-
-    POINT anchorPt{btnRect.left, btnRect.bottom};
-    HMONITOR hMon = MonitorFromPoint(anchorPt, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    int physX = btnRect.left;
-    int physY = btnRect.bottom + 4;
-    if (GetMonitorInfoW(hMon, &mi)) {
-        if (physX + physW > mi.rcWork.right - 8) {
-            physX = mi.rcWork.right - physW - 8;
-        }
-        if (physX < mi.rcWork.left + 8) {
-            physX = mi.rcWork.left + 8;
-        }
-        if (physY + physH > mi.rcWork.bottom - 8 && btnRect.top - physH - 4 >= mi.rcWork.top + 8) {
-            physY = btnRect.top - physH - 4;
-        }
-    }
-    SetWindowPos(subHwnd, HWND_TOP, physX, physY, 0, 0, SWP_NOSIZE);
+    repositionFlyout();
     flyout.activateWindow();
     flyout.setFocus(Qt::PopupFocusReason);
 
@@ -331,8 +457,8 @@ void showSaveOptionsFlyout(
 
 class SaveDialogEventHandler final : public IFileDialogEvents, public IFileDialogControlEvents {
 public:
-    SaveDialogEventHandler(IFileSaveDialog* dlg, HWND parentHwnd, SavePdfOptions* opts)
-        : dlg_(dlg), parentHwnd_(parentHwnd), opts_(opts) {}
+    SaveDialogEventHandler(IFileSaveDialog* dlg, HWND parentHwnd, SavePdfOptions* opts, bool sourceEncrypted)
+        : dlg_(dlg), parentHwnd_(parentHwnd), opts_(opts), sourceEncrypted_(sourceEncrypted) {}
 
     // IUnknown
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
@@ -392,7 +518,7 @@ public:
         }
         flyoutOpen_ = true;
         bool byKey = false;
-        showSaveOptionsFlyout(dlgHwnd, parentHwnd_, pfdc, *opts_, byKey);
+        showSaveOptionsFlyout(dlgHwnd, parentHwnd_, pfdc, *opts_, sourceEncrypted_, byKey);
         flyoutOpen_ = false;
         lastFlyoutCloseTick_ = GetTickCount64();
         return S_OK;
@@ -408,6 +534,7 @@ private:
     IFileSaveDialog* dlg_ = nullptr;
     HWND parentHwnd_ = nullptr;
     SavePdfOptions* opts_ = nullptr;
+    bool sourceEncrypted_ = false;
     bool flyoutOpen_ = false;
     ULONGLONG lastFlyoutCloseTick_ = 0;
 };
@@ -420,7 +547,8 @@ SaveAsDialogResult showWindowsSavePdfDialog(
     QWidget* parent,
     const QString& title,
     const QString& initialPath,
-    bool allowOptions) {
+    bool allowOptions,
+    bool sourceEncrypted) {
     SaveAsDialogResult out;
 
 #ifdef _WIN32
@@ -479,7 +607,7 @@ SaveAsDialogResult showWindowsSavePdfDialog(
                 customize->AddPushButton(kSaveOptionsBtnId, btnLabel.c_str());
                 customize->Release();
             }
-            events = new SaveDialogEventHandler(dlg, parentHwnd, &out.options);
+            events = new SaveDialogEventHandler(dlg, parentHwnd, &out.options, sourceEncrypted);
             if (FAILED(dlg->Advise(static_cast<IFileDialogEvents*>(events), &cookie))) {
                 events->Release();
                 events = nullptr;

@@ -1058,10 +1058,13 @@ ReaderTab::ReaderTab(
     SceneService* service, int sidebarWidth, bool cpuDefault, bool darkTheme, bool docNight,
     QWidget* parent)
     : QWidget(parent)
+    , service_(service)
     , darkTheme_(darkTheme)
+    , docNight_(docNight)
     , thumbGenToken_(std::make_shared<std::atomic<int>>(0))
     , formGenToken_(std::make_shared<std::atomic<int>>(0))
-    , searchGenToken_(std::make_shared<std::atomic<int>>(0)) {
+    , searchGenToken_(std::make_shared<std::atomic<int>>(0))
+    , annotSidebarGenToken_(std::make_shared<std::atomic<int>>(0)) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -1229,10 +1232,41 @@ ReaderTab::ReaderTab(
     searchResultList_ = new QListWidget(sidebarStack_);
     searchResultList_->setObjectName(QStringLiteral("searchResultList"));
 
+    annotSidebarWidget_ = new QWidget(sidebarStack_);
+    annotSidebarWidget_->setObjectName(QStringLiteral("annotationSidebarPanel"));
+    auto* asLayout = new QVBoxLayout(annotSidebarWidget_);
+    asLayout->setContentsMargins(6, 6, 6, 6);
+    asLayout->setSpacing(6);
+    auto* asBtnRow = new QHBoxLayout();
+    auto* asRefreshBtn = new QPushButton(trKo("새로 고침"), annotSidebarWidget_);
+    auto* asExportBtn = new QPushButton(trKo("요약 내보내기..."), annotSidebarWidget_);
+    asBtnRow->addWidget(asRefreshBtn);
+    asBtnRow->addWidget(asExportBtn, 1);
+    asLayout->addLayout(asBtnRow);
+    annotSidebarList_ = new QListWidget(annotSidebarWidget_);
+    annotSidebarList_->setObjectName(QStringLiteral("annotationSidebarList"));
+    annotSidebarList_->setWordWrap(true);
+    asLayout->addWidget(annotSidebarList_, 1);
+    connect(asRefreshBtn, &QPushButton::clicked, this, [this]() { refreshAnnotationSidebar(); });
+    connect(asExportBtn, &QPushButton::clicked, this, [this]() { exportAnnotationsSummary(); });
+    connect(annotSidebarList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        if (!item) return;
+        bool ok = false;
+        const int pg = item->data(Qt::UserRole).toInt(&ok);
+        const QRectF rect = item->data(Qt::UserRole + 1).toRectF();
+        if (ok && pg >= 0) {
+            goToPageWithHistory(pg);
+            if (canvas_ && rect.isValid()) {
+                canvas_->setActiveAnnotationHighlight(pg, rect);
+            }
+        }
+    });
+
     sidebarStack_->addWidget(thumbs_);
     sidebarStack_->addWidget(pageList_);
     sidebarStack_->addWidget(outlineTree_);
     sidebarStack_->addWidget(searchResultList_);
+    sidebarStack_->addWidget(annotSidebarWidget_);
     sidebarLayout->addWidget(sidebarStack_, 1);
 
     auto* rightPane = new QWidget(splitter_);
@@ -1240,7 +1274,9 @@ ReaderTab::ReaderTab(
     rightVBox->setContentsMargins(0, 0, 0, 0);
     rightVBox->setSpacing(0);
 
-    auto* canvasGridWidget = new QWidget(rightPane);
+    splitViewSplitter_ = new QSplitter(Qt::Horizontal, rightPane);
+    splitViewSplitter_->setObjectName(QStringLiteral("splitViewSplitter"));
+    auto* canvasGridWidget = new QWidget(splitViewSplitter_);
     auto* grid = new QGridLayout(canvasGridWidget);
     grid->setContentsMargins(0, 0, 0, 0);
     grid->setSpacing(0);
@@ -1274,7 +1310,8 @@ ReaderTab::ReaderTab(
     grid->addWidget(hScroll_, 2, 1);
     grid->setRowStretch(1, 1);
     grid->setColumnStretch(1, 1);
-    rightVBox->addWidget(canvasGridWidget, 1);
+    splitViewSplitter_->addWidget(canvasGridWidget);
+    rightVBox->addWidget(splitViewSplitter_, 1);
 
     splitter_->addWidget(sidebarContainer_);
     splitter_->addWidget(rightPane);
@@ -1339,6 +1376,45 @@ ReaderTab::ReaderTab(
     });
 
     connect(canvas_, &Dx12Canvas::scrollMetricsChanged, this, &ReaderTab::syncScrollbars);
+    connect(canvas_, &Dx12Canvas::annotRectDrawn, this, [this](int page, const QRectF& rr) {
+        canvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+        applyReaderAnnotationOp(
+            QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("annot_rect")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("rect"), QJsonArray{rr.left(), rr.top(), rr.right(), rr.bottom()}},
+            },
+            trKo("사각형 주석을 추가했습니다 (Ctrl+S로 저장)."));
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+    });
+    connect(canvas_, &Dx12Canvas::annotArrowDrawn, this, [this](int page, const QPointF& a, const QPointF& b) {
+        canvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+        applyReaderAnnotationOp(
+            QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("annot_arrow")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("x0"), a.x()},
+                {QStringLiteral("y0"), a.y()},
+                {QStringLiteral("x1"), b.x()},
+                {QStringLiteral("y1"), b.y()},
+            },
+            trKo("화살표 주석을 추가했습니다 (Ctrl+S로 저장)."));
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+    });
+    connect(canvas_, &Dx12Canvas::annotInkDrawn, this, [this](int page, const QVector<QPointF>& pts) {
+        QJsonArray stroke;
+        for (const QPointF& pt : pts) {
+            stroke.append(QJsonArray{pt.x(), pt.y()});
+        }
+        applyReaderAnnotationOp(
+            QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("annot_ink")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("strokes"), QJsonArray{stroke}},
+            },
+            trKo("자유 필기 주석을 추가했습니다 (Ctrl+S로 저장)."));
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+    });
     connect(canvas_, &Dx12Canvas::zoomChanged, this, [this](double) { syncRulers(); });
     connect(canvas_, &Dx12Canvas::pageChanged, this, [this](int) { syncRulers(); });
     connect(canvas_, &Dx12Canvas::viewRotationChanged, this, [this](int) { syncRulers(); });
@@ -1440,6 +1516,7 @@ ReaderTab::ReaderTab(
         applyReaderAnnotationOp(op, trKo("메모를 추가했습니다 (Ctrl+S로 저장)."));
     });
     connect(canvas_, &Dx12Canvas::highlightSelectionRequested, this, &ReaderTab::highlightSelection);
+    connect(canvas_, &Dx12Canvas::addBookmarkRequested, this, &ReaderTab::addBookmarkAtCurrentPage);
     connect(canvas_, &Dx12Canvas::noteAnnotClicked, this, &ReaderTab::editCanvasAnnotation);
     connect(canvas_, &Dx12Canvas::annotEditRequested, this, &ReaderTab::editCanvasAnnotation);
     connect(canvas_, &Dx12Canvas::annotDeleteRequested, this, &ReaderTab::deleteCanvasAnnotation);
@@ -1772,6 +1849,9 @@ bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
     navHistory_ = {0};
     navHistoryIdx_ = 0;
     canvas_->setDocument(renderPdfPath_, info);
+    if (secondaryCanvas_ && splitMode_ != SplitMode::None) {
+        secondaryCanvas_->setDocument(renderPdfPath_, info);
+    }
     populateThumbnails();
     startOutlineLoad();
     startFormWidgetLoad();
@@ -1794,6 +1874,21 @@ bool ReaderTab::reloadEditedPdf(const QString& pdfPath, int editedPage, QString*
     inMemoryOcrByPage_.clear();
     renderPdfPath_ = pdfPath;
     canvas_->setDocument(renderPdfPath_, info);
+    if (secondaryCanvas_ && splitMode_ != SplitMode::None) {
+        const ReadingPosition secPos{
+            secondaryCanvas_->currentPage(),
+            secondaryCanvas_->zoom(),
+            secondaryCanvas_->scrollX(),
+            secondaryCanvas_->scrollY(),
+            secondaryCanvas_->isTwoPageMode(),
+            secondaryCanvas_->viewRotation(),
+            true,
+        };
+        secondaryCanvas_->setDocument(renderPdfPath_, info);
+        secondaryCanvas_->applyViewState(
+            std::clamp(secPos.page, 0, std::max(0, info.pageCount - 1)),
+            secPos.zoom, secPos.scrollX, secPos.scrollY, secPos.twoPage, secPos.rotation);
+    }
     if (samePageCount && editedPage >= 0 && editedPage < info.pageCount) {
         if (auto* item = thumbs_->item(editedPage)) {
             const QSizeF sz = canvas_->pageSize(editedPage);
@@ -2324,7 +2419,217 @@ void ReaderTab::highlightSelection() {
     };
     if (applyReaderAnnotationOp(op, trKo("하이라이트를 추가했습니다 (Ctrl+S로 저장)."))) {
         canvas_->clearSelection();
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
     }
+}
+
+void ReaderTab::underlineSelection() {
+    if (!canvas_ || !canvas_->hasDocument()) return;
+    const int page = canvas_->selectionPage();
+    const QVector<QRectF> rects = canvas_->selectionRects();
+    if (page < 0 || rects.isEmpty()) {
+        emit canvas_->statusMessage(trKo("밑줄을 그을 텍스트를 먼저 선택하세요."));
+        return;
+    }
+    QJsonArray jsonRects;
+    for (const QRectF& r : rects) {
+        jsonRects.append(QJsonArray{r.left(), r.top(), r.right(), r.bottom()});
+    }
+    if (applyReaderAnnotationOp(
+            QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("underline")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("rects"), jsonRects},
+            },
+            trKo("밑줄을 추가했습니다 (Ctrl+S로 저장)."))) {
+        canvas_->clearSelection();
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+    }
+}
+
+void ReaderTab::strikeoutSelection() {
+    if (!canvas_ || !canvas_->hasDocument()) return;
+    const int page = canvas_->selectionPage();
+    const QVector<QRectF> rects = canvas_->selectionRects();
+    if (page < 0 || rects.isEmpty()) {
+        emit canvas_->statusMessage(trKo("취소선을 그을 텍스트를 먼저 선택하세요."));
+        return;
+    }
+    QJsonArray jsonRects;
+    for (const QRectF& r : rects) {
+        jsonRects.append(QJsonArray{r.left(), r.top(), r.right(), r.bottom()});
+    }
+    if (applyReaderAnnotationOp(
+            QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("strikeout")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("rects"), jsonRects},
+            },
+            trKo("취소선을 추가했습니다 (Ctrl+S로 저장)."))) {
+        canvas_->clearSelection();
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+    }
+}
+
+void ReaderTab::startAnnotDrawMode(Dx12Canvas::EditOverlayMode mode) {
+    if (!canvas_ || !canvas_->hasDocument()) return;
+    const bool toggleOff = (canvas_->editOverlayMode() == mode);
+    canvas_->setEditOverlayMode(toggleOff ? Dx12Canvas::EditOverlayMode::None : mode);
+    if (!toggleOff) {
+        QString msg;
+        if (mode == Dx12Canvas::EditOverlayMode::DrawAnnotRect) msg = trKo("페이지에 드래그해 사각형 주석을 그리세요 (Esc 취소).");
+        else if (mode == Dx12Canvas::EditOverlayMode::DrawAnnotArrow) msg = trKo("페이지에 드래그해 화살표 주석을 그리세요 (Esc 취소).");
+        else if (mode == Dx12Canvas::EditOverlayMode::DrawAnnotInk) msg = trKo("페이지에 자유롭게 필기하세요 (Esc 종료).");
+        if (!msg.isEmpty()) emit canvas_->statusMessage(msg);
+    }
+}
+
+void ReaderTab::exportAnnotationsSummary() {
+    if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty()) return;
+    const QFileInfo fi(displayPath_.isEmpty() ? renderPdfPath_ : displayPath_);
+    const QString suggested = fi.dir().filePath(fi.completeBaseName() + QStringLiteral("_annotations.md"));
+    const QString filter = trKo("Markdown 문서 (*.md);;텍스트 문서 (*.txt)");
+    QString selectedFilter;
+    QString dest = QFileDialog::getSaveFileName(
+        this, trKo("주석 요약 내보내기"), suggested, filter, &selectedFilter);
+    if (dest.isEmpty()) return;
+    const bool isTxt = dest.endsWith(QStringLiteral(".txt"), Qt::CaseInsensitive) ||
+                       selectedFilter.contains(QStringLiteral(".txt"), Qt::CaseInsensitive);
+    if (!dest.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive) &&
+        !dest.endsWith(QStringLiteral(".txt"), Qt::CaseInsensitive)) {
+        dest += isTxt ? QStringLiteral(".txt") : QStringLiteral(".md");
+    }
+    QJsonObject req{
+        {QStringLiteral("tool"), QStringLiteral("export_annotations")},
+        {QStringLiteral("source"), renderPdfPath_},
+        {QStringLiteral("output"), dest},
+        {QStringLiteral("format"), isTxt ? QStringLiteral("txt") : QStringLiteral("md")},
+        {QStringLiteral("title"), fi.completeBaseName()},
+    };
+    const QString pw = PdfBridge::instance().passwordFor(displayPath_.isEmpty() ? renderPdfPath_ : displayPath_);
+    if (!pw.isEmpty()) req.insert(QStringLiteral("password"), pw);
+    QJsonObject reply;
+    QString err;
+    if (!runEditorWorkerSync(this, req, &reply, &err, 120000)) {
+        QMessageBox::warning(this, trKo("주석 요약 내보내기"), err);
+        return;
+    }
+    const int count = reply.value(QStringLiteral("count")).toInt(0);
+    QMessageBox::information(
+        this, trKo("주석 요약 내보내기"),
+        trKo("주석 %1건을 내보냈습니다:\n%2").arg(count).arg(QDir::toNativeSeparators(dest)));
+}
+
+void ReaderTab::refreshAnnotationSidebar() {
+    if (!annotSidebarList_ || !canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty()) return;
+    const int gen = annotSidebarGenToken_->fetch_add(1, std::memory_order_relaxed) + 1;
+    auto token = annotSidebarGenToken_;
+    const QString pdf = renderPdfPath_;
+    const int pc = canvas_->pageCount();
+    annotSidebarList_->clear();
+    QPointer<ReaderTab> self(this);
+    QThreadPool::globalInstance()->start([self, token, gen, pdf, pc]() {
+        struct Entry { int page; QRectF rect; QString label; };
+        QVector<Entry> entries;
+        for (int p = 0; p < pc; ++p) {
+            if (token->load(std::memory_order_relaxed) != gen) return;
+            const auto annots = PdfBridge::instance().pageAnnots(pdf, p);
+            for (const auto& a : annots) {
+                const QString body = a.contents.trimmed().isEmpty() ? a.quote.trimmed() : a.contents.trimmed();
+                const QString txt = body.isEmpty()
+                                        ? trKo("%1쪽 · [%2]").arg(p + 1).arg(a.type)
+                                        : trKo("%1쪽 · [%2] %3").arg(p + 1).arg(a.type, body.left(90));
+                entries.append({p, a.rect, txt});
+            }
+        }
+        QMetaObject::invokeMethod(qApp, [self, token, gen, entries = std::move(entries)]() {
+            if (!self || token->load(std::memory_order_relaxed) != gen || !self->annotSidebarList_) return;
+            self->annotSidebarList_->clear();
+            if (entries.isEmpty()) {
+                auto* empty = new QListWidgetItem(trKo("(주석 없음)"));
+                empty->setFlags(Qt::NoItemFlags);
+                self->annotSidebarList_->addItem(empty);
+                return;
+            }
+            for (const auto& e : entries) {
+                auto* it = new QListWidgetItem(e.label);
+                it->setData(Qt::UserRole, e.page);
+                it->setData(Qt::UserRole + 1, e.rect);
+                self->annotSidebarList_->addItem(it);
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void ReaderTab::setSplitMode(SplitMode mode) {
+    if (!splitViewSplitter_ || !canvas_) return;
+    splitMode_ = mode;
+    if (mode == SplitMode::None) {
+        if (secondaryCanvas_) secondaryCanvas_->clearDocument();
+        if (secondaryPane_) secondaryPane_->setVisible(false);
+        return;
+    }
+    if (!secondaryPane_) {
+        secondaryPane_ = new QWidget(splitViewSplitter_);
+        secondaryPane_->setObjectName(QStringLiteral("secondarySplitPane"));
+        auto* grid2 = new QGridLayout(secondaryPane_);
+        grid2->setContentsMargins(0, 0, 0, 0);
+        grid2->setSpacing(0);
+        secondaryCanvas_ = new Dx12Canvas(service_, secondaryPane_);
+        secondaryCanvas_->setCpuMode(canvas_->isCpuMode());
+        secondaryCanvas_->setDarkTheme(darkTheme_);
+        secondaryCanvas_->setDocumentNight(docNight_);
+        secondaryCanvas_->setMemoryCacheLimitMb(canvas_->memoryCacheLimitMb());
+        secondaryCanvas_->setDisplayCalibrations(canvas_->displayCalibrations());
+        secondaryCanvas_->setGridVisible(canvas_->isGridVisible());
+        secondaryCanvas_->setPowerSaver(canvas_->powerSaver());
+        vScroll2_ = new QScrollBar(Qt::Vertical, secondaryPane_);
+        hScroll2_ = new QScrollBar(Qt::Horizontal, secondaryPane_);
+        grid2->addWidget(secondaryCanvas_, 0, 0);
+        grid2->addWidget(vScroll2_, 0, 1);
+        grid2->addWidget(hScroll2_, 1, 0);
+        grid2->setRowStretch(0, 1);
+        grid2->setColumnStretch(0, 1);
+        splitViewSplitter_->addWidget(secondaryPane_);
+
+        connect(secondaryCanvas_, &Dx12Canvas::scrollMetricsChanged, this,
+                [this](int maxX, int valX, int pageX, int maxY, int valY, int pageY) {
+                    if (!vScroll2_ || !hScroll2_) return;
+                    hScroll2_->blockSignals(true);
+                    hScroll2_->setRange(0, maxX);
+                    hScroll2_->setPageStep(pageX);
+                    hScroll2_->setValue(valX);
+                    hScroll2_->setVisible(maxX > 0);
+                    hScroll2_->blockSignals(false);
+                    vScroll2_->blockSignals(true);
+                    vScroll2_->setRange(0, maxY);
+                    vScroll2_->setPageStep(pageY);
+                    vScroll2_->setValue(valY);
+                    vScroll2_->setVisible(maxY > 0);
+                    vScroll2_->blockSignals(false);
+                });
+        connect(vScroll2_, &QScrollBar::valueChanged, this, [this](int val) {
+            if (secondaryCanvas_) secondaryCanvas_->setScrollY(static_cast<double>(val));
+        });
+        connect(hScroll2_, &QScrollBar::valueChanged, this, [this](int val) {
+            if (secondaryCanvas_) secondaryCanvas_->setScrollX(static_cast<double>(val));
+        });
+        connect(secondaryCanvas_, &Dx12Canvas::addBookmarkRequested,
+                this, &ReaderTab::addBookmarkAtCurrentPage);
+    }
+    splitViewSplitter_->setOrientation(mode == SplitMode::Horizontal ? Qt::Horizontal : Qt::Vertical);
+    secondaryPane_->setVisible(!presentationHidden_);
+    if (!renderPdfPath_.isEmpty() && canvas_->hasDocument()) {
+        const PdfInfo info = PdfBridge::instance().inspect(renderPdfPath_);
+        if (info.ok) {
+            secondaryCanvas_->setDocument(renderPdfPath_, info);
+            secondaryCanvas_->applyViewState(
+                canvas_->currentPage(), canvas_->zoom(), 0.0, canvas_->scrollY(),
+                canvas_->isTwoPageMode(), canvas_->viewRotation());
+        }
+    }
+    const int half = std::max(200, (mode == SplitMode::Horizontal ? splitViewSplitter_->width() : splitViewSplitter_->height()) / 2);
+    splitViewSplitter_->setSizes({half, half});
 }
 
 void ReaderTab::startNotePlacement() {
@@ -2653,6 +2958,7 @@ void ReaderTab::openAnnotationManager() {
         cb.onUndo = [this]() { undoReaderAnnotation(); };
         cb.onRedo = [this]() { redoReaderAnnotation(); };
         cb.onSave = [this]() { return saveReaderAnnotations(); };
+        cb.onExportSummary = [this]() { exportAnnotationsSummary(); };
         cb.onClosed = [this]() {
             if (canvas_) canvas_->clearActiveAnnotationHighlight();
         };
@@ -3019,11 +3325,13 @@ bool ReaderTab::saveReaderAnnotationsAs() {
         srcPath = renderPdfPath_;
     }
     if (srcPath.isEmpty() || !QFileInfo::exists(srcPath)) return false;
+    const QString sourceForEnc = displayPath_.isEmpty() ? srcPath : displayPath_;
     const SaveAsDialogResult res = showWindowsSavePdfDialog(
         this,
         hasAnnotWorking ? trKo("주석 사본을 다른 이름으로 저장") : trKo("다른 이름으로 저장"),
-        displayPath_.isEmpty() ? srcPath : displayPath_,
-        true);
+        sourceForEnc,
+        true,
+        PdfBridge::instance().isEncrypted(sourceForEnc));
     if (!res.accepted || res.filePath.isEmpty()) return false;
     QString dest = res.filePath;
     if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
@@ -3085,10 +3393,18 @@ bool ReaderTab::saveReaderAnnotationsAs() {
 void ReaderTab::addBookmarkAtCurrentPage() {
     if (!canvas_ || !canvas_->hasDocument()) return;
     const int page = canvas_->currentPage();
+    QString defaultTitle = trKo("페이지 %1").arg(page + 1);
+    const QString sel = canvas_->selectedText().trimmed();
+    if (!sel.isEmpty()) {
+        const QString firstLine = sel.section(QLatin1Char('\n'), 0, 0).simplified();
+        if (!firstLine.isEmpty()) {
+            defaultTitle = firstLine.left(60);
+        }
+    }
     bool ok = false;
     const QString title = QInputDialog::getText(
         this, trKo("책갈피 추가"), trKo("제목"),
-        QLineEdit::Normal, trKo("페이지 %1").arg(page + 1), &ok);
+        QLineEdit::Normal, defaultTitle, &ok);
     if (!ok || title.trimmed().isEmpty()) return;
     QJsonArray ops;
     ops.append(QJsonObject{
@@ -4012,7 +4328,8 @@ void ReaderTab::setSidebarMode(const QString& mode) {
         normalized != QStringLiteral("thumbnails") &&
         normalized != QStringLiteral("pages") &&
         normalized != QStringLiteral("bookmarks") &&
-        normalized != QStringLiteral("search")) {
+        normalized != QStringLiteral("search") &&
+        normalized != QStringLiteral("annotations")) {
         normalized = QStringLiteral("thumbnails");
     }
     sidebarMode_ = normalized;
@@ -4042,6 +4359,12 @@ void ReaderTab::setSidebarMode(const QString& mode) {
         searchBar_->setVisible(true);
         sidebarTitleBtn_->setText(trKo("문서에서 찾기"));
         applySearchThumbnailFilter();
+    } else if (normalized == QStringLiteral("annotations")) {
+        sidebarContainer_->setVisible(true);
+        searchBar_->setVisible(false);
+        sidebarTitleBtn_->setText(trKo("주석 목록"));
+        sidebarStack_->setCurrentWidget(annotSidebarWidget_);
+        refreshAnnotationSidebar();
     } else {
         sidebarContainer_->setVisible(true);
         searchBar_->setVisible(false);
@@ -4063,6 +4386,7 @@ void ReaderTab::setPresentationChromeHidden(bool hidden) {
         if (rulerCorner_) rulerCorner_->setVisible(false);
         if (hRuler_) hRuler_->setVisible(false);
         if (vRuler_) vRuler_->setVisible(false);
+        if (secondaryPane_) secondaryPane_->setVisible(false);
     } else {
         setSidebarMode(sidebarMode_);
         vScroll_->setVisible(vScroll_->maximum() > 0);
@@ -4071,6 +4395,7 @@ void ReaderTab::setPresentationChromeHidden(bool hidden) {
         if (hRuler_) hRuler_->setVisible(rulersVisible_);
         if (vRuler_) vRuler_->setVisible(rulersVisible_);
         if (rulersVisible_) syncRulers();
+        if (secondaryPane_ && splitMode_ != SplitMode::None) secondaryPane_->setVisible(true);
     }
 }
 
@@ -4085,6 +4410,7 @@ void ReaderTab::setRulersVisible(bool visible) {
 
 void ReaderTab::setGridVisible(bool visible) {
     if (canvas_) canvas_->setGridVisible(visible);
+    if (secondaryCanvas_) secondaryCanvas_->setGridVisible(visible);
 }
 
 void ReaderTab::syncRulers() {
@@ -4098,8 +4424,13 @@ void ReaderTab::syncRulers() {
 
 void ReaderTab::applyTheme(bool dark, bool docNight) {
     darkTheme_ = dark;
+    docNight_ = docNight;
     canvas_->setDarkTheme(dark);
     canvas_->setDocumentNight(docNight);
+    if (secondaryCanvas_) {
+        secondaryCanvas_->setDarkTheme(dark);
+        secondaryCanvas_->setDocumentNight(docNight);
+    }
     if (hRuler_) hRuler_->setDarkTheme(dark);
     if (vRuler_) vRuler_->setDarkTheme(dark);
     if (rulerCorner_) {

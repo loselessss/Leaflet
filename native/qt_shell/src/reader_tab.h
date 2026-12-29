@@ -45,6 +45,12 @@ public:
         QString text;
     };
 
+    enum class SplitMode {
+        None,
+        Horizontal,
+        Vertical,
+    };
+
     explicit ReaderTab(
         SceneService* service, int sidebarWidth, bool cpuDefault, bool darkTheme, bool docNight,
         QWidget* parent = nullptr);
@@ -55,6 +61,9 @@ public:
     ReadingPosition captureViewState() const;
     void applyViewState(const ReadingPosition& pos);
     Dx12Canvas* canvas() const { return canvas_; }
+    Dx12Canvas* secondaryCanvas() const { return secondaryCanvas_; }
+    void setSplitMode(SplitMode mode);
+    SplitMode splitMode() const { return splitMode_; }
     QString displayPath() const { return displayPath_; }
     QString renderPdfPath() const { return renderPdfPath_; }
     bool isHwpx() const { return isHwpx_; }
@@ -99,6 +108,11 @@ public:
     void applySearchProgress(int gen, int donePages, int totalPages);
     bool applyInPlaceEdit(const QJsonArray& ops, const QString& successStatus, bool reloadDocument = true);
     void highlightSelection();
+    void underlineSelection();
+    void strikeoutSelection();
+    void startAnnotDrawMode(Dx12Canvas::EditOverlayMode mode);
+    void exportAnnotationsSummary();
+    void refreshAnnotationSidebar();
     void startNotePlacement();
     void startSignaturePlacement();
     void setFormHighlightEnabled(bool enabled);
@@ -177,12 +191,14 @@ private:
     void onOutlineContextMenu(const QPoint& pos);
     void syncScrollbars(int maxX, int valX, int pageX, int maxY, int valY, int pageY);
 
+    SceneService* service_ = nullptr;
     QStackedWidget* modeStack_ = nullptr;
     QWidget* readerPage_ = nullptr;
     QPointer<EditorWindow> embeddedEditor_;
     QPointer<QWidget> hwpxEditorPanel_;
     QPointer<AnnotationManagerDialog> annotManager_;
     bool darkTheme_ = false;
+    bool docNight_ = false;
     QSplitter* splitter_ = nullptr;
     QFrame* infoBanner_ = nullptr;
     QLabel* infoBannerLabel_ = nullptr;
@@ -198,6 +214,15 @@ private:
     QListWidget* pageList_ = nullptr;
     OutlineTreeWidget* outlineTree_ = nullptr;
     QListWidget* searchResultList_ = nullptr;
+    QWidget* annotSidebarWidget_ = nullptr;
+    QListWidget* annotSidebarList_ = nullptr;
+    std::shared_ptr<std::atomic<int>> annotSidebarGenToken_;
+    QSplitter* splitViewSplitter_ = nullptr;
+    QWidget* secondaryPane_ = nullptr;
+    Dx12Canvas* secondaryCanvas_ = nullptr;
+    QScrollBar* vScroll2_ = nullptr;
+    QScrollBar* hScroll2_ = nullptr;
+    SplitMode splitMode_ = SplitMode::None;
     Dx12Canvas* canvas_ = nullptr;
     QLabel* rulerCorner_ = nullptr;
     CanvasRulerWidget* hRuler_ = nullptr;

@@ -1,6 +1,9 @@
 # Leaflet Release Notes
 
-## Unreleased (1.44.0)
+## 1.44.0 - 2026-12-29
+
+- Added a Chrome-style non-blocking **Session Restore** prompt banner on startup (asking before reopening previous tabs, distinguishing unexpected exits, and preserving a **Restore previous tabs on startup** option in **Preferences → Startup & Language**).
+- Added **Split View** (horizontal/vertical same-document panes) and **Compare documents (Visual Diff)...** (synchronized side-by-side & diff overlay, **Duplicate Document A**, **Top / Bottom** toggle, independent scroll/page navigation, and Documents-folder default picker), **advanced PDF annotations** (Underline, Strikeout, Rectangle, Arrow, Freehand ink), **Annotations sidebar**, **Annotation summary export** (`.md`/`.txt`), right-click **Add Bookmark**, **AES-256 encryption/decryption** inside **Save As → Save Options**, **Sanitize document...**, and matching Fluent styling for the **Annotation Manager** filter dropdown.
 
 - Added **Real-size rulers (mm)** (`Ctrl+R`) and **Real-size grid (mm)** (`Ctrl+'`) to the View menu, **Per-monitor display size & aspect ratio calibration** in Preferences (auto-reading Windows EDID with optional manual overrides), the visual **File → Export...** dialog (Page Images, Text, Extract Original Images), **Clear cache** in Preferences, and completed P2 Reader/Editor parity recovery (including Artboard overview, docked live HWPX editor panel with memo jump, PDF/A-2b standard font embedding, Illustrator save-policy enforcement, and OCR deskew inverse rotation).
 

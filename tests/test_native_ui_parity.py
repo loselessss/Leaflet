@@ -705,7 +705,8 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("fileMenu->addAction(shareAct_);", mw_cpp)
         self.assertIn("shareAct_,", mw_cpp[mw_cpp.index("void MainWindow::setReaderActionsForEditorMode"):mw_cpp.index("void MainWindow::syncToolbar")])
         sync_idx = mw_cpp.index("void MainWindow::syncToolbar()")
-        self.assertIn("shareAct_->setEnabled(", mw_cpp[sync_idx:sync_idx + 1700])
+        sync_end = mw_cpp.find("\nvoid MainWindow::", sync_idx + 1)
+        self.assertIn("shareAct_->setEnabled(", mw_cpp[sync_idx:sync_end if sync_end != -1 else sync_idx + 6000])
         sh_idx = mw_cpp.index("void MainWindow::shareCurrentDocument()")
         sh_block = mw_cpp[sh_idx:sh_idx + 1600]
         self.assertIn("hasUnsavedAnnotations()", sh_block)
@@ -737,7 +738,8 @@ class NativeUiParityTests(unittest.TestCase):
         mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
         dlg_cpp = (ROOT / "native" / "qt_shell" / "src" / "app_dialogs.cpp").read_text(encoding="utf-8")
         sync_idx = mw_cpp.index("void MainWindow::syncToolbar()")
-        sync_block = mw_cpp[sync_idx:sync_idx + 3400]
+        sync_end = mw_cpp.find("\nvoid MainWindow::", sync_idx + 1)
+        sync_block = mw_cpp[sync_idx:sync_end if sync_end != -1 else sync_idx + 6000]
         self.assertIn("annotSaveAsAct_->setEnabled(hasDoc && tab)", sync_block)
         save_as_act_block = mw_cpp[mw_cpp.index("annotSaveAsAct_ = new QAction"):mw_cpp.index("annotSaveAsAct_ = new QAction") + 400]
         self.assertIn("Qt::CTRL | Qt::SHIFT | Qt::Key_S", save_as_act_block)
@@ -1638,8 +1640,117 @@ class NativeUiParityTests(unittest.TestCase):
         m_iss = re.search(r'#define\s+MyAppVersion\s+"([^"]+)"', iss_txt)
         self.assertIsNotNone(m_meta)
         self.assertIsNotNone(m_iss)
-        self.assertEqual(m_meta.group(1), "1.44.0")
-        self.assertEqual(m_iss.group(1), "1.44.0")
+        self.assertEqual(m_meta.group(1), m_iss.group(1))
+        self.assertRegex(m_meta.group(1), r"^\d+\.\d+\.\d+$")
+
+    def test_3_2_split_view_diff_annots_security_ui_wiring(self) -> None:
+        rt_h = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.h").read_text(encoding="utf-8")
+        rt_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        diff_h = (ROOT / "native" / "qt_shell" / "src" / "visual_diff_dialog.h").read_text(encoding="utf-8")
+        sec_h = (ROOT / "native" / "qt_shell" / "src" / "security_sanitize_dialogs.h").read_text(encoding="utf-8")
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        settings_cpp = (ROOT / "native" / "qt_shell" / "src" / "settings_store.cpp").read_text(encoding="utf-8")
+        icons_txt = (ROOT / "native" / "qt_shell" / "src" / "fluent_icons.cpp").read_text(encoding="utf-8")
+
+        for sym in (
+            "enum class SplitMode",
+            "secondaryCanvas",
+            "setSplitMode",
+            "annotSidebarWidget_",
+            "exportAnnotationsSummary",
+            "underlineSelection",
+            "strikeoutSelection",
+            "startAnnotDrawMode",
+        ):
+            self.assertIn(sym, rt_h + "\n" + rt_cpp)
+
+        for sym in (
+            "DrawAnnotRect",
+            "DrawAnnotArrow",
+            "DrawAnnotInk",
+            "annotRectDrawn",
+            "annotArrowDrawn",
+            "annotInkDrawn",
+        ):
+            self.assertIn(sym, canvas_h + "\n" + canvas_cpp)
+
+        self.assertIn("showVisualDiffDialog", diff_h)
+        self.assertIn("computeVisualDiffOverlay", diff_h)
+        self.assertIn("diffDuplicateAButton", diff_h)
+        self.assertIn("diffVerticalSplitButton", diff_h)
+        self.assertIn("diffSyncCheck", diff_h)
+        self.assertIn("QStandardPaths::DocumentsLocation", diff_h)
+        self.assertIn("setOrientation(", diff_h)
+        self.assertIn("showPdfSanitizeDialog", sec_h)
+        self.assertNotIn("showPdfSecurityDialog", sec_h)
+
+        save_h = (ROOT / "native" / "qt_shell" / "src" / "windows_save_dialog.h").read_text(encoding="utf-8")
+        save_cpp = (ROOT / "native" / "qt_shell" / "src" / "windows_save_dialog.cpp").read_text(encoding="utf-8")
+        tools_h = (ROOT / "native" / "qt_shell" / "src" / "pdf_tools_dialogs.h").read_text(encoding="utf-8")
+        annot_h = (ROOT / "native" / "qt_shell" / "src" / "annotation_dialog.h").read_text(encoding="utf-8")
+        for sym in ("securityAction", "sourceEncrypted"):
+            self.assertIn(sym, save_h)
+        for sym in ("saveOptEncryptCheck", "saveOptDecryptCheck", "saveOptSecurityBox"):
+            self.assertIn(sym, save_cpp)
+        self.assertIn("security_action", tools_h)
+        self.assertNotIn(", QLineEdit, QComboBox", annot_h)
+        self.assertIn("addBookmarkRequested", canvas_h)
+        self.assertIn("addBookmarkRequested", canvas_cpp)
+        self.assertIn("addBookmarkRequested", rt_cpp)
+
+        for sym in (
+            "splitHorizAct_",
+            "splitVertAct_",
+            "sidebarAnnotAct_",
+            "visualDiffAct_",
+            "sanitizeAct_",
+            "underlineAct_",
+            "strikeoutAct_",
+            "annotRectAct_",
+            "annotArrowAct_",
+            "annotInkAct_",
+            "exportAnnotsAct_",
+        ):
+            self.assertIn(sym, mw_h + "\n" + mw_cpp)
+        self.assertNotIn("securityAct_", mw_h + "\n" + mw_cpp)
+
+        self.assertIn('"annotations"', settings_cpp)
+
+        for icon in ("split_h", "split_v", "compare", "underline", "strikeout", "arrow", "ink", "lock", "shield"):
+            self.assertIn(f'QLatin1String("{icon}")', icons_txt)
+
+    def test_session_restore_prompt_banner_and_preference_wiring(self) -> None:
+        ss_h = (ROOT / "native" / "qt_shell" / "src" / "settings_store.h").read_text(encoding="utf-8")
+        ss_cpp = (ROOT / "native" / "qt_shell" / "src" / "settings_store.cpp").read_text(encoding="utf-8")
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        dlg_cpp = (ROOT / "native" / "qt_shell" / "src" / "app_dialogs.cpp").read_text(encoding="utf-8")
+        theme_cpp = (ROOT / "native" / "qt_shell" / "src" / "fluent_theme.cpp").read_text(encoding="utf-8")
+
+        self.assertIn("cleanShutdown", ss_h)
+        self.assertIn("sessionRestoreMode", ss_h)
+        self.assertIn('"clean_shutdown"', ss_cpp)
+        self.assertIn('"session_restore_mode"', ss_cpp)
+
+        for sym in (
+            "sessionRestoreBanner_",
+            "sessionRestoreLabel_",
+            "sessionRestoreAcceptBtn_",
+            "sessionRestoreDismissBtn_",
+            "pendingRestoreSession_",
+            "applyRestoredSession",
+            "showSessionRestoreBanner",
+            "dismissSessionRestoreBanner",
+        ):
+            self.assertIn(sym, mw_h + "\n" + mw_cpp)
+
+        self.assertIn("sessionRestoreCombo", dlg_cpp)
+        self.assertIn("setSessionRestoreMode", dlg_cpp)
+        self.assertIn("QFrame#sessionRestoreBanner", theme_cpp)
+        self.assertIn('QFrame#sessionRestoreBanner[crash="true"]', theme_cpp)
 
 
 if __name__ == "__main__":

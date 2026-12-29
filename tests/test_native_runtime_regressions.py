@@ -121,6 +121,9 @@ class NativeRuntimeRegressionTests(unittest.TestCase):
         self.assertTrue(data["checks"]["cal_clamp_and_norm"])
         self.assertTrue(data["checks"]["rulers_grid_on"])
         self.assertTrue(data["checks"]["session_roundtrip"])
+        self.assertTrue(data["checks"]["session_clean_shutdown_false_roundtrip"])
+        self.assertTrue(data["checks"]["session_restore_mode_default"])
+        self.assertTrue(data["checks"]["session_restore_mode_roundtrip"])
 
     def test_native_raster_pool_concurrent_and_shutdown_under_load(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -276,6 +279,235 @@ class NativeRuntimeRegressionTests(unittest.TestCase):
             msg_b = json.loads(proc.stdout.decode("utf-8").splitlines()[-1]).get("message", "")
             self.assertTrue(msg_b)
             self.assertIsNone(hangul.search(msg_b), f"Expected English OCR error, got: {msg_b}")
+
+    def test_3_2_advanced_annotations_and_summary_export_runtime(self) -> None:
+        if not EDITOR_EXE.is_file():
+            self.skipTest("leaflet-editor.exe not built")
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            src = td_path / "annot_src.pdf"
+            out_pdf = td_path / "annot_out.pdf"
+            out_md = td_path / "summary.md"
+            out_txt = td_path / "summary.txt"
+
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=420, height=580)
+                page.insert_text((48, 80), "Hello Leaflet 3.2 annotation test", fontsize=14)
+                doc.save(str(src))
+
+            with pymupdf.open(str(src)) as doc:
+                hits = doc[0].search_for("Leaflet 3.2")
+                self.assertTrue(hits)
+                hr = hits[0]
+                rect_list = [float(hr.x0), float(hr.y0), float(hr.x1), float(hr.y1)]
+
+            rc, data = _run_editor_worker({
+                "source": str(src),
+                "output": str(out_pdf),
+                "operations": [
+                    {"action": "highlight", "page": 0, "rects": [rect_list]},
+                    {"action": "underline", "page": 0, "rects": [rect_list]},
+                    {"action": "strikeout", "page": 0, "rects": [rect_list]},
+                    {
+                        "action": "annot_rect",
+                        "page": 0,
+                        "rect": [40, 120, 180, 190],
+                        "contents": "Box note",
+                    },
+                    {
+                        "action": "annot_arrow",
+                        "page": 0,
+                        "x0": 60,
+                        "y0": 220,
+                        "x1": 210,
+                        "y1": 260,
+                        "contents": "Arrow note",
+                    },
+                    {
+                        "action": "annot_ink",
+                        "page": 0,
+                        "strokes": [[[50, 300], [90, 320], [140, 305]]],
+                    },
+                ],
+            })
+            self.assertEqual(rc, 0, data)
+            self.assertTrue(out_pdf.is_file())
+
+            with pymupdf.open(str(out_pdf)) as doc:
+                types = {a.type[1] for a in doc[0].annots()}
+            self.assertTrue(
+                {"Highlight", "Underline", "StrikeOut", "Square", "Line", "Ink"}.issubset(types),
+                f"Missing annotation subtypes: {sorted(types)}",
+            )
+
+            rc_md, data_md = _run_editor_worker({
+                "tool": "export_annotations",
+                "source": str(out_pdf),
+                "output": str(out_md),
+                "format": "md",
+                "title": "AnnotTest",
+            })
+            self.assertEqual(rc_md, 0, data_md)
+            self.assertEqual(data_md.get("count"), 6)
+            md_text = out_md.read_text(encoding="utf-8")
+            self.assertIn("Leaflet", md_text)
+            self.assertIn("Box note", md_text)
+            self.assertIn("Arrow note", md_text)
+
+            rc_txt, data_txt = _run_editor_worker({
+                "tool": "export_annotations",
+                "source": str(out_pdf),
+                "output": str(out_txt),
+                "format": "txt",
+                "title": "AnnotTest",
+            })
+            self.assertEqual(rc_txt, 0, data_txt)
+            self.assertEqual(data_txt.get("count"), 6)
+            txt_text = out_txt.read_text(encoding="utf-8")
+            self.assertIn("Leaflet", txt_text)
+            self.assertIn("Box note", txt_text)
+            self.assertIn("Arrow note", txt_text)
+
+    def test_3_2_security_aes256_encrypt_decrypt_and_sanitize_runtime(self) -> None:
+        if not EDITOR_EXE.is_file():
+            self.skipTest("leaflet-editor.exe not built")
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            src = td_path / "sec_src.pdf"
+            enc = td_path / "sec_enc.pdf"
+            dec = td_path / "sec_dec.pdf"
+            san = td_path / "sec_san.pdf"
+
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=420, height=580)
+                page.insert_text((48, 80), "Confidential Leaflet content", fontsize=14)
+                page.add_text_annot((60, 140), "Secret review note")
+                doc.set_metadata({"title": "Secret Title", "author": "Secret Author"})
+                doc.set_xml_metadata(
+                    "<x:xmpmeta xmlns:x='adobe:ns:meta/'>"
+                    "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'/>"
+                    "</x:xmpmeta>"
+                )
+                doc.save(str(src))
+
+            rc_e, data_e = _run_editor_worker({
+                "tool": "set_security",
+                "action": "encrypt",
+                "source": str(src),
+                "output": str(enc),
+                "user_password": "userpw32",
+                "owner_password": "ownerpw32",
+                "allow_print": True,
+                "allow_copy": False,
+                "allow_modify": False,
+                "allow_annotate": False,
+            })
+            self.assertEqual(rc_e, 0, data_e)
+            self.assertTrue(data_e.get("encrypted"))
+
+            with pymupdf.open(str(enc)) as doc:
+                self.assertTrue(doc.needs_pass)
+                self.assertTrue(doc.is_encrypted)
+                self.assertGreater(doc.authenticate("userpw32"), 0)
+                self.assertEqual(doc.permissions & pymupdf.PDF_PERM_COPY, 0)
+                self.assertEqual(doc.permissions & pymupdf.PDF_PERM_MODIFY, 0)
+                self.assertEqual(doc.permissions & pymupdf.PDF_PERM_ANNOTATE, 0)
+                self.assertNotEqual(doc.permissions & pymupdf.PDF_PERM_PRINT, 0)
+                # Owner password grants full permissions (bitmask includes owner auth).
+                self.assertGreaterEqual(doc.authenticate("ownerpw32"), 4)
+
+            rc_d, data_d = _run_editor_worker({
+                "tool": "set_security",
+                "action": "decrypt",
+                "source": str(enc),
+                "output": str(dec),
+                "password": "ownerpw32",
+            })
+            self.assertEqual(rc_d, 0, data_d)
+            self.assertFalse(data_d.get("encrypted"))
+
+            with pymupdf.open(str(dec)) as doc:
+                self.assertFalse(doc.needs_pass)
+                self.assertFalse(doc.is_encrypted)
+
+            # Save As worker path: combine metadata removal + AES-256 encrypt
+            sa_enc = td_path / "saveas_enc.pdf"
+            sa_img_enc = td_path / "saveas_img_enc.pdf"
+            sa_dec = td_path / "saveas_dec.pdf"
+            rc_sa_e, data_sa_e = _run_editor_worker({
+                "source": str(src),
+                "output": str(sa_enc),
+                "operations": [],
+                "remove_metadata": True,
+                "security_action": "encrypt",
+                "user_password": "sapw",
+                "owner_password": "saown",
+                "allow_print": True,
+                "allow_copy": False,
+                "allow_modify": False,
+                "allow_annotate": False,
+            })
+            self.assertEqual(rc_sa_e, 0, data_sa_e)
+            self.assertTrue(data_sa_e.get("encrypted"))
+            with pymupdf.open(str(sa_enc)) as doc:
+                self.assertTrue(doc.needs_pass)
+                self.assertGreater(doc.authenticate("sapw"), 0)
+                self.assertEqual(doc.permissions & pymupdf.PDF_PERM_COPY, 0)
+                self.assertEqual((doc.metadata or {}).get("title") or "", "")
+
+            # Save As worker path: combine Image PDF (rasterize_dpi) + AES-256 encrypt
+            rc_sa_ie, data_sa_ie = _run_editor_worker({
+                "source": str(src),
+                "output": str(sa_img_enc),
+                "operations": [],
+                "rasterize_dpi": 150,
+                "security_action": "encrypt",
+                "user_password": "imgpw",
+                "owner_password": "imgown",
+                "allow_print": False,
+                "allow_copy": False,
+                "allow_modify": False,
+                "allow_annotate": False,
+            })
+            self.assertEqual(rc_sa_ie, 0, data_sa_ie)
+            self.assertTrue(data_sa_ie.get("encrypted"))
+            self.assertTrue(data_sa_ie.get("rasterized"))
+            with pymupdf.open(str(sa_img_enc)) as doc:
+                self.assertTrue(doc.needs_pass)
+                self.assertGreater(doc.authenticate("imgpw"), 0)
+                self.assertEqual(doc.permissions & pymupdf.PDF_PERM_PRINT, 0)
+
+            # Save As worker path: decrypt encrypted PDF
+            rc_sa_d, data_sa_d = _run_editor_worker({
+                "source": str(sa_enc),
+                "output": str(sa_dec),
+                "password": "saown",
+                "operations": [],
+                "security_action": "decrypt",
+            })
+            self.assertEqual(rc_sa_d, 0, data_sa_d)
+            self.assertFalse(data_sa_d.get("encrypted"))
+            with pymupdf.open(str(sa_dec)) as doc:
+                self.assertFalse(doc.needs_pass)
+                self.assertFalse(doc.is_encrypted)
+
+            rc_s, data_s = _run_editor_worker({
+                "tool": "sanitize",
+                "source": str(src),
+                "output": str(san),
+                "remove_metadata": True,
+                "remove_editing_data": True,
+                "remove_annotations": True,
+                "remove_attachments_scripts": True,
+            })
+            self.assertEqual(rc_s, 0, data_s)
+            self.assertEqual(data_s.get("removed_annotations"), 1)
+
+            with pymupdf.open(str(san)) as doc:
+                meta = doc.metadata or {}
+                self.assertEqual((meta.get("title") or "").strip(), "")
+                self.assertEqual((meta.get("author") or "").strip(), "")
+                self.assertEqual(list(doc[0].annots()), [])
 
 
 if __name__ == "__main__":

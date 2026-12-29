@@ -359,12 +359,30 @@ QJsonObject MainWindow::runSelfTest(const QString& suite, const QStringList& ext
         ss.y = 80;
         ss.width = 1200;
         ss.height = 800;
+        ss.cleanShutdown = true;
         ss.tabs.append(SessionTabState{favPath, rp, QStringLiteral("bookmarks")});
         st.saveSession(ss);
         const SessionState ss2 = SettingsStore().loadSession();
         r.check(QStringLiteral("session_roundtrip"),
                 ss2.tabs.size() == 1 && ss2.activeIndex == 0 && ss2.hasGeometry &&
-                    ss2.width == 1200 && ss2.tabs.first().sidebarMode == QStringLiteral("bookmarks"));
+                    ss2.width == 1200 && ss2.cleanShutdown &&
+                    ss2.tabs.first().sidebarMode == QStringLiteral("bookmarks"));
+
+        ss.cleanShutdown = false;
+        st.saveSession(ss);
+        const SessionState ssCrash = SettingsStore().loadSession();
+        r.check(QStringLiteral("session_clean_shutdown_false_roundtrip"), !ssCrash.cleanShutdown);
+
+        r.check(QStringLiteral("session_restore_mode_default"),
+                st.sessionRestoreMode() == QLatin1String("ask"));
+        st.setSessionRestoreMode(QStringLiteral("auto"));
+        const bool modeAutoOk = SettingsStore().sessionRestoreMode() == QLatin1String("auto");
+        st.setSessionRestoreMode(QStringLiteral("off"));
+        const bool modeOffOk = SettingsStore().sessionRestoreMode() == QLatin1String("off");
+        st.setSessionRestoreMode(QStringLiteral("invalid_mode"));
+        const bool modeFallbackOk = SettingsStore().sessionRestoreMode() == QLatin1String("ask");
+        r.check(QStringLiteral("session_restore_mode_roundtrip"),
+                modeAutoOk && modeOffOk && modeFallbackOk);
         return r.toJson(suite);
     }
 

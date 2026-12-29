@@ -70,6 +70,7 @@ public:
         std::function<State()> state;
         std::function<void(int pageIndex, const QRectF& rect)> onJump;
         std::function<void(const QString& text)> onJumpText;
+        std::function<void()> onExportSummary;
         std::function<void(const QJsonArray& ops, const QString& statusMsg)> onEdit;
         std::function<void()> onUndo;
         std::function<void()> onRedo;
@@ -98,6 +99,8 @@ public:
         filters->addWidget(searchEdit_, 1);
 
         kindFilter_ = new QComboBox(this);
+        kindFilter_->setMinimumHeight(28);
+        kindFilter_->setMinimumWidth(118);
         kindFilter_->addItem(trKo("전체 유형"), QStringLiteral("all"));
         kindFilter_->addItem(trKo("메모"), QStringLiteral("note"));
         kindFilter_->addItem(trKo("하이라이트"), QStringLiteral("highlight"));
@@ -148,8 +151,9 @@ public:
         undoBtn_ = new QPushButton(trKo("실행 취소"), this);
         redoBtn_ = new QPushButton(trKo("다시 실행"), this);
         saveBtn_ = new QPushButton(trKo("저장"), this);
+        exportBtn_ = new QPushButton(trKo("요약 내보내기..."), this);
         closeBtn_ = new QPushButton(trKo("닫기"), this);
-        for (auto* b : {goBtn_, editBtn_, deleteBtn_, undoBtn_, redoBtn_, saveBtn_, closeBtn_}) {
+        for (auto* b : {goBtn_, editBtn_, deleteBtn_, undoBtn_, redoBtn_, saveBtn_, exportBtn_, closeBtn_}) {
             b->setAutoDefault(false);
         }
         actions->addWidget(goBtn_);
@@ -159,6 +163,7 @@ public:
         actions->addWidget(undoBtn_);
         actions->addWidget(redoBtn_);
         actions->addWidget(saveBtn_);
+        actions->addWidget(exportBtn_);
         actions->addWidget(closeBtn_);
         layout->addLayout(actions);
 
@@ -196,6 +201,9 @@ public:
                 updateActions();
             }
         });
+        connect(exportBtn_, &QPushButton::clicked, this, [this]() {
+            if (cb_.onExportSummary) cb_.onExportSummary();
+        });
         connect(closeBtn_, &QPushButton::clicked, this, [this]() { close(); });
 
         applyTheme(darkTheme_);
@@ -219,12 +227,13 @@ public:
         undoBtn_->setIcon(fluentIcon(QStringLiteral("undo"), ic, 16));
         redoBtn_->setIcon(fluentIcon(QStringLiteral("redo"), ic, 16));
         saveBtn_->setIcon(fluentIcon(QStringLiteral("save"), ic, 16));
+        exportBtn_->setIcon(fluentIcon(QStringLiteral("download"), ic, 16));
         closeBtn_->setIcon(fluentIcon(QStringLiteral("close"), ic, 16));
 
         if (dark) {
             setStyleSheet(QStringLiteral(
                 "QDialog#annotationManager { background: #1e1e1e; color: #f2f2f2; }"
-                "QTreeWidget#annotationTable, QTextEdit#annotationDetails, QLineEdit, QComboBox {"
+                "QTreeWidget#annotationTable, QTextEdit#annotationDetails {"
                 "  background: #252526; color: #f2f2f2; border: 1px solid #3c3c3c; border-radius: 4px; }"
                 "QTreeWidget#annotationTable::item:alternate { background: #2a2a2d; }"
                 "QTreeWidget#annotationTable::item:selected { background: #1e3a5f; color: #ffffff; }"
@@ -234,7 +243,7 @@ public:
         } else {
             setStyleSheet(QStringLiteral(
                 "QDialog#annotationManager { background: #f8f9fa; color: #1f1f1f; }"
-                "QTreeWidget#annotationTable, QTextEdit#annotationDetails, QLineEdit, QComboBox {"
+                "QTreeWidget#annotationTable, QTextEdit#annotationDetails {"
                 "  background: #ffffff; color: #1f1f1f; border: 1px solid #d9d9d9; border-radius: 4px; }"
                 "QTreeWidget#annotationTable::item:alternate { background: #f6f8fa; }"
                 "QTreeWidget#annotationTable::item:selected { background: #dcecf9; color: #1f1f1f; }"
@@ -474,6 +483,7 @@ private:
         undoBtn_->setEnabled(!isHwpxMode_ && st.editable && st.canUndo);
         redoBtn_->setEnabled(!isHwpxMode_ && st.editable && st.canRedo);
         saveBtn_->setEnabled(!isHwpxMode_ && st.editable && st.canSave);
+        exportBtn_->setEnabled(!isHwpxMode_ && cb_.onExportSummary != nullptr);
     }
 
     void onSelectionChanged() {
@@ -603,6 +613,7 @@ private:
     QPushButton* undoBtn_ = nullptr;
     QPushButton* redoBtn_ = nullptr;
     QPushButton* saveBtn_ = nullptr;
+    QPushButton* exportBtn_ = nullptr;
     QPushButton* closeBtn_ = nullptr;
     QTimer* loadTimer_ = nullptr;
     std::shared_ptr<std::atomic<int>> loadGen_ = std::make_shared<std::atomic<int>>(0);

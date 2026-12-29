@@ -362,17 +362,20 @@ class NativeSceneGpuTests(unittest.TestCase):
     tearDown=gpu_helpers.RustSceneGpuTests.tearDown
 
     def _compare_page(self,page):
+        from pdfeditor._path_packer import compile_scene
         from tests.benchmark_gpu_pipeline import render_sample
         old=reference.vector_page_from_pymupdf(page)
         self.assertTrue(old.supported,old.reason)
         new=compile_vector_page(page)
         self.assertTrue(new.supported,new.reason)
-        self.view._page_sizes[0]=(page.rect.width,page.rect.height)
         frames=[]
         for scene in (old,new):
-            self.view._native_vector_draws(0,scene)
-            frames.append(render_sample(self.surface,self.view._d2d_vector_paths[0][3],(1.,0.,0.,1.,0.,0.),256,256,'completed',.001)[3])
-        self.view._discard_native_vector_page(0)
+            compiled=scene if getattr(scene,'compiled_packet',None) else compile_scene(scene)
+            retained=self.surface.create_rust_scene(compiled,page.rect.width,page.rect.height)
+            try:
+                frames.append(render_sample(self.surface,retained,(1.,0.,0.,1.,0.,0.),256,256,'completed',.001)[3])
+            finally:
+                retained.close()
         return sum(abs(a-b) for a,b in zip(*frames))/len(frames[0])
 
     def test_native_pdf_output_and_reader_upload_match_reference(self):
@@ -448,15 +451,18 @@ class NativeSceneGpuTests(unittest.TestCase):
         from tests.benchmark_gpu_pipeline import render_sample
         with pymupdf.open(stream=fixtures.blended_mask_pdf_bytes(), filetype='pdf') as doc:
             page = doc[0]
+            page_w, page_h = page.rect.width, page.rect.height
             original = compile_vector_page(page)
             self.assertTrue(original.supported, original.reason)
-            self.view._page_sizes[0] = (page.rect.width, page.rect.height)
         restored = decode(encode(original))
         self.assertEqual(original, restored)
         for scale in (1., 8.):
             frames = []
             for scene in (original, restored):
-                self.view._native_vector_draws(0, scene)
-                frames.append(render_sample(self.surface, self.view._d2d_vector_paths[0][3],
-                    (scale, 0., 0., scale, 0., 0.), 256, 256, 'completed', .001)[3])
+                retained = self.surface.create_rust_scene(scene, page_w, page_h)
+                try:
+                    frames.append(render_sample(self.surface, retained,
+                        (scale, 0., 0., scale, 0., 0.), 256, 256, 'completed', .001)[3])
+                finally:
+                    retained.close()
             self.assertEqual(*frames)

@@ -131,18 +131,21 @@ class ImageEffectGpuTests(unittest.TestCase):
 
     def compare(self, data, transform=(1., 0., 0., 1., 0., 0.), *, tolerance=2.):
         from pdfeditor import gpu_raster
+        from pdfeditor._path_packer import compile_scene
         from tests.benchmark_gpu_pipeline import render_sample
         with pymupdf.open(stream=data, filetype='pdf') as doc:
             page = doc[0]
-            self.view._page_sizes = {0: (page.rect.width, page.rect.height)}
             previous = gpu_raster.vector_page_from_pymupdf(page)
             current = compile_vector_page(page)
             self.assertTrue(current.supported, current.reason)
             frames = []
             for scene in (previous, current):
-                self.view._native_vector_draws(0, scene)
-                retained = self.view._d2d_vector_paths[0][3]
-                frames.append(render_sample(self.surface, retained, transform, 256, 256, 'completed', .001)[3])
+                compiled = scene if getattr(scene, 'compiled_packet', None) else compile_scene(scene)
+                retained = self.surface.create_rust_scene(compiled, page.rect.width, page.rect.height)
+                try:
+                    frames.append(render_sample(self.surface, retained, transform, 256, 256, 'completed', .001)[3])
+                finally:
+                    retained.close()
             error = sum(abs(a - b) for a, b in zip(*frames)) / len(frames[0])
             self.assertLess(error, tolerance, f'mean BGRA error={error:.4f}/255')
             return current

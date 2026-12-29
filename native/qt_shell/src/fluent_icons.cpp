@@ -755,6 +755,74 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         botArc.arcMoveTo(QRectF(4.5, 14.6, 15.0, 5.2), 180.0);
         botArc.arcTo(QRectF(4.5, 14.6, 15.0, 5.2), 180.0, 180.0);
         painter->drawPath(botArc);
+    } else if (name == QLatin1String("split_h")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(3.0, 4.0, 18.0, 16.0), 1.8, 1.8);
+        line(12.0, 4.0, 12.0, 20.0);
+    } else if (name == QLatin1String("split_v")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(3.0, 4.0, 18.0, 16.0), 1.8, 1.8);
+        line(3.0, 12.0, 21.0, 12.0);
+    } else if (name == QLatin1String("compare")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(2.8, 4.5, 8.2, 15.0), 1.4, 1.4);
+        painter->drawRoundedRect(QRectF(13.0, 4.5, 8.2, 15.0), 1.4, 1.4);
+        line(5.2, 9.0, 8.6, 9.0);
+        line(5.2, 12.5, 8.6, 12.5);
+        line(15.4, 9.0, 18.8, 9.0);
+        line(15.4, 12.5, 18.8, 12.5);
+        line(15.4, 15.8, 17.6, 15.8);
+    } else if (name == QLatin1String("underline")) {
+        QPainterPath u;
+        u.moveTo(7.0, 4.5);
+        u.lineTo(7.0, 12.0);
+        u.arcTo(QRectF(7.0, 7.0, 10.0, 10.0), 180.0, 180.0);
+        u.lineTo(17.0, 4.5);
+        painter->drawPath(u);
+        line(5.0, 19.5, 19.0, 19.5);
+    } else if (name == QLatin1String("strikeout")) {
+        QPainterPath s;
+        s.moveTo(16.0, 7.2);
+        s.cubicTo(15.2, 4.8, 8.8, 4.8, 8.3, 7.8);
+        s.cubicTo(7.8, 10.6, 16.5, 11.4, 16.0, 15.2);
+        s.cubicTo(15.4, 18.6, 8.4, 18.8, 7.8, 15.8);
+        painter->drawPath(s);
+        line(4.0, 12.0, 20.0, 12.0);
+    } else if (name == QLatin1String("arrow")) {
+        line(5.0, 19.0, 19.0, 5.0);
+        line(12.2, 5.0, 19.0, 5.0);
+        line(19.0, 5.0, 19.0, 11.8);
+    } else if (name == QLatin1String("ink")) {
+        QPainterPath p;
+        p.moveTo(4.0, 17.0);
+        p.cubicTo(7.5, 8.0, 11.0, 20.0, 14.5, 10.5);
+        p.cubicTo(16.2, 6.2, 18.5, 8.0, 20.0, 12.0);
+        painter->drawPath(p);
+    } else if (name == QLatin1String("lock")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(5.0, 10.5, 14.0, 10.0), 2.0, 2.0);
+        QPainterPath shackle;
+        shackle.moveTo(8.0, 10.5);
+        shackle.lineTo(8.0, 7.5);
+        shackle.arcTo(QRectF(8.0, 3.5, 8.0, 8.0), 180.0, -180.0);
+        shackle.lineTo(16.0, 10.5);
+        painter->drawPath(shackle);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(color);
+        painter->drawEllipse(QPointF(12.0, 15.5), 1.3, 1.3);
+    } else if (name == QLatin1String("shield")) {
+        QPainterPath sh;
+        sh.moveTo(12.0, 2.8);
+        sh.lineTo(19.5, 6.0);
+        sh.lineTo(19.5, 12.0);
+        sh.cubicTo(19.5, 16.5, 16.2, 19.6, 12.0, 21.2);
+        sh.cubicTo(7.8, 19.6, 4.5, 16.5, 4.5, 12.0);
+        sh.lineTo(4.5, 6.0);
+        sh.closeSubpath();
+        painter->setBrush(softFill);
+        painter->drawPath(sh);
+        line(8.8, 12.2, 11.2, 14.6);
+        line(11.2, 14.6, 15.6, 9.6);
     }
 
     painter->restore();
