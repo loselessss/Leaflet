@@ -75,4 +75,4 @@
 
 - After publishing a stable GitHub release, verify that GitHub marks it latest and that its uploaded Leaflet_Setup_latest.exe matches the versioned installer by SHA-256.
 - Only then remove Leaflet_Setup_latest.exe from older stable releases that retain a versioned installer. Never remove a tag, release, versioned installer, source bundle, or current latest alias. Leave aliases untouched if verification fails.
-- Create the Store MSIX from the verified published tag only after release completion.
+- Do not build the Microsoft Store MSIX automatically during a GitHub release. Create the Store MSIX only when the user explicitly requests it, and always from the verified published tag after GitHub Actions release completion (Store is the stable channel).
