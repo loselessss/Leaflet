@@ -5,6 +5,14 @@ Run `python -m tools.ci.run_tests` with output redirected to a file; inspect fai
 cases only. After library changes, verify a packaged GPU page and actual OCR,
 and compare installation size. Preserve the independent OCR DLL directory.
 
+2026-12-30 update (`1.44.1` development):
+
+- Upgraded the standalone Qt 6 SDK from `6.8.3` to **`6.12.1 LTS`** (`win64_msvc2022_64`, installed via `tools/build/install_qt.py` wrapping `aqtinstall==3.3.0` with a Qt 6.12 split-repository path shim and `--archives qtbase qtsvg qttools`). Deployed Qt 6.12.1 runtime DLLs and plugins total **30.63 MiB** after sharing `../Qt6Core.dll` with `ocr/leaflet-ocr.exe` (`/DELAYLOAD:Qt6Core.dll` + `QT_NO_VERSION_TAGGING` with Win32 preload, mirroring `../mupdfcpp64.dll`; saved `10.02 MiB`).
+- Upgraded **PyMuPDF** from `2.1` to **`2.3`** (bundled **MuPDF `1.28.6 → 1.28.7`**), **ONNX Runtime** from `1.31.1` to **`1.32.0`**, **NumPy** from `2.5.4` to **`2.6.0`**, and the slim **rhwp** engine from `0.9.1` to **`0.9.3`** (`21,458,432 B → 22,000,640 B`, `20.46 MiB → 20.98 MiB`).
+- Added `actions/cache@v6` for `native/bin/rhwp.exe` and `native/bin/rhwp-legal` (keyed by `hashFiles('tools/build/prepare_rhwp.py')`) in `.github/workflows/release.yml` and `.github/workflows/msix.yml` to avoid rebuilding `rhwp` (~15 min) when unchanged.
+- Rebuilt `native/bin/leaflet_mupdf_path.dll` (0 warnings under `/W4 /WX`), `native/bin/rhwp.exe`, and `native/bin/qt_shell/{leaflet-qt,leaflet-editor,leaflet-ocr}.exe` (0 C++ warnings), and updated `native/build_qt_shell.bat` / `tools/build/compile_translations.py` to select Qt versions semantically and pass `--force` to `windeployqt.exe`.
+- Staged pure-native `dist/Leaflet` payload size is **137.0 MiB** (down from `147.0 MiB` before `ocr/Qt6Core.dll` deduplication; `+0.5 MiB` vs `136.5 MiB` in `1.44.0`). All 75 upstream source archive URLs verified HTTP 200, and all isolated CI verification suites passed.
+
 2026-12-24 update (`1.41.6`):
 
 - Distributed desktop builds removed PyQt5 and switched to the standalone Qt 6.8.3 MSVC 64-bit SDK (`aqtinstall==3.3.0`, built via `native\build_qt_shell.bat`).

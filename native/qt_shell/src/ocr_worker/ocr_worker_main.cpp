@@ -172,9 +172,45 @@ leaflet::ocr::RgbImage renderPdfPage(pdf_document* doc, int pageIndex, double ex
     return img;
 }
 
-} // namespace
+bool isRegularFile(const wchar_t* path) noexcept {
+    const DWORD attrs = GetFileAttributesW(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
 
-int main(int argc, char* argv[]) {
+void preloadQtCoreFromParent() noexcept {
+    wchar_t exePath[32768]{};
+    const DWORD len = GetModuleFileNameW(nullptr, exePath, static_cast<DWORD>(std::size(exePath)));
+    if (len == 0 || len >= std::size(exePath)) return;
+
+    std::wstring ocrDir(exePath, len);
+    const size_t lastSep = ocrDir.find_last_of(L"\\/");
+    if (lastSep == std::wstring::npos) return;
+    ocrDir.resize(lastSep);
+
+    auto tryLoad = [](const std::wstring& dir) -> bool {
+        if (dir.empty()) return false;
+        std::wstring dll = dir;
+        if (dll.back() != L'\\' && dll.back() != L'/') dll.push_back(L'\\');
+        dll += L"Qt6Core.dll";
+        if (!isRegularFile(dll.c_str())) return false;
+        return LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH) != nullptr;
+    };
+
+    if (tryLoad(ocrDir)) return;
+    const size_t parentSep = ocrDir.find_last_of(L"\\/");
+    if (parentSep != std::wstring::npos && tryLoad(ocrDir.substr(0, parentSep))) return;
+
+    wchar_t qtDir[32768]{};
+    const DWORD qtLen = GetEnvironmentVariableW(L"LEAFLET_QT_DIR", qtDir, static_cast<DWORD>(std::size(qtDir)));
+    if (qtLen > 0 && qtLen < std::size(qtDir)) {
+        std::wstring binDir(qtDir, qtLen);
+        if (binDir.back() != L'\\' && binDir.back() != L'/') binDir.push_back(L'\\');
+        binDir += L"bin";
+        tryLoad(binDir);
+    }
+}
+
+__declspec(noinline) int runOcrWorker(int argc, char* argv[]) {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 
@@ -325,4 +361,11 @@ int main(int argc, char* argv[]) {
         });
         return 1;
     }
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    preloadQtCoreFromParent();
+    return runOcrWorker(argc, argv);
 }

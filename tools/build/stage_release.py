@@ -165,12 +165,11 @@ def stage_release(
             shutil.copytree(item, target / item.name, dirs_exist_ok=True)
     _copy_msvc_runtimes(target, runtime_dir, include_optional=True)
 
-    # 2. Isolated native OCR worker (shares ../mupdfcpp64.dll from parent directory).
+    # 2. Isolated native OCR worker (shares ../Qt6Core.dll and ../mupdfcpp64.dll from parent directory).
     ocr_dir = target / "ocr"
     ocr_models_dir = ocr_dir / "models"
     ocr_models_dir.mkdir(parents=True)
     shutil.copy2(qt_dir / "ocr" / "leaflet-ocr.exe", ocr_dir / "leaflet-ocr.exe")
-    shutil.copy2(qt_dir / "Qt6Core.dll", ocr_dir / "Qt6Core.dll")
     shutil.copy2(ort_dir / "onnxruntime.dll", ocr_dir / "onnxruntime.dll")
     shared_provider = ort_dir / "onnxruntime_providers_shared.dll"
     if shared_provider.is_file():

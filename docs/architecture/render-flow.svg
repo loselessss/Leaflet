@@ -51,7 +51,7 @@
 
 <!-- ================= LAYER 2: 메인 데스크톱 셸 ================= -->
 <rect x="32" y="176" width="1216" height="136" rx="11" fill="#e6f0fb" stroke="#8fb3d9" stroke-width="1.5"/>
-<text x="50" y="198" class="layer-label">메인 데스크톱 셸 프로세스 — leaflet-qt.exe  (PyQt5 미포함 · 독립 Qt 6.8.3 런타임)</text>
+<text x="50" y="198" class="layer-label">메인 데스크톱 셸 프로세스 — leaflet-qt.exe  (PyQt5 미포함 · 독립 Qt 6.12.1 LTS 런타임)</text>
 <rect x="1136" y="183" width="92" height="21" rx="10" fill="#245d99"/>
 <text x="1182" y="197" class="badge" text-anchor="middle">GUI 프로세스</text>
 

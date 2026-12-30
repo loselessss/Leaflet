@@ -27,6 +27,7 @@ class PureNativeStageTests(unittest.TestCase):
         (qt_dir / "ocr" / "leaflet-ocr.exe").write_bytes(b"ocr")
         (qt_dir / "ocr" / "onnxruntime.dll").write_bytes(b"ort")
         (qt_dir / "ocr" / "onnxruntime_providers_shared.dll").write_bytes(b"ort-shared")
+        (qt_dir / "ocr" / "Qt6Core.dll").write_bytes(b"should-not-be-copied")
         (qt_dir / "ocr" / "mupdfcpp64.dll").write_bytes(b"should-not-be-copied")
 
         native_bin = base / "native_bin"
@@ -73,8 +74,8 @@ class PureNativeStageTests(unittest.TestCase):
             self.assertTrue((out / "mupdfcpp64.dll").is_file())
             self.assertTrue((out / "ocr" / "leaflet-ocr.exe").is_file())
             self.assertTrue((out / "ocr" / "onnxruntime.dll").is_file())
-            self.assertTrue((out / "ocr" / "Qt6Core.dll").is_file())
-            # Must share ../mupdfcpp64.dll instead of duplicating 25 MiB inside ocr/
+            # Must share ../Qt6Core.dll and ../mupdfcpp64.dll instead of duplicating them inside ocr/
+            self.assertFalse((out / "ocr" / "Qt6Core.dll").exists())
             self.assertFalse((out / "ocr" / "mupdfcpp64.dll").exists())
             self.assertFalse((base / "dist" / "Leaflet-ocr").exists())
             for name in MSVC_REQUIRED_DLLS:

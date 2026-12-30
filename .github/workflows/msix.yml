@@ -24,6 +24,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Cache slim rhwp engine
+        uses: actions/cache@v6
+        with:
+          path: |
+            native/bin/rhwp.exe
+            native/bin/rhwp-legal
+          key: rhwp-slim-win64-${{ hashFiles('tools/build/prepare_rhwp.py') }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -37,7 +44,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           build/aqt/Scripts/python.exe -m pip install aqtinstall==3.3.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          build/aqt/Scripts/python.exe -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -O build/qt-sdk
+          build/aqt/Scripts/python.exe -m tools.build.install_qt -O build/qt-sdk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.build.prepare_ocr_models
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

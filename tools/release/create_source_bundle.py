@@ -85,7 +85,7 @@ def source_record(package, fetch=read_json):
         url, digest = entry["url"], entry["digests"]["sha256"]
         if not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
             raise ValueError("Missing source SHA-256: " + name)
-    elif canonical in {"pymupdf-layout", "pymupdf4llm"} and version in {"2.0", "2.1"}:
+    elif canonical in {"pymupdf-layout", "pymupdf4llm"} and version in {"2.0", "2.1", "2.3"}:
         # These are empty upgrade-compatibility wheels. Their implementation
         # moved into the matching PyMuPDF distribution, which has an sdist.
         # https://pypi.org/project/pymupdf-layout/2.1/

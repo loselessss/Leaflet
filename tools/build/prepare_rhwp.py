@@ -13,13 +13,13 @@ from urllib.request import urlopen
 from zipfile import ZipFile
 
 
-VERSION = "0.9.1"
+VERSION = "0.9.3"
 ARCHIVE = f"rhwp-v{VERSION}-windows-x86_64.zip"
-SHA256 = "2214c5b07408f18417e450e6e8f44a9f0a4cd917b09839f3ec3577ba19945c9c"
+SHA256 = "07054649e84507c05bd412fac9c95a45b002b36c6403e2b5efdb53df30b9ae8c"
 URL = f"https://github.com/edwardkim/rhwp/releases/download/v{VERSION}/{ARCHIVE}"
 
 CRATE_FILENAME = f"rhwp-{VERSION}.crate"
-CRATE_SHA256 = "d97b7c0c1c602dd5cf25907c3dd2db753c78c381cecb129f26b828e349e4a5d0"
+CRATE_SHA256 = "cb449733b5ae0e1c722a46ab521f74ed2379f8c9dcdf9e1c782e413871a4cbb7"
 CRATE_URL = f"https://crates.io/api/v1/crates/rhwp/{VERSION}/download"
 SLIM_FEATURES = ("wasm-api",)
 

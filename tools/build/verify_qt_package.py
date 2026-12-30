@@ -39,6 +39,8 @@ def verify(root):
             raise FileNotFoundError(required)
     if (app / "ocr" / "mupdfcpp64.dll").exists():
         raise ValueError("Duplicate ocr/mupdfcpp64.dll found; ocr worker must share ../mupdfcpp64.dll")
+    if (app / "ocr" / "Qt6Core.dll").exists():
+        raise ValueError("Duplicate ocr/Qt6Core.dll found; ocr worker must share ../Qt6Core.dll")
     for path in app.rglob("*"):
         if not path.is_file():
             continue

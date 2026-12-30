@@ -11,7 +11,11 @@ CATALOGS = Path(__file__).resolve().parents[2] / "pdfeditor" / "catalogs"
 
 
 def _lrelease():
-    roots = sorted((CATALOGS.parents[1] / "build/qt-sdk").glob("6.*/msvc2022_64"), reverse=True)
+    roots = sorted(
+        (CATALOGS.parents[1] / "build/qt-sdk").glob("6.*/msvc2022_64"),
+        key=lambda path: tuple(int(part) for part in path.parent.name.split(".")),
+        reverse=True,
+    )
     if os.environ.get("LEAFLET_QT_DIR"):
         roots.insert(0, Path(os.environ["LEAFLET_QT_DIR"]))
     for root in roots:

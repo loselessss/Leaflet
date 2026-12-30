@@ -183,10 +183,10 @@ if(DEFINED LEAFLET_MUPDF_SDK AND EXISTS "${LEAFLET_MUPDF_SDK}/include/mupdf/func
 
     if(MSVC)
         target_compile_definitions(leaflet-ocr PRIVATE
-            NOMINMAX WIN32_LEAN_AND_MEAN
+            NOMINMAX WIN32_LEAN_AND_MEAN QT_NO_VERSION_TAGGING
         )
         target_compile_options(leaflet-ocr PRIVATE /W4 /permissive- /utf-8)
-        target_link_options(leaflet-ocr PRIVATE /DELAYLOAD:mupdfcpp64.dll)
+        target_link_options(leaflet-ocr PRIVATE /DELAYLOAD:mupdfcpp64.dll /DELAYLOAD:Qt6Core.dll)
     endif()
 else()
     message(WARNING "LEAFLET_MUPDF_SDK not set or missing mupdf/functions.h; skipping leaflet-editor and leaflet-ocr targets")

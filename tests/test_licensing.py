@@ -88,7 +88,7 @@ class LicensingTests(unittest.TestCase):
                     'url': 'https://files.pythonhosted.org/pymupdf-'+version+'.tar.gz',
                     'digests': {'sha256': 'a'*64}}])}
         for name in ('pymupdf_layout', 'pymupdf4llm'):
-            for version in ('2.0', '2.1'):
+            for version in ('2.0', '2.1', '2.3'):
                 record = source_record({'name': name, 'version': version}, fetch)
                 self.assertEqual(record['name'], name)
                 self.assertEqual(record['version'], version)
