@@ -3,9 +3,15 @@
 #pragma warning(disable: 4100 4611) // Warnings in upstream inline headers only.
 #include "mupdf/functions.h"
 #pragma warning(pop)
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -187,7 +193,123 @@ std::string passwordFor(const char* filename) {
     return (it != gPasswords.end()) ? it->second : std::string();
 }
 
-std::unique_ptr<fz_document, DocDrop> openAndAuthDoc(const char* filename, bool* outNeedsPassword = nullptr) {
+struct LayoutSpec {
+    float width = 520.0f;
+    float height = 740.0f;
+    float fontSize = 13.0f;
+    std::string userCss = "@page { margin: 36pt; } body { margin: 0; line-height: 1.65; }";
+    uint64_t cssHash = 0;
+};
+
+struct WriterDrop {
+    void operator()(fz_document_writer* w) const noexcept {
+        if (w) mupdf::ll_fz_drop_document_writer(w);
+    }
+};
+
+uint64_t fnv1aHash(const std::string& s) noexcept {
+    uint64_t h = 14695981039346656037ull;
+    for (unsigned char c : s) {
+        h ^= static_cast<uint64_t>(c);
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+bool hasEpubExtension(const char* filename) noexcept {
+    if (!filename) return false;
+    const size_t len = std::strlen(filename);
+    if (len < 5) return false;
+    const char* ext = filename + (len - 5);
+    return ext[0] == '.' &&
+           std::tolower(static_cast<unsigned char>(ext[1])) == 'e' &&
+           std::tolower(static_cast<unsigned char>(ext[2])) == 'p' &&
+           std::tolower(static_cast<unsigned char>(ext[3])) == 'u' &&
+           std::tolower(static_cast<unsigned char>(ext[4])) == 'b';
+}
+
+std::string normalizeKey(const char* filename) {
+    if (!filename) return {};
+    std::string s(filename);
+    for (char& c : s) {
+        if (c == '/') c = '\\';
+        else c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+std::mutex gLayoutMu;
+std::unordered_map<std::string, LayoutSpec> gLayouts;
+std::mutex gLayoutApplyMu;
+
+LayoutSpec layoutSpecFor(const char* filename) {
+    LayoutSpec spec;
+    spec.cssHash = fnv1aHash(spec.userCss);
+    if (!filename) return spec;
+    const std::string key = normalizeKey(filename);
+    std::lock_guard<std::mutex> lock(gLayoutMu);
+    auto it = gLayouts.find(key);
+    if (it != gLayouts.end()) {
+        return it->second;
+    }
+    return spec;
+}
+
+void applyReflowLayout(fz_document* doc, const LayoutSpec& spec) {
+    if (!doc || !mupdf::ll_fz_is_document_reflowable(doc)) return;
+    const float w = std::clamp(std::isfinite(spec.width) ? spec.width : 520.0f, 160.0f, 2000.0f);
+    const float h = std::clamp(std::isfinite(spec.height) ? spec.height : 740.0f, 160.0f, 2400.0f);
+    const float em = std::clamp(std::isfinite(spec.fontSize) ? spec.fontSize : 13.0f, 6.0f, 48.0f);
+    std::lock_guard<std::mutex> lock(gLayoutApplyMu);
+    mupdf::ll_fz_style_document(doc, 1, spec.userCss.empty() ? nullptr : spec.userCss.c_str());
+    mupdf::ll_fz_layout_document(doc, w, h, em);
+}
+
+bool readFileStamp(const char* filename, uint64_t& outSize, int64_t& outMtime) noexcept {
+    outSize = 0;
+    outMtime = 0;
+    try {
+        const std::filesystem::path p = std::filesystem::u8path(filename);
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(p, ec);
+        if (ec) return false;
+        const auto mt = std::filesystem::last_write_time(p, ec);
+        if (ec) return false;
+        outSize = static_cast<uint64_t>(sz);
+        outMtime = static_cast<int64_t>(mt.time_since_epoch().count());
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+struct ReflowCacheEntry {
+    std::string key;
+    uint64_t fileSize = 0;
+    int64_t fileMtime = 0;
+    LayoutSpec spec;
+    std::mutex mu;
+    std::unique_ptr<fz_document, DocDrop> doc;
+};
+
+constexpr size_t kMaxReflowCacheEntries = 2;
+std::mutex gReflowCacheMu;
+std::list<std::shared_ptr<ReflowCacheEntry>> gReflowCache;
+
+struct DocLease {
+    std::shared_ptr<ReflowCacheEntry> cached;
+    std::unique_lock<std::mutex> cachedLock;
+    std::unique_ptr<fz_document, DocDrop> owned;
+
+    fz_document* get() const noexcept {
+        return cached ? cached->doc.get() : owned.get();
+    }
+    explicit operator bool() const noexcept {
+        return get() != nullptr;
+    }
+};
+
+std::unique_ptr<fz_document, DocDrop> openAndAuthRawDoc(const char* filename, bool* outNeedsPassword = nullptr) {
     if (outNeedsPassword) *outNeedsPassword = false;
     mupdf::ll_fz_register_document_handlers();
     std::unique_ptr<fz_document, DocDrop> doc(mupdf::ll_fz_open_document(filename));
@@ -208,6 +330,67 @@ std::unique_ptr<fz_document, DocDrop> openAndAuthDoc(const char* filename, bool*
         return nullptr;
     }
     return doc;
+}
+
+DocLease openAndAuthDoc(const char* filename, bool* outNeedsPassword = nullptr) {
+    DocLease lease;
+    if (!filename || filename[0] == '\0') return lease;
+    if (!hasEpubExtension(filename)) {
+        lease.owned = openAndAuthRawDoc(filename, outNeedsPassword);
+        return lease;
+    }
+    const std::string key = normalizeKey(filename);
+    const LayoutSpec spec = layoutSpecFor(filename);
+    uint64_t fsize = 0;
+    int64_t fmtime = 0;
+    const bool hasStamp = readFileStamp(filename, fsize, fmtime);
+    {
+        std::lock_guard<std::mutex> lock(gReflowCacheMu);
+        for (auto it = gReflowCache.begin(); it != gReflowCache.end(); ++it) {
+            auto& entry = *it;
+            if (entry->key == key &&
+                (!hasStamp || (entry->fileSize == fsize && entry->fileMtime == fmtime))) {
+                gReflowCache.splice(gReflowCache.begin(), gReflowCache, it);
+                lease.cached = entry;
+                break;
+            }
+        }
+    }
+    if (lease.cached) {
+        lease.cachedLock = std::unique_lock<std::mutex>(lease.cached->mu);
+        if (lease.cached->spec.width != spec.width ||
+            lease.cached->spec.height != spec.height ||
+            lease.cached->spec.fontSize != spec.fontSize ||
+            lease.cached->spec.cssHash != spec.cssHash) {
+            applyReflowLayout(lease.cached->doc.get(), spec);
+            lease.cached->spec = spec;
+        }
+        if (outNeedsPassword) *outNeedsPassword = false;
+        return lease;
+    }
+    auto raw = openAndAuthRawDoc(filename, outNeedsPassword);
+    if (!raw) return lease;
+    if (!mupdf::ll_fz_is_document_reflowable(raw.get())) {
+        lease.owned = std::move(raw);
+        return lease;
+    }
+    auto entry = std::make_shared<ReflowCacheEntry>();
+    entry->key = key;
+    entry->fileSize = fsize;
+    entry->fileMtime = fmtime;
+    entry->spec = spec;
+    entry->doc = std::move(raw);
+    applyReflowLayout(entry->doc.get(), spec);
+    lease.cached = entry;
+    lease.cachedLock = std::unique_lock<std::mutex>(entry->mu);
+    {
+        std::lock_guard<std::mutex> lock(gReflowCacheMu);
+        gReflowCache.push_front(entry);
+        while (gReflowCache.size() > kMaxReflowCacheEntries) {
+            gReflowCache.pop_back();
+        }
+    }
+    return lease;
 }
 } // namespace
 
@@ -269,7 +452,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_has_permission(
 ) noexcept {
     if (!filename || filename[0] == '\0') return 1;
     try {
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         pdf_document* pdoc = mupdf::ll_pdf_specifics(doc.get());
         if (!pdoc) return 1;
@@ -294,7 +477,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_inspect(
     if (out_needs_password) *out_needs_password = 0;
     try {
         bool needsPw = false;
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename, &needsPw);
+        DocLease doc = openAndAuthDoc(filename, &needsPw);
         if (needsPw) {
             if (out_needs_password) *out_needs_password = 1;
             return 1;
@@ -302,7 +485,19 @@ extern "C" __declspec(dllexport) int leaflet_pdf_inspect(
         if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         *out_page_count = count;
+        const bool reflowable = mupdf::ll_fz_is_document_reflowable(doc.get()) != 0;
         const int limit = (out_sizes_xy && max_pages > 0) ? (std::min)(count, max_pages) : 0;
+        if (reflowable && count > 0) {
+            std::unique_ptr<fz_page, PageDrop> page0(mupdf::ll_fz_load_page(doc.get(), 0));
+            const fz_rect r = page0 ? mupdf::ll_fz_bound_page(page0.get()) : fz_rect{0, 0, 520, 740};
+            const double pw = std::max(1.0, double(r.x1) - double(r.x0));
+            const double ph = std::max(1.0, double(r.y1) - double(r.y0));
+            for (int i = 0; i < limit; ++i) {
+                out_sizes_xy[i * 2] = pw;
+                out_sizes_xy[i * 2 + 1] = ph;
+            }
+            return 1;
+        }
         const int inspect_count = (limit > 0) ? limit : (out_is_cmyk && count > 0 ? 1 : 0);
         for (int i = 0; i < inspect_count; ++i) {
             std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), i));
@@ -397,7 +592,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_render_bgra(
     *out_pixels = nullptr;
     try {
         mupdf::ll_fz_set_aa_level(8);
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
@@ -443,7 +638,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_render_overprint_bgra(
     *out_pixels = nullptr;
     try {
         mupdf::ll_fz_set_aa_level(8);
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
@@ -539,7 +734,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_render_clip_bgra(
     }
     try {
         mupdf::ll_fz_set_aa_level(8);
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
@@ -606,7 +801,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_search_page(
     *out_count = 0;
     if (query_utf8[0] == '\0') return 1;
     try {
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
@@ -655,7 +850,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_select_text(
     *out_rect_count = 0;
     if (out_utf8_text) *out_utf8_text = nullptr;
     try {
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         if (pdf_document* pdoc = mupdf::ll_pdf_specifics(doc.get())) {
             if (!mupdf::ll_pdf_has_permission(pdoc, FZ_PERMISSION_COPY)) {
@@ -716,7 +911,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_outline(
     if (!filename || !out_json_utf8) return 0;
     *out_json_utf8 = nullptr;
     try {
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         std::unique_ptr<fz_outline, OutlineDrop> root(mupdf::ll_fz_load_outline(doc.get()));
         std::string json = "[";
@@ -898,7 +1093,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_page_links(
     if (!filename || page_index < 0 || !out_json_utf8) return 0;
     *out_json_utf8 = nullptr;
     try {
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
@@ -954,7 +1149,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_word_at(
     *out_utf8_text = nullptr;
     out_rect_ltrb[0] = out_rect_ltrb[1] = out_rect_ltrb[2] = out_rect_ltrb[3] = 0.0f;
     try {
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         if (pdf_document* pdoc = mupdf::ll_pdf_specifics(doc.get())) {
             if (!mupdf::ll_pdf_has_permission(pdoc, FZ_PERMISSION_COPY)) {
@@ -1404,7 +1599,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_reading_order_text(
     if (!filename || page_index < 0 || !out_utf8_text) return 0;
     *out_utf8_text = nullptr;
     try {
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         if (pdf_document* pdoc = mupdf::ll_pdf_specifics(doc.get())) {
             if (!mupdf::ll_pdf_has_permission(pdoc, FZ_PERMISSION_COPY)) {
@@ -1508,7 +1703,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_page_annots(
     if (!filename || page_index < 0 || !out_json_utf8) return 0;
     *out_json_utf8 = nullptr;
     try {
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        DocLease doc = openAndAuthDoc(filename);
         if (!doc) return 0;
         const int count = mupdf::ll_fz_count_pages(doc.get());
         if (page_index >= count) return 0;
@@ -1623,8 +1818,11 @@ struct SearchDocHandle {
 extern "C" __declspec(dllexport) void* leaflet_pdf_search_open(const char* filename) noexcept {
     if (!filename || filename[0] == '\0') return nullptr;
     try {
-        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthDoc(filename);
+        std::unique_ptr<fz_document, DocDrop> doc = openAndAuthRawDoc(filename);
         if (!doc) return nullptr;
+        if (mupdf::ll_fz_is_document_reflowable(doc.get())) {
+            applyReflowLayout(doc.get(), layoutSpecFor(filename));
+        }
         const int count = mupdf::ll_fz_count_pages(doc.get());
         auto* h = new SearchDocHandle();
         h->doc = std::move(doc);
@@ -1696,4 +1894,154 @@ extern "C" __declspec(dllexport) int leaflet_pdf_search_chunk(
 
 extern "C" __declspec(dllexport) void leaflet_pdf_search_close(void* handle) noexcept {
     delete static_cast<SearchDocHandle*>(handle);
+}
+
+extern "C" __declspec(dllexport) int leaflet_pdf_set_layout(
+    const char* filename,
+    float width,
+    float height,
+    float font_size,
+    const char* user_css
+) noexcept {
+    if (!filename || filename[0] == '\0') return 0;
+    try {
+        LayoutSpec spec;
+        spec.width = std::clamp(std::isfinite(width) ? width : 520.0f, 160.0f, 2000.0f);
+        spec.height = std::clamp(std::isfinite(height) ? height : 740.0f, 160.0f, 2400.0f);
+        spec.fontSize = std::clamp(std::isfinite(font_size) ? font_size : 13.0f, 6.0f, 48.0f);
+        spec.userCss = user_css ? std::string(user_css) : std::string();
+        spec.cssHash = fnv1aHash(spec.userCss);
+        const std::string key = normalizeKey(filename);
+        std::lock_guard<std::mutex> lock(gLayoutMu);
+        gLayouts[key] = std::move(spec);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) void leaflet_pdf_evict_doc(const char* filename) noexcept {
+    if (!filename || filename[0] == '\0') return;
+    try {
+        const std::string key = normalizeKey(filename);
+        {
+            std::lock_guard<std::mutex> lock(gReflowCacheMu);
+            for (auto it = gReflowCache.begin(); it != gReflowCache.end();) {
+                if ((*it)->key == key) {
+                    it = gReflowCache.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(gLayoutMu);
+            gLayouts.erase(key);
+        }
+    } catch (...) {
+    }
+}
+
+extern "C" __declspec(dllexport) int leaflet_pdf_is_reflowable(const char* filename) noexcept {
+    if (!filename || filename[0] == '\0') return 0;
+    try {
+        DocLease doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
+        return mupdf::ll_fz_is_document_reflowable(doc.get()) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) int leaflet_pdf_relayout(
+    const char* filename,
+    int current_page,
+    float new_w,
+    float new_h,
+    float new_font_size,
+    const char* new_user_css,
+    int* out_new_page,
+    int* out_page_count,
+    double* out_sizes_xy,
+    int max_pages
+) noexcept {
+    if (!filename || filename[0] == '\0' || !out_page_count) return 0;
+    *out_page_count = 0;
+    if (out_new_page) *out_new_page = 0;
+    try {
+        DocLease doc = openAndAuthDoc(filename);
+        if (!doc || !mupdf::ll_fz_is_document_reflowable(doc.get())) return 0;
+        const int oldCount = mupdf::ll_fz_count_pages(doc.get());
+        const int clampedPage = (oldCount > 0) ? std::clamp(current_page, 0, oldCount - 1) : 0;
+        const fz_location oldLoc = mupdf::ll_fz_location_from_page_number(doc.get(), clampedPage);
+        const fz_bookmark mark = mupdf::ll_fz_make_bookmark(doc.get(), oldLoc);
+
+        LayoutSpec nextSpec;
+        nextSpec.width = std::clamp(std::isfinite(new_w) ? new_w : 520.0f, 160.0f, 2000.0f);
+        nextSpec.height = std::clamp(std::isfinite(new_h) ? new_h : 740.0f, 160.0f, 2400.0f);
+        nextSpec.fontSize = std::clamp(std::isfinite(new_font_size) ? new_font_size : 13.0f, 6.0f, 48.0f);
+        nextSpec.userCss = new_user_css ? std::string(new_user_css) : std::string();
+        nextSpec.cssHash = fnv1aHash(nextSpec.userCss);
+
+        applyReflowLayout(doc.get(), nextSpec);
+        {
+            std::lock_guard<std::mutex> lock(gLayoutMu);
+            gLayouts[normalizeKey(filename)] = nextSpec;
+        }
+        if (doc.cached) {
+            doc.cached->spec = nextSpec;
+        }
+
+        const int newCount = mupdf::ll_fz_count_pages(doc.get());
+        *out_page_count = newCount;
+        if (out_new_page && newCount > 0) {
+            const fz_location newLoc = mupdf::ll_fz_lookup_bookmark(doc.get(), mark);
+            const int resolved = mupdf::ll_fz_page_number_from_location(doc.get(), newLoc);
+            *out_new_page = std::clamp(resolved, 0, newCount - 1);
+        }
+        const int limit = (out_sizes_xy && max_pages > 0) ? (std::min)(newCount, max_pages) : 0;
+        if (limit > 0 && newCount > 0) {
+            std::unique_ptr<fz_page, PageDrop> page0(mupdf::ll_fz_load_page(doc.get(), 0));
+            const fz_rect r = page0 ? mupdf::ll_fz_bound_page(page0.get()) : fz_rect{0, 0, nextSpec.width, nextSpec.height};
+            const double pw = std::max(1.0, double(r.x1) - double(r.x0));
+            const double ph = std::max(1.0, double(r.y1) - double(r.y0));
+            for (int i = 0; i < limit; ++i) {
+                out_sizes_xy[i * 2] = pw;
+                out_sizes_xy[i * 2 + 1] = ph;
+            }
+        }
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) int leaflet_pdf_convert_to_pdf(
+    const char* filename,
+    const char* out_pdf_path
+) noexcept {
+    if (!filename || filename[0] == '\0' || !out_pdf_path || out_pdf_path[0] == '\0') return 0;
+    try {
+        DocLease doc = openAndAuthDoc(filename);
+        if (!doc) return 0;
+        const int count = mupdf::ll_fz_count_pages(doc.get());
+        if (count <= 0) return 0;
+        std::unique_ptr<fz_document_writer, WriterDrop> writer(
+            mupdf::ll_fz_new_document_writer(out_pdf_path, "pdf", ""));
+        if (!writer) return 0;
+        for (int i = 0; i < count; ++i) {
+            std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc.get(), i));
+            if (!page) return 0;
+            const fz_rect bounds = mupdf::ll_fz_bound_page(page.get());
+            fz_device* dev = mupdf::ll_fz_begin_page(writer.get(), bounds);
+            if (!dev) return 0;
+            const fz_matrix identity{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+            mupdf::ll_fz_run_page(page.get(), dev, identity, nullptr);
+            mupdf::ll_fz_end_page(writer.get());
+        }
+        mupdf::ll_fz_close_document_writer(writer.get());
+        return 1;
+    } catch (...) {
+        return 0;
+    }
 }

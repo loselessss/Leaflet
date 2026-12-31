@@ -1,6 +1,6 @@
 # Leaflet Release Notes
 
-## Unreleased (1.44.1)
+## Unreleased (1.45.0)
 
 ## 1.44.0 - 2026-12-29
 

@@ -123,7 +123,7 @@
 #include <windows.h>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.44.1"
+#define LEAFLET_APP_VERSION "1.45.0"
 #endif
 
 class CanvasRulerWidget : public QWidget {
@@ -1274,6 +1274,8 @@ ReaderTab::ReaderTab(
     rightVBox->setContentsMargins(0, 0, 0, 0);
     rightVBox->setSpacing(0);
 
+    buildEpubBar(rightPane, rightVBox);
+
     splitViewSplitter_ = new QSplitter(Qt::Horizontal, rightPane);
     splitViewSplitter_->setObjectName(QStringLiteral("splitViewSplitter"));
     auto* canvasGridWidget = new QWidget(splitViewSplitter_);
@@ -1422,6 +1424,23 @@ ReaderTab::ReaderTab(
         if (!rulersVisible_ || !hRuler_ || !vRuler_) return;
         hRuler_->setCursorPos(pos.x());
         vRuler_->setCursorPos(pos.y());
+    });
+    epubResizeTimer_.setSingleShot(true);
+    epubResizeTimer_.setInterval(300);
+    connect(&epubResizeTimer_, &QTimer::timeout, this, [this]() {
+        if (isEpub_ && epubAutoReflow_ && !epubRelayouting_ && canvas_ && canvas_->hasDocument()) {
+            float nw = 520.0f;
+            float nh = 740.0f;
+            computeEpubPageSize(nw, nh);
+            if (std::abs(nw - epubLayout_.width) >= 24.0f || std::abs(nh - epubLayout_.height) >= 36.0f) {
+                applyEpubRelayout(false);
+            }
+        }
+    });
+    connect(canvas_, &Dx12Canvas::viewportResized, this, [this]() {
+        if (isEpub_ && epubAutoReflow_ && !presentationHidden_) {
+            epubResizeTimer_.start();
+        }
     });
     connect(vScroll_, &QScrollBar::valueChanged, this, [this](int val) {
         canvas_->setScrollY(static_cast<double>(val));
@@ -1707,6 +1726,9 @@ ReaderTab::~ReaderTab() {
         rhwpProcess_->kill();
         rhwpProcess_->waitForFinished(1500);
     }
+    if (isEpub_ && !displayPath_.isEmpty()) {
+        PdfBridge::instance().evictDocument(displayPath_);
+    }
 }
 
 void ReaderTab::showEvent(QShowEvent* event) {
@@ -1743,9 +1765,31 @@ bool ReaderTab::openPath(const QString& path, QString* errorOut) {
     formWidgets_.clear();
     const bool isHwp = path.endsWith(QStringLiteral(".hwp"), Qt::CaseInsensitive);
     const bool isHwpx = path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive);
+    isEpub_ = path.endsWith(QStringLiteral(".epub"), Qt::CaseInsensitive);
     isHwpx_ = isHwp || isHwpx;
     hancomLabel_ = isHwp ? QStringLiteral("HWP")
-                         : (isHwpx ? QStringLiteral("HWPX") : QString());
+                         : (isHwpx ? QStringLiteral("HWPX")
+                                   : (isEpub_ ? QStringLiteral("EPUB") : QString()));
+    if (epubBar_) epubBar_->setVisible(isEpub_ && !presentationHidden_);
+    if (isEpub_) {
+        SettingsStore st;
+        epubLayout_.enabled = true;
+        epubLayout_.fontSize = static_cast<float>(st.epubFontSize());
+        epubLayout_.marginPt = st.epubMarginPt();
+        epubLayout_.theme = st.epubTheme();
+        epubAutoReflow_ = st.epubAutoReflow();
+        computeEpubPageSize(epubLayout_.width, epubLayout_.height);
+        syncEpubBarControls();
+        applyEpubBarTheme(darkTheme_);
+        const QString css = buildEpubUserCss(epubLayout_, effectiveEpubDarkTheme());
+        PdfBridge::instance().setEpubLayout(path, epubLayout_.width, epubLayout_.height, epubLayout_.fontSize, css);
+        if (canvas_) canvas_->setEpubNativeThemeActive(true);
+        if (secondaryCanvas_) secondaryCanvas_->setEpubNativeThemeActive(true);
+    } else {
+        epubLayout_.enabled = false;
+        if (canvas_) canvas_->setEpubNativeThemeActive(false);
+        if (secondaryCanvas_) secondaryCanvas_->setEpubNativeThemeActive(false);
+    }
     if (!hwpxTimerWired_) {
         hwpxTimerWired_ = true;
         hwpxReloadTimer_.setSingleShot(true);
@@ -1854,8 +1898,10 @@ bool ReaderTab::openPdfInternal(const QString& pdfPath, QString* errorOut) {
     }
     populateThumbnails();
     startOutlineLoad();
-    startFormWidgetLoad();
-    if (!isHwpx_ && !displayPath_.isEmpty() && pdfPath == displayPath_) {
+    if (!isEpub_) {
+        startFormWidgetLoad();
+    }
+    if (!isHwpx_ && !isEpub_ && !displayPath_.isEmpty() && pdfPath == displayPath_) {
         tryLoadAnnotationSidecar();
     }
     emit tabUpdated();
@@ -2194,9 +2240,19 @@ void ReaderTab::startOutlineLoad() {
 
 void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
     if (gen != outlineGen_) return;
+    QVector<PdfOutlineItem> merged = items;
+    if (isEpub_ && !displayPath_.isEmpty()) {
+        const QVector<PdfOutlineItem> userBm = SettingsStore().epubBookmarks(displayPath_);
+        const int maxPg = canvas_ ? std::max(0, canvas_->pageCount() - 1) : 0;
+        for (PdfOutlineItem bm : userBm) {
+            bm.page = std::clamp(bm.page, 0, maxPg);
+            bm.level = 1;
+            merged.append(bm);
+        }
+    }
     populatingOutline_ = true;
     outlineTree_->clear();
-    if (items.isEmpty()) {
+    if (merged.isEmpty()) {
         auto* empty = new QTreeWidgetItem(outlineTree_);
         empty->setText(0, trKo("(목차 없음)"));
         empty->setData(0, Qt::UserRole, -1);
@@ -2208,7 +2264,7 @@ void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
 
     std::stack<std::pair<int, QTreeWidgetItem*>> parents;
     int flatIndex = 0;
-    for (const PdfOutlineItem& item : items) {
+    for (const PdfOutlineItem& item : merged) {
         while (!parents.empty() && parents.top().first >= item.level) {
             parents.pop();
         }
@@ -2236,7 +2292,7 @@ void ReaderTab::applyOutline(int gen, const QVector<PdfOutlineItem>& items) {
 void ReaderTab::updateOutlineEditability() {
     if (!outlineTree_) return;
     const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
-    const bool editable = !isHwpx_ && !isPdfAProtected() && editRestrictionReason_.isEmpty() && !ro;
+    const bool editable = !isHwpx_ && !isEpub_ && !isPdfAProtected() && editRestrictionReason_.isEmpty() && !ro;
     outlineTree_->setReorderEnabled(editable);
     populatingOutline_ = true;
     std::function<void(QTreeWidgetItem*)> applyFlags = [&](QTreeWidgetItem* node) {
@@ -2314,7 +2370,7 @@ void ReaderTab::commitOutlineDragOrder() {
 void ReaderTab::editCanvasAnnotation(const PdfAnnot& annot) {
     if (annot.xref <= 0) return;
     const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
-    const bool editable = !isHwpx_ && !isPdfAProtected() && editRestrictionReason_.isEmpty() && !ro;
+    const bool editable = !isHwpx_ && !isEpub_ && !isPdfAProtected() && editRestrictionReason_.isEmpty() && !ro;
     if (!editable) {
         QString body = annot.contents.trimmed();
         if (body.isEmpty()) body = trKo("(내용 없음)");
@@ -2340,7 +2396,7 @@ void ReaderTab::editCanvasAnnotation(const PdfAnnot& annot) {
 void ReaderTab::deleteCanvasAnnotation(const PdfAnnot& annot) {
     if (annot.xref <= 0) return;
     const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
-    const bool editable = !isHwpx_ && !isPdfAProtected() && editRestrictionReason_.isEmpty() && !ro;
+    const bool editable = !isHwpx_ && !isEpub_ && !isPdfAProtected() && editRestrictionReason_.isEmpty() && !ro;
     if (!editable) {
         if (canvas_) emit canvas_->statusMessage(trKo("읽기 전용 문서에서는 주석을 삭제할 수 없습니다."));
         return;
@@ -2361,9 +2417,10 @@ void ReaderTab::deleteCanvasAnnotation(const PdfAnnot& annot) {
 bool ReaderTab::applyInPlaceEdit(
     const QJsonArray& ops, const QString& successStatus, bool reloadDocument) {
     if (displayPath_.isEmpty() || ops.isEmpty()) return false;
-    if (isHwpx_) {
+    if (isHwpx_ || isEpub_) {
         QMessageBox::information(this, QStringLiteral("Leaflet"),
-                                 trKo("한글 문서는 주석이나 책갈피를 직접 저장할 수 없습니다."));
+                                 isEpub_ ? trKo("EPUB 문서는 주석이나 PDF 개체를 직접 저장할 수 없습니다.")
+                                         : trKo("한글 문서는 주석이나 책갈피를 직접 저장할 수 없습니다."));
         return false;
     }
     if (!editRestrictionReason_.isEmpty()) {
@@ -2401,7 +2458,7 @@ bool ReaderTab::applyInPlaceEdit(
 }
 
 void ReaderTab::highlightSelection() {
-    if (!canvas_ || !canvas_->hasDocument()) return;
+    if (!canvas_ || !canvas_->hasDocument() || isEpub_) return;
     const int page = canvas_->selectionPage();
     const QVector<QRectF> rects = canvas_->selectionRects();
     if (page < 0 || rects.isEmpty()) {
@@ -2424,7 +2481,7 @@ void ReaderTab::highlightSelection() {
 }
 
 void ReaderTab::underlineSelection() {
-    if (!canvas_ || !canvas_->hasDocument()) return;
+    if (!canvas_ || !canvas_->hasDocument() || isEpub_) return;
     const int page = canvas_->selectionPage();
     const QVector<QRectF> rects = canvas_->selectionRects();
     if (page < 0 || rects.isEmpty()) {
@@ -2448,7 +2505,7 @@ void ReaderTab::underlineSelection() {
 }
 
 void ReaderTab::strikeoutSelection() {
-    if (!canvas_ || !canvas_->hasDocument()) return;
+    if (!canvas_ || !canvas_->hasDocument() || isEpub_) return;
     const int page = canvas_->selectionPage();
     const QVector<QRectF> rects = canvas_->selectionRects();
     if (page < 0 || rects.isEmpty()) {
@@ -2472,7 +2529,7 @@ void ReaderTab::strikeoutSelection() {
 }
 
 void ReaderTab::startAnnotDrawMode(Dx12Canvas::EditOverlayMode mode) {
-    if (!canvas_ || !canvas_->hasDocument()) return;
+    if (!canvas_ || !canvas_->hasDocument() || isEpub_) return;
     const bool toggleOff = (canvas_->editOverlayMode() == mode);
     canvas_->setEditOverlayMode(toggleOff ? Dx12Canvas::EditOverlayMode::None : mode);
     if (!toggleOff) {
@@ -2485,7 +2542,7 @@ void ReaderTab::startAnnotDrawMode(Dx12Canvas::EditOverlayMode mode) {
 }
 
 void ReaderTab::exportAnnotationsSummary() {
-    if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty()) return;
+    if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty() || isEpub_) return;
     const QFileInfo fi(displayPath_.isEmpty() ? renderPdfPath_ : displayPath_);
     const QString suggested = fi.dir().filePath(fi.completeBaseName() + QStringLiteral("_annotations.md"));
     const QString filter = trKo("Markdown 문서 (*.md);;텍스트 문서 (*.txt)");
@@ -2633,12 +2690,12 @@ void ReaderTab::setSplitMode(SplitMode mode) {
 }
 
 void ReaderTab::startNotePlacement() {
-    if (!canvas_ || !canvas_->hasDocument()) return;
+    if (!canvas_ || !canvas_->hasDocument() || isEpub_) return;
     canvas_->setNotePlacementMode(!canvas_->isNotePlacementMode());
 }
 
 void ReaderTab::startSignaturePlacement() {
-    if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty()) return;
+    if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty() || isEpub_) return;
     if (isPdfAProtected()) {
         QMessageBox::information(
             this, QStringLiteral("Leaflet"),
@@ -2823,7 +2880,7 @@ void ReaderTab::applyFormWidgets(int gen, const QVector<PdfFormWidget>& widgets,
 }
 
 void ReaderTab::openAnnotationManager() {
-    if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty()) return;
+    if (!canvas_ || !canvas_->hasDocument() || renderPdfPath_.isEmpty() || isEpub_) return;
     if (isHwpx_ && !displayPath_.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)) return;
     if (!annotManager_) {
         AnnotationManagerDialog::Callbacks cb;
@@ -2988,7 +3045,7 @@ QString ReaderTab::sha256FileHex(const QString& path) {
 
 bool ReaderTab::saveAnnotationSidecar(QString* errorOut) {
     const QString sidecar = annotationSidecarPath();
-    if (sidecar.isEmpty() || displayPath_.isEmpty() || isHwpx_) {
+    if (sidecar.isEmpty() || displayPath_.isEmpty() || isHwpx_ || isEpub_) {
         if (errorOut) *errorOut = trKo("사이드카 경로를 결정할 수 없습니다.");
         return false;
     }
@@ -3026,7 +3083,7 @@ bool ReaderTab::saveAnnotationSidecar(QString* errorOut) {
 
 bool ReaderTab::tryLoadAnnotationSidecar() {
     const QString sidecar = annotationSidecarPath();
-    if (sidecar.isEmpty() || !QFileInfo::exists(sidecar) || isHwpx_) return false;
+    if (sidecar.isEmpty() || !QFileInfo::exists(sidecar) || isHwpx_ || isEpub_) return false;
     if (PdfBridge::instance().isEncrypted(displayPath_)) return false;
     QFile f(sidecar);
     if (!f.open(QIODevice::ReadOnly)) return false;
@@ -3406,6 +3463,19 @@ void ReaderTab::addBookmarkAtCurrentPage() {
         this, trKo("책갈피 추가"), trKo("제목"),
         QLineEdit::Normal, defaultTitle, &ok);
     if (!ok || title.trimmed().isEmpty()) return;
+    if (isEpub_) {
+        SettingsStore st;
+        QVector<PdfOutlineItem> items = st.epubBookmarks(displayPath_);
+        PdfOutlineItem bm;
+        bm.level = 1;
+        bm.title = title.trimmed();
+        bm.page = page;
+        items.append(bm);
+        st.setEpubBookmarks(displayPath_, items);
+        startOutlineLoad();
+        emit canvas_->statusMessage(trKo("책갈피를 추가했습니다."));
+        return;
+    }
     QJsonArray ops;
     ops.append(QJsonObject{
         {QStringLiteral("action"), QStringLiteral("bookmark")},
@@ -3640,6 +3710,14 @@ void ReaderTab::exportHancomPdf() {
 
 void ReaderTab::reloadFromDiskPreservingView() {
     if (displayPath_.isEmpty()) return;
+    if (isEpub_) {
+        const ReadingPosition pos = captureViewState();
+        applyEpubRelayout(false);
+        if (pos.valid && canvas_) {
+            canvas_->setZoom(pos.zoom);
+        }
+        return;
+    }
     if (isHwpx_) {
         hwpxSavedView_ = captureViewState();
         if (hwpxWatcher_ && !hwpxWatcher_->files().contains(displayPath_) && QFileInfo::exists(displayPath_)) {
@@ -3960,7 +4038,7 @@ void ReaderTab::applySearchResults(int gen, const QVector<Dx12Canvas::SearchHit>
         if (searchOcrBanner_) {
             const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
             const bool editable = editRestrictionReason_.isEmpty() && !isPdfAProtected();
-            const bool canTempOcr = likelyScanned && !isHwpx_ && inMemoryOcrByPage_.size() < canvas_->pageCount();
+            const bool canTempOcr = likelyScanned && !isHwpx_ && !isEpub_ && inMemoryOcrByPage_.size() < canvas_->pageCount();
             searchOcrBanner_->setVisible(canTempOcr);
             if (searchTempOcrBtn_) searchTempOcrBtn_->setVisible(canTempOcr);
             if (searchOcrBtn_) searchOcrBtn_->setVisible(!ro && editable);
@@ -4297,7 +4375,7 @@ QString ReaderTab::tabTitle(const QString& badgeMode) const {
     if (badgeMode == QStringLiteral("none")) {
         return name;
     }
-    const QString cs = isHwpx_
+    const QString cs = (isHwpx_ || isEpub_)
                            ? docLabel
                            : (canvas_->isCmyk() ? QStringLiteral("CMYK") : QStringLiteral("RGB"));
     const QString dev = canvas_->activeRenderDeviceLabel();
@@ -4383,6 +4461,7 @@ void ReaderTab::setPresentationChromeHidden(bool hidden) {
         sidebarContainer_->setVisible(false);
         vScroll_->setVisible(false);
         hScroll_->setVisible(false);
+        if (epubBar_) epubBar_->setVisible(false);
         if (rulerCorner_) rulerCorner_->setVisible(false);
         if (hRuler_) hRuler_->setVisible(false);
         if (vRuler_) vRuler_->setVisible(false);
@@ -4391,6 +4470,7 @@ void ReaderTab::setPresentationChromeHidden(bool hidden) {
         setSidebarMode(sidebarMode_);
         vScroll_->setVisible(vScroll_->maximum() > 0);
         hScroll_->setVisible(hScroll_->maximum() > 0);
+        if (epubBar_) epubBar_->setVisible(isEpub_);
         if (rulerCorner_) rulerCorner_->setVisible(rulersVisible_);
         if (hRuler_) hRuler_->setVisible(rulersVisible_);
         if (vRuler_) vRuler_->setVisible(rulersVisible_);
@@ -4439,5 +4519,223 @@ void ReaderTab::applyTheme(bool dark, bool docNight) {
             : QStringLiteral("QLabel { background:#f3f3f3; color:#5f6368; font-size:9px; border-right:1px solid #d4d4d4; border-bottom:1px solid #d4d4d4; }"));
     }
     if (annotManager_) annotManager_->applyTheme(dark);
+    if (epubBar_) applyEpubBarTheme(dark);
+    if (isEpub_ && epubLayout_.theme == QLatin1String("auto") && canvas_ && canvas_->hasDocument()) {
+        applyEpubRelayout(false);
+    }
+}
+
+void ReaderTab::buildEpubBar(QWidget* parent, QVBoxLayout* rightVBox) {
+    epubBar_ = new QWidget(parent);
+    epubBar_->setObjectName(QStringLiteral("epubReflowBar"));
+    epubBar_->setVisible(false);
+    auto* barLayout = new QHBoxLayout(epubBar_);
+    barLayout->setContentsMargins(10, 4, 10, 4);
+    barLayout->setSpacing(6);
+
+    auto* badge = new QLabel(QStringLiteral("EPUB"), epubBar_);
+    badge->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 11px; padding: 1px 6px; border-radius: 3px; background: #0f6cbd; color: #ffffff;"));
+    barLayout->addWidget(badge);
+
+    epubFontMinusBtn_ = new QToolButton(epubBar_);
+    epubFontMinusBtn_->setText(QStringLiteral("A−"));
+    epubFontMinusBtn_->setToolTip(trKo("글꼴 축소"));
+    epubFontMinusBtn_->setAutoRaise(true);
+    epubFontLabel_ = new QLabel(QStringLiteral("13 pt"), epubBar_);
+    epubFontLabel_->setMinimumWidth(42);
+    epubFontLabel_->setAlignment(Qt::AlignCenter);
+    epubFontPlusBtn_ = new QToolButton(epubBar_);
+    epubFontPlusBtn_->setText(QStringLiteral("A+"));
+    epubFontPlusBtn_->setToolTip(trKo("글꼴 확대"));
+    epubFontPlusBtn_->setAutoRaise(true);
+    barLayout->addWidget(epubFontMinusBtn_);
+    barLayout->addWidget(epubFontLabel_);
+    barLayout->addWidget(epubFontPlusBtn_);
+
+    barLayout->addSpacing(8);
+    barLayout->addWidget(new QLabel(trKo("여백"), epubBar_));
+    epubMarginCombo_ = new QComboBox(epubBar_);
+    epubMarginCombo_->addItem(trKo("좁게"), 18);
+    epubMarginCombo_->addItem(trKo("보통"), 36);
+    epubMarginCombo_->addItem(trKo("넓게"), 64);
+    barLayout->addWidget(epubMarginCombo_);
+
+    barLayout->addSpacing(6);
+    barLayout->addWidget(new QLabel(trKo("테마"), epubBar_));
+    epubThemeCombo_ = new QComboBox(epubBar_);
+    epubThemeCombo_->addItem(trKo("자동"), QStringLiteral("auto"));
+    epubThemeCombo_->addItem(trKo("밝게"), QStringLiteral("light"));
+    epubThemeCombo_->addItem(trKo("세피아"), QStringLiteral("sepia"));
+    epubThemeCombo_->addItem(trKo("어둡게"), QStringLiteral("dark"));
+    barLayout->addWidget(epubThemeCombo_);
+
+    barLayout->addSpacing(6);
+    epubAutoReflowBtn_ = new QToolButton(epubBar_);
+    epubAutoReflowBtn_->setText(trKo("창 폭 맞춤"));
+    epubAutoReflowBtn_->setToolTip(trKo("창 크기가 바뀔 때 EPUB 페이지를 자동으로 다시 배치합니다."));
+    epubAutoReflowBtn_->setCheckable(true);
+    epubAutoReflowBtn_->setChecked(true);
+    barLayout->addWidget(epubAutoReflowBtn_);
+
+    barLayout->addStretch(1);
+    epubExportPdfBtn_ = new QToolButton(epubBar_);
+    epubExportPdfBtn_->setText(trKo("PDF로 저장..."));
+    epubExportPdfBtn_->setToolTip(trKo("현재 레이아웃 그대로 PDF 파일로 저장합니다."));
+    barLayout->addWidget(epubExportPdfBtn_);
+
+    connect(epubFontMinusBtn_, &QToolButton::clicked, this, [this]() {
+        epubLayout_.fontSize = std::clamp(epubLayout_.fontSize - 1.0f, 9.0f, 28.0f);
+        syncEpubBarControls();
+        applyEpubRelayout(true);
+    });
+    connect(epubFontPlusBtn_, &QToolButton::clicked, this, [this]() {
+        epubLayout_.fontSize = std::clamp(epubLayout_.fontSize + 1.0f, 9.0f, 28.0f);
+        syncEpubBarControls();
+        applyEpubRelayout(true);
+    });
+    connect(epubMarginCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (epubRelayouting_) return;
+        epubLayout_.marginPt = epubMarginCombo_->currentData().toInt();
+        applyEpubRelayout(true);
+    });
+    connect(epubThemeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (epubRelayouting_) return;
+        epubLayout_.theme = epubThemeCombo_->currentData().toString();
+        applyEpubRelayout(true);
+    });
+    connect(epubAutoReflowBtn_, &QToolButton::toggled, this, [this](bool on) {
+        if (epubRelayouting_) return;
+        epubAutoReflow_ = on;
+        SettingsStore().setEpubAutoReflow(on);
+        applyEpubRelayout(true);
+    });
+    connect(epubExportPdfBtn_, &QToolButton::clicked, this, &ReaderTab::exportEpubToPdf);
+
+    applyEpubBarTheme(darkTheme_);
+    rightVBox->addWidget(epubBar_, 0);
+}
+
+void ReaderTab::applyEpubBarTheme(bool dark) {
+    if (!epubBar_) return;
+    epubBar_->setStyleSheet(dark
+        ? QStringLiteral("#epubReflowBar { background: #252526; border-bottom: 1px solid #3e3e42; color: #e4e4e7; }")
+        : QStringLiteral("#epubReflowBar { background: #f3f3f3; border-bottom: 1px solid #d4d4d4; color: #1f2328; }"));
+}
+
+void ReaderTab::syncEpubBarControls() {
+    if (!epubBar_) return;
+    const bool prev = epubRelayouting_;
+    epubRelayouting_ = true;
+    if (epubFontLabel_) {
+        epubFontLabel_->setText(QStringLiteral("%1 pt").arg(static_cast<int>(std::round(epubLayout_.fontSize))));
+    }
+    if (epubMarginCombo_) {
+        const int idx = epubMarginCombo_->findData(epubLayout_.marginPt);
+        epubMarginCombo_->setCurrentIndex(idx >= 0 ? idx : 1);
+    }
+    if (epubThemeCombo_) {
+        const int idx = epubThemeCombo_->findData(epubLayout_.theme);
+        epubThemeCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (epubAutoReflowBtn_) {
+        epubAutoReflowBtn_->setChecked(epubAutoReflow_);
+    }
+    epubRelayouting_ = prev;
+}
+
+void ReaderTab::computeEpubPageSize(float& outW, float& outH) const {
+    if (!epubAutoReflow_ || !canvas_ || canvas_->width() < 240 || canvas_->height() < 240) {
+        outW = 520.0f;
+        outH = 740.0f;
+        return;
+    }
+    const double vw = static_cast<double>(canvas_->width()) - 48.0;
+    const double vh = static_cast<double>(canvas_->height()) - 32.0;
+    outW = static_cast<float>(std::clamp(vw * 0.75, 320.0, 960.0));
+    outH = static_cast<float>(std::clamp(vh * 0.75, 440.0, 1280.0));
+}
+
+bool ReaderTab::effectiveEpubDarkTheme() const {
+    const QString t = epubLayout_.theme.toLower();
+    if (t == QLatin1String("dark")) return true;
+    if (t == QLatin1String("light") || t == QLatin1String("sepia")) return false;
+    return darkTheme_ || docNight_;
+}
+
+void ReaderTab::applyEpubRelayout(bool persistPrefs) {
+    if (!isEpub_ || displayPath_.isEmpty() || !canvas_ || epubRelayouting_) return;
+    epubRelayouting_ = true;
+    if (persistPrefs) {
+        SettingsStore st;
+        st.setEpubFontSize(epubLayout_.fontSize);
+        st.setEpubMarginPt(epubLayout_.marginPt);
+        st.setEpubTheme(epubLayout_.theme);
+        st.setEpubAutoReflow(epubAutoReflow_);
+    }
+    float nw = 520.0f;
+    float nh = 740.0f;
+    computeEpubPageSize(nw, nh);
+    epubLayout_.width = nw;
+    epubLayout_.height = nh;
+    const QString css = buildEpubUserCss(epubLayout_, effectiveEpubDarkTheme());
+    const int curPage = canvas_->currentPage();
+    const double curZoom = canvas_->zoom();
+    const bool twoPage = canvas_->isTwoPageMode();
+    const int rot = canvas_->viewRotation();
+    const QString activeQuery = searchEdit_ ? searchEdit_->text().trimmed() : QString();
+
+    int newPage = curPage;
+    const PdfInfo info = PdfBridge::instance().relayoutEpub(
+        displayPath_, curPage, nw, nh, epubLayout_.fontSize, css, &newPage);
+    if (!info.ok) {
+        epubRelayouting_ = false;
+        if (!info.error.isEmpty()) emit canvas_->statusMessage(info.error);
+        return;
+    }
+
+    canvas_->setDocument(displayPath_, info);
+    canvas_->setEpubNativeThemeActive(true);
+    canvas_->applyViewState(
+        std::clamp(newPage, 0, std::max(0, info.pageCount - 1)),
+        curZoom, 0.0, 0.0, twoPage, rot);
+    if (secondaryCanvas_ && splitMode_ != SplitMode::None) {
+        const ReadingPosition sp{
+            std::clamp(secondaryCanvas_->currentPage(), 0, std::max(0, info.pageCount - 1)),
+            secondaryCanvas_->zoom(),
+            0.0, 0.0,
+            secondaryCanvas_->isTwoPageMode(),
+            secondaryCanvas_->viewRotation(),
+            true,
+        };
+        secondaryCanvas_->setDocument(displayPath_, info);
+        secondaryCanvas_->setEpubNativeThemeActive(true);
+        secondaryCanvas_->applyViewState(sp.page, sp.zoom, sp.scrollX, sp.scrollY, sp.twoPage, sp.rotation);
+    }
+    populateThumbnails();
+    startOutlineLoad();
+    if (!activeQuery.isEmpty()) {
+        runSearch();
+    }
+    syncEpubBarControls();
+    epubRelayouting_ = false;
+    emit tabUpdated();
+}
+
+void ReaderTab::exportEpubToPdf() {
+    if (!isEpub_ || displayPath_.isEmpty()) return;
+    const QFileInfo fi(displayPath_);
+    const QString suggested = fi.dir().filePath(fi.completeBaseName() + QStringLiteral(".pdf"));
+    QString dest = QFileDialog::getSaveFileName(
+        this, trKo("PDF로 저장"), suggested, trKo("PDF 파일 (*.pdf)"));
+    if (dest.isEmpty()) return;
+    if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
+        dest += QStringLiteral(".pdf");
+    }
+    QString err;
+    if (!PdfBridge::instance().convertToPdf(displayPath_, dest, &err)) {
+        QMessageBox::warning(this, trKo("PDF로 저장"), err.isEmpty() ? trKo("PDF 변환에 실패했습니다.") : err);
+        return;
+    }
+    emit canvas_->statusMessage(trKo("PDF로 저장했습니다: %1").arg(QFileInfo(dest).fileName()));
 }
 

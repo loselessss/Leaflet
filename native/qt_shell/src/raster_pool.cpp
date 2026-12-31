@@ -6,6 +6,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QThread>
 #include <algorithm>
 #include <cmath>
@@ -33,6 +35,7 @@ struct RequestHeader {
     float clipB;
     quint32 pathBytes;
     quint32 passwordBytes;
+    quint32 layoutBytes;
 };
 
 struct ResponseHeader {
@@ -150,6 +153,24 @@ int runRasterWorker(int argc, char* argv[]) {
                 return 0;
             }
             bridge.authenticate(pdfPath, QString::fromUtf8(pwUtf8));
+        }
+        if (req.layoutBytes > 0) {
+            if (req.layoutBytes > 65536u) {
+                return 1;
+            }
+            QByteArray layoutJson(static_cast<qsizetype>(req.layoutBytes), Qt::Uninitialized);
+            if (!readExact(inPipe, layoutJson.data(), req.layoutBytes)) {
+                return 0;
+            }
+            const QJsonObject lo = QJsonDocument::fromJson(layoutJson).object();
+            if (!lo.isEmpty()) {
+                bridge.setEpubLayout(
+                    pdfPath,
+                    static_cast<float>(lo.value(QStringLiteral("w")).toDouble(520.0)),
+                    static_cast<float>(lo.value(QStringLiteral("h")).toDouble(740.0)),
+                    static_cast<float>(lo.value(QStringLiteral("em")).toDouble(13.0)),
+                    lo.value(QStringLiteral("css")).toString());
+            }
         }
 
         const qint64 startWall = NativeProfile::now();
@@ -819,14 +840,17 @@ bool RasterWorkerPool::executeJobOnProcess(
     req.clipR = static_cast<float>(job.pageClip.right());
     req.clipB = static_cast<float>(job.pageClip.bottom());
     const QByteArray pwUtf8 = PdfBridge::instance().passwordFor(job.pdfPath).toUtf8();
+    const QByteArray layoutUtf8 = PdfBridge::instance().epubLayoutJsonFor(job.pdfPath);
     req.pathBytes = static_cast<quint32>(pathUtf8.size());
     req.passwordBytes = static_cast<quint32>(std::min<qsizetype>(pwUtf8.size(), 4096));
+    req.layoutBytes = static_cast<quint32>(layoutUtf8.size() <= 65536 ? layoutUtf8.size() : 0);
 
     HANDLE wPipe = static_cast<HANDLE>(h.stdinWrite);
     HANDLE rPipe = static_cast<HANDLE>(h.stdoutRead);
     if (!writeExact(wPipe, &req, sizeof(req)) ||
         !writeExact(wPipe, pathUtf8.constData(), req.pathBytes) ||
-        (req.passwordBytes > 0 && !writeExact(wPipe, pwUtf8.constData(), req.passwordBytes))) {
+        (req.passwordBytes > 0 && !writeExact(wPipe, pwUtf8.constData(), req.passwordBytes)) ||
+        (req.layoutBytes > 0 && !writeExact(wPipe, layoutUtf8.constData(), req.layoutBytes))) {
         return false;
     }
 

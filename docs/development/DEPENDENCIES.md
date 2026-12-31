@@ -5,7 +5,7 @@ Run `python -m tools.ci.run_tests` with output redirected to a file; inspect fai
 cases only. After library changes, verify a packaged GPU page and actual OCR,
 and compare installation size. Preserve the independent OCR DLL directory.
 
-2026-12-30 update (`1.44.1` development):
+2026-12-30 update (`1.45.0` development):
 
 - Upgraded the standalone Qt 6 SDK from `6.8.3` to **`6.12.1 LTS`** (`win64_msvc2022_64`, installed via `tools/build/install_qt.py` wrapping `aqtinstall==3.3.0` with a Qt 6.12 split-repository path shim and `--archives qtbase qtsvg qttools`). Deployed Qt 6.12.1 runtime DLLs and plugins total **30.63 MiB** after sharing `../Qt6Core.dll` with `ocr/leaflet-ocr.exe` (`/DELAYLOAD:Qt6Core.dll` + `QT_NO_VERSION_TAGGING` with Win32 preload, mirroring `../mupdfcpp64.dll`; saved `10.02 MiB`).
 - Upgraded **PyMuPDF** from `2.1` to **`2.3`** (bundled **MuPDF `1.28.6 → 1.28.7`**), **ONNX Runtime** from `1.31.1` to **`1.32.0`**, **NumPy** from `2.5.4` to **`2.6.0`**, and the slim **rhwp** engine from `0.9.1` to **`0.9.3`** (`21,458,432 B → 22,000,640 B`, `20.46 MiB → 20.98 MiB`).

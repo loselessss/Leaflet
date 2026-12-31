@@ -5816,5 +5816,93 @@ Fully close and restart the browser.</translation>
       <source>^지원하지 않는 브라우저입니다: (.+)$</source>
       <translation>Unsupported browser: %s</translation>
     </message>
+    <message>
+      <source>EPUB 레이아웃을 갱신하지 못했습니다.</source>
+      <translation>Could not update the EPUB layout.</translation>
+    </message>
+    <message>
+      <source>PDF로 변환할 수 없습니다.</source>
+      <translation>Could not convert to PDF.</translation>
+    </message>
+    <message>
+      <source>PDF 변환에 실패했습니다.</source>
+      <translation>PDF conversion failed.</translation>
+    </message>
+    <message>
+      <source>대상 PDF 파일을 교체하지 못했습니다.</source>
+      <translation>Could not replace the target PDF file.</translation>
+    </message>
+    <message>
+      <source>대상 PDF 파일을 저장하지 못했습니다.</source>
+      <translation>Could not save the target PDF file.</translation>
+    </message>
+    <message>
+      <source>EPUB 문서는 주석이나 PDF 개체를 직접 저장할 수 없습니다.</source>
+      <translation>EPUB documents cannot save annotations or PDF objects directly.</translation>
+    </message>
+    <message>
+      <source>글꼴 축소</source>
+      <translation>Decrease font size</translation>
+    </message>
+    <message>
+      <source>글꼴 확대</source>
+      <translation>Increase font size</translation>
+    </message>
+    <message>
+      <source>여백</source>
+      <translation>Margin</translation>
+    </message>
+    <message>
+      <source>좁게</source>
+      <translation>Narrow</translation>
+    </message>
+    <message>
+      <source>보통</source>
+      <translation>Normal</translation>
+    </message>
+    <message>
+      <source>넓게</source>
+      <translation>Wide</translation>
+    </message>
+    <message>
+      <source>테마</source>
+      <translation>Theme</translation>
+    </message>
+    <message>
+      <source>자동</source>
+      <translation>Auto</translation>
+    </message>
+    <message>
+      <source>밝게</source>
+      <translation>Light</translation>
+    </message>
+    <message>
+      <source>세피아</source>
+      <translation>Sepia</translation>
+    </message>
+    <message>
+      <source>어둡게</source>
+      <translation>Dark</translation>
+    </message>
+    <message>
+      <source>창 폭 맞춤</source>
+      <translation>Fit window</translation>
+    </message>
+    <message>
+      <source>창 크기가 바뀔 때 EPUB 페이지를 자동으로 다시 배치합니다.</source>
+      <translation>Automatically reflow EPUB pages when the window is resized.</translation>
+    </message>
+    <message>
+      <source>현재 레이아웃 그대로 PDF 파일로 저장합니다.</source>
+      <translation>Save the current EPUB layout as a PDF file.</translation>
+    </message>
+    <message>
+      <source>PDF로 저장했습니다: %1</source>
+      <translation>Saved as PDF: %1</translation>
+    </message>
+    <message>
+      <source>지원 문서 (*.pdf *.epub *.ai *.eps *.hwp *.hwpx);;PDF 파일 (*.pdf);;전자책 (*.epub);;Illustrator / EPS (*.ai *.eps);;한글 문서 (*.hwp *.hwpx);;모든 파일 (*.*)</source>
+      <translation>Supported documents (*.pdf *.epub *.ai *.eps *.hwp *.hwpx);;PDF files (*.pdf);;eBooks (*.epub);;Illustrator / EPS (*.ai *.eps);;Hangul documents (*.hwp *.hwpx);;All files (*.*)</translation>
+    </message>
   </context>
 </TS>

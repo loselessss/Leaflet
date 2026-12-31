@@ -101,6 +101,7 @@ void Dx12Canvas::setDocument(const QString& path, const PdfInfo& info) {
     }
     releaseDocumentResources();
     pdfPath_ = path;
+    isEpub_ = path.endsWith(QStringLiteral(".epub"), Qt::CaseInsensitive);
     pageSizes_ = info.pageSizes;
     documentCmyk_ = info.isCmyk;
     const auto mode = SettingsStore().displayColor();
@@ -155,6 +156,8 @@ void Dx12Canvas::clearDocument() {
     releaseDocumentResources();
     pendingInitialFitWidth_ = false;
     pdfPath_.clear();
+    isEpub_ = false;
+    epubNativeThemeActive_ = false;
     pageSizes_.clear();
     isCmyk_ = false;
     currentPage_ = 0;
@@ -787,11 +790,11 @@ QString Dx12Canvas::currentPageFallbackReason() const {
 }
 
 bool Dx12Canvas::isCurrentPageGpuReady() const {
-    return !cpuMode_ && !gpuUnsupportedPages_.contains(currentPage_) && sceneCache_.contains(currentPage_);
+    return !cpuMode_ && !isEpub_ && !gpuUnsupportedPages_.contains(currentPage_) && sceneCache_.contains(currentPage_);
 }
 
 QString Dx12Canvas::activeRenderDeviceLabel() const {
-    if (cpuMode_) {
+    if (cpuMode_ || isEpub_) {
         return QStringLiteral("CPU");
     }
     if (pageSizes_.isEmpty()) {
@@ -904,6 +907,12 @@ void Dx12Canvas::setDarkTheme(bool dark) {
 void Dx12Canvas::setDocumentNight(bool enabled) {
     if (documentNight_ == enabled) return;
     documentNight_ = enabled;
+    update();
+}
+
+void Dx12Canvas::setEpubNativeThemeActive(bool active) {
+    if (epubNativeThemeActive_ == active) return;
+    epubNativeThemeActive_ = active;
     update();
 }
 
@@ -2094,7 +2103,7 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                           static_cast<float>(r.top + r.height),
                           0xFFFFFFFFu);
 
-            const bool useGpu = !cpuMode_ && !gpuUnsupportedPages_.contains(r.index);
+            const bool useGpu = !cpuMode_ && !isEpub_ && !gpuUnsupportedPages_.contains(r.index);
             bool drewPage = false;
             bool drewPageGpu = false;
 
@@ -2282,7 +2291,8 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                 }
             }
 
-            if (documentNight_) {
+            const bool applyNightMask = documentNight_ && !(isEpub_ && epubNativeThemeActive_);
+            if (applyNightMask) {
                 if (nightMaskCache_.contains(r.index)) {
                     NightMaskEntry& nm = nightMaskCache_[r.index];
                     nm.lastUsed = ++useTick_;
@@ -2301,7 +2311,7 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
         }
 
         // Apply GPU document night mode after pages and before search/selection overlays.
-        if (documentNight_ && !nightPages.empty() &&
+        if (documentNight_ && !(isEpub_ && epubNativeThemeActive_) && !nightPages.empty() &&
             api.set_document_night_lut && api.apply_document_night) {
             if (!nightLutUploaded_) {
                 if (api.set_document_night_lut(surface_, nullptr, 0, 33) >= 0) {
@@ -2691,7 +2701,7 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
         }
 
         // Prefetch immediate neighbor page in GPU mode (disabled in Battery Saver).
-        if (!cpuMode_ && !powerSaver_ && primary + 1 < pageSizes_.size() && !sceneCache_.contains(primary + 1)) {
+        if (!cpuMode_ && !isEpub_ && !powerSaver_ && primary + 1 < pageSizes_.size() && !sceneCache_.contains(primary + 1)) {
             requestGpuPage(primary + 1, 1.0, false);
         }
     }
@@ -2722,7 +2732,7 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                                  ? std::clamp(currentPage_, 0, static_cast<int>(pageSizes_.size()) - 1)
                                  : 0;
     const bool readyForSmoke = drewRealPageContent &&
-                               (drewGpuScene || cpuMode_ || gpuUnsupportedPages_.contains(resolvedPage));
+                               (drewGpuScene || cpuMode_ || isEpub_ || gpuUnsupportedPages_.contains(resolvedPage));
     if (readyForSmoke && !firstFrameEmitted_) {
         firstFrameEmitted_ = true;
         emit firstFrameRendered(
@@ -2968,6 +2978,7 @@ void Dx12Canvas::resizeEvent(QResizeEvent* event) {
     clampScroll();
     sharpRequested_ = false;
     emitScrollMetrics();
+    emit viewportResized();
     update();
 }
 

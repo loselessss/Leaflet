@@ -63,6 +63,17 @@ struct PdfClipRender {
     QRectF actualPageRect;
 };
 
+struct EpubLayout {
+    bool enabled = false;
+    float width = 520.0f;
+    float height = 740.0f;
+    float fontSize = 13.0f;
+    int marginPt = 36;
+    QString theme = QStringLiteral("auto");
+};
+
+QString buildEpubUserCss(const EpubLayout& layout, bool darkTheme);
+
 class PdfBridge {
 public:
     static PdfBridge& instance();
@@ -96,6 +107,14 @@ public:
     QVector<PdfAnnot> pageAnnots(const QString& pdfPath, int pageIndex) const;
     QVector<PdfOutlineItem> outline(const QString& pdfPath) const;
     const QByteArray& luminosityLut(int* outEdge = nullptr) const;
+    bool isReflowable(const QString& path) const;
+    void setEpubLayout(const QString& path, float width, float height, float fontSize, const QString& userCss) const;
+    QByteArray epubLayoutJsonFor(const QString& path) const;
+    void evictDocument(const QString& path) const;
+    PdfInfo relayoutEpub(
+        const QString& path, int currentPage, float newW, float newH,
+        float newFontSize, const QString& newCss, int* outNewPage) const;
+    bool convertToPdf(const QString& path, const QString& outPdfPath, QString* errorOut = nullptr) const;
 
 private:
     PdfBridge();
@@ -125,6 +144,18 @@ private:
     using WordAtFn = int(*)(const char*, int, float, float, float*, char**) noexcept;
     using ReadingOrderFn = int(*)(const char*, int, float, float, float, float, char**) noexcept;
     using LuminosityLutFn = int(*)(int, unsigned char**, int*) noexcept;
+    using SetLayoutFn = int(*)(const char*, float, float, float, const char*) noexcept;
+    using EvictDocFn = void(*)(const char*) noexcept;
+    using IsReflowableFn = int(*)(const char*) noexcept;
+    using RelayoutFn = int(*)(const char*, int, float, float, float, const char*, int*, int*, double*, int) noexcept;
+    using ConvertToPdfFn = int(*)(const char*, const char*) noexcept;
+
+    struct EpubLayoutEntry {
+        float width = 520.0f;
+        float height = 740.0f;
+        float fontSize = 13.0f;
+        QString userCss;
+    };
 
     struct EncCacheEntry {
         qint64 size = -1;
@@ -133,6 +164,8 @@ private:
     };
     mutable QMutex encMu_;
     mutable QHash<QString, EncCacheEntry> encCache_;
+    mutable QMutex layoutMu_;
+    mutable QHash<QString, EpubLayoutEntry> epubLayouts_;
     mutable QMutex mu_;
     mutable QHash<QString, QString> passwords_;
     bool loaded_ = false;
@@ -166,4 +199,9 @@ private:
     ReadingOrderFn fnReadingOrder_ = nullptr;
     PageJsonFn fnPageAnnots_ = nullptr;
     LuminosityLutFn fnLuminosityLut_ = nullptr;
+    SetLayoutFn fnSetLayout_ = nullptr;
+    EvictDocFn fnEvictDoc_ = nullptr;
+    IsReflowableFn fnIsReflowable_ = nullptr;
+    RelayoutFn fnRelayout_ = nullptr;
+    ConvertToPdfFn fnConvertToPdf_ = nullptr;
 };

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pdf_bridge.h"
 #include <QHash>
 #include <QJsonObject>
 #include <QString>
@@ -111,6 +112,21 @@ public:
 
     bool showGrid() const;
     void setShowGrid(bool enabled);
+
+    double epubFontSize() const;
+    void setEpubFontSize(double pt);
+
+    int epubMarginPt() const;
+    void setEpubMarginPt(int pt);
+
+    QString epubTheme() const;
+    void setEpubTheme(const QString& theme);
+
+    bool epubAutoReflow() const;
+    void setEpubAutoReflow(bool enabled);
+
+    QVector<PdfOutlineItem> epubBookmarks(const QString& path) const;
+    void setEpubBookmarks(const QString& path, const QVector<PdfOutlineItem>& items) const;
 
     ReadingPosition readingPosition(const QString& path) const;
     void saveReadingPosition(const QString& path, const ReadingPosition& pos) const;

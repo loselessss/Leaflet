@@ -802,3 +802,99 @@ void SettingsStore::setLastUpdateCheckEpoch(qint64 epochSecs) const {
     obj.insert(QStringLiteral("last_update_check"), epochSecs);
     save(obj);
 }
+
+double SettingsStore::epubFontSize() const {
+    const double v = load().value(QStringLiteral("epub_font_size")).toDouble(13.0);
+    return std::clamp(v, 9.0, 28.0);
+}
+
+void SettingsStore::setEpubFontSize(double pt) {
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("epub_font_size"), std::clamp(pt, 9.0, 28.0));
+    save(obj);
+}
+
+int SettingsStore::epubMarginPt() const {
+    const int v = load().value(QStringLiteral("epub_margin_pt")).toInt(36);
+    if (v == 18 || v == 36 || v == 64) return v;
+    return 36;
+}
+
+void SettingsStore::setEpubMarginPt(int pt) {
+    const int clamped = (pt == 18 || pt == 36 || pt == 64) ? pt : 36;
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("epub_margin_pt"), clamped);
+    save(obj);
+}
+
+QString SettingsStore::epubTheme() const {
+    const QString v = load().value(QStringLiteral("epub_theme")).toString(QStringLiteral("auto")).toLower();
+    if (v == QLatin1String("light") || v == QLatin1String("sepia") || v == QLatin1String("dark")) {
+        return v;
+    }
+    return QStringLiteral("auto");
+}
+
+void SettingsStore::setEpubTheme(const QString& theme) {
+    const QString v = theme.toLower();
+    const QString valid = (v == QLatin1String("light") || v == QLatin1String("sepia") || v == QLatin1String("dark"))
+                              ? v
+                              : QStringLiteral("auto");
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("epub_theme"), valid);
+    save(obj);
+}
+
+bool SettingsStore::epubAutoReflow() const {
+    return load().value(QStringLiteral("epub_auto_reflow")).toBool(true);
+}
+
+void SettingsStore::setEpubAutoReflow(bool enabled) {
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("epub_auto_reflow"), enabled);
+    save(obj);
+}
+
+QVector<PdfOutlineItem> SettingsStore::epubBookmarks(const QString& path) const {
+    QVector<PdfOutlineItem> out;
+    if (path.isEmpty()) return out;
+    const QJsonObject all = load().value(QStringLiteral("epub_bookmarks")).toObject();
+    const QJsonArray arr = all.value(normalizePathKey(path)).toArray();
+    for (const QJsonValue& v : arr) {
+        if (!v.isObject()) continue;
+        const QJsonObject o = v.toObject();
+        const QString title = o.value(QStringLiteral("title")).toString().trimmed();
+        const int page = o.value(QStringLiteral("page")).toInt(-1);
+        if (title.isEmpty() || page < 0) continue;
+        PdfOutlineItem item;
+        item.level = std::max(1, o.value(QStringLiteral("level")).toInt(1));
+        item.title = title;
+        item.page = page;
+        out.append(item);
+    }
+    return out;
+}
+
+void SettingsStore::setEpubBookmarks(const QString& path, const QVector<PdfOutlineItem>& items) const {
+    if (path.isEmpty() || isTemporaryFile(path)) return;
+    QJsonObject root = load();
+    QJsonObject all = root.value(QStringLiteral("epub_bookmarks")).toObject();
+    const QString key = normalizePathKey(path);
+    if (items.isEmpty()) {
+        all.remove(key);
+    } else {
+        QJsonArray arr;
+        for (const PdfOutlineItem& item : items) {
+            if (item.title.trimmed().isEmpty() || item.page < 0) continue;
+            arr.append(QJsonObject{
+                {QStringLiteral("level"), std::max(1, item.level)},
+                {QStringLiteral("title"), item.title.trimmed()},
+                {QStringLiteral("page"), item.page},
+            });
+        }
+        if (arr.isEmpty()) all.remove(key);
+        else all.insert(key, arr);
+    }
+    root.insert(QStringLiteral("epub_bookmarks"), all);
+    save(root);
+}

@@ -86,6 +86,8 @@ public:
     void setDisplayColor(const QString& mode);
     qint64 videoUsage() const;
     bool isCmyk() const { return isCmyk_; }
+    bool isEpub() const { return isEpub_; }
+    void setEpubNativeThemeActive(bool active);
     ToolMode toolMode() const { return toolMode_; }
     bool isDarkTheme() const { return darkTheme_; }
     bool isDocumentNight() const { return documentNight_; }
@@ -216,6 +218,7 @@ signals:
     void navigateBackRequested();
     void navigateForwardRequested();
     void cursorViewportMoved(const QPointF& pos);
+    void viewportResized();
 
 protected:
     bool event(QEvent* event) override;
@@ -327,6 +330,8 @@ private:
 
     QString pdfPath_;
     QVector<QSizeF> pageSizes_;
+    bool isEpub_ = false;
+    bool epubNativeThemeActive_ = false;
     bool documentCmyk_ = false;
     bool isCmyk_ = false;
     bool cpuMode_ = false;

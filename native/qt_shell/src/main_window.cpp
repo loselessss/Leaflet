@@ -128,13 +128,14 @@
 #include <windows.h>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.44.1"
+#define LEAFLET_APP_VERSION "1.45.0"
 #endif
 
 namespace {
 
 bool isSupportedDocument(const QString& path) {
     return path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive) ||
+           path.endsWith(QStringLiteral(".epub"), Qt::CaseInsensitive) ||
            path.endsWith(QStringLiteral(".ai"), Qt::CaseInsensitive) ||
            path.endsWith(QStringLiteral(".eps"), Qt::CaseInsensitive) ||
            path.endsWith(QStringLiteral(".hwp"), Qt::CaseInsensitive) ||
@@ -732,6 +733,7 @@ void MainWindow::setupUi() {
     connect(annotSaveAsAct_, &QAction::triggered, this, [this]() {
         if (auto* tab = currentTab()) {
             if (tab->isHwpx()) tab->exportHancomPdf();
+            else if (tab->isEpub()) tab->exportEpubToPdf();
             else tab->saveReaderAnnotationsAs();
         }
     });
@@ -3051,7 +3053,7 @@ void MainWindow::onOpenDialog() {
         this,
         trKo("문서 열기"),
         QString(),
-        trKo("지원 문서 (*.pdf *.ai *.eps *.hwp *.hwpx);;PDF 파일 (*.pdf);;Illustrator / EPS (*.ai *.eps);;한글 문서 (*.hwp *.hwpx);;모든 파일 (*.*)")
+        trKo("지원 문서 (*.pdf *.epub *.ai *.eps *.hwp *.hwpx);;PDF 파일 (*.pdf);;전자책 (*.epub);;Illustrator / EPS (*.ai *.eps);;한글 문서 (*.hwp *.hwpx);;모든 파일 (*.*)")
     );
     for (const QString& path : paths) {
         if (!path.isEmpty()) {
@@ -3328,13 +3330,14 @@ void MainWindow::syncToolbar() {
                               QFileInfo::exists(tab->displayPath()));
     }
     const bool pdfaProtected = tab && tab->isPdfAProtected();
-    const bool nonHwpxPdf = hasDoc && tab && !tab->isHwpx() && !isEditorBlocked();
+    const bool nonPdfDoc = tab && (tab->isHwpx() || tab->isEpub());
+    const bool nonHwpxPdf = hasDoc && tab && !nonPdfDoc && !isEditorBlocked();
     const bool editablePdf = nonHwpxPdf && !pdfaProtected;
-    if (openEditorAct_) openEditorAct_->setEnabled(hasDoc && !isEditorBlocked());
+    if (openEditorAct_) openEditorAct_->setEnabled(hasDoc && !isEditorBlocked() && !(tab && tab->isEpub()));
     if (pageOrganizerAct_) pageOrganizerAct_->setEnabled(editablePdf);
     if (fullOcrAct_) fullOcrAct_->setEnabled(editablePdf);
-    if (compressPdfAct_) compressPdfAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && !tab->isHwpx());
-    if (exportAct_) exportAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && tab->canvas()->pageCount() > 0);
+    if (compressPdfAct_) compressPdfAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && !nonPdfDoc);
+    if (exportAct_) exportAct_->setEnabled(!isEditorBlocked() && hasDoc && tab && !tab->isEpub() && tab->canvas()->pageCount() > 0);
     if (imagesToPdfAct_) imagesToPdfAct_->setEnabled(!isEditorBlocked());
     copyAct_->setEnabled(hasDoc || qobject_cast<QLineEdit*>(QApplication::focusWidget()) != nullptr);
     if (copyReadingOrderAct_) copyReadingOrderAct_->setEnabled(hasDoc);
@@ -3344,7 +3347,7 @@ void MainWindow::syncToolbar() {
     if (annotRectAct_) annotRectAct_->setEnabled(editablePdf);
     if (annotArrowAct_) annotArrowAct_->setEnabled(editablePdf);
     if (annotInkAct_) annotInkAct_->setEnabled(editablePdf);
-    if (exportAnnotsAct_) exportAnnotsAct_->setEnabled(hasDoc && tab && !tab->isHwpx());
+    if (exportAnnotsAct_) exportAnnotsAct_->setEnabled(hasDoc && tab && !nonPdfDoc);
     if (noteAct_) noteAct_->setEnabled(editablePdf);
     if (sanitizeAct_) sanitizeAct_->setEnabled(editablePdf && !isEditorBlocked());
     if (visualDiffAct_) visualDiffAct_->setEnabled(!embeddedMode_);
@@ -3357,7 +3360,7 @@ void MainWindow::syncToolbar() {
     if (annotSaveAsAct_) annotSaveAsAct_->setEnabled(hasDoc && tab);
     if (signStampAct_) signStampAct_->setEnabled(editablePdf);
     if (formHighlightAct_) {
-        formHighlightAct_->setEnabled(hasDoc && tab && !tab->isHwpx());
+        formHighlightAct_->setEnabled(hasDoc && tab && !nonPdfDoc);
         if (tab) {
             formHighlightAct_->blockSignals(true);
             formHighlightAct_->setChecked(tab->isFormHighlightEnabled());
@@ -3366,10 +3369,10 @@ void MainWindow::syncToolbar() {
     }
     if (annotManagerAct_) {
         annotManagerAct_->setEnabled(
-            hasDoc && tab &&
+            hasDoc && tab && !tab->isEpub() &&
             (!tab->isHwpx() || tab->displayPath().endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive)));
     }
-    if (addBookmarkAct_) addBookmarkAct_->setEnabled(editablePdf);
+    if (addBookmarkAct_) addBookmarkAct_->setEnabled(editablePdf || (hasDoc && tab && tab->isEpub()));
     selectAllAct_->setEnabled(hasDoc);
     rotateCcwAct_->setEnabled(hasDoc);
     rotateCwAct_->setEnabled(hasDoc);

@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased (1.44.1)
+## Unreleased (1.45.0)
+
+### Added
+
+- Added direct native **EPUB 2/3** reflow reading powered by MuPDF (`leaflet_mupdf_path.dll` + Qt 6 shell, with no external converter or web engine), backed by a bounded 2-slot reflow document LRU cache and automatic eviction on tab close.
+- Added a compact Fluent **EPUB reflow toolbar** (`EPUB` badge, font-size `A−` / `A+` controls, margin presets `18 / 36 / 64 pt`, `Auto / Light / Sepia / Dark` themes, debounced window-width auto-reflow toggle, and **Save as PDF...**) that dynamically repaginates while preserving the reading position via `fz_bookmark` and applies MuPDF 1.28.7 per-document styling (`fz_style_document`).
+- Integrated EPUB documents with the existing reader workflow: TOC navigation (`nav.xhtml` and `.ncx`), internal links, Korean/English text search, text selection and reading-order copy, persistent per-EPUB user bookmarks (`epub_bookmarks`), recent files, favorites, session restore, split view, printing, and atomic **Save As...** PDF export (`.leaflet-tmp` + `MoveFileExW`).
 
 ### Improved
 

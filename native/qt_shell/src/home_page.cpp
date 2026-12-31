@@ -38,7 +38,7 @@
 #include <QThreadPool>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.44.1"
+#define LEAFLET_APP_VERSION "1.45.0"
 #endif
 #include <QScrollArea>
 #include <QScrollBar>
@@ -71,6 +71,10 @@ bool isHwpFile(const QString& path) {
 
 bool isHwpxFile(const QString& path) {
     return path.endsWith(QStringLiteral(".hwpx"), Qt::CaseInsensitive);
+}
+
+bool isEpubFile(const QString& path) {
+    return path.endsWith(QStringLiteral(".epub"), Qt::CaseInsensitive);
 }
 
 bool isHancomFile(const QString& path) {
@@ -161,7 +165,9 @@ public:
             painter->drawText(paper, Qt::AlignCenter,
                               isHwpFile(path)
                                   ? QStringLiteral("HWP")
-                                  : (isHwpxFile(path) ? QStringLiteral("HWPX") : QStringLiteral("PDF")));
+                                  : (isHwpxFile(path)
+                                         ? QStringLiteral("HWPX")
+                                         : (isEpubFile(path) ? QStringLiteral("EPUB") : QStringLiteral("PDF"))));
             painter->setPen(palette.color(QPalette::Disabled, QPalette::Text));
             QString statusText = trKo("미리보기 준비 중…");
             if (entry.status == HomePage::PreviewStatus::Missing) {

@@ -19,6 +19,7 @@
 #include <atomic>
 #include <memory>
 
+class QComboBox;
 class QFileSystemWatcher;
 class QFrame;
 class QLabel;
@@ -30,6 +31,7 @@ class QSplitter;
 class QStackedWidget;
 class QToolButton;
 class QTreeWidget;
+class QVBoxLayout;
 class EditorWindow;
 class AnnotationManagerDialog;
 class SceneService;
@@ -67,6 +69,7 @@ public:
     QString displayPath() const { return displayPath_; }
     QString renderPdfPath() const { return renderPdfPath_; }
     bool isHwpx() const { return isHwpx_; }
+    bool isEpub() const { return isEpub_; }
     QString hancomLabel() const { return hancomLabel_; }
     bool isPreparing() const { return preparing_; }
     QString tabTitle(const QString& badgeMode = QStringLiteral("color_device")) const;
@@ -145,6 +148,7 @@ public:
     void addBookmarkAtCurrentPage();
     void importBookmarksFromTxt();
     void exportHancomPdf();
+    void exportEpubToPdf();
     void reloadFromDiskPreservingView();
     bool reloadEditedPdf(const QString& pdfPath, int editedPage = -1, QString* errorOut = nullptr);
     void runSearchForSmoke(const QString& query);
@@ -170,6 +174,12 @@ signals:
 private:
     bool openPdfInternal(const QString& pdfPath, QString* errorOut);
     bool startHwpxConversion(const QString& hwpxPath, QString* errorOut);
+    void buildEpubBar(QWidget* parent, QVBoxLayout* rightVBox);
+    void applyEpubBarTheme(bool dark);
+    void syncEpubBarControls();
+    void computeEpubPageSize(float& outW, float& outH) const;
+    bool effectiveEpubDarkTheme() const;
+    void applyEpubRelayout(bool persistPrefs);
     void populateThumbnails();
     void syncThumbnailHighlight();
     void requestVisibleThumbnails();
@@ -278,6 +288,19 @@ private:
     bool annotSidecarMode_ = false;
     bool annotSidecarLoaded_ = false;
     bool isHwpx_ = false;
+    bool isEpub_ = false;
+    EpubLayout epubLayout_;
+    bool epubAutoReflow_ = true;
+    bool epubRelayouting_ = false;
+    QWidget* epubBar_ = nullptr;
+    QLabel* epubFontLabel_ = nullptr;
+    QToolButton* epubFontMinusBtn_ = nullptr;
+    QToolButton* epubFontPlusBtn_ = nullptr;
+    QComboBox* epubMarginCombo_ = nullptr;
+    QComboBox* epubThemeCombo_ = nullptr;
+    QToolButton* epubAutoReflowBtn_ = nullptr;
+    QToolButton* epubExportPdfBtn_ = nullptr;
+    QTimer epubResizeTimer_;
     bool preparing_ = false;
     std::shared_ptr<QTemporaryDir> hwpxTempDir_;
     QProcess* rhwpProcess_ = nullptr;

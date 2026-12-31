@@ -392,10 +392,10 @@ class NativeQtShellTests(unittest.TestCase):
                     stderr=subprocess.PIPE,
                 )
                 req = struct.pack(
-                    "<IIiifIffffII",
+                    "<IIiifIffffIII",
                     magic, 0, page, 512, 1.0, 0,
                     0.0, 0.0, 0.0, 0.0,
-                    len(path_bytes), 0,
+                    len(path_bytes), 0, 0,
                 )
                 proc.stdin.write(req + path_bytes)
                 proc.stdin.flush()
@@ -441,10 +441,10 @@ class NativeQtShellTests(unittest.TestCase):
 
         def rpc(proc, kind, clip=(0.0, 0.0, 0.0, 0.0)):
             req = struct.pack(
-                "<IIiifIffffII",
+                "<IIiifIffffIII",
                 magic, kind, 0, max_dim, float(eff_scale), 0,
                 clip[0], clip[1], clip[2], clip[3],
-                len(path_bytes), 0,
+                len(path_bytes), 0, 0,
             )
             proc.stdin.write(req + path_bytes)
             proc.stdin.flush()
@@ -658,8 +658,8 @@ class NativeQtShellTests(unittest.TestCase):
         )
         try:
             req = struct.pack(
-                "<IIiifIffffII",
-                magic, 0, 0, 512, 1.0, 0, 0.0, 0.0, 0.0, 0.0, len(path_bytes), len(pw_bytes),
+                "<IIiifIffffIII",
+                magic, 0, 0, 512, 1.0, 0, 0.0, 0.0, 0.0, 0.0, len(path_bytes), len(pw_bytes), 0,
             )
             proc.stdin.write(req + path_bytes + pw_bytes)
             proc.stdin.flush()

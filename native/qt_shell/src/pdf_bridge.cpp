@@ -100,6 +100,11 @@ PdfBridge::PdfBridge() {
     fnReadingOrder_ = reinterpret_cast<ReadingOrderFn>(GetProcAddress(mod, "leaflet_pdf_reading_order_text"));
     fnPageAnnots_ = reinterpret_cast<PageJsonFn>(GetProcAddress(mod, "leaflet_pdf_page_annots"));
     fnLuminosityLut_ = reinterpret_cast<LuminosityLutFn>(GetProcAddress(mod, "leaflet_pdf_luminosity_lut"));
+    fnSetLayout_ = reinterpret_cast<SetLayoutFn>(GetProcAddress(mod, "leaflet_pdf_set_layout"));
+    fnEvictDoc_ = reinterpret_cast<EvictDocFn>(GetProcAddress(mod, "leaflet_pdf_evict_doc"));
+    fnIsReflowable_ = reinterpret_cast<IsReflowableFn>(GetProcAddress(mod, "leaflet_pdf_is_reflowable"));
+    fnRelayout_ = reinterpret_cast<RelayoutFn>(GetProcAddress(mod, "leaflet_pdf_relayout"));
+    fnConvertToPdf_ = reinterpret_cast<ConvertToPdfFn>(GetProcAddress(mod, "leaflet_pdf_convert_to_pdf"));
 
     if (!fnVersion_ || !fnFree_ || !fnInspect_ || !fnRender_) {
         loadError_ = QStringLiteral("Missing PDF exports in %1").arg(bridgeDll_);
@@ -661,4 +666,170 @@ const QByteArray& PdfBridge::luminosityLut(int* outEdge) const {
         *outEdge = lutEdge_;
     }
     return lutBytes_;
+}
+
+QString buildEpubUserCss(const EpubLayout& layout, bool darkTheme) {
+    const int margin = std::clamp(layout.marginPt, 0, 128);
+    QString effective = layout.theme.toLower();
+    if (effective == QLatin1String("auto")) {
+        effective = darkTheme ? QStringLiteral("dark") : QStringLiteral("light");
+    }
+    QString bg = QStringLiteral("#ffffff");
+    QString fg = QStringLiteral("#1b1b1b");
+    QString link = QStringLiteral("#0f6cbd");
+    if (effective == QLatin1String("sepia")) {
+        bg = QStringLiteral("#f6eedc");
+        fg = QStringLiteral("#2f2618");
+        link = QStringLiteral("#7a4b1e");
+    } else if (effective == QLatin1String("dark")) {
+        bg = QStringLiteral("#1e1e1e");
+        fg = QStringLiteral("#e2e4e8");
+        link = QStringLiteral("#6cb4ff");
+    }
+    return QStringLiteral(
+               "@page { margin: %1pt; background-color: %2; } "
+               "html, body { margin: 0; line-height: 1.65; background-color: %2; color: %3; } "
+               "a { color: %4; }")
+        .arg(margin)
+        .arg(bg, fg, link);
+}
+
+bool PdfBridge::isReflowable(const QString& path) const {
+    if (!loaded_ || !fnIsReflowable_ || path.isEmpty()) return false;
+    const QByteArray utf8 = QDir::toNativeSeparators(path).toUtf8();
+    QMutexLocker locker(&mu_);
+    return fnIsReflowable_(utf8.constData()) != 0;
+}
+
+void PdfBridge::setEpubLayout(
+    const QString& path, float width, float height, float fontSize, const QString& userCss) const {
+    if (path.isEmpty()) return;
+    const QString nativePath = QDir::toNativeSeparators(path);
+    const QString key = QDir::cleanPath(nativePath).toLower();
+    {
+        QMutexLocker locker(&layoutMu_);
+        epubLayouts_.insert(key, EpubLayoutEntry{width, height, fontSize, userCss});
+    }
+    if (!loaded_ || !fnSetLayout_) return;
+    const QByteArray pathUtf8 = nativePath.toUtf8();
+    const QByteArray cssUtf8 = userCss.toUtf8();
+    QMutexLocker locker(&mu_);
+    fnSetLayout_(pathUtf8.constData(), width, height, fontSize, cssUtf8.constData());
+}
+
+QByteArray PdfBridge::epubLayoutJsonFor(const QString& path) const {
+    if (path.isEmpty()) return {};
+    const QString key = QDir::cleanPath(QDir::toNativeSeparators(path)).toLower();
+    EpubLayoutEntry entry;
+    {
+        QMutexLocker locker(&layoutMu_);
+        const auto it = epubLayouts_.constFind(key);
+        if (it == epubLayouts_.constEnd()) return {};
+        entry = it.value();
+    }
+    QJsonObject obj;
+    obj.insert(QStringLiteral("w"), static_cast<double>(entry.width));
+    obj.insert(QStringLiteral("h"), static_cast<double>(entry.height));
+    obj.insert(QStringLiteral("em"), static_cast<double>(entry.fontSize));
+    obj.insert(QStringLiteral("css"), entry.userCss);
+    return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+}
+
+void PdfBridge::evictDocument(const QString& path) const {
+    if (path.isEmpty()) return;
+    const QString nativePath = QDir::toNativeSeparators(path);
+    const QString key = QDir::cleanPath(nativePath).toLower();
+    {
+        QMutexLocker locker(&layoutMu_);
+        epubLayouts_.remove(key);
+    }
+    if (!loaded_ || !fnEvictDoc_) return;
+    const QByteArray utf8 = nativePath.toUtf8();
+    QMutexLocker locker(&mu_);
+    fnEvictDoc_(utf8.constData());
+}
+
+PdfInfo PdfBridge::relayoutEpub(
+    const QString& path, int currentPage, float newW, float newH,
+    float newFontSize, const QString& newCss, int* outNewPage) const {
+    PdfInfo info;
+    if (outNewPage) *outNewPage = 0;
+    if (!loaded_ || !fnRelayout_) {
+        info.error = loadError_;
+        return info;
+    }
+    const QString nativePath = QDir::toNativeSeparators(path);
+    const QString key = QDir::cleanPath(nativePath).toLower();
+    const QByteArray pathUtf8 = nativePath.toUtf8();
+    const QByteArray cssUtf8 = newCss.toUtf8();
+    int capacity = 1024;
+    std::vector<double> sizes(static_cast<size_t>(capacity) * 2, 0.0);
+    int pageCount = 0;
+    int newPage = 0;
+    {
+        QMutexLocker locker(&mu_);
+        if (!fnRelayout_(pathUtf8.constData(), currentPage, newW, newH, newFontSize,
+                         cssUtf8.constData(), &newPage, &pageCount, sizes.data(), capacity)) {
+            info.error = trKo("EPUB 레이아웃을 갱신하지 못했습니다.");
+            return info;
+        }
+        if (pageCount > capacity) {
+            const double pw = (capacity > 0) ? sizes[0] : newW;
+            const double ph = (capacity > 0) ? sizes[1] : newH;
+            sizes.assign(static_cast<size_t>(pageCount) * 2, 0.0);
+            for (int i = 0; i < pageCount; ++i) {
+                sizes[static_cast<size_t>(i) * 2] = pw;
+                sizes[static_cast<size_t>(i) * 2 + 1] = ph;
+            }
+        }
+    }
+    {
+        QMutexLocker locker(&layoutMu_);
+        epubLayouts_.insert(key, EpubLayoutEntry{newW, newH, newFontSize, newCss});
+    }
+    info.ok = pageCount > 0;
+    info.pageCount = pageCount;
+    info.pageSizes.reserve(pageCount);
+    for (int i = 0; i < pageCount; ++i) {
+        info.pageSizes.append(QSizeF(sizes[static_cast<size_t>(i) * 2],
+                                     sizes[static_cast<size_t>(i) * 2 + 1]));
+    }
+    if (outNewPage) *outNewPage = newPage;
+    return info;
+}
+
+bool PdfBridge::convertToPdf(const QString& path, const QString& outPdfPath, QString* errorOut) const {
+    if (!loaded_ || !fnConvertToPdf_ || path.isEmpty() || outPdfPath.isEmpty()) {
+        if (errorOut) *errorOut = trKo("PDF로 변환할 수 없습니다.");
+        return false;
+    }
+    const QString nativeSrc = QDir::toNativeSeparators(path);
+    const QString nativeDst = QDir::toNativeSeparators(outPdfPath);
+    const QString tmpPath = nativeDst + QStringLiteral(".leaflet-tmp");
+    QFile::remove(tmpPath);
+    const QByteArray srcUtf8 = nativeSrc.toUtf8();
+    const QByteArray tmpUtf8 = tmpPath.toUtf8();
+    int ok = 0;
+    {
+        QMutexLocker locker(&mu_);
+        ok = fnConvertToPdf_(srcUtf8.constData(), tmpUtf8.constData());
+    }
+    if (!ok || !QFileInfo::exists(tmpPath) || QFileInfo(tmpPath).size() <= 0) {
+        QFile::remove(tmpPath);
+        if (errorOut) *errorOut = trKo("PDF 변환에 실패했습니다.");
+        return false;
+    }
+    if (QFileInfo::exists(nativeDst)) {
+        if (!MoveFileExW(tmpPath.toStdWString().c_str(), nativeDst.toStdWString().c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            QFile::remove(tmpPath);
+            if (errorOut) *errorOut = trKo("대상 PDF 파일을 교체하지 못했습니다.");
+            return false;
+        }
+    } else if (!QFile::rename(tmpPath, nativeDst)) {
+        QFile::remove(tmpPath);
+        if (errorOut) *errorOut = trKo("대상 PDF 파일을 저장하지 못했습니다.");
+        return false;
+    }
+    return true;
 }
