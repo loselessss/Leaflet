@@ -823,6 +823,43 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         painter->drawPath(sh);
         line(8.8, 12.2, 11.2, 14.6);
         line(11.2, 14.6, 15.6, 9.6);
+    } else if (name == QLatin1String("redact")) {
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(color);
+        painter->drawRoundedRect(QRectF(3.0, 5.5, 18.0, 13.0), 1.8, 1.8);
+        painter->setPen(QPen(QColor(220, 38, 38), 1.8, Qt::SolidLine, Qt::RoundCap));
+        line(4.5, 19.5, 19.5, 4.5);
+    } else if (name == QLatin1String("image_replace")) {
+        painter->setBrush(softFill);
+        painter->drawRoundedRect(QRectF(3.0, 4.0, 14.0, 12.0), 1.6, 1.6);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(color);
+        painter->drawEllipse(QPointF(7.0, 8.0), 1.4, 1.4);
+        painter->setPen(strokePen);
+        line(4.5, 14.0, 8.5, 10.5);
+        line(8.5, 10.5, 11.5, 13.0);
+        line(11.5, 13.0, 15.0, 9.5);
+        // Swap arrows badge bottom-right.
+        line(14.0, 18.5, 20.5, 18.5);
+        line(18.5, 16.5, 20.5, 18.5);
+        line(18.5, 20.5, 20.5, 18.5);
+    } else if (name == QLatin1String("bookmark")) {
+        QPainterPath bm;
+        bm.moveTo(6.0, 3.8);
+        bm.lineTo(18.0, 3.8);
+        bm.lineTo(18.0, 20.2);
+        bm.lineTo(12.0, 15.8);
+        bm.lineTo(6.0, 20.2);
+        bm.closeSubpath();
+        painter->setBrush(softFill);
+        painter->drawPath(bm);
+    } else if (name == QLatin1String("refresh")) {
+        QPainterPath arc;
+        arc.arcMoveTo(QRectF(4.8, 4.8, 14.4, 14.4), 45.0);
+        arc.arcTo(QRectF(4.8, 4.8, 14.4, 14.4), 45.0, 285.0);
+        painter->drawPath(arc);
+        line(16.0, 4.2, 17.5, 7.6);
+        line(17.5, 7.6, 13.8, 8.2);
     }
 
     painter->restore();

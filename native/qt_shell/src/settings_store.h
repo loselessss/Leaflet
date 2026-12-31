@@ -113,6 +113,9 @@ public:
     bool showGrid() const;
     void setShowGrid(bool enabled);
 
+    QStringList hiddenRibbonItems() const;
+    void setHiddenRibbonItems(const QStringList& ids);
+
     double epubFontSize() const;
     void setEpubFontSize(double pt);
 

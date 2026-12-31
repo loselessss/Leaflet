@@ -3004,6 +3004,218 @@ void applyDeleteObject(pdf_document* doc, const QJsonObject& op) {
     fail(trKo("삭제할 개체를 찾을 수 없습니다."));
 }
 
+void applyReplaceImageObject(pdf_document* doc, const QJsonObject& op) {
+    const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
+    validatePageIndex(doc, pageIdx);
+    const QString id = op.value(QStringLiteral("id")).toString();
+    if (id.isEmpty()) fail(trKo("교체할 이미지를 찾을 수 없습니다."));
+
+    QImage img;
+    const QString b64 = op.value(QStringLiteral("image_base64")).toString();
+    if (!b64.isEmpty()) {
+        if (!img.loadFromData(QByteArray::fromBase64(b64.toLatin1()))) {
+            fail(trKo("이미지 데이터를 읽을 수 없습니다."));
+        }
+    } else if (!img.load(op.value(QStringLiteral("image_path")).toString())) {
+        fail(trKo("이미지 파일을 열 수 없습니다."));
+    }
+
+    bool hasRectOverride = false;
+    QRectF rectOverride;
+    if (op.contains(QStringLiteral("rect")) && op.value(QStringLiteral("rect")).isArray()) {
+        const auto rArr = op.value(QStringLiteral("rect")).toArray();
+        if (rArr.size() < 4) fail(trKo("올바르지 않은 이미지 영역입니다."));
+        rectOverride = QRectF(QPointF(rArr[0].toDouble(), rArr[1].toDouble()),
+                              QPointF(rArr[2].toDouble(), rArr[3].toDouble())).normalized();
+        if (rectOverride.width() < 1.0 || rectOverride.height() < 1.0) {
+            fail(trKo("개체 크기가 너무 작습니다."));
+        }
+        hasRectOverride = true;
+    }
+
+    auto createFreshImageXObject = [&](pdf_obj* pageObj) -> QByteArray {
+        QByteArray pngBytes;
+        QBuffer qbuf(&pngBytes);
+        qbuf.open(QIODevice::WriteOnly);
+        img.convertToFormat(QImage::Format_RGBA8888).save(&qbuf, "PNG");
+        BufGuard buf(mupdf::ll_fz_new_buffer_from_copied_data(
+            reinterpret_cast<const unsigned char*>(pngBytes.constData()),
+            static_cast<size_t>(pngBytes.size())));
+        ImageGuard fzImg(mupdf::ll_fz_new_image_from_buffer(buf.get()));
+        ObjGuard imgRef(mupdf::ll_pdf_add_image(doc, fzImg.get()));
+
+        pdf_obj* res = mupdf::ll_pdf_dict_gets(pageObj, "Resources");
+        if (!res || !mupdf::ll_pdf_is_dict(res)) res = mupdf::ll_pdf_dict_puts_dict(pageObj, "Resources", 4);
+        pdf_obj* xobj = mupdf::ll_pdf_dict_gets(res, "XObject");
+        if (!xobj || !mupdf::ll_pdf_is_dict(xobj)) xobj = mupdf::ll_pdf_dict_puts_dict(res, "XObject", 4);
+        const QByteArray resName = allocateUniqueXObjectName(xobj, "LflObj");
+        mupdf::ll_pdf_dict_puts(xobj, resName.constData(), imgRef.get());
+        return resName;
+    };
+
+    pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIdx);
+    QJsonArray objs = loadSpdfObjects(pageObj);
+    for (int i = 0; i < objs.size(); ++i) {
+        QJsonObject meta = objs[i].toObject();
+        if (meta.value(QStringLiteral("id")).toString() != id) continue;
+        if (meta.value(QStringLiteral("kind")).toString() != QLatin1String("image")) {
+            fail(trKo("교체할 이미지를 찾을 수 없습니다."));
+        }
+        const int sr = meta.value(QStringLiteral("stream_ref")).toInt(0);
+        if (sr <= 0) fail(trKo("개체 스트림 참조가 유효하지 않습니다."));
+
+        QRectF targetRect = rectOverride;
+        if (!hasRectOverride) {
+            const auto ra = meta.value(QStringLiteral("rect")).toArray();
+            if (ra.size() < 4) fail(trKo("올바르지 않은 이미지 영역입니다."));
+            targetRect = QRectF(QPointF(ra[0].toDouble(), ra[1].toDouble()),
+                                QPointF(ra[2].toDouble(), ra[3].toDouble())).normalized();
+        }
+        const QByteArray newResName = createFreshImageXObject(pageObj);
+        updateStreamBytesByXref(doc, sr, buildImageObjectStream(doc, pageIdx, targetRect, newResName));
+        meta.insert(QStringLiteral("res_name"), QString::fromLatin1(newResName));
+        meta.insert(QStringLiteral("rect"), QJsonArray{
+            targetRect.left(), targetRect.top(), targetRect.right(), targetRect.bottom()});
+        objs[i] = meta;
+        saveSpdfObjects(pageObj, objs);
+        return;
+    }
+
+    const auto hits = scanExistingImagesOnPage(doc, pageIdx);
+    for (const auto& h : hits) {
+        const QString hitId = QStringLiteral("existing-image:%1:%2").arg(h.contentXref).arg(h.ordinal);
+        if (hitId != id) continue;
+
+        const QByteArray newResName = createFreshImageXObject(pageObj);
+        const QRectF oldDisp(QPointF(h.displayRect.x0, h.displayRect.y0),
+                             QPointF(h.displayRect.x1, h.displayRect.y1));
+        const bool sameRect = !hasRectOverride ||
+            (std::abs(rectOverride.left() - oldDisp.left()) <= 0.01 &&
+             std::abs(rectOverride.top() - oldDisp.top()) <= 0.01 &&
+             std::abs(rectOverride.right() - oldDisp.right()) <= 0.01 &&
+             std::abs(rectOverride.bottom() - oldDisp.bottom()) <= 0.01);
+
+        QByteArray repl;
+        if (sameRect) {
+            repl = "/" + newResName + " Do";
+        } else {
+            PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
+            const fz_matrix invPage = displayToPdfMatrix(page.get());
+            page.reset();
+
+            const fz_rect oldPdf = xformRect(h.displayRect, invPage);
+            const fz_rect newPdf = xformRect(
+                {static_cast<float>(rectOverride.left()), static_cast<float>(rectOverride.top()),
+                 static_cast<float>(rectOverride.right()), static_cast<float>(rectOverride.bottom())},
+                invPage);
+            const double ow = std::max(0.01, static_cast<double>(oldPdf.x1 - oldPdf.x0));
+            const double oh = std::max(0.01, static_cast<double>(oldPdf.y1 - oldPdf.y0));
+            const double sx = static_cast<double>(newPdf.x1 - newPdf.x0) / ow;
+            const double sy = static_cast<double>(newPdf.y1 - newPdf.y0) / oh;
+
+            const fz_matrix t1{1.0f, 0.0f, 0.0f, 1.0f, -oldPdf.x0, -oldPdf.y0};
+            const fz_matrix sc{static_cast<float>(sx), 0.0f, 0.0f, static_cast<float>(sy), 0.0f, 0.0f};
+            const fz_matrix t2{1.0f, 0.0f, 0.0f, 1.0f, newPdf.x0, newPdf.y0};
+            const fz_matrix deltaPdf = mupdf::ll_fz_concat(mupdf::ll_fz_concat(t1, sc), t2);
+            const fz_matrix invCtm = mupdf::ll_fz_invert_matrix(h.ctm);
+            const fz_matrix localDelta = mupdf::ll_fz_concat(mupdf::ll_fz_concat(h.ctm, deltaPdf), invCtm);
+            repl = "q " + formatDouble(localDelta.a) + " " + formatDouble(localDelta.b) + " " +
+                   formatDouble(localDelta.c) + " " + formatDouble(localDelta.d) + " " +
+                   formatDouble(localDelta.e) + " " + formatDouble(localDelta.f) + " cm /" +
+                   newResName + " Do Q";
+        }
+
+        ObjGuard ref(mupdf::ll_pdf_new_indirect(doc, h.contentXref, 0));
+        BufGuard buf(mupdf::ll_pdf_load_stream(ref.get()));
+        unsigned char* raw = nullptr;
+        const size_t len = mupdf::ll_fz_buffer_storage(buf.get(), &raw);
+        QByteArray data(reinterpret_cast<const char*>(raw), static_cast<int>(len));
+        data.replace(h.spanStart, h.spanEnd - h.spanStart, repl);
+        updateStreamBytesByXref(doc, h.contentXref, data);
+        return;
+    }
+    fail(trKo("교체할 이미지를 찾을 수 없습니다."));
+}
+
+void applyRedactRect(pdf_document* doc, const QJsonObject& op) {
+    const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
+    validatePageIndex(doc, pageIdx);
+
+    std::vector<fz_rect> rects;
+    auto pushRect = [&](const QJsonArray& a) {
+        if (a.size() < 4) return;
+        const float x0 = static_cast<float>(std::min(a[0].toDouble(), a[2].toDouble()));
+        const float y0 = static_cast<float>(std::min(a[1].toDouble(), a[3].toDouble()));
+        const float x1 = static_cast<float>(std::max(a[0].toDouble(), a[2].toDouble()));
+        const float y1 = static_cast<float>(std::max(a[1].toDouble(), a[3].toDouble()));
+        if (std::isfinite(x0) && std::isfinite(y0) && std::isfinite(x1) && std::isfinite(y1) &&
+            (x1 - x0) >= 1.0f && (y1 - y0) >= 1.0f) {
+            rects.push_back({x0, y0, x1, y1});
+        }
+    };
+    if (op.contains(QStringLiteral("rects")) && op.value(QStringLiteral("rects")).isArray()) {
+        for (const auto& rv : op.value(QStringLiteral("rects")).toArray()) {
+            if (rv.isArray()) pushRect(rv.toArray());
+        }
+    } else if (op.contains(QStringLiteral("rect")) && op.value(QStringLiteral("rect")).isArray()) {
+        pushRect(op.value(QStringLiteral("rect")).toArray());
+    }
+    if (rects.empty()) fail(trKo("올바르지 않은 리댁션 영역입니다."));
+
+    float fill[3] = {0.0f, 0.0f, 0.0f};
+    if (op.contains(QStringLiteral("fill")) && op.value(QStringLiteral("fill")).isArray()) {
+        const auto fa = op.value(QStringLiteral("fill")).toArray();
+        if (fa.size() >= 3) {
+            fill[0] = static_cast<float>(std::clamp(fa[0].toDouble(), 0.0, 1.0));
+            fill[1] = static_cast<float>(std::clamp(fa[1].toDouble(), 0.0, 1.0));
+            fill[2] = static_cast<float>(std::clamp(fa[2].toDouble(), 0.0, 1.0));
+        }
+    }
+    const bool isBlack = (fill[0] < 0.01f && fill[1] < 0.01f && fill[2] < 0.01f);
+
+    int imageMethod = PDF_REDACT_IMAGE_PIXELS;
+    if (op.contains(QStringLiteral("image_method"))) {
+        const int v = op.value(QStringLiteral("image_method")).toInt(PDF_REDACT_IMAGE_PIXELS);
+        if (v >= PDF_REDACT_IMAGE_NONE && v <= PDF_REDACT_IMAGE_REMOVE_UNLESS_INVISIBLE) {
+            imageMethod = v;
+        }
+    }
+    int lineArtMethod = PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED;
+    if (op.contains(QStringLiteral("line_art"))) {
+        const int v = op.value(QStringLiteral("line_art")).toInt(PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED);
+        if (v >= PDF_REDACT_LINE_ART_NONE && v <= PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED) {
+            lineArtMethod = v;
+        }
+    }
+
+    {
+        PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
+        for (const fz_rect& rc : rects) {
+            pdf_annot* r = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_REDACT);
+            mupdf::ll_pdf_set_annot_rect(r, rc);
+            mupdf::ll_pdf_update_annot(r);
+        }
+        pdf_redact_options opts{};
+        opts.black_boxes = isBlack ? 1 : 0;
+        opts.image_method = imageMethod;
+        opts.line_art = lineArtMethod;
+        opts.text = PDF_REDACT_TEXT_REMOVE;
+        mupdf::ll_pdf_redact_page(doc, page.get(), &opts);
+    }
+
+    if (!isBlack) {
+        for (const fz_rect& rc : rects) {
+            drawFilledRectOverlay(doc, pageIdx, rc, fill[0], fill[1], fill[2]);
+        }
+    }
+
+    // ll_pdf_redact_page consolidates/rewrites page /Contents streams, so drop stale object metadata.
+    pdf_obj* pageObj = mupdf::ll_pdf_lookup_page_obj(doc, pageIdx);
+    if (!loadSpdfObjects(pageObj).isEmpty()) {
+        saveSpdfObjects(pageObj, QJsonArray{});
+    }
+}
+
 // --- HWPX native ZIP + XML plain-text & memo editor -------------------------
 
 struct ArchiveGuard {
@@ -3674,6 +3886,14 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         applyDeleteObject(doc, op);
         return;
     }
+    if (action == QLatin1String("replace_image_object")) {
+        applyReplaceImageObject(doc, op);
+        return;
+    }
+    if (action == QLatin1String("redact_rect")) {
+        applyRedactRect(doc, op);
+        return;
+    }
 
     // Per-page actions
     const int pageIdx = op.value(QStringLiteral("page")).toInt(-1);
@@ -3736,6 +3956,11 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         mupdf::ll_pdf_set_annot_quad_points(annot, static_cast<int>(quads.size()), quads.data());
         const float yellow[3] = {1.0f, 1.0f, 0.0f};
         mupdf::ll_pdf_set_annot_color(annot, 3, yellow);
+        const QString contents = op.value(QStringLiteral("contents")).toString();
+        if (!contents.isEmpty()) {
+            const std::string utf8 = toUtf8(contents);
+            mupdf::ll_pdf_set_annot_contents(annot, utf8.c_str());
+        }
         mupdf::ll_pdf_update_annot(annot);
     } else if (action == QLatin1String("underline") || action == QLatin1String("strikeout")) {
         const bool isUnderline = (action == QLatin1String("underline"));
@@ -3769,6 +3994,11 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
             }
         }
         mupdf::ll_pdf_set_annot_color(annot, 3, col);
+        const QString contents = op.value(QStringLiteral("contents")).toString();
+        if (!contents.isEmpty()) {
+            const std::string utf8 = toUtf8(contents);
+            mupdf::ll_pdf_set_annot_contents(annot, utf8.c_str());
+        }
         mupdf::ll_pdf_update_annot(annot);
     } else if (action == QLatin1String("annot_rect")) {
         const auto ra = op.value(QStringLiteral("rect")).toArray();
@@ -3856,6 +4086,11 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         }
         mupdf::ll_pdf_set_annot_color(annot, 3, col);
         mupdf::ll_pdf_set_annot_border_width(annot, static_cast<float>(op.value(QStringLiteral("width")).toDouble(2.0)));
+        const QString contents = op.value(QStringLiteral("contents")).toString();
+        if (!contents.isEmpty()) {
+            const std::string cUtf8 = toUtf8(contents);
+            mupdf::ll_pdf_set_annot_contents(annot, cUtf8.c_str());
+        }
         mupdf::ll_pdf_update_annot(annot);
     } else if (action == QLatin1String("note")) {
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));

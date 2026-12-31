@@ -146,6 +146,7 @@ private:
     void detachTabToNewWindow(int index);
     void updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc);
     void refreshPowerMode(bool force = false);
+    void applyRibbonVisibility();
     void showHome();
     void showTabs();
 
@@ -193,9 +194,21 @@ private:
     QMenu* favMenu_ = nullptr;
     QMenu* appearanceMenu_ = nullptr;
     QMenu* sidebarMenu_ = nullptr;
+    QMenu* ribbonMenu_ = nullptr;
     QToolBar* commandBar_ = nullptr;
     QToolButton* themeRibbonBtn_ = nullptr;
     QToolButton* sidebarRibbonBtn_ = nullptr;
+    struct RibbonSlot {
+        QString id;
+        QString label;
+        QAction* toolbarAction = nullptr;
+        QAction* sourceAction = nullptr;
+        QString iconName;
+        bool isSeparator = false;
+    };
+    QVector<RibbonSlot> ribbonSlots_;
+    QSet<QString> hiddenRibbonItems_;
+    QHash<QString, QAction*> ribbonToggleActs_;
     QFrame* sessionRestoreBanner_ = nullptr;
     QLabel* sessionRestoreLabel_ = nullptr;
     QPushButton* sessionRestoreAcceptBtn_ = nullptr;
@@ -221,6 +234,7 @@ private:
     QAction* copyReadingOrderAct_ = nullptr;
     QAction* selectAllAct_ = nullptr;
     QAction* highlightAct_ = nullptr;
+    QAction* highlightNoteAct_ = nullptr;
     QAction* underlineAct_ = nullptr;
     QAction* strikeoutAct_ = nullptr;
     QAction* annotRectAct_ = nullptr;

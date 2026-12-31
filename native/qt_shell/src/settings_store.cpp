@@ -898,3 +898,21 @@ void SettingsStore::setEpubBookmarks(const QString& path, const QVector<PdfOutli
     root.insert(QStringLiteral("epub_bookmarks"), all);
     save(root);
 }
+
+QStringList SettingsStore::hiddenRibbonItems() const {
+    return arrayToStrings(load().value(QStringLiteral("hidden_ribbon_items")));
+}
+
+void SettingsStore::setHiddenRibbonItems(const QStringList& ids) {
+    QStringList cleaned;
+    QSet<QString> seen;
+    for (const QString& raw : ids) {
+        const QString id = raw.trimmed();
+        if (id.isEmpty() || seen.contains(id)) continue;
+        seen.insert(id);
+        cleaned.append(id);
+    }
+    QJsonObject obj = load();
+    obj.insert(QStringLiteral("hidden_ribbon_items"), stringsToArray(cleaned));
+    save(obj);
+}

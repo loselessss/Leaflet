@@ -111,8 +111,10 @@ public:
     void applySearchProgress(int gen, int donePages, int totalPages);
     bool applyInPlaceEdit(const QJsonArray& ops, const QString& successStatus, bool reloadDocument = true);
     void highlightSelection();
+    void highlightSelectionWithNote();
     void underlineSelection();
     void strikeoutSelection();
+    void addQuickNoteAt(int page, const QPointF& pagePt);
     void startAnnotDrawMode(Dx12Canvas::EditOverlayMode mode);
     void exportAnnotationsSummary();
     void refreshAnnotationSidebar();

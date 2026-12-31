@@ -1064,6 +1064,10 @@ const char* annotTypeName(enum pdf_annot_type t) {
     case PDF_ANNOT_STRIKE_OUT: return "strikeout";
     case PDF_ANNOT_SQUIGGLY: return "squiggly";
     case PDF_ANNOT_FREE_TEXT: return "freetext";
+    case PDF_ANNOT_SQUARE: return "square";
+    case PDF_ANNOT_CIRCLE: return "circle";
+    case PDF_ANNOT_LINE: return "line";
+    case PDF_ANNOT_INK: return "ink";
     default: return nullptr;
     }
 }

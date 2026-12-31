@@ -8,7 +8,9 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHideEvent>
@@ -23,6 +25,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QSpinBox>
 #include <QSplitter>
 #include <QTextEdit>
 #include <QThreadPool>
@@ -63,6 +66,7 @@ public:
         std::function<QString()> pdfPath;
         std::function<QString()> displayPath;
         std::function<int()> pageCount;
+        std::function<int()> currentPage;
         std::function<bool()> isHwpx;
         std::function<QVector<PdfAnnot>(QString* errOut)> loadHwpxMemos;
         std::function<bool(int memoIndex, const QString& newText)> onEditHwpxMemo;
@@ -75,6 +79,7 @@ public:
         std::function<void()> onUndo;
         std::function<void()> onRedo;
         std::function<bool()> onSave;
+        std::function<void(const QString& kind)> onStartDraw;
         std::function<void()> onClosed;
     };
 
@@ -104,6 +109,9 @@ public:
         kindFilter_->addItem(trKo("전체 유형"), QStringLiteral("all"));
         kindFilter_->addItem(trKo("메모"), QStringLiteral("note"));
         kindFilter_->addItem(trKo("하이라이트"), QStringLiteral("highlight"));
+        kindFilter_->addItem(trKo("사각형"), QStringLiteral("square"));
+        kindFilter_->addItem(trKo("화살표 / 선"), QStringLiteral("line"));
+        kindFilter_->addItem(trKo("자유 필기"), QStringLiteral("ink"));
         kindFilter_->addItem(trKo("기타 주석"), QStringLiteral("other"));
         filters->addWidget(kindFilter_);
 
@@ -145,6 +153,14 @@ public:
 
         auto* actions = new QHBoxLayout();
         actions->setSpacing(6);
+        addBtn_ = new QPushButton(trKo("주석 추가"), this);
+        addMenu_ = new QMenu(addBtn_);
+        addNoteAct_ = addMenu_->addAction(trKo("메모 추가..."));
+        addMenu_->addSeparator();
+        addRectAct_ = addMenu_->addAction(trKo("사각형 주석"));
+        addArrowAct_ = addMenu_->addAction(trKo("화살표 주석"));
+        addInkAct_ = addMenu_->addAction(trKo("자유 필기 (잉크)"));
+        addBtn_->setMenu(addMenu_);
         goBtn_ = new QPushButton(trKo("이동"), this);
         editBtn_ = new QPushButton(trKo("내용 수정..."), this);
         deleteBtn_ = new QPushButton(trKo("주석 삭제"), this);
@@ -153,9 +169,10 @@ public:
         saveBtn_ = new QPushButton(trKo("저장"), this);
         exportBtn_ = new QPushButton(trKo("요약 내보내기..."), this);
         closeBtn_ = new QPushButton(trKo("닫기"), this);
-        for (auto* b : {goBtn_, editBtn_, deleteBtn_, undoBtn_, redoBtn_, saveBtn_, exportBtn_, closeBtn_}) {
+        for (auto* b : {addBtn_, goBtn_, editBtn_, deleteBtn_, undoBtn_, redoBtn_, saveBtn_, exportBtn_, closeBtn_}) {
             b->setAutoDefault(false);
         }
+        actions->addWidget(addBtn_);
         actions->addWidget(goBtn_);
         actions->addWidget(editBtn_);
         actions->addWidget(deleteBtn_);
@@ -183,6 +200,10 @@ public:
         connect(table_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem*, int) { jumpSelected(); });
         connect(table_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& pos) { showContextMenu(pos); });
         connect(delShortcut, &QAction::triggered, this, [this]() { deleteSelected(); });
+        connect(addNoteAct_, &QAction::triggered, this, [this]() { addNoteInteractive(); });
+        connect(addRectAct_, &QAction::triggered, this, [this]() { startDrawFromManager(QStringLiteral("rect")); });
+        connect(addArrowAct_, &QAction::triggered, this, [this]() { startDrawFromManager(QStringLiteral("arrow")); });
+        connect(addInkAct_, &QAction::triggered, this, [this]() { startDrawFromManager(QStringLiteral("ink")); });
         connect(goBtn_, &QPushButton::clicked, this, [this]() { jumpSelected(); });
         connect(editBtn_, &QPushButton::clicked, this, [this]() { editSelected(); });
         connect(deleteBtn_, &QPushButton::clicked, this, [this]() { deleteSelected(); });
@@ -221,6 +242,11 @@ public:
         darkTheme_ = dark;
         applyWindowDarkTitleBar(this, dark);
         const QColor ic = dark ? QColor(QStringLiteral("#ececec")) : QColor(QStringLiteral("#2b2b2b"));
+        addBtn_->setIcon(fluentIcon(QStringLiteral("plus"), ic, 16));
+        addNoteAct_->setIcon(fluentIcon(QStringLiteral("notes"), ic, 16));
+        addRectAct_->setIcon(fluentIcon(QStringLiteral("rectangle"), ic, 16));
+        addArrowAct_->setIcon(fluentIcon(QStringLiteral("arrow"), ic, 16));
+        addInkAct_->setIcon(fluentIcon(QStringLiteral("ink"), ic, 16));
         goBtn_->setIcon(fluentIcon(QStringLiteral("external"), ic, 16));
         editBtn_->setIcon(fluentIcon(QStringLiteral("edit_text"), ic, 16));
         deleteBtn_->setIcon(fluentIcon(QStringLiteral("delete"), dark ? QColor("#ff99a4") : QColor("#c42b1c"), 16));
@@ -313,6 +339,10 @@ private:
         if (type == QLatin1String("strikeout")) return trKo("취소선");
         if (type == QLatin1String("squiggly")) return trKo("물결 밑줄");
         if (type == QLatin1String("freetext")) return trKo("텍스트");
+        if (type == QLatin1String("square")) return trKo("사각형");
+        if (type == QLatin1String("circle")) return trKo("원형");
+        if (type == QLatin1String("line")) return trKo("화살표 / 선");
+        if (type == QLatin1String("ink")) return trKo("자유 필기");
         return type.isEmpty() ? trKo("주석") : type;
     }
 
@@ -321,7 +351,11 @@ private:
                type == QLatin1String("highlight") ||
                type == QLatin1String("underline") ||
                type == QLatin1String("strikeout") ||
-               type == QLatin1String("squiggly");
+               type == QLatin1String("squiggly") ||
+               type == QLatin1String("square") ||
+               type == QLatin1String("circle") ||
+               type == QLatin1String("line") ||
+               type == QLatin1String("ink");
     }
 
     void updateTitle() {
@@ -335,7 +369,11 @@ private:
     bool matchesFilter(const PdfAnnot& a) const {
         const QString kind = kindFilter_->currentData().toString();
         if (kind == QLatin1String("other")) {
-            if (a.type == QLatin1String("note") || a.type == QLatin1String("highlight")) {
+            if (a.type == QLatin1String("note") ||
+                a.type == QLatin1String("highlight") ||
+                a.type == QLatin1String("square") ||
+                a.type == QLatin1String("line") ||
+                a.type == QLatin1String("ink")) {
                 return false;
             }
         } else if (kind != QLatin1String("all") && a.type != kind) {
@@ -477,6 +515,7 @@ private:
         const bool canJumpHwpx = isHwpxMode_ && a != nullptr && cb_.onJumpText &&
                                  !a->quote.trimmed().isEmpty() &&
                                  !a->quote.trimmed().endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+        addBtn_->setEnabled(!isHwpxMode_ && st.editable && pageCount_ > 0);
         goBtn_->setEnabled(a != nullptr && (a->pageIndex >= 0 || canJumpHwpx));
         editBtn_->setEnabled(st.editable && a != nullptr && a->xref > 0 && isEditableCommentType(a->type));
         deleteBtn_->setEnabled(st.editable && a != nullptr && a->xref > 0);
@@ -572,23 +611,106 @@ private:
         refresh();
     }
 
+    void addNoteInteractive() {
+        const State st = cb_.state ? cb_.state() : State{};
+        if (isHwpxMode_ || !st.editable || pageCount_ <= 0) return;
+
+        int defaultPage = cb_.currentPage ? cb_.currentPage() : 0;
+        if (const PdfAnnot* sel = selectedAnnot(); sel && sel->pageIndex >= 0) {
+            defaultPage = sel->pageIndex;
+        }
+        defaultPage = qBound(0, defaultPage, pageCount_ - 1);
+
+        QDialog dlg(this);
+        dlg.setWindowTitle(trKo("메모 추가"));
+        dlg.resize(420, 260);
+        applyWindowDarkTitleBar(&dlg, darkTheme_);
+        if (darkTheme_) {
+            dlg.setStyleSheet(QStringLiteral(
+                "QDialog { background: #1e1e1e; color: #f2f2f2; }"
+                "QLabel { color: #d4d4d4; }"
+                "QTextEdit, QSpinBox { background: #252526; color: #f2f2f2; border: 1px solid #3c3c3c; border-radius: 4px; }"
+            ));
+        }
+        auto* v = new QVBoxLayout(&dlg);
+        auto* form = new QFormLayout();
+        auto* pageSpin = new QSpinBox(&dlg);
+        pageSpin->setRange(1, pageCount_);
+        pageSpin->setValue(defaultPage + 1);
+        form->addRow(trKo("페이지:"), pageSpin);
+        v->addLayout(form);
+
+        v->addWidget(new QLabel(trKo("메모 내용"), &dlg));
+        auto* textEdit = new QTextEdit(&dlg);
+        textEdit->setPlaceholderText(trKo("메모 내용을 입력하세요"));
+        textEdit->setFocus();
+        v->addWidget(textEdit, 1);
+
+        auto* box = new QDialogButtonBox(&dlg);
+        auto* okBtn = box->addButton(trKo("추가"), QDialogButtonBox::AcceptRole);
+        auto* cancelBtn = box->addButton(trKo("취소"), QDialogButtonBox::RejectRole);
+        okBtn->setDefault(true);
+        connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+        v->addWidget(box);
+
+        if (dlg.exec() != QDialog::Accepted) return;
+        const QString text = textEdit->toPlainText().trimmed();
+        if (text.isEmpty()) return;
+
+        const int targetPage = qBound(0, pageSpin->value() - 1, pageCount_ - 1);
+        int samePageNotes = 0;
+        for (const PdfAnnot& it : items_) {
+            if (it.pageIndex == targetPage && it.type == QLatin1String("note")) {
+                ++samePageNotes;
+            }
+        }
+        const double x = 48.0 + ((samePageNotes / 10) % 4) * 36.0;
+        const double y = 48.0 + (samePageNotes % 10) * 32.0;
+
+        QJsonArray ops;
+        ops.append(QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("note")},
+            {QStringLiteral("page"), targetPage},
+            {QStringLiteral("x"), x},
+            {QStringLiteral("y"), y},
+            {QStringLiteral("text"), text},
+        });
+        if (cb_.onEdit) {
+            cb_.onEdit(ops, trKo("메모를 추가했습니다 (Ctrl+S로 저장)."));
+        }
+        refresh();
+    }
+
+    void startDrawFromManager(const QString& kind) {
+        const State st = cb_.state ? cb_.state() : State{};
+        if (isHwpxMode_ || !st.editable || pageCount_ <= 0) return;
+        if (cb_.onStartDraw) cb_.onStartDraw(kind);
+    }
+
     void showContextMenu(const QPoint& pos) {
         auto* item = table_->itemAt(pos);
-        if (!item) return;
-        table_->setCurrentItem(item);
         QMenu menu(this);
-        auto* goAct = menu.addAction(goBtn_->icon(), goBtn_->text());
-        goAct->setEnabled(goBtn_->isEnabled());
-        connect(goAct, &QAction::triggered, this, [this]() { jumpSelected(); });
+        if (addBtn_->isEnabled()) {
+            auto* addNoteAct = menu.addAction(addNoteAct_->icon(), addNoteAct_->text());
+            connect(addNoteAct, &QAction::triggered, this, [this]() { addNoteInteractive(); });
+            if (item) menu.addSeparator();
+        }
+        if (item) {
+            table_->setCurrentItem(item);
+            auto* goAct = menu.addAction(goBtn_->icon(), goBtn_->text());
+            goAct->setEnabled(goBtn_->isEnabled());
+            connect(goAct, &QAction::triggered, this, [this]() { jumpSelected(); });
 
-        auto* editAct = menu.addAction(editBtn_->icon(), editBtn_->text());
-        editAct->setEnabled(editBtn_->isEnabled());
-        connect(editAct, &QAction::triggered, this, [this]() { editSelected(); });
+            auto* editAct = menu.addAction(editBtn_->icon(), editBtn_->text());
+            editAct->setEnabled(editBtn_->isEnabled());
+            connect(editAct, &QAction::triggered, this, [this]() { editSelected(); });
 
-        auto* delAct = menu.addAction(deleteBtn_->icon(), deleteBtn_->text());
-        delAct->setEnabled(deleteBtn_->isEnabled());
-        connect(delAct, &QAction::triggered, this, [this]() { deleteSelected(); });
-
+            auto* delAct = menu.addAction(deleteBtn_->icon(), deleteBtn_->text());
+            delAct->setEnabled(deleteBtn_->isEnabled());
+            connect(delAct, &QAction::triggered, this, [this]() { deleteSelected(); });
+        }
+        if (menu.isEmpty()) return;
         menu.exec(table_->viewport()->mapToGlobal(pos));
     }
 
@@ -607,6 +729,12 @@ private:
     QTreeWidget* table_ = nullptr;
     QTextEdit* details_ = nullptr;
     QLabel* countLabel_ = nullptr;
+    QPushButton* addBtn_ = nullptr;
+    QMenu* addMenu_ = nullptr;
+    QAction* addNoteAct_ = nullptr;
+    QAction* addRectAct_ = nullptr;
+    QAction* addArrowAct_ = nullptr;
+    QAction* addInkAct_ = nullptr;
     QPushButton* goBtn_ = nullptr;
     QPushButton* editBtn_ = nullptr;
     QPushButton* deleteBtn_ = nullptr;

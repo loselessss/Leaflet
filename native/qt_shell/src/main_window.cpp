@@ -240,6 +240,7 @@ void MainWindow::showEvent(QShowEvent* event) {
     QMainWindow::showEvent(event);
     applyWin32WindowIcons(this);
     applyWindows11RoundedCorners(this);
+    enableWindowsAeroSnapFrame(this);
     applyWindowDarkTitleBar(this, darkTheme_);
     if (!smokeMode_ && !powerNotifyAcDc_) {
         static const GUID kGuidAcDc = {
@@ -761,6 +762,15 @@ void MainWindow::setupUi() {
         }
     });
 
+    highlightNoteAct_ = new QAction(fluentIcon(QStringLiteral("notes")), trKo("하이라이트 + 메모 추가..."), this);
+    highlightNoteAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H));
+    highlightNoteAct_->setShortcutContext(Qt::WindowShortcut);
+    connect(highlightNoteAct_, &QAction::triggered, this, [this]() {
+        if (auto* tab = currentTab()) {
+            tab->highlightSelectionWithNote();
+        }
+    });
+
     underlineAct_ = new QAction(fluentIcon(QStringLiteral("underline")), trKo("선택 영역 밑줄"), this);
     connect(underlineAct_, &QAction::triggered, this, [this]() {
         if (auto* tab = currentTab()) tab->underlineSelection();
@@ -1175,10 +1185,32 @@ void MainWindow::setupUi() {
 
     buildMenus();
 
-    // Reader command bar layout
-    commandBar_->addAction(openAct_);
-    commandBar_->addAction(printAct_);
-    commandBar_->addAction(shareAct_);
+    // Reader command bar layout (use dedicated QToolButtons so hiding a ribbon button
+    // never hides the shared QAction in the menu bar or disables its shortcut).
+    ribbonSlots_.clear();
+    auto addRibbonAction = [this](const QString& id, const QString& label,
+                                  const QString& iconName, QAction* act) {
+        auto* btn = new QToolButton(commandBar_);
+        btn->setDefaultAction(act);
+        btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        btn->setIconSize(QSize(20, 20));
+        btn->setAutoRaise(true);
+        QAction* tbAct = commandBar_->addWidget(btn);
+        ribbonSlots_.append(RibbonSlot{id, label, tbAct, act, iconName, false});
+    };
+    auto addRibbonWidget = [this](const QString& id, const QString& label,
+                                  const QString& iconName, QWidget* w) {
+        QAction* tbAct = commandBar_->addWidget(w);
+        ribbonSlots_.append(RibbonSlot{id, label, tbAct, nullptr, iconName, false});
+    };
+    auto addRibbonSep = [this]() {
+        QAction* sep = commandBar_->addSeparator();
+        ribbonSlots_.append(RibbonSlot{QString(), QString(), sep, nullptr, QString(), true});
+    };
+
+    addRibbonAction(QStringLiteral("open"), trKo("파일 열기"), QStringLiteral("folder"), openAct_);
+    addRibbonAction(QStringLiteral("print"), trKo("인쇄"), QStringLiteral("print"), printAct_);
+    addRibbonAction(QStringLiteral("share"), trKo("공유"), QStringLiteral("share"), shareAct_);
 
     themeRibbonBtn_ = new QToolButton(commandBar_);
     themeRibbonBtn_->setObjectName(QStringLiteral("themeRibbonButton"));
@@ -1201,18 +1233,18 @@ void MainWindow::setupUi() {
             appearanceMenu_->exec(themeRibbonBtn_->mapToGlobal(pos));
         }
     });
-    commandBar_->addWidget(themeRibbonBtn_);
+    addRibbonWidget(QStringLiteral("theme"), trKo("다크 모드"), QStringLiteral("moon"), themeRibbonBtn_);
 
-    commandBar_->addSeparator();
-    commandBar_->addAction(handAct_);
-    commandBar_->addAction(selectToolAct_);
-    commandBar_->addSeparator();
-    commandBar_->addAction(rotateCcwAct_);
-    commandBar_->addAction(rotateCwAct_);
-    commandBar_->addAction(searchAct_);
-    commandBar_->addSeparator();
-    commandBar_->addAction(favAct_);
-    commandBar_->addSeparator();
+    addRibbonSep();
+    addRibbonAction(QStringLiteral("hand"), trKo("손 도구"), QStringLiteral("hand"), handAct_);
+    addRibbonAction(QStringLiteral("select"), trKo("텍스트 선택"), QStringLiteral("text_select"), selectToolAct_);
+    addRibbonSep();
+    addRibbonAction(QStringLiteral("rotate_ccw"), trKo("왼쪽으로 회전"), QStringLiteral("rotate_ccw"), rotateCcwAct_);
+    addRibbonAction(QStringLiteral("rotate_cw"), trKo("오른쪽으로 회전"), QStringLiteral("rotate_cw"), rotateCwAct_);
+    addRibbonAction(QStringLiteral("search"), trKo("문서 내 찾기"), QStringLiteral("search"), searchAct_);
+    addRibbonSep();
+    addRibbonAction(QStringLiteral("favorite"), trKo("즐겨찾기"), QStringLiteral("star"), favAct_);
+    addRibbonSep();
 
     sidebarRibbonBtn_ = new QToolButton(commandBar_);
     sidebarRibbonBtn_->setObjectName(QStringLiteral("sidebarRibbonButton"));
@@ -1224,21 +1256,76 @@ void MainWindow::setupUi() {
     sidebarRibbonBtn_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     sidebarRibbonBtn_->setPopupMode(QToolButton::InstantPopup);
     sidebarRibbonBtn_->setMenu(sidebarMenu_);
-    commandBar_->addWidget(sidebarRibbonBtn_);
+    addRibbonWidget(QStringLiteral("sidebar"), trKo("왼쪽 패널"), QStringLiteral("sidebar_left"), sidebarRibbonBtn_);
 
-    commandBar_->addAction(zoomInAct_);
-    commandBar_->addAction(zoomOutAct_);
-    commandBar_->addAction(fitWidthAct_);
-    commandBar_->addAction(fitPageAct_);
-    commandBar_->addAction(twoPageAct_);
-    commandBar_->addAction(scrollModeRibbonAct_);
-    commandBar_->addAction(rulersAct_);
-    commandBar_->addAction(gridAct_);
-    commandBar_->addSeparator();
-    commandBar_->addAction(presentationAct_);
-    commandBar_->addAction(fullAct_);
-    commandBar_->addSeparator();
-    commandBar_->addAction(openEditorAct_);
+    addRibbonAction(QStringLiteral("zoom_in"), trKo("확대"), QStringLiteral("zoom_in"), zoomInAct_);
+    addRibbonAction(QStringLiteral("zoom_out"), trKo("축소"), QStringLiteral("zoom_out"), zoomOutAct_);
+    addRibbonAction(QStringLiteral("fit_width"), trKo("폭 맞춤"), QStringLiteral("fit_width"), fitWidthAct_);
+    addRibbonAction(QStringLiteral("fit_page"), trKo("쪽 맞춤"), QStringLiteral("fit_page"), fitPageAct_);
+    addRibbonAction(QStringLiteral("two_page"), trKo("두 쪽 보기"), QStringLiteral("two_page"), twoPageAct_);
+    addRibbonAction(QStringLiteral("scroll_mode"), trKo("스크롤 방식"), QStringLiteral("scroll_continuous"), scrollModeRibbonAct_);
+    addRibbonAction(QStringLiteral("rulers"), trKo("실제 크기 눈금자 (mm)"), QStringLiteral("ruler"), rulersAct_);
+    addRibbonAction(QStringLiteral("grid"), trKo("실제 크기 눈금선 (mm)"), QStringLiteral("grid"), gridAct_);
+    addRibbonSep();
+    addRibbonAction(QStringLiteral("presentation"), trKo("프레젠테이션"), QStringLiteral("presentation"), presentationAct_);
+    addRibbonAction(QStringLiteral("fullscreen"), trKo("전체 화면"), QStringLiteral("fullscreen"), fullAct_);
+    addRibbonSep();
+    addRibbonAction(QStringLiteral("editor"), trKo("PDF 편집"), QStringLiteral("edit_text"), openEditorAct_);
+
+    hiddenRibbonItems_.clear();
+    for (const QString& hid : settings_.hiddenRibbonItems()) {
+        hiddenRibbonItems_.insert(hid);
+    }
+    if (ribbonMenu_) {
+        ribbonToggleActs_.clear();
+        ribbonMenu_->addAction(commandBarToggleAct_);
+        ribbonMenu_->addSeparator();
+        for (const RibbonSlot& slot : ribbonSlots_) {
+            if (slot.isSeparator) continue;
+            QAction* toggle = ribbonMenu_->addAction(fluentIcon(slot.iconName), slot.label);
+            toggle->setCheckable(true);
+            toggle->setChecked(!hiddenRibbonItems_.contains(slot.id));
+            const QString id = slot.id;
+            connect(toggle, &QAction::toggled, this, [this, id](bool visible) {
+                if (visible) hiddenRibbonItems_.remove(id);
+                else hiddenRibbonItems_.insert(id);
+                if (!smokeMode_) {
+                    settings_.setHiddenRibbonItems(hiddenRibbonItems_.values());
+                }
+                applyRibbonVisibility();
+            });
+            ribbonToggleActs_.insert(id, toggle);
+        }
+        ribbonMenu_->addSeparator();
+        QAction* resetRibbonAct = ribbonMenu_->addAction(fluentIcon(QStringLiteral("refresh")), trKo("모두 표시 (기본값)"));
+        connect(resetRibbonAct, &QAction::triggered, this, [this]() {
+            hiddenRibbonItems_.clear();
+            commandBarUserHidden_ = false;
+            if (!smokeMode_) {
+                settings_.setHiddenRibbonItems({});
+            }
+            for (auto it = ribbonToggleActs_.cbegin(); it != ribbonToggleActs_.cend(); ++it) {
+                it.value()->blockSignals(true);
+                it.value()->setChecked(true);
+                it.value()->blockSignals(false);
+            }
+            applyRibbonVisibility();
+            syncToolbar();
+        });
+        connect(ribbonMenu_, &QMenu::aboutToShow, this, [this]() {
+            if (commandBarToggleAct_) {
+                commandBarToggleAct_->blockSignals(true);
+                commandBarToggleAct_->setChecked(!commandBarUserHidden_);
+                commandBarToggleAct_->blockSignals(false);
+            }
+            for (auto it = ribbonToggleActs_.cbegin(); it != ribbonToggleActs_.cend(); ++it) {
+                it.value()->blockSignals(true);
+                it.value()->setChecked(!hiddenRibbonItems_.contains(it.key()));
+                it.value()->blockSignals(false);
+            }
+        });
+    }
+    applyRibbonVisibility();
 
     stack_ = new QStackedWidget(this);
     homePage_ = new HomePage(&settings_, smokeMode_, stack_);
@@ -1487,6 +1574,7 @@ void MainWindow::buildMenus() {
     editMenu->addAction(selectAllAct_);
     editMenu->addSeparator();
     editMenu->addAction(highlightAct_);
+    editMenu->addAction(highlightNoteAct_);
     editMenu->addAction(underlineAct_);
     editMenu->addAction(strikeoutAct_);
     editMenu->addAction(noteAct_);
@@ -1588,7 +1676,8 @@ void MainWindow::buildMenus() {
     toolModeMenu->addAction(selectToolAct_);
     toolModeMenu->addAction(handAct_);
 
-    commandBarToggleAct_ = viewMenu->addAction(fluentIcon(QStringLiteral("settings")), trKo("명령 모음"));
+    ribbonMenu_ = viewMenu->addMenu(fluentIcon(QStringLiteral("settings")), trKo("리본 메뉴"));
+    commandBarToggleAct_ = new QAction(trKo("리본 메뉴 표시"), this);
     commandBarToggleAct_->setCheckable(true);
     commandBarToggleAct_->setChecked(!commandBarUserHidden_);
     connect(commandBarToggleAct_, &QAction::toggled, this, [this](bool visible) {
@@ -2149,6 +2238,7 @@ void MainWindow::toggleFullScreenMode() {
     }
     if (isFullScreen()) {
         showNormal();
+        enableWindowsAeroSnapFrame(this);
     } else {
         showFullScreen();
     }
@@ -2196,8 +2286,10 @@ void MainWindow::togglePresentationMode() {
             showFullScreen();
         } else if (presentationPrevMaximized_) {
             showMaximized();
+            enableWindowsAeroSnapFrame(this);
         } else {
             showNormal();
+            enableWindowsAeroSnapFrame(this);
         }
         if (chrome_) chrome_->setVisible(!isFullScreen());
         if (fullscreenExitShortcut_) {
@@ -2902,6 +2994,35 @@ void MainWindow::updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc
     renderDiagLabel_->setToolTip(lines.join(QLatin1Char('\n')));
 }
 
+void MainWindow::applyRibbonVisibility() {
+    QVector<bool> visible(ribbonSlots_.size(), false);
+    for (int i = 0; i < ribbonSlots_.size(); ++i) {
+        if (!ribbonSlots_[i].isSeparator) {
+            visible[i] = !hiddenRibbonItems_.contains(ribbonSlots_[i].id);
+        }
+    }
+    bool sawItemSinceSep = false;
+    for (int i = 0; i < ribbonSlots_.size(); ++i) {
+        const RibbonSlot& slot = ribbonSlots_[i];
+        if (!slot.isSeparator) {
+            if (slot.toolbarAction) slot.toolbarAction->setVisible(visible[i]);
+            if (visible[i]) sawItemSinceSep = true;
+            continue;
+        }
+        bool hasVisibleAfter = false;
+        for (int j = i + 1; j < ribbonSlots_.size(); ++j) {
+            if (ribbonSlots_[j].isSeparator) continue;
+            if (visible[j]) {
+                hasVisibleAfter = true;
+                break;
+            }
+        }
+        const bool showSep = sawItemSinceSep && hasVisibleAfter;
+        if (slot.toolbarAction) slot.toolbarAction->setVisible(showSep);
+        if (showSep) sawItemSinceSep = false;
+    }
+}
+
 void MainWindow::showHome() {
     if (presentationActive_) {
         togglePresentationMode();
@@ -3233,6 +3354,7 @@ void MainWindow::setReaderActionsForEditorMode(bool inEditor) {
              copyReadingOrderAct_,
              selectAllAct_,
              highlightAct_,
+             highlightNoteAct_,
              underlineAct_,
              strikeoutAct_,
              annotRectAct_,
@@ -3342,6 +3464,7 @@ void MainWindow::syncToolbar() {
     copyAct_->setEnabled(hasDoc || qobject_cast<QLineEdit*>(QApplication::focusWidget()) != nullptr);
     if (copyReadingOrderAct_) copyReadingOrderAct_->setEnabled(hasDoc);
     if (highlightAct_) highlightAct_->setEnabled(editablePdf);
+    if (highlightNoteAct_) highlightNoteAct_->setEnabled(editablePdf);
     if (underlineAct_) underlineAct_->setEnabled(editablePdf);
     if (strikeoutAct_) strikeoutAct_->setEnabled(editablePdf);
     if (annotRectAct_) annotRectAct_->setEnabled(editablePdf);
@@ -3568,7 +3691,7 @@ QJsonObject MainWindow::runParitySmoke(
         QHash<QString, QAction*> seenShortcuts;
         QHash<QString, QString> seenLabels;
         std::function<void(QMenu*, const QString&)> walkMenu = [&](QMenu* menu, const QString& pathPrefix) {
-            if (!menu || menu == recentMenu_ || menu == favMenu_) return;
+            if (!menu || menu == recentMenu_ || menu == favMenu_ || menu == ribbonMenu_) return;
             for (QAction* act : menu->actions()) {
                 if (!act || act->isSeparator()) continue;
                 const QString cleanText = act->text().remove(QLatin1Char('&')).trimmed();

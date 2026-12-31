@@ -1535,6 +1535,11 @@ ReaderTab::ReaderTab(
         applyReaderAnnotationOp(op, trKo("메모를 추가했습니다 (Ctrl+S로 저장)."));
     });
     connect(canvas_, &Dx12Canvas::highlightSelectionRequested, this, &ReaderTab::highlightSelection);
+    connect(canvas_, &Dx12Canvas::highlightWithNoteRequested, this, &ReaderTab::highlightSelectionWithNote);
+    connect(canvas_, &Dx12Canvas::underlineSelectionRequested, this, &ReaderTab::underlineSelection);
+    connect(canvas_, &Dx12Canvas::strikeoutSelectionRequested, this, &ReaderTab::strikeoutSelection);
+    connect(canvas_, &Dx12Canvas::quickNoteAtRequested, this, &ReaderTab::addQuickNoteAt);
+    connect(canvas_, &Dx12Canvas::annotDrawModeRequested, this, &ReaderTab::startAnnotDrawMode);
     connect(canvas_, &Dx12Canvas::addBookmarkRequested, this, &ReaderTab::addBookmarkAtCurrentPage);
     connect(canvas_, &Dx12Canvas::noteAnnotClicked, this, &ReaderTab::editCanvasAnnotation);
     connect(canvas_, &Dx12Canvas::annotEditRequested, this, &ReaderTab::editCanvasAnnotation);
@@ -1547,6 +1552,11 @@ ReaderTab::ReaderTab(
             hasPendingStamp_ = false;
             canvas_->clearStampPreview();
             canvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+        } else if (canvas_ && (canvas_->editOverlayMode() == Dx12Canvas::EditOverlayMode::DrawAnnotRect ||
+                               canvas_->editOverlayMode() == Dx12Canvas::EditOverlayMode::DrawAnnotArrow ||
+                               canvas_->editOverlayMode() == Dx12Canvas::EditOverlayMode::DrawAnnotInk)) {
+            canvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+            emit canvas_->statusMessage(trKo("주석 그리기 모드를 종료했습니다."));
         } else if (isPdfAProtected() && !pdfaBannerDismissed_) {
             pdfaBannerDismissed_ = true;
         } else {
@@ -2480,6 +2490,64 @@ void ReaderTab::highlightSelection() {
     }
 }
 
+void ReaderTab::highlightSelectionWithNote() {
+    if (!canvas_ || !canvas_->hasDocument() || isEpub_) return;
+    const int page = canvas_->selectionPage();
+    const QVector<QRectF> rects = canvas_->selectionRects();
+    if (page < 0 || rects.isEmpty()) {
+        emit canvas_->statusMessage(trKo("하이라이트할 텍스트를 먼저 선택하세요."));
+        return;
+    }
+    const QString snippet = canvas_->selectedText().simplified().left(80);
+    const QString prompt = snippet.isEmpty()
+                               ? trKo("메모 내용 (비워두면 하이라이트만 추가)")
+                               : QStringLiteral("\"%1\"\n\n%2").arg(
+                                     snippet, trKo("메모 내용 (비워두면 하이라이트만 추가)"));
+    bool ok = false;
+    const QString text = QInputDialog::getMultiLineText(
+        this, trKo("하이라이트 + 메모 추가"), prompt, QString(), &ok);
+    if (!ok) return;
+
+    QJsonArray jsonRects;
+    for (const QRectF& r : rects) {
+        jsonRects.append(QJsonArray{r.left(), r.top(), r.right(), r.bottom()});
+    }
+    const QString trimmed = text.trimmed();
+    QJsonObject op{
+        {QStringLiteral("action"), QStringLiteral("highlight")},
+        {QStringLiteral("page"), page},
+        {QStringLiteral("rects"), jsonRects},
+    };
+    if (!trimmed.isEmpty()) {
+        op.insert(QStringLiteral("contents"), trimmed);
+    }
+    const QString msg = trimmed.isEmpty()
+                            ? trKo("하이라이트를 추가했습니다 (Ctrl+S로 저장).")
+                            : trKo("하이라이트와 메모를 추가했습니다 (Ctrl+S로 저장).");
+    if (applyReaderAnnotationOp(op, msg)) {
+        canvas_->clearSelection();
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+    }
+}
+
+void ReaderTab::addQuickNoteAt(int page, const QPointF& pagePt) {
+    if (!canvas_ || !canvas_->hasDocument() || isEpub_ || page < 0) return;
+    bool ok = false;
+    const QString text = QInputDialog::getMultiLineText(
+        this, trKo("메모 추가"), trKo("메모 내용"), QString(), &ok);
+    if (!ok || text.trimmed().isEmpty()) return;
+    const QJsonObject op{
+        {QStringLiteral("action"), QStringLiteral("note")},
+        {QStringLiteral("page"), page},
+        {QStringLiteral("x"), pagePt.x()},
+        {QStringLiteral("y"), pagePt.y()},
+        {QStringLiteral("text"), text},
+    };
+    if (applyReaderAnnotationOp(op, trKo("메모를 추가했습니다 (Ctrl+S로 저장)."))) {
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+    }
+}
+
 void ReaderTab::underlineSelection() {
     if (!canvas_ || !canvas_->hasDocument() || isEpub_) return;
     const int page = canvas_->selectionPage();
@@ -2530,15 +2598,37 @@ void ReaderTab::strikeoutSelection() {
 
 void ReaderTab::startAnnotDrawMode(Dx12Canvas::EditOverlayMode mode) {
     if (!canvas_ || !canvas_->hasDocument() || isEpub_) return;
+    const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
+    if (ro) return;
+    if (isPdfAProtected()) {
+        QMessageBox::information(
+            this, QStringLiteral("Leaflet"),
+            trKo("%1 문서는 읽기 전용으로 보호되어 있습니다.\n상단 배너에서 '편집 사용'을 눌러 잠금을 해제한 뒤 주석을 추가하세요.")
+                .arg(pdfaLabel_));
+        return;
+    }
+    if (isHwpx_) {
+        QMessageBox::information(this, QStringLiteral("Leaflet"),
+                                 trKo("한글 문서는 PDF 주석을 직접 추가할 수 없습니다."));
+        return;
+    }
+    if (!editRestrictionReason_.isEmpty()) {
+        QMessageBox::warning(this, trKo("편집할 수 없는 문서"), editRestrictionReason_);
+        return;
+    }
     const bool toggleOff = (canvas_->editOverlayMode() == mode);
     canvas_->setEditOverlayMode(toggleOff ? Dx12Canvas::EditOverlayMode::None : mode);
     if (!toggleOff) {
+        canvas_->setFocus();
         QString msg;
         if (mode == Dx12Canvas::EditOverlayMode::DrawAnnotRect) msg = trKo("페이지에 드래그해 사각형 주석을 그리세요 (Esc 취소).");
         else if (mode == Dx12Canvas::EditOverlayMode::DrawAnnotArrow) msg = trKo("페이지에 드래그해 화살표 주석을 그리세요 (Esc 취소).");
         else if (mode == Dx12Canvas::EditOverlayMode::DrawAnnotInk) msg = trKo("페이지에 자유롭게 필기하세요 (Esc 종료).");
         if (!msg.isEmpty()) emit canvas_->statusMessage(msg);
+    } else {
+        emit canvas_->statusMessage(trKo("주석 그리기 모드를 종료했습니다."));
     }
+    updateInfoBanner();
 }
 
 void ReaderTab::exportAnnotationsSummary() {
@@ -2592,10 +2682,21 @@ void ReaderTab::refreshAnnotationSidebar() {
             if (token->load(std::memory_order_relaxed) != gen) return;
             const auto annots = PdfBridge::instance().pageAnnots(pdf, p);
             for (const auto& a : annots) {
+                QString kind = a.type;
+                if (a.type == QLatin1String("highlight")) kind = trKo("하이라이트");
+                else if (a.type == QLatin1String("note")) kind = trKo("메모");
+                else if (a.type == QLatin1String("underline")) kind = trKo("밑줄");
+                else if (a.type == QLatin1String("strikeout")) kind = trKo("취소선");
+                else if (a.type == QLatin1String("squiggly")) kind = trKo("물결 밑줄");
+                else if (a.type == QLatin1String("freetext")) kind = trKo("텍스트");
+                else if (a.type == QLatin1String("square")) kind = trKo("사각형");
+                else if (a.type == QLatin1String("circle")) kind = trKo("원형");
+                else if (a.type == QLatin1String("line")) kind = trKo("화살표 / 선");
+                else if (a.type == QLatin1String("ink")) kind = trKo("자유 필기");
                 const QString body = a.contents.trimmed().isEmpty() ? a.quote.trimmed() : a.contents.trimmed();
                 const QString txt = body.isEmpty()
-                                        ? trKo("%1쪽 · [%2]").arg(p + 1).arg(a.type)
-                                        : trKo("%1쪽 · [%2] %3").arg(p + 1).arg(a.type, body.left(90));
+                                        ? trKo("%1쪽 · [%2]").arg(p + 1).arg(kind)
+                                        : trKo("%1쪽 · [%2] %3").arg(p + 1).arg(kind, body.left(90));
                 entries.append({p, a.rect, txt});
             }
         }
@@ -2673,6 +2774,57 @@ void ReaderTab::setSplitMode(SplitMode mode) {
         });
         connect(secondaryCanvas_, &Dx12Canvas::addBookmarkRequested,
                 this, &ReaderTab::addBookmarkAtCurrentPage);
+        connect(secondaryCanvas_, &Dx12Canvas::highlightSelectionRequested,
+                this, &ReaderTab::highlightSelection);
+        connect(secondaryCanvas_, &Dx12Canvas::highlightWithNoteRequested,
+                this, &ReaderTab::highlightSelectionWithNote);
+        connect(secondaryCanvas_, &Dx12Canvas::underlineSelectionRequested,
+                this, &ReaderTab::underlineSelection);
+        connect(secondaryCanvas_, &Dx12Canvas::strikeoutSelectionRequested,
+                this, &ReaderTab::strikeoutSelection);
+        connect(secondaryCanvas_, &Dx12Canvas::quickNoteAtRequested,
+                this, &ReaderTab::addQuickNoteAt);
+        connect(secondaryCanvas_, &Dx12Canvas::annotDrawModeRequested,
+                this, &ReaderTab::startAnnotDrawMode);
+        connect(secondaryCanvas_, &Dx12Canvas::annotRectDrawn, this, [this](int page, const QRectF& rr) {
+            if (secondaryCanvas_) secondaryCanvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+            applyReaderAnnotationOp(
+                QJsonObject{
+                    {QStringLiteral("action"), QStringLiteral("annot_rect")},
+                    {QStringLiteral("page"), page},
+                    {QStringLiteral("rect"), QJsonArray{rr.left(), rr.top(), rr.right(), rr.bottom()}},
+                },
+                trKo("사각형 주석을 추가했습니다 (Ctrl+S로 저장)."));
+            if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+        });
+        connect(secondaryCanvas_, &Dx12Canvas::annotArrowDrawn, this, [this](int page, const QPointF& a, const QPointF& b) {
+            if (secondaryCanvas_) secondaryCanvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+            applyReaderAnnotationOp(
+                QJsonObject{
+                    {QStringLiteral("action"), QStringLiteral("annot_arrow")},
+                    {QStringLiteral("page"), page},
+                    {QStringLiteral("x0"), a.x()},
+                    {QStringLiteral("y0"), a.y()},
+                    {QStringLiteral("x1"), b.x()},
+                    {QStringLiteral("y1"), b.y()},
+                },
+                trKo("화살표 주석을 추가했습니다 (Ctrl+S로 저장)."));
+            if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+        });
+        connect(secondaryCanvas_, &Dx12Canvas::annotInkDrawn, this, [this](int page, const QVector<QPointF>& pts) {
+            QJsonArray stroke;
+            for (const QPointF& pt : pts) {
+                stroke.append(QJsonArray{pt.x(), pt.y()});
+            }
+            applyReaderAnnotationOp(
+                QJsonObject{
+                    {QStringLiteral("action"), QStringLiteral("annot_ink")},
+                    {QStringLiteral("page"), page},
+                    {QStringLiteral("strokes"), QJsonArray{stroke}},
+                },
+                trKo("자유 필기 주석을 추가했습니다 (Ctrl+S로 저장)."));
+            if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+        });
     }
     splitViewSplitter_->setOrientation(mode == SplitMode::Horizontal ? Qt::Horizontal : Qt::Vertical);
     secondaryPane_->setVisible(!presentationHidden_);
@@ -2769,6 +2921,33 @@ void ReaderTab::updateInfoBanner() {
         infoBannerActionBtn_->setVisible(false);
         infoBannerToggleBtn_->setVisible(false);
         infoBannerCloseBtn_->setText(trKo("취소"));
+        infoBanner_->setVisible(true);
+        return;
+    }
+    if (canvas_ && canvas_->editOverlayMode() == Dx12Canvas::EditOverlayMode::DrawAnnotRect) {
+        infoBannerLabel_->setText(
+            trKo("사각형 주석 모드 · 페이지에 드래그해 사각형을 그리세요 (ESC 또는 취소로 해제)"));
+        infoBannerActionBtn_->setVisible(false);
+        infoBannerToggleBtn_->setVisible(false);
+        infoBannerCloseBtn_->setText(trKo("취소"));
+        infoBanner_->setVisible(true);
+        return;
+    }
+    if (canvas_ && canvas_->editOverlayMode() == Dx12Canvas::EditOverlayMode::DrawAnnotArrow) {
+        infoBannerLabel_->setText(
+            trKo("화살표 주석 모드 · 페이지에 드래그해 화살표를 그리세요 (ESC 또는 취소로 해제)"));
+        infoBannerActionBtn_->setVisible(false);
+        infoBannerToggleBtn_->setVisible(false);
+        infoBannerCloseBtn_->setText(trKo("취소"));
+        infoBanner_->setVisible(true);
+        return;
+    }
+    if (canvas_ && canvas_->editOverlayMode() == Dx12Canvas::EditOverlayMode::DrawAnnotInk) {
+        infoBannerLabel_->setText(
+            trKo("자유 필기 (잉크) 모드 · 페이지에 드래그해 자유롭게 필기하세요 (ESC 또는 종료로 해제)"));
+        infoBannerActionBtn_->setVisible(false);
+        infoBannerToggleBtn_->setVisible(false);
+        infoBannerCloseBtn_->setText(trKo("종료"));
         infoBanner_->setVisible(true);
         return;
     }
@@ -2887,6 +3066,7 @@ void ReaderTab::openAnnotationManager() {
         cb.pdfPath = [this]() { return renderPdfPath_; };
         cb.displayPath = [this]() { return displayPath_.isEmpty() ? renderPdfPath_ : displayPath_; };
         cb.pageCount = [this]() { return canvas_ ? canvas_->pageCount() : 0; };
+        cb.currentPage = [this]() { return canvas_ ? canvas_->currentPage() : 0; };
         cb.isHwpx = [this]() { return isHwpx_; };
         cb.loadHwpxMemos = [this](QString* errOut) -> QVector<PdfAnnot> {
             QVector<PdfAnnot> out;
@@ -3016,6 +3196,23 @@ void ReaderTab::openAnnotationManager() {
         cb.onRedo = [this]() { redoReaderAnnotation(); };
         cb.onSave = [this]() { return saveReaderAnnotations(); };
         cb.onExportSummary = [this]() { exportAnnotationsSummary(); };
+        cb.onStartDraw = [this](const QString& kind) {
+            if (!canvas_) return;
+            Dx12Canvas::EditOverlayMode mode = Dx12Canvas::EditOverlayMode::None;
+            if (kind == QLatin1String("rect")) mode = Dx12Canvas::EditOverlayMode::DrawAnnotRect;
+            else if (kind == QLatin1String("arrow")) mode = Dx12Canvas::EditOverlayMode::DrawAnnotArrow;
+            else if (kind == QLatin1String("ink")) mode = Dx12Canvas::EditOverlayMode::DrawAnnotInk;
+            if (mode == Dx12Canvas::EditOverlayMode::None) return;
+            if (auto* w = window()) {
+                w->raise();
+                w->activateWindow();
+            }
+            if (canvas_->editOverlayMode() != mode) {
+                startAnnotDrawMode(mode);
+            } else {
+                canvas_->setFocus();
+            }
+        };
         cb.onClosed = [this]() {
             if (canvas_) canvas_->clearActiveAnnotationHighlight();
         };

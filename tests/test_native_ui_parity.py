@@ -701,7 +701,8 @@ class NativeUiParityTests(unittest.TestCase):
 
         self.assertIn("QAction* shareAct_ = nullptr;", mw_h)
         self.assertIn("void shareCurrentDocument();", mw_h)
-        self.assertIn("commandBar_->addAction(shareAct_);", mw_cpp)
+        self.assertIn('addRibbonAction(QStringLiteral("share")', mw_cpp)
+        self.assertIn("shareAct_);", mw_cpp)
         self.assertIn("fileMenu->addAction(shareAct_);", mw_cpp)
         self.assertIn("shareAct_,", mw_cpp[mw_cpp.index("void MainWindow::setReaderActionsForEditorMode"):mw_cpp.index("void MainWindow::syncToolbar")])
         sync_idx = mw_cpp.index("void MainWindow::syncToolbar()")
@@ -1618,8 +1619,10 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("gridToggleAction", mw_cpp)
         self.assertIn("editorRulersToggleAction", ed_cpp)
         self.assertIn("editorGridToggleAction", ed_cpp)
-        self.assertIn("commandBar_->addAction(rulersAct_);", mw_cpp)
-        self.assertIn("commandBar_->addAction(gridAct_);", mw_cpp)
+        self.assertIn('addRibbonAction(QStringLiteral("rulers")', mw_cpp)
+        self.assertIn('addRibbonAction(QStringLiteral("grid")', mw_cpp)
+        self.assertIn("rulersAct_);", mw_cpp)
+        self.assertIn("gridAct_);", mw_cpp)
         self.assertIn("commandBar->addAction(rulersAct);", ed_cpp)
         self.assertIn("commandBar->addAction(gridAct);", ed_cpp)
 
@@ -1753,6 +1756,113 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("setSessionRestoreMode", dlg_cpp)
         self.assertIn("QFrame#sessionRestoreBanner", theme_cpp)
         self.assertIn('QFrame#sessionRestoreBanner[crash="true"]', theme_cpp)
+
+    def test_3_1_2_image_replace_and_redaction_ui_wiring(self) -> None:
+        ed_cpp = (ROOT / "native" / "qt_shell" / "src" / "native_editor.cpp").read_text(encoding="utf-8")
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        ops_cpp = (ROOT / "native" / "qt_shell" / "src" / "editor_worker" / "editor_pdf_ops.cpp").read_text(encoding="utf-8")
+        icons_txt = (ROOT / "native" / "qt_shell" / "src" / "fluent_icons.cpp").read_text(encoding="utf-8")
+
+        for sym in ("objReplaceImgBtn", "dragRedactAct", "replaceSelectedImageObject", "replace_image_object", "redact_rect"):
+            self.assertIn(sym, ed_cpp)
+        for sym in ("DragRedact", "editRedactRectSelected", "objectReplaceImageRequested"):
+            self.assertIn(sym, canvas_h + "\n" + canvas_cpp)
+        for sym in ("applyReplaceImageObject", "applyRedactRect", "replace_image_object", "redact_rect"):
+            self.assertIn(sym, ops_cpp)
+        for icon in ("redact", "image_replace"):
+            self.assertIn(f'QLatin1String("{icon}")', icons_txt)
+
+    def test_feedback_quick_annot_fluent_context_ribbon_and_aero_snap(self) -> None:
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+        rt_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        ss_cpp = (ROOT / "native" / "qt_shell" / "src" / "settings_store.cpp").read_text(encoding="utf-8")
+        chrome_h = (ROOT / "native" / "qt_shell" / "src" / "window_chrome.h").read_text(encoding="utf-8")
+        chrome_cpp = (ROOT / "native" / "qt_shell" / "src" / "window_chrome.cpp").read_text(encoding="utf-8")
+
+        for sym in ("highlightNoteAct_", "ribbonMenu_", "ribbonSlots_", "hiddenRibbonItems_", "applyRibbonVisibility"):
+            self.assertIn(sym, mw_h + "\n" + mw_cpp)
+        self.assertIn("hidden_ribbon_items", ss_cpp)
+        self.assertIn("highlightSelectionWithNote", rt_cpp)
+        self.assertIn("addQuickNoteAt", rt_cpp)
+        for sym in (
+            "highlightWithNoteRequested",
+            "underlineSelectionRequested",
+            "strikeoutSelectionRequested",
+            "quickNoteAtRequested",
+            "annotDrawModeRequested",
+        ):
+            self.assertIn(sym, canvas_h + "\n" + canvas_cpp)
+        # Right-click context menu uses Fluent icons and includes Add Annotation submenu.
+        ctx_src = canvas_cpp[canvas_cpp.index("void Dx12Canvas::contextMenuEvent"):canvas_cpp.index("void Dx12Canvas::keyPressEvent")]
+        self.assertIn('trKo("주석 추가")', ctx_src)
+        self.assertIn("fluentIcon(", ctx_src)
+        # Aero Snap frame + WM_NCCALCSIZE.
+        self.assertIn("enableWindowsAeroSnapFrame", chrome_h)
+        self.assertIn("enableWindowsAeroSnapFrame", mw_cpp)
+        self.assertIn("WM_NCCALCSIZE", chrome_cpp)
+
+    def test_english_catalog_contexts_and_annot_manager_add_wiring(self) -> None:
+        import xml.etree.ElementTree as ET
+        from collections import Counter
+
+        ts_path = ROOT / "pdfeditor" / "catalogs" / "leaflet_en.ts"
+        qm_path = ROOT / "pdfeditor" / "catalogs" / "leaflet_en.qm"
+        self.assertTrue(ts_path.is_file())
+        self.assertTrue(qm_path.is_file())
+
+        root = ET.parse(ts_path).getroot()
+        ko_msgs: dict[str, str] = {}
+        ko_counts: Counter[str] = Counter()
+        pat_non_regex: list[str] = []
+        for ctx in root.findall("context"):
+            name = ctx.findtext("name")
+            for msg in ctx.findall("message"):
+                src = msg.findtext("source") or ""
+                tr = msg.findtext("translation") or ""
+                if name == "LeafletKorean":
+                    ko_counts[src] += 1
+                    ko_msgs[src] = tr
+                elif name == "LeafletPattern" and not (src.startswith("^") and src.endswith("$")):
+                    pat_non_regex.append(src)
+
+        self.assertEqual(pat_non_regex, [], f"Misplaced non-regex entries in LeafletPattern: {pat_non_regex[:5]}")
+        dups = [k for k, v in ko_counts.items() if v > 1]
+        self.assertEqual(dups, [], f"Duplicate LeafletKorean entries: {dups[:5]}")
+
+        for key in (
+            "주석 추가",
+            "여기에 메모 추가...",
+            "하이라이트 + 메모 추가...",
+            "자유 필기 (잉크)",
+            "사각형 주석",
+            "화살표 주석",
+            "리본 메뉴",
+            "파일 열기",
+            "두 쪽 보기",
+            "메모 추가...",
+            "사각형",
+            "화살표 / 선",
+            "자유 필기",
+            "종료",
+        ):
+            self.assertIn(key, ko_msgs, f"Missing LeafletKorean translation for {key!r}")
+            self.assertTrue(ko_msgs[key].strip(), f"Empty translation for {key!r}")
+            self.assertNotEqual(ko_msgs[key], key, f"Untranslated entry for {key!r}")
+
+        # Verify Annotation Manager creation UI & Freehand Ink cursor/banner wiring.
+        ad_h = (ROOT / "native" / "qt_shell" / "src" / "annotation_dialog.h").read_text(encoding="utf-8")
+        rt_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        for sym in ("addBtn_", "addNoteInteractive", "startDrawFromManager", "onStartDraw", "currentPage"):
+            self.assertIn(sym, ad_h)
+        self.assertIn("cb.onStartDraw =", rt_cpp)
+        self.assertIn("cb.currentPage =", rt_cpp)
+        self.assertIn("Dx12Canvas::EditOverlayMode::DrawAnnotInk", rt_cpp)
+        self.assertIn("updateDefaultCursor()", canvas_cpp)
 
 
 if __name__ == "__main__":

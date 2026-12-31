@@ -34,6 +34,7 @@ public:
         ClickText,
         AddText,
         DragCrop,
+        DragRedact,
         PlaceStamp,
         ArrangeObjects,
         DrawAnnotRect,
@@ -201,16 +202,23 @@ signals:
     void editDoubleClickTextRequested(int pageIndex, const QPointF& pagePt);
     void editAddTextRequested(int pageIndex, const QPointF& pagePt);
     void editCropRectSelected(int pageIndex, const QRectF& normFractions);
+    void editRedactRectSelected(int pageIndex, const QRectF& pageRect);
     void editOverlayModeChanged(EditOverlayMode mode);
     void formWidgetClicked(const PdfFormWidget& widget, const QRect& globalRect);
     void stampRectSelected(int pageIndex, const QRectF& pageRect);
     void objectSelected(int pageIndex, const CanvasEditorObject& obj);
     void objectGeometryCommitted(int pageIndex, const QString& id, const QRectF& newRect);
     void objectDeleteRequested(int pageIndex, const QString& id);
+    void objectReplaceImageRequested(int pageIndex, const QString& id);
     void annotRectDrawn(int pageIndex, const QRectF& pageRect);
     void annotArrowDrawn(int pageIndex, const QPointF& startPt, const QPointF& endPt);
     void annotInkDrawn(int pageIndex, const QVector<QPointF>& strokePts);
     void highlightSelectionRequested();
+    void highlightWithNoteRequested();
+    void underlineSelectionRequested();
+    void strikeoutSelectionRequested();
+    void quickNoteAtRequested(int pageIndex, const QPointF& pagePt);
+    void annotDrawModeRequested(EditOverlayMode mode);
     void addBookmarkRequested();
     void noteAnnotClicked(const PdfAnnot& annot);
     void annotEditRequested(const PdfAnnot& annot);
@@ -311,6 +319,7 @@ private:
     bool linkAtViewportPos(const QPointF& vpPos, int& outPage, PdfLink& outLink, bool syncFallback = false) const;
     const QVector<PdfAnnot>& annotsForPage(int pageIndex, bool syncFallback = false) const;
     bool annotAtViewportPos(const QPointF& vpPos, int& outPage, PdfAnnot& outAnnot, bool syncFallback = false) const;
+    void updateDefaultCursor();
     void updateSelectionTo(const QPointF& vpPos, bool force);
 
     QSizeF displayPageSize(int pageIndex) const;
@@ -375,6 +384,10 @@ private:
     int cropDragPage_ = -1;
     QPointF cropStartPagePt_;
     QPointF cropCurrentPagePt_;
+    bool redactDragging_ = false;
+    int redactDragPage_ = -1;
+    QPointF redactStartPagePt_;
+    QPointF redactCurrentPagePt_;
 
     bool annotDrawing_ = false;
     int annotDrawPage_ = -1;

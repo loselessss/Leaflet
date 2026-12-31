@@ -542,6 +542,7 @@ struct EditorWindow::Impl {
     QAction* clickTextAct = nullptr;
     QAction* addTextAct = nullptr;
     QAction* dragCropAct = nullptr;
+    QAction* dragRedactAct = nullptr;
     QAction* arrangeObjAct = nullptr;
     QAction* addRectObjAct = nullptr;
     QAction* addImgObjAct = nullptr;
@@ -556,6 +557,7 @@ struct EditorWindow::Impl {
     QPushButton* objStrokeColorBtn = nullptr;
     QCheckBox* objFillCheck = nullptr;
     QPushButton* objFillColorBtn = nullptr;
+    QPushButton* objReplaceImgBtn = nullptr;
     QPushButton* objDeleteBtn = nullptr;
     Dx12Canvas::CanvasEditorObject selectedObj;
     bool updatingObjSpins = false;
@@ -691,6 +693,7 @@ struct EditorWindow::Impl {
         if (clickTextAct) clickTextAct->setChecked(mode == Dx12Canvas::EditOverlayMode::ClickText);
         if (addTextAct) addTextAct->setChecked(mode == Dx12Canvas::EditOverlayMode::AddText);
         if (dragCropAct) dragCropAct->setChecked(mode == Dx12Canvas::EditOverlayMode::DragCrop);
+        if (dragRedactAct) dragRedactAct->setChecked(mode == Dx12Canvas::EditOverlayMode::DragRedact);
         if (arrangeObjAct) arrangeObjAct->setChecked(mode == Dx12Canvas::EditOverlayMode::ArrangeObjects);
         if (stampAct) stampAct->setChecked(mode == Dx12Canvas::EditOverlayMode::PlaceStamp);
         if (objectPanel) objectPanel->setVisible(mode == Dx12Canvas::EditOverlayMode::ArrangeObjects);
@@ -710,6 +713,9 @@ struct EditorWindow::Impl {
             modeBanner->setVisible(true);
         } else if (mode == Dx12Canvas::EditOverlayMode::DragCrop) {
             modeBannerLabel->setText(trKo("드래그 자르기 모드 · 남길 영역을 마우스로 드래그하세요 (ESC로 해제)"));
+            modeBanner->setVisible(true);
+        } else if (mode == Dx12Canvas::EditOverlayMode::DragRedact) {
+            modeBannerLabel->setText(trKo("영구 먹칠 (리댁션) 모드 · 가릴 영역을 드래그하면 텍스트와 픽셀이 영구 삭제됩니다 (실행 취소 가능 · ESC로 해제)"));
             modeBanner->setVisible(true);
         } else if (mode == Dx12Canvas::EditOverlayMode::ArrangeObjects) {
             modeBannerLabel->setText(trKo("개체 배치 모드 · 이미지·사각형을 드래그해 이동/크기 조절하세요 (Ctrl: 안내선만 · Shift: 축 고정 · Delete: 삭제)"));
@@ -1214,8 +1220,59 @@ struct EditorWindow::Impl {
             objFillColorBtn->setEnabled(isRect && obj.hasFill);
             updateColorSwatchButton(objFillColorBtn, obj.fillColor);
         }
+        const bool isImg = hasSel && obj.kind == QLatin1String("image");
+        if (objReplaceImgBtn) {
+            objReplaceImgBtn->setVisible(isImg);
+            objReplaceImgBtn->setEnabled(isImg);
+        }
         if (objDeleteBtn) objDeleteBtn->setEnabled(hasSel);
         updatingObjSpins = false;
+    }
+
+    void replaceSelectedImageObject(int page, const QString& id) {
+        if (id.isEmpty() || busy) return;
+        const QString fp = QFileDialog::getOpenFileName(
+            self, trKo("교체할 이미지 선택"), QString(),
+            trKo("이미지 파일 (*.png *.jpg *.jpeg *.bmp *.webp);;모든 파일 (*.*)"));
+        if (fp.isEmpty()) return;
+        QImage img(fp);
+        if (img.isNull()) {
+            warn(trKo("이미지를 열 수 없습니다."));
+            return;
+        }
+        QByteArray pngBytes;
+        QBuffer buf(&pngBytes);
+        buf.open(QIODevice::WriteOnly);
+        img.save(&buf, "PNG");
+
+        QRectF targetRect = selectedObj.rect;
+        if (selectedObj.id == id && objAspectCheck && objAspectCheck->isChecked() &&
+            selectedObj.rect.isValid() && selectedObj.rect.width() >= 1.0 && selectedObj.rect.height() >= 1.0) {
+            const double newAspect = static_cast<double>(img.width()) / std::max(1, img.height());
+            const double boxW = selectedObj.rect.width();
+            const double boxH = selectedObj.rect.height();
+            double nw = boxW;
+            double nh = nw / std::max(0.05, newAspect);
+            if (nh > boxH) {
+                nh = boxH;
+                nw = nh * newAspect;
+            }
+            const QPointF c = selectedObj.rect.center();
+            targetRect = QRectF(c.x() - nw * 0.5, c.y() - nh * 0.5, nw, nh);
+        }
+
+        QJsonObject op{
+            {QStringLiteral("action"), QStringLiteral("replace_image_object")},
+            {QStringLiteral("page"), page},
+            {QStringLiteral("id"), id},
+            {QStringLiteral("image_base64"), QString::fromLatin1(pngBytes.toBase64())},
+        };
+        if (targetRect.isValid() && targetRect.width() >= 1.0 && targetRect.height() >= 1.0) {
+            op.insert(QStringLiteral("rect"), QJsonArray{
+                targetRect.left(), targetRect.top(), targetRect.right(), targetRect.bottom()});
+        }
+        applySingleOp(op, -1);
+        refreshEditorObjects();
     }
 
     void refreshEditorObjects() {
@@ -2052,6 +2109,9 @@ struct EditorWindow::Impl {
         styleForm->addRow(trKo("채우기 색상"), objFillColorBtn);
         auto* btnAddRect = new QPushButton(fluentIcon(QStringLiteral("rectangle")), trKo("사각형 추가"), objectPanel);
         auto* btnAddImg = new QPushButton(fluentIcon(QStringLiteral("image")), trKo("이미지 배치…"), objectPanel);
+        objReplaceImgBtn = new QPushButton(fluentIcon(QStringLiteral("image_replace")), trKo("이미지 교체…"), objectPanel);
+        objReplaceImgBtn->setVisible(false);
+        objReplaceImgBtn->setEnabled(false);
         objDeleteBtn = new QPushButton(fluentIcon(QStringLiteral("delete")), trKo("선택 개체 삭제"), objectPanel);
         objDeleteBtn->setEnabled(false);
         QObject::connect(btnAddRect, &QPushButton::clicked, self, [this]() {
@@ -2059,6 +2119,10 @@ struct EditorWindow::Impl {
         });
         QObject::connect(btnAddImg, &QPushButton::clicked, self, [this]() {
             if (addImgObjAct) addImgObjAct->trigger();
+        });
+        QObject::connect(objReplaceImgBtn, &QPushButton::clicked, self, [this]() {
+            if (selectedObj.id.isEmpty() || selectedObj.kind != QLatin1String("image")) return;
+            replaceSelectedImageObject(reader->canvas()->currentPage(), selectedObj.id);
         });
         QObject::connect(objDeleteBtn, &QPushButton::clicked, self, [this]() {
             if (selectedObj.id.isEmpty()) return;
@@ -2079,6 +2143,7 @@ struct EditorWindow::Impl {
         opLayout->addSpacing(6);
         opLayout->addWidget(btnAddRect);
         opLayout->addWidget(btnAddImg);
+        opLayout->addWidget(objReplaceImgBtn);
         opLayout->addWidget(objDeleteBtn);
         opLayout->addStretch(1);
         workspaceRow->addWidget(objectPanel);
@@ -2196,6 +2261,14 @@ struct EditorWindow::Impl {
         QObject::connect(dragCropAct, &QAction::triggered, self, [this](bool on) {
             reader->canvas()->setEditOverlayMode(
                 on ? Dx12Canvas::EditOverlayMode::DragCrop : Dx12Canvas::EditOverlayMode::None);
+        });
+
+        dragRedactAct = new QAction(fluentIcon(QStringLiteral("redact")), trKo("영구 먹칠 (리댁션)"), self);
+        dragRedactAct->setCheckable(true);
+        dragRedactAct->setToolTip(trKo("드래그한 영역의 텍스트·이미지 픽셀을 영구 삭제하고 검게 가립니다"));
+        QObject::connect(dragRedactAct, &QAction::triggered, self, [this](bool on) {
+            reader->canvas()->setEditOverlayMode(
+                on ? Dx12Canvas::EditOverlayMode::DragRedact : Dx12Canvas::EditOverlayMode::None);
         });
 
         arrangeObjAct = new QAction(fluentIcon(QStringLiteral("object_select")), trKo("개체 배치"), self);
@@ -2413,6 +2486,7 @@ struct EditorWindow::Impl {
         editMenu->addAction(clickTextAct);
         editMenu->addAction(addTextAct);
         editMenu->addAction(dragCropAct);
+        editMenu->addAction(dragRedactAct);
         editMenu->addAction(arrangeObjAct);
         editMenu->addAction(addRectObjAct);
         editMenu->addAction(addImgObjAct);
@@ -2496,6 +2570,7 @@ struct EditorWindow::Impl {
         commandBar->addAction(clickTextAct);
         commandBar->addAction(addTextAct);
         commandBar->addAction(dragCropAct);
+        commandBar->addAction(dragRedactAct);
         commandBar->addAction(arrangeObjAct);
         commandBar->addAction(stampAct);
         commandBar->addSeparator();
@@ -2650,6 +2725,21 @@ struct EditorWindow::Impl {
                              }, page);
                              selectedObj = {};
                              syncObjectPanel({});
+                         });
+        QObject::connect(reader->canvas(), &Dx12Canvas::objectReplaceImageRequested, self,
+                         [this](int page, const QString& id) {
+                             replaceSelectedImageObject(page, id);
+                         });
+        QObject::connect(reader->canvas(), &Dx12Canvas::editRedactRectSelected, self,
+                         [this](int page, const QRectF& rect) {
+                             applySingleOp(QJsonObject{
+                                 {QStringLiteral("action"), QStringLiteral("redact_rect")},
+                                 {QStringLiteral("page"), page},
+                                 {QStringLiteral("rect"), QJsonArray{
+                                     rect.left(), rect.top(), rect.right(), rect.bottom()}},
+                             }, -1);
+                             self->statusBar()->showMessage(
+                                 trKo("영구 먹칠이 적용되었습니다. 저장(Ctrl+S) 전까지 Ctrl+Z로 취소할 수 있습니다."), 4000);
                          });
         QObject::connect(reader->canvas(), &Dx12Canvas::editCropRectSelected, self,
                          [this](int page, const QRectF& norm) {

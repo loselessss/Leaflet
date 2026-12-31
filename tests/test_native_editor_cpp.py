@@ -1569,3 +1569,261 @@ class NativeEditorCppTests(unittest.TestCase):
         _, info_ro = run_editor(dict(tool="inspect_pdfa", source=str(ro_pdf)))
         self.assertIn("edit_restriction", info_ro, info_ro)
         self.assertTrue(bool(info_ro["edit_restriction"]), info_ro)
+
+    def test_replace_image_object_placed_and_existing_pdf_image(self):
+        import base64
+        import io
+        from PIL import Image
+
+        def png_b64(rgb):
+            buf = io.BytesIO()
+            Image.new("RGB", (32, 32), rgb).save(buf, format="PNG")
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+
+        def mean_rgb_at(pdf_path, rect):
+            with pymupdf.open(pdf_path) as d:
+                clip = pymupdf.Rect(*rect)
+                pix = d[0].get_pixmap(clip=clip, dpi=72, alpha=False)
+                raw = pix.samples
+                n = len(raw) // 3
+                return (
+                    sum(raw[i] for i in range(0, len(raw), 3)) / n,
+                    sum(raw[i + 1] for i in range(0, len(raw), 3)) / n,
+                    sum(raw[i + 2] for i in range(0, len(raw), 3)) / n,
+                )
+
+        src = self.root / "replace_img_src.pdf"
+        out_replaced = self.root / "replace_img_out.pdf"
+        out_resized = self.root / "replace_img_resized.pdf"
+        out_undo = self.root / "replace_img_undo.pdf"
+        red_bytes = base64.b64decode(png_b64((230, 30, 30)))
+        with pymupdf.open() as doc:
+            p = doc.new_page(width=400, height=500)
+            p.insert_image(pymupdf.Rect(40, 40, 140, 140), stream=red_bytes)
+            doc.save(src)
+
+        _, insp0 = run_editor(dict(tool="inspect_objects", source=str(src), page=0))
+        existing_imgs = [o for o in insp0.get("objects", []) if o.get("existing") and o.get("kind") == "image"]
+        self.assertEqual(len(existing_imgs), 1, insp0)
+        ex_id = existing_imgs[0]["id"]
+
+        ops = [
+            # Add a placed blue image object.
+            dict(action="add_image_object", page=0, id="img-placed-1",
+                 rect=[200, 40, 300, 140], image_base64=png_b64((20, 80, 235))),
+            # Replace existing red PDF image -> green.
+            dict(action="replace_image_object", page=0, id=ex_id,
+                 image_base64=png_b64((25, 200, 50))),
+            # Replace placed blue image -> yellow.
+            dict(action="replace_image_object", page=0, id="img-placed-1",
+                 image_base64=png_b64((240, 220, 20))),
+        ]
+        run_editor(dict(source=str(src), output=str(out_replaced), operations=ops))
+
+        g_r, g_g, g_b = mean_rgb_at(out_replaced, (55, 55, 125, 125))
+        self.assertGreater(g_g, 160, (g_r, g_g, g_b))
+        self.assertLess(g_r, 80, (g_r, g_g, g_b))
+
+        y_r, y_g, y_b = mean_rgb_at(out_replaced, (215, 55, 285, 125))
+        self.assertGreater(y_r, 190, (y_r, y_g, y_b))
+        self.assertGreater(y_g, 170, (y_r, y_g, y_b))
+        self.assertLess(y_b, 80, (y_r, y_g, y_b))
+
+        # Subsequent inspect_objects & 8-handle move_object resize on replaced existing image.
+        _, insp1 = run_editor(dict(tool="inspect_objects", source=str(out_replaced), page=0))
+        ex_after = [o for o in insp1.get("objects", []) if o.get("id") == ex_id]
+        self.assertEqual(len(ex_after), 1, insp1)
+        run_editor(dict(
+            source=str(out_replaced),
+            output=str(out_resized),
+            operations=[dict(action="move_object", page=0, id=ex_id, rect=[40, 40, 180, 180])],
+        ))
+        rs_r, rs_g, rs_b = mean_rgb_at(out_resized, (150, 150, 170, 170))
+        self.assertGreater(rs_g, 160, (rs_r, rs_g, rs_b))
+        self.assertLess(rs_r, 80, (rs_r, rs_g, rs_b))
+
+        # Undo replay (prefix without replace ops) restores original red pixels.
+        run_editor(dict(source=str(src), output=str(out_undo), operations=ops[:1]))
+        orig_r, orig_g, orig_b = mean_rgb_at(out_undo, (55, 55, 125, 125))
+        self.assertGreater(orig_r, 180, (orig_r, orig_g, orig_b))
+        self.assertLess(orig_g, 80, (orig_r, orig_g, orig_b))
+
+    def test_permanent_redaction_removes_text_and_image_pixels(self):
+        import io
+        from PIL import Image
+
+        src = self.root / "redact_src.pdf"
+        out = self.root / "redact_out.pdf"
+        blue_buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (20, 90, 240)).save(blue_buf, format="PNG")
+        with pymupdf.open() as doc:
+            p = doc.new_page(width=420, height=520)
+            p.insert_text((40, 80), "SECRET-12345", fontsize=16)
+            # Korean text using built-in MuPDF CJK font.
+            p.insert_text((40, 110), "주민번호", fontname="korea", fontsize=16)
+            p.insert_text((40, 220), "KEEP-ME-VISIBLE", fontsize=14)
+            p.insert_image(pymupdf.Rect(40, 260, 200, 380), stream=blue_buf.getvalue())
+            doc.save(src)
+
+        orig_bytes = src.read_bytes()
+        run_editor(dict(
+            source=str(src),
+            output=str(out),
+            operations=[
+                dict(action="redact_rect", page=0, rect=[30, 58, 220, 130]),
+                dict(action="redact_rect", page=0, rect=[60, 280, 140, 350]),
+            ],
+        ))
+        # Original file must remain untouched (atomic separate output).
+        self.assertEqual(src.read_bytes(), orig_bytes)
+
+        with pymupdf.open(out) as doc:
+            txt = doc[0].get_text()
+            self.assertNotIn("SECRET-12345", txt, txt)
+            self.assertNotIn("주민번호", txt, txt)
+            self.assertEqual(doc[0].search_for("SECRET-12345"), [])
+            self.assertEqual(doc[0].search_for("주민번호"), [])
+            self.assertIn("KEEP-ME-VISIBLE", txt, txt)
+
+            # Pixels inside redacted box are black.
+            pix_in = doc[0].get_pixmap(clip=pymupdf.Rect(75, 295, 125, 335), dpi=72, alpha=False)
+            raw_in = pix_in.samples
+            n_in = len(raw_in) // 3
+            mean_in = sum(raw_in[i] + raw_in[i + 1] + raw_in[i + 2] for i in range(0, len(raw_in), 3)) / (3 * n_in)
+            self.assertLess(mean_in, 15.0, f"Redacted region not black: {mean_in}")
+
+            # Unredacted portion of the blue image outside the redaction box stays blue.
+            # (64x64 image keeps 1:1 aspect ratio inside [40,260,200,380], occupying x=[60,180].)
+            pix_out = doc[0].get_pixmap(clip=pymupdf.Rect(150, 295, 175, 335), dpi=72, alpha=False)
+            raw_out = pix_out.samples
+            n_out = len(raw_out) // 3
+            mean_b = sum(raw_out[i + 2] for i in range(0, len(raw_out), 3)) / n_out
+            mean_r = sum(raw_out[i] for i in range(0, len(raw_out), 3)) / n_out
+            self.assertGreater(mean_b, 180.0, (mean_r, mean_b))
+            self.assertLess(mean_r, 80.0, (mean_r, mean_b))
+
+    def test_markup_annotations_accept_one_step_contents(self):
+        src = self.root / "markup_note_src.pdf"
+        out = self.root / "markup_note_out.pdf"
+        with pymupdf.open() as doc:
+            p = doc.new_page(width=400, height=500)
+            p.insert_text((40, 80), "HighlightMe", fontsize=14)
+            p.insert_text((40, 120), "UnderlineMe", fontsize=14)
+            p.insert_text((40, 160), "StrikeoutMe", fontsize=14)
+            doc.save(src)
+
+        run_editor(dict(
+            source=str(src),
+            output=str(out),
+            operations=[
+                dict(action="highlight", page=0, rects=[[40, 65, 140, 85]], contents="하이라이트 메모"),
+                dict(action="underline", page=0, rects=[[40, 105, 140, 125]], contents="밑줄 메모"),
+                dict(action="strikeout", page=0, rects=[[40, 145, 140, 165]], contents="취소선 메모"),
+            ],
+        ))
+        with pymupdf.open(out) as doc:
+            contents = {a.type[1]: a.info.get("content", "") for a in doc[0].annots()}
+            self.assertEqual(len(contents), 3)
+            self.assertEqual(contents.get("Highlight"), "하이라이트 메모")
+            self.assertEqual(contents.get("Underline"), "밑줄 메모")
+            self.assertEqual(contents.get("StrikeOut"), "취소선 메모")
+
+    def test_shape_and_ink_annots_exposed_rendered_and_editable(self):
+        import ctypes
+        import os
+
+        bridge_dll = Path(__file__).resolve().parents[1] / "native" / "bin" / "leaflet_mupdf_path.dll"
+        if not bridge_dll.is_file():
+            self.skipTest("leaflet_mupdf_path.dll not built")
+
+        src = self.root / "ink_src.pdf"
+        out = self.root / "ink_out.pdf"
+        out_edited = self.root / "ink_edited.pdf"
+        out_deleted = self.root / "ink_deleted.pdf"
+        with pymupdf.open() as doc:
+            p = doc.new_page(width=400, height=400)
+            p.insert_text((40, 40), "Ink Test", fontsize=12)
+            doc.save(src)
+
+        run_editor(dict(
+            source=str(src),
+            output=str(out),
+            preserve_xrefs=True,
+            operations=[
+                dict(action="annot_ink", page=0, strokes=[[[60, 100], [120, 150], [200, 120], [260, 220]]], contents="초기 필기"),
+                dict(action="annot_rect", page=0, rect=[60, 250, 180, 320], contents="사각형 설명"),
+                dict(action="annot_arrow", page=0, x0=220, y0=260, x1=340, y1=330, contents="화살표 설명"),
+            ],
+        ))
+
+        mupdf_dir = str(Path(pymupdf.__file__).parent)
+        os.add_dll_directory(mupdf_dir)
+        lib = ctypes.WinDLL(str(bridge_dll))
+        lib.leaflet_pdf_page_annots.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+        lib.leaflet_pdf_page_annots.restype = ctypes.c_int
+        lib.leaflet_pdf_render_bgra.argtypes = [
+            ctypes.c_char_p, ctypes.c_int, ctypes.c_float, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_void_p),
+        ]
+        lib.leaflet_pdf_render_bgra.restype = ctypes.c_int
+        lib.leaflet_pdf_free.argtypes = [ctypes.c_void_p]
+
+        ptr = ctypes.c_void_p()
+        self.assertEqual(lib.leaflet_pdf_page_annots(str(out).encode("utf-8"), 0, ctypes.byref(ptr)), 1)
+        try:
+            annots = json.loads(ctypes.string_at(ptr.value).decode("utf-8"))
+        finally:
+            if ptr.value:
+                lib.leaflet_pdf_free(ptr)
+
+        by_type = {a["type"]: a for a in annots}
+        self.assertEqual(set(by_type.keys()), {"ink", "square", "line"}, annots)
+        self.assertEqual(by_type["ink"]["contents"], "초기 필기")
+        self.assertEqual(by_type["square"]["contents"], "사각형 설명")
+        self.assertEqual(by_type["line"]["contents"], "화살표 설명")
+
+        # Verify non-white pixels rendered inside the ink region via DLL BGRA renderer.
+        w, h, stride = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        buf = ctypes.c_void_p()
+        self.assertEqual(
+            lib.leaflet_pdf_render_bgra(
+                str(out).encode("utf-8"), 0, ctypes.c_float(1.0), 1024,
+                ctypes.byref(w), ctypes.byref(h), ctypes.byref(stride), ctypes.byref(buf),
+            ),
+            1,
+        )
+        try:
+            raw = ctypes.string_at(buf.value, stride.value * h.value)
+        finally:
+            if buf.value:
+                lib.leaflet_pdf_free(buf)
+        nonwhite = 0
+        for y in range(90, 230):
+            for x in range(50, 270):
+                off = y * stride.value + x * 4
+                if raw[off] < 245 or raw[off + 1] < 245 or raw[off + 2] < 245:
+                    nonwhite += 1
+        self.assertGreater(nonwhite, 200)
+
+        # Edit ink comment and then delete ink annotation by xref.
+        ink_xref = by_type["ink"]["xref"]
+        run_editor(dict(
+            source=str(out),
+            output=str(out_edited),
+            preserve_xrefs=True,
+            operations=[dict(action="edit_note", page=0, xref=ink_xref, text="수정된 필기")],
+        ))
+        with pymupdf.open(out_edited) as doc:
+            ink = next(a for a in doc[0].annots() if a.type[1] == "Ink")
+            self.assertEqual(ink.info.get("content"), "수정된 필기")
+
+        run_editor(dict(
+            source=str(out_edited),
+            output=str(out_deleted),
+            preserve_xrefs=True,
+            operations=[dict(action="delete_annot", page=0, xref=ink_xref)],
+        ))
+        with pymupdf.open(out_deleted) as doc:
+            types = {a.type[1] for a in doc[0].annots()}
+            self.assertEqual(types, {"Square", "Line"})

@@ -484,10 +484,25 @@ bool handleNativeFramelessEvent(
     if (!window || !message || !result || eventType != "windows_generic_MSG") {
         return false;
     }
+    MSG* msg = static_cast<MSG*>(message);
+    if (msg->message == WM_NCCALCSIZE) {
+        if (msg->wParam == TRUE && msg->lParam != 0) {
+            auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(msg->lParam);
+            if (IsZoomed(msg->hwnd) && !window->isFullScreen()) {
+                HMONITOR monitor = MonitorFromWindow(msg->hwnd, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO mi{};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(monitor, &mi)) {
+                    params->rgrc[0] = mi.rcWork;
+                }
+            }
+        }
+        *result = 0;
+        return true;
+    }
     if (window->isFullScreen()) {
         return false;
     }
-    MSG* msg = static_cast<MSG*>(message);
     if (msg->message == WM_NCHITTEST && !window->isMaximized()) {
         RECT rect{};
         if (!GetWindowRect(msg->hwnd, &rect)) {
@@ -537,4 +552,19 @@ void applyWindows11RoundedCorners(QWidget* window) {
     if (!hwnd) return;
     const DWORD pref = 2; // DWMWCP_ROUND
     DwmSetWindowAttribute(hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &pref, sizeof(pref));
+}
+
+void enableWindowsAeroSnapFrame(QWidget* window) {
+    if (!window || window->isFullScreen() || (window->windowFlags() & Qt::Tool)) return;
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    if (!hwnd) return;
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    const LONG_PTR want = WS_THICKFRAME | WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX;
+    if ((style & want) != want) {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style | want);
+        const MARGINS margins{0, 0, 0, 1};
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
 }
