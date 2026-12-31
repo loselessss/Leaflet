@@ -255,13 +255,15 @@ LayoutSpec layoutSpecFor(const char* filename) {
     return spec;
 }
 
-void applyReflowLayout(fz_document* doc, const LayoutSpec& spec) {
+void applyReflowLayout(fz_document* doc, const LayoutSpec& spec, bool applyStyle = true) {
     if (!doc || !mupdf::ll_fz_is_document_reflowable(doc)) return;
     const float w = std::clamp(std::isfinite(spec.width) ? spec.width : 520.0f, 160.0f, 2000.0f);
     const float h = std::clamp(std::isfinite(spec.height) ? spec.height : 740.0f, 160.0f, 2400.0f);
     const float em = std::clamp(std::isfinite(spec.fontSize) ? spec.fontSize : 13.0f, 6.0f, 48.0f);
     std::lock_guard<std::mutex> lock(gLayoutApplyMu);
-    mupdf::ll_fz_style_document(doc, 1, spec.userCss.empty() ? nullptr : spec.userCss.c_str());
+    if (applyStyle) {
+        mupdf::ll_fz_style_document(doc, 1, spec.userCss.empty() ? nullptr : spec.userCss.c_str());
+    }
     mupdf::ll_fz_layout_document(doc, w, h, em);
 }
 
@@ -361,8 +363,11 @@ DocLease openAndAuthDoc(const char* filename, bool* outNeedsPassword = nullptr) 
         if (lease.cached->spec.width != spec.width ||
             lease.cached->spec.height != spec.height ||
             lease.cached->spec.fontSize != spec.fontSize ||
-            lease.cached->spec.cssHash != spec.cssHash) {
-            applyReflowLayout(lease.cached->doc.get(), spec);
+            lease.cached->spec.cssHash != spec.cssHash ||
+            lease.cached->spec.userCss != spec.userCss) {
+            const bool cssChanged = (lease.cached->spec.cssHash != spec.cssHash ||
+                                     lease.cached->spec.userCss != spec.userCss);
+            applyReflowLayout(lease.cached->doc.get(), spec, cssChanged);
             lease.cached->spec = spec;
         }
         if (outNeedsPassword) *outNeedsPassword = false;
@@ -1977,8 +1982,6 @@ extern "C" __declspec(dllexport) int leaflet_pdf_relayout(
         if (!doc || !mupdf::ll_fz_is_document_reflowable(doc.get())) return 0;
         const int oldCount = mupdf::ll_fz_count_pages(doc.get());
         const int clampedPage = (oldCount > 0) ? std::clamp(current_page, 0, oldCount - 1) : 0;
-        const fz_location oldLoc = mupdf::ll_fz_location_from_page_number(doc.get(), clampedPage);
-        const fz_bookmark mark = mupdf::ll_fz_make_bookmark(doc.get(), oldLoc);
 
         LayoutSpec nextSpec;
         nextSpec.width = std::clamp(std::isfinite(new_w) ? new_w : 520.0f, 160.0f, 2000.0f);
@@ -1987,7 +1990,23 @@ extern "C" __declspec(dllexport) int leaflet_pdf_relayout(
         nextSpec.userCss = new_user_css ? std::string(new_user_css) : std::string();
         nextSpec.cssHash = fnv1aHash(nextSpec.userCss);
 
-        applyReflowLayout(doc.get(), nextSpec);
+        const LayoutSpec prevSpec = doc.cached ? doc.cached->spec : layoutSpecFor(filename);
+        const bool cssChanged = (prevSpec.cssHash != nextSpec.cssHash || prevSpec.userCss != nextSpec.userCss);
+
+        const fz_location oldLoc = mupdf::ll_fz_location_from_page_number(doc.get(), clampedPage);
+        const int oldChapterPages = (oldLoc.chapter >= 0)
+            ? mupdf::ll_fz_count_chapter_pages(doc.get(), oldLoc.chapter)
+            : 0;
+        // fz_style_document rebuilds the HTML box DOM and invalidates fz_bookmark pointers,
+        // so only carry a bookmark across pure layout-only changes (same CSS).
+        fz_bookmark mark = 0;
+        bool hasMark = false;
+        if (!cssChanged) {
+            mark = mupdf::ll_fz_make_bookmark(doc.get(), oldLoc);
+            hasMark = true;
+        }
+
+        applyReflowLayout(doc.get(), nextSpec, cssChanged);
         {
             std::lock_guard<std::mutex> lock(gLayoutMu);
             gLayouts[normalizeKey(filename)] = nextSpec;
@@ -1999,8 +2018,30 @@ extern "C" __declspec(dllexport) int leaflet_pdf_relayout(
         const int newCount = mupdf::ll_fz_count_pages(doc.get());
         *out_page_count = newCount;
         if (out_new_page && newCount > 0) {
-            const fz_location newLoc = mupdf::ll_fz_lookup_bookmark(doc.get(), mark);
-            const int resolved = mupdf::ll_fz_page_number_from_location(doc.get(), newLoc);
+            int resolved = 0;
+            if (!cssChanged && hasMark) {
+                const fz_location newLoc = mupdf::ll_fz_lookup_bookmark(doc.get(), mark);
+                resolved = mupdf::ll_fz_page_number_from_location(doc.get(), newLoc);
+            }
+            if (cssChanged || !hasMark || (resolved == 0 && clampedPage > 0)) {
+                const int newChapters = mupdf::ll_fz_count_chapters(doc.get());
+                if (oldLoc.chapter >= 0 && oldLoc.chapter < newChapters && oldChapterPages > 0) {
+                    const int newChapterPages = mupdf::ll_fz_count_chapter_pages(doc.get(), oldLoc.chapter);
+                    if (newChapterPages > 0) {
+                        const double ratio = double(oldLoc.page) / double(oldChapterPages);
+                        const int targetInChapter = std::clamp(
+                            int(std::lround(ratio * double(newChapterPages))),
+                            0,
+                            newChapterPages - 1);
+                        const fz_location chLoc{oldLoc.chapter, targetInChapter};
+                        resolved = mupdf::ll_fz_page_number_from_location(doc.get(), chLoc);
+                    }
+                }
+                if (resolved == 0 && clampedPage > 0 && oldCount > 1) {
+                    const double docRatio = double(clampedPage) / double(oldCount);
+                    resolved = int(std::lround(docRatio * double(newCount)));
+                }
+            }
             *out_new_page = std::clamp(resolved, 0, newCount - 1);
         }
         const int limit = (out_sizes_xy && max_pages > 0) ? (std::min)(newCount, max_pages) : 0;

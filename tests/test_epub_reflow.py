@@ -323,6 +323,14 @@ class EpubReflowBridgeTests(unittest.TestCase):
                     ctypes.byref(new_pg), ctypes.byref(new_count), sizes, 512), 1)
                 self.assertGreater(new_count.value, count.value)
                 self.assertGreaterEqual(new_pg.value, 10)
+                # Second relayout with identical CSS exercises the fz_bookmark layout-only path
+                same_css_pg = ctypes.c_int()
+                same_css_count = ctypes.c_int()
+                self.assertEqual(self.lib.leaflet_pdf_relayout(
+                    pb, new_pg.value, 420.0, 620.0, 14.0, b"@page { margin: 36pt; }",
+                    ctypes.byref(same_css_pg), ctypes.byref(same_css_count), sizes, 512), 1)
+                self.assertGreater(same_css_count.value, 0)
+                self.assertGreaterEqual(same_css_pg.value, 10)
             finally:
                 self.lib.leaflet_pdf_evict_doc(pb)
 
