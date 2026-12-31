@@ -1929,21 +1929,30 @@ bool ReaderTab::reloadEditedPdf(const QString& pdfPath, int editedPage, QString*
     cancelInMemorySearchOcr();
     inMemoryOcrByPage_.clear();
     renderPdfPath_ = pdfPath;
-    canvas_->setDocument(renderPdfPath_, info);
+    if (samePageCount && canvas_->hasDocument()) {
+        canvas_->updateDocumentInPlace(renderPdfPath_, info, editedPage);
+    } else {
+        canvas_->setDocument(renderPdfPath_, info);
+    }
     if (secondaryCanvas_ && splitMode_ != SplitMode::None) {
-        const ReadingPosition secPos{
-            secondaryCanvas_->currentPage(),
-            secondaryCanvas_->zoom(),
-            secondaryCanvas_->scrollX(),
-            secondaryCanvas_->scrollY(),
-            secondaryCanvas_->isTwoPageMode(),
-            secondaryCanvas_->viewRotation(),
-            true,
-        };
-        secondaryCanvas_->setDocument(renderPdfPath_, info);
-        secondaryCanvas_->applyViewState(
-            std::clamp(secPos.page, 0, std::max(0, info.pageCount - 1)),
-            secPos.zoom, secPos.scrollX, secPos.scrollY, secPos.twoPage, secPos.rotation);
+        if (samePageCount && secondaryCanvas_->hasDocument() &&
+            secondaryCanvas_->pageCount() == info.pageCount) {
+            secondaryCanvas_->updateDocumentInPlace(renderPdfPath_, info, editedPage);
+        } else {
+            const ReadingPosition secPos{
+                secondaryCanvas_->currentPage(),
+                secondaryCanvas_->zoom(),
+                secondaryCanvas_->scrollX(),
+                secondaryCanvas_->scrollY(),
+                secondaryCanvas_->isTwoPageMode(),
+                secondaryCanvas_->viewRotation(),
+                true,
+            };
+            secondaryCanvas_->setDocument(renderPdfPath_, info);
+            secondaryCanvas_->applyViewState(
+                std::clamp(secPos.page, 0, std::max(0, info.pageCount - 1)),
+                secPos.zoom, secPos.scrollX, secPos.scrollY, secPos.twoPage, secPos.rotation);
+        }
     }
     if (samePageCount && editedPage >= 0 && editedPage < info.pageCount) {
         if (auto* item = thumbs_->item(editedPage)) {
@@ -3504,8 +3513,11 @@ bool ReaderTab::undoReaderAnnotation() {
         PdfBridge::instance().propagatePassword(displayPath_, targetPdf);
     }
     const ReadingPosition savedPos = captureViewState();
+    const int changedPage = (nextCursor >= 0 && nextCursor < annotHistory_.size())
+                                ? annotHistory_.at(nextCursor).toObject().value(QStringLiteral("page")).toInt(-1)
+                                : -1;
     QString reloadErr;
-    if (!reloadEditedPdf(targetPdf, -1, &reloadErr)) return false;
+    if (!reloadEditedPdf(targetPdf, changedPage, &reloadErr)) return false;
     applyViewState(savedPos);
     annotCursor_ = nextCursor;
     const QString prevWorking = annotWorkingPdf_;
@@ -3549,8 +3561,11 @@ bool ReaderTab::redoReaderAnnotation() {
     }
     PdfBridge::instance().propagatePassword(displayPath_, targetPdf);
     const ReadingPosition savedPos = captureViewState();
+    const int changedPage = (annotCursor_ >= 0 && annotCursor_ < annotHistory_.size())
+                                ? annotHistory_.at(annotCursor_).toObject().value(QStringLiteral("page")).toInt(-1)
+                                : -1;
     QString reloadErr;
-    if (!reloadEditedPdf(targetPdf, -1, &reloadErr)) return false;
+    if (!reloadEditedPdf(targetPdf, changedPage, &reloadErr)) return false;
     applyViewState(savedPos);
     annotCursor_ = nextCursor;
     const QString prevWorking = annotWorkingPdf_;

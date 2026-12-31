@@ -1894,6 +1894,27 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("삭제할 주석을 찾을 수 없습니다.", ko_keys)
         self.assertIn("선택한 주석(%1)을 삭제할까요?", ko_keys)
 
+    def test_in_place_single_page_refresh_avoids_full_rerender_flicker(self) -> None:
+        canvas_h = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.h").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        rt_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+
+        for sym in ("updateDocumentInPlace", "evictPageResources", "dirtyPages_"):
+            self.assertIn(sym, canvas_h)
+            self.assertIn(sym, canvas_cpp)
+
+        reload_idx = rt_cpp.index("bool ReaderTab::reloadEditedPdf(")
+        reload_body = rt_cpp[reload_idx:rt_cpp.index("bool ReaderTab::startHwpxConversion(")]
+        self.assertIn("canvas_->updateDocumentInPlace(renderPdfPath_, info, editedPage);", reload_body)
+        self.assertIn("secondaryCanvas_->updateDocumentInPlace(renderPdfPath_, info, editedPage);", reload_body)
+
+        undo_idx = rt_cpp.index("bool ReaderTab::undoReaderAnnotation()")
+        undo_body = rt_cpp[undo_idx:rt_cpp.index("bool ReaderTab::redoReaderAnnotation()")]
+        redo_idx = rt_cpp.index("bool ReaderTab::redoReaderAnnotation()")
+        redo_body = rt_cpp[redo_idx:rt_cpp.index("bool ReaderTab::saveReaderAnnotations()")]
+        self.assertIn("reloadEditedPdf(targetPdf, changedPage, &reloadErr)", undo_body)
+        self.assertIn("reloadEditedPdf(targetPdf, changedPage, &reloadErr)", redo_body)
+
 
 if __name__ == "__main__":
     unittest.main()

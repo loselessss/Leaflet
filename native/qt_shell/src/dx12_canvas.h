@@ -64,6 +64,7 @@ public:
     QPaintEngine* paintEngine() const override { return nullptr; }
 
     void setDocument(const QString& path, const PdfInfo& info);
+    void updateDocumentInPlace(const QString& path, const PdfInfo& info, int changedPage = -1);
     void clearDocument();
 
     bool hasDocument() const { return !pdfPath_.isEmpty() && !pageSizes_.isEmpty(); }
@@ -297,6 +298,7 @@ private:
     void releaseSurface();
     void releaseSurfaceResources();
     void releaseDocumentResources();
+    void evictPageResources(int pageIndex);
     void evictScenesIfNeeded(int maxKeep = 6);
     void evictBitmapsIfNeeded(int maxKeep = 6);
     void evictCpuSharpIfNeeded(int maxKeep = 4);
@@ -474,6 +476,7 @@ private:
     QSet<int> pendingCpu_;
     QSet<int> pendingCpuSharp_;
     QSet<int> pendingNight_;
+    QSet<int> dirtyPages_;
     QSet<int> gpuUnsupportedPages_;
     QHash<int, QString> gpuFallbackReasons_;
 

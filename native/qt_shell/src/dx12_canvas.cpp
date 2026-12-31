@@ -242,6 +242,140 @@ void Dx12Canvas::releaseSurfaceResources() {
     pendingCpu_.clear();
     pendingCpuSharp_.clear();
     pendingNight_.clear();
+    dirtyPages_.clear();
+}
+
+void Dx12Canvas::evictPageResources(int pageIndex) {
+    const auto& api = loadD2dApi();
+    if (sceneCache_.contains(pageIndex)) {
+        SceneEntry removed = sceneCache_.take(pageIndex);
+        if (removed.scene && api.isLoaded() && api.destroy_scene) {
+            api.destroy_scene(removed.scene);
+        }
+    }
+    if (baseSceneCache_.contains(pageIndex)) {
+        SceneEntry removed = baseSceneCache_.take(pageIndex);
+        if (removed.scene && api.isLoaded() && api.destroy_scene) {
+            api.destroy_scene(removed.scene);
+        }
+    }
+    if (overviewPage_ == pageIndex) {
+        if (surface_ && api.isLoaded() && api.retain_scene_overview) {
+            api.retain_scene_overview(surface_, nullptr);
+        }
+        overviewPage_ = -1;
+    }
+    if (bitmapCache_.contains(pageIndex)) {
+        BitmapEntry removed = bitmapCache_.take(pageIndex);
+        if (removed.bitmap && api.isLoaded() && api.destroy_bitmap) {
+            api.destroy_bitmap(removed.bitmap);
+        }
+    }
+    if (cpuSharpCache_.contains(pageIndex)) {
+        CpuSharpEntry removed = cpuSharpCache_.take(pageIndex);
+        if (removed.bitmap && api.isLoaded() && api.destroy_bitmap) {
+            api.destroy_bitmap(removed.bitmap);
+        }
+    }
+    if (nightMaskCache_.contains(pageIndex)) {
+        NightMaskEntry removed = nightMaskCache_.take(pageIndex);
+        if (removed.bitmap && api.isLoaded() && api.destroy_bitmap) {
+            api.destroy_bitmap(removed.bitmap);
+        }
+    }
+}
+
+void Dx12Canvas::updateDocumentInPlace(const QString& path, const PdfInfo& info, int changedPage) {
+    NativeProfile::Scope sample("Dx12Canvas::updateDocumentInPlace");
+    const bool epubPath = path.endsWith(QStringLiteral(".epub"), Qt::CaseInsensitive);
+    if (!hasDocument() || info.pageSizes.size() != pageSizes_.size() || epubPath != isEpub_) {
+        setDocument(path, info);
+        return;
+    }
+    if (service_) {
+        service_->cancelGeneration(generation_);
+    }
+    generation_ = nextCanvasGeneration();
+    if (genToken_) {
+        genToken_->store(generation_, std::memory_order_relaxed);
+    }
+    pendingGpu_.clear();
+    pendingCpu_.clear();
+    pendingCpuSharp_.clear();
+    pendingNight_.clear();
+
+    pdfPath_ = path;
+    pageSizes_ = info.pageSizes;
+    documentCmyk_ = info.isCmyk;
+    const auto mode = SettingsStore().displayColor();
+    isCmyk_ = mode == "cmyk" || (mode == "auto" && documentCmyk_);
+    currentPage_ = std::clamp(currentPage_, 0, std::max(0, static_cast<int>(pageSizes_.size()) - 1));
+    clampScroll();
+
+    const bool singlePage = (changedPage >= 0 && changedPage < pageSizes_.size());
+    if (singlePage) {
+        pageAnnotsCache_.remove(changedPage);
+        pendingAnnotPages_.remove(changedPage);
+        ++annotLoadGen_;
+        if (hoveredAnnotPage_ == changedPage) {
+            hoveredAnnotPage_ = -1;
+            hoveredAnnotXref_ = -1;
+            pressedAnnotValid_ = false;
+            QToolTip::hideText();
+        }
+        pageLinksCache_.remove(changedPage);
+        pendingLinkPages_.remove(changedPage);
+        ++linkLoadGen_;
+        gpuUnsupportedPages_.remove(changedPage);
+        gpuFallbackReasons_.remove(changedPage);
+    } else {
+        invalidatePageAnnotsCache();
+        pageLinksCache_.clear();
+        pendingLinkPages_.clear();
+        ++linkLoadGen_;
+        gpuUnsupportedPages_.clear();
+        gpuFallbackReasons_.clear();
+    }
+
+    QSet<int> visSet;
+    for (int vp : visiblePages()) {
+        visSet.insert(vp);
+    }
+    const double baseCpuScale = std::clamp(zoom_ * std::max(1.0, devicePixelRatioF()), 0.5, 2.0);
+    auto scheduleRefresh = [&](int pageIdx, bool foreground) {
+        dirtyPages_.insert(pageIdx);
+        if (!cpuMode_ && !isEpub_ && !gpuUnsupportedPages_.contains(pageIdx)) {
+            requestGpuPage(pageIdx, 1.0, foreground, QRectF());
+        } else {
+            requestCpuPage(pageIdx, baseCpuScale);
+        }
+    };
+
+    if (singlePage) {
+        if (visSet.contains(changedPage)) {
+            scheduleRefresh(changedPage, true);
+        } else {
+            evictPageResources(changedPage);
+            dirtyPages_.remove(changedPage);
+        }
+    } else {
+        QSet<int> cached;
+        for (auto it = sceneCache_.cbegin(); it != sceneCache_.cend(); ++it) cached.insert(it.key());
+        for (auto it = baseSceneCache_.cbegin(); it != baseSceneCache_.cend(); ++it) cached.insert(it.key());
+        for (auto it = bitmapCache_.cbegin(); it != bitmapCache_.cend(); ++it) cached.insert(it.key());
+        for (auto it = cpuSharpCache_.cbegin(); it != cpuSharpCache_.cend(); ++it) cached.insert(it.key());
+        for (auto it = nightMaskCache_.cbegin(); it != nightMaskCache_.cend(); ++it) cached.insert(it.key());
+        for (int p : cached) {
+            if (!visSet.contains(p)) {
+                evictPageResources(p);
+                dirtyPages_.remove(p);
+            }
+        }
+        for (int vp : visSet) {
+            scheduleRefresh(vp, vp == currentPage_);
+        }
+    }
+    emitScrollMetrics();
 }
 
 void Dx12Canvas::releaseDocumentResources() {
@@ -1903,6 +2037,25 @@ void Dx12Canvas::handleCpuRendered(int generation, int pageIndex, double scale, 
         BitmapEntry old = bitmapCache_.take(pageIndex);
         if (old.bitmap) api.destroy_bitmap(old.bitmap);
     }
+    if (dirtyPages_.remove(pageIndex)) {
+        if (cpuSharpCache_.contains(pageIndex)) {
+            CpuSharpEntry oldSharp = cpuSharpCache_.take(pageIndex);
+            if (oldSharp.bitmap) api.destroy_bitmap(oldSharp.bitmap);
+        }
+        if (sceneCache_.contains(pageIndex)) {
+            SceneEntry oldScene = sceneCache_.take(pageIndex);
+            if (oldScene.scene) api.destroy_scene(oldScene.scene);
+        }
+        if (baseSceneCache_.contains(pageIndex)) {
+            SceneEntry oldBase = baseSceneCache_.take(pageIndex);
+            if (oldBase.scene) api.destroy_scene(oldBase.scene);
+        }
+        if (nightMaskCache_.contains(pageIndex)) {
+            NightMaskEntry oldNight = nightMaskCache_.take(pageIndex);
+            if (oldNight.bitmap) api.destroy_bitmap(oldNight.bitmap);
+            if (documentNight_) requestNightMask(pageIndex);
+        }
+    }
     const double effScale = static_cast<double>(converted.width()) / std::max(1.0, pageSizes_[pageIndex].width());
     bitmapCache_.insert(pageIndex, BitmapEntry{bmp, scale, effScale, ++useTick_});
     evictBitmapsIfNeeded(memoryCacheLimitMb_ > 0 ? std::clamp(memoryCacheLimitMb_ / 32, 2, 64) : 6);
@@ -1978,12 +2131,15 @@ void Dx12Canvas::onSceneReady(
                                       pw, ph, &scene);
     }
     if (hr < 0 || !scene) {
-        if (sceneCache_.contains(pageIndex)) {
+        if (sceneCache_.contains(pageIndex) && !dirtyPages_.contains(pageIndex)) {
             sceneCache_[pageIndex].failedRefineScale = scale;
             if (scale > 1.0 && sceneCache_[pageIndex].compiledViewport.isValid()) {
                 update();
             }
             return;
+        }
+        if (dirtyPages_.remove(pageIndex)) {
+            evictPageResources(pageIndex);
         }
         const quint32 code = static_cast<quint32>(hr);
         QString reason;
@@ -2032,6 +2188,21 @@ void Dx12Canvas::onSceneReady(
             api.destroy_scene(old.scene);
         }
     }
+    if (dirtyPages_.remove(pageIndex)) {
+        if (bitmapCache_.contains(pageIndex)) {
+            BitmapEntry oldBmp = bitmapCache_.take(pageIndex);
+            if (oldBmp.bitmap) api.destroy_bitmap(oldBmp.bitmap);
+        }
+        if (cpuSharpCache_.contains(pageIndex)) {
+            CpuSharpEntry oldSharp = cpuSharpCache_.take(pageIndex);
+            if (oldSharp.bitmap) api.destroy_bitmap(oldSharp.bitmap);
+        }
+        if (nightMaskCache_.contains(pageIndex)) {
+            NightMaskEntry oldNight = nightMaskCache_.take(pageIndex);
+            if (oldNight.bitmap) api.destroy_bitmap(oldNight.bitmap);
+            if (documentNight_) requestNightMask(pageIndex);
+        }
+    }
     sceneCache_.insert(
         pageIndex,
         SceneEntry{scene, scale, pw, ph, ++useTick_, hasImageDownsample, viewport, 0.0});
@@ -2047,12 +2218,15 @@ void Dx12Canvas::onSceneReady(
 void Dx12Canvas::onSceneFailed(int generation, int pageIndex, double scale, const QString& reason) {
     pendingGpu_.remove(pageIndex);
     if (!isVisible() || generation != generation_) return;
-    if (sceneCache_.contains(pageIndex)) {
+    if (sceneCache_.contains(pageIndex) && !dirtyPages_.contains(pageIndex)) {
         sceneCache_[pageIndex].failedRefineScale = scale;
         if (scale > 1.0 && sceneCache_[pageIndex].compiledViewport.isValid()) {
             update();
         }
         return;
+    }
+    if (dirtyPages_.remove(pageIndex)) {
+        evictPageResources(pageIndex);
     }
     gpuUnsupportedPages_.insert(pageIndex);
     gpuFallbackReasons_.insert(pageIndex, reason);
@@ -2161,7 +2335,8 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                 }
                 void* drawScene = (cropCoversVisible || !baseScene) ? entry.scene : baseScene;
 
-                if (!inMotion_ && r.index == primary && !sharpRequested_) {
+                const bool isDirty = dirtyPages_.contains(r.index);
+                if (!isDirty && !inMotion_ && r.index == primary && !sharpRequested_) {
                     pendingSharpScene = drawScene;
                     pendingSharpTx = tx;
                 }
@@ -2191,7 +2366,9 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                 const bool canScaleUp = entry.hasImageDownsample && desiredGpuScale > 1.5 &&
                                         (entry.failedRefineScale <= 0.0 ||
                                          desiredGpuScale < entry.failedRefineScale * 0.95);
-                if (!inMotion_ && (hasCroppedViewport || canScaleUp)) {
+                if (isDirty) {
+                    requestGpuPage(r.index, 1.0, r.index == primary, QRectF());
+                } else if (!inMotion_ && (hasCroppedViewport || canScaleUp)) {
                     if (strictVisPage.width() > 0.5 && strictVisPage.height() > 0.5) {
                         const bool needCoverage = hasCroppedViewport && !cropCoversVisible;
                         const bool needScale = canScaleUp && (entry.compiledScale * 1.45 < desiredGpuScale);
@@ -2248,7 +2425,8 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                         api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
                     }
                     drewPage = true;
-                    if (!useGpu && b.effectiveScale * 1.35 < baseCpuScale && !inMotion_) {
+                    if (!useGpu && (dirtyPages_.contains(r.index) ||
+                                    (b.effectiveScale * 1.35 < baseCpuScale && !inMotion_))) {
                         requestCpuPage(r.index, baseCpuScale);
                     }
                 } else if (!useGpu) {
@@ -3003,6 +3181,12 @@ void Dx12Canvas::applyViewState(
     }
 
     pendingViewRestore_.active = false;
+    if (currentPage_ == clampedPage && twoPageMode_ == twoPage && viewRotation_ == normRot &&
+        std::fabs(zoom_ - clampedZoom) < 1e-4 &&
+        std::fabs(scrollX_ - scrollX) < 0.5 &&
+        std::fabs(scrollY_ - scrollY) < 0.5) {
+        return;
+    }
     const bool rotChanged = (viewRotation_ != normRot);
     twoPageMode_ = twoPage;
     viewRotation_ = normRot;
