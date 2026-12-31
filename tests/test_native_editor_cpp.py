@@ -1827,3 +1827,32 @@ class NativeEditorCppTests(unittest.TestCase):
         with pymupdf.open(out_deleted) as doc:
             types = {a.type[1] for a in doc[0].annots()}
             self.assertEqual(types, {"Square", "Line"})
+
+        # Delete arrow using stale xref + annot_type/rect fallback.
+        out_fallback = self.root / "ink_fallback_deleted.pdf"
+        line_rect = by_type["line"]["rect"]
+        run_editor(dict(
+            source=str(out_deleted),
+            output=str(out_fallback),
+            preserve_xrefs=True,
+            operations=[dict(
+                action="delete_annot",
+                page=0,
+                xref=99999,
+                annot_type="line",
+                rect=line_rect,
+            )],
+        ))
+        with pymupdf.open(out_fallback) as doc:
+            types = {a.type[1] for a in doc[0].annots()}
+            self.assertEqual(types, {"Square"})
+
+        # Deleting a non-existent annotation must fail explicitly instead of silently succeeding.
+        rc, reply = run_editor(dict(
+            source=str(out_fallback),
+            output=str(self.root / "ink_missing.pdf"),
+            preserve_xrefs=True,
+            operations=[dict(action="delete_annot", page=0, xref=99999, annot_type="line", rect=[0, 0, 10, 10])],
+        ), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", reply)

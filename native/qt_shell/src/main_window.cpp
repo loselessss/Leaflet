@@ -2726,11 +2726,13 @@ void MainWindow::restoreStartupSession(const QStringList& initialPdfs, bool rest
         }
     }
 
+    initializingSession_ = true;
     for (const QString& p : initialPdfs) {
         if (!p.isEmpty() && QFileInfo::exists(p)) {
             openDocument(p);
         }
     }
+    initializingSession_ = false;
 }
 
 bool leafletIsMeteredConnection() {
@@ -3073,6 +3075,9 @@ bool MainWindow::openDocument(const QString& path, const ReadingPosition* overri
             if (overrideView && overrideView->valid) {
                 tab->applyViewState(*overrideView);
             }
+            if (!initializingSession_ && !pendingRestoreSession_.tabs.isEmpty()) {
+                dismissSessionRestoreBanner(true);
+            }
             showTabs();
             return true;
         }
@@ -3164,6 +3169,9 @@ bool MainWindow::openDocument(const QString& path, const ReadingPosition* overri
     const int idx = tabs_->addTab(tab, tab->tabTitle(settings_.tabBadgeMode()));
     tabs_->setCurrentIndex(idx);
     homePage_->setCurrentDocName(QFileInfo(path).fileName());
+    if (!initializingSession_ && !pendingRestoreSession_.tabs.isEmpty()) {
+        dismissSessionRestoreBanner(false);
+    }
     showTabs();
     scheduleSessionSave();
     return true;

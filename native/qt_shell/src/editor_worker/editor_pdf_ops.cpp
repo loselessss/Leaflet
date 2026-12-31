@@ -4102,25 +4102,81 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const std::string textUtf8 = toUtf8(op.value(QStringLiteral("text")).toString());
         mupdf::ll_pdf_set_annot_contents(annot, textUtf8.c_str());
         mupdf::ll_pdf_update_annot(annot);
-    } else if (action == QLatin1String("edit_note")) {
-        const int targetXref = op.value(QStringLiteral("xref")).toInt(-1);
-        const std::string textUtf8 = toUtf8(op.value(QStringLiteral("text")).toString());
-        PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
-        for (pdf_annot* a = mupdf::ll_pdf_first_annot(page.get()); a; a = mupdf::ll_pdf_next_annot(a)) {
-            if (mupdf::ll_pdf_to_num(mupdf::ll_pdf_annot_obj(a)) == targetXref) {
-                mupdf::ll_pdf_set_annot_contents(a, textUtf8.c_str());
-                mupdf::ll_pdf_update_annot(a);
-                break;
+    } else if (action == QLatin1String("edit_note") || action == QLatin1String("delete_annot")) {
+        auto annotTypeStr = [](enum pdf_annot_type t) -> QString {
+            switch (t) {
+            case PDF_ANNOT_HIGHLIGHT: return QStringLiteral("highlight");
+            case PDF_ANNOT_TEXT: return QStringLiteral("note");
+            case PDF_ANNOT_UNDERLINE: return QStringLiteral("underline");
+            case PDF_ANNOT_STRIKE_OUT: return QStringLiteral("strikeout");
+            case PDF_ANNOT_SQUIGGLY: return QStringLiteral("squiggly");
+            case PDF_ANNOT_FREE_TEXT: return QStringLiteral("freetext");
+            case PDF_ANNOT_SQUARE: return QStringLiteral("square");
+            case PDF_ANNOT_CIRCLE: return QStringLiteral("circle");
+            case PDF_ANNOT_LINE: return QStringLiteral("line");
+            case PDF_ANNOT_INK: return QStringLiteral("ink");
+            default: return {};
             }
-        }
-    } else if (action == QLatin1String("delete_annot")) {
-        const int targetXref = op.value(QStringLiteral("xref")).toInt(-1);
-        PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
-        for (pdf_annot* a = mupdf::ll_pdf_first_annot(page.get()); a; a = mupdf::ll_pdf_next_annot(a)) {
-            if (mupdf::ll_pdf_to_num(mupdf::ll_pdf_annot_obj(a)) == targetXref) {
-                mupdf::ll_pdf_delete_annot(page.get(), a);
-                break;
+        };
+        auto findMatchingAnnot = [&](pdf_page* p) -> pdf_annot* {
+            const int targetXref = op.value(QStringLiteral("xref")).toInt(-1);
+            if (targetXref > 0) {
+                for (pdf_annot* a = mupdf::ll_pdf_first_annot(p); a; a = mupdf::ll_pdf_next_annot(a)) {
+                    if (mupdf::ll_pdf_to_num(mupdf::ll_pdf_annot_obj(a)) == targetXref) {
+                        return a;
+                    }
+                }
             }
+            const QJsonArray ra = op.value(QStringLiteral("rect")).toArray();
+            if (ra.size() == 4) {
+                const float tx0 = static_cast<float>(std::min(ra[0].toDouble(), ra[2].toDouble()));
+                const float ty0 = static_cast<float>(std::min(ra[1].toDouble(), ra[3].toDouble()));
+                const float tx1 = static_cast<float>(std::max(ra[0].toDouble(), ra[2].toDouble()));
+                const float ty1 = static_cast<float>(std::max(ra[1].toDouble(), ra[3].toDouble()));
+                const float tcx = (tx0 + tx1) * 0.5f;
+                const float tcy = (ty0 + ty1) * 0.5f;
+                const QString wantType = op.value(QStringLiteral("annot_type")).toString();
+                const fz_rect bounds = mupdf::ll_pdf_bound_page(p, FZ_CROP_BOX);
+                pdf_annot* best = nullptr;
+                float bestScore = 1e9f;
+                for (pdf_annot* a = mupdf::ll_pdf_first_annot(p); a; a = mupdf::ll_pdf_next_annot(a)) {
+                    if (!wantType.isEmpty() && annotTypeStr(mupdf::ll_pdf_annot_type(a)) != wantType) {
+                        continue;
+                    }
+                    const fz_rect r = mupdf::ll_pdf_bound_annot(a);
+                    const float rx0 = r.x0 - bounds.x0;
+                    const float ry0 = r.y0 - bounds.y0;
+                    const float rx1 = r.x1 - bounds.x0;
+                    const float ry1 = r.y1 - bounds.y0;
+                    const float maxEdge = std::max({std::fabs(rx0 - tx0), std::fabs(ry0 - ty0),
+                                                    std::fabs(rx1 - tx1), std::fabs(ry1 - ty1)});
+                    const float centerDist = std::hypot(((rx0 + rx1) * 0.5f) - tcx,
+                                                        ((ry0 + ry1) * 0.5f) - tcy);
+                    if (maxEdge <= 8.0f || centerDist <= 6.0f) {
+                        const float score = maxEdge + centerDist * 0.1f;
+                        if (score < bestScore) {
+                            bestScore = score;
+                            best = a;
+                        }
+                    }
+                }
+                return best;
+            }
+            return nullptr;
+        };
+        PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
+        pdf_annot* target = findMatchingAnnot(page.get());
+        if (action == QLatin1String("edit_note")) {
+            if (target) {
+                const std::string textUtf8 = toUtf8(op.value(QStringLiteral("text")).toString());
+                mupdf::ll_pdf_set_annot_contents(target, textUtf8.c_str());
+                mupdf::ll_pdf_update_annot(target);
+            }
+        } else {
+            if (!target) {
+                fail(trKo("삭제할 주석을 찾을 수 없습니다."));
+            }
+            mupdf::ll_pdf_delete_annot(page.get(), target);
         }
     } else if (action == QLatin1String("text")) {
         const float x = static_cast<float>(op.value(QStringLiteral("x")).toDouble());

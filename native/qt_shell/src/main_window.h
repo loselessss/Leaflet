@@ -214,6 +214,7 @@ private:
     QPushButton* sessionRestoreAcceptBtn_ = nullptr;
     QToolButton* sessionRestoreDismissBtn_ = nullptr;
     SessionState pendingRestoreSession_;
+    bool initializingSession_ = false;
     QStackedWidget* stack_ = nullptr;
     HomePage* homePage_ = nullptr;
     DocumentTabs* tabs_ = nullptr;

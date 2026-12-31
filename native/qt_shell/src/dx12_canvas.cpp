@@ -2908,27 +2908,43 @@ bool Dx12Canvas::annotAtViewportPos(const QPointF& vpPos, int& outPage, PdfAnnot
         return false;
     }
     const QVector<PdfAnnot>& annots = annotsForPage(pageIdx, syncFallback);
-    for (const PdfAnnot& a : annots) {
-        if (a.type == QLatin1String("note") && a.rect.adjusted(-3.0, -3.0, 3.0, 3.0).contains(pagePt)) {
+    for (int i = annots.size() - 1; i >= 0; --i) {
+        const PdfAnnot& a = annots[i];
+        if (a.type == QLatin1String("note") && a.rect.adjusted(-5.0, -5.0, 5.0, 5.0).contains(pagePt)) {
             outPage = pageIdx;
             outAnnot = a;
             return true;
         }
     }
-    for (const PdfAnnot& a : annots) {
+    int bestIdx = -1;
+    bool bestIsQuad = false;
+    double bestArea = 1e18;
+    for (int i = annots.size() - 1; i >= 0; --i) {
+        const PdfAnnot& a = annots[i];
         if (a.type == QLatin1String("note")) continue;
-        if (a.rect.contains(pagePt)) {
-            outPage = pageIdx;
-            outAnnot = a;
-            return true;
-        }
+        bool quadHit = false;
         for (const QRectF& q : a.quads) {
-            if (q.contains(pagePt)) {
-                outPage = pageIdx;
-                outAnnot = a;
-                return true;
+            if (q.adjusted(-2.0, -2.0, 2.0, 2.0).contains(pagePt)) {
+                quadHit = true;
+                break;
             }
         }
+        const bool rectHit = a.rect.adjusted(-5.0, -5.0, 5.0, 5.0).contains(pagePt);
+        if (!quadHit && !rectHit) continue;
+        const double area = std::max(0.0, a.rect.width()) * std::max(0.0, a.rect.height());
+        const bool better = (bestIdx < 0) ||
+                            (quadHit && !bestIsQuad) ||
+                            (quadHit == bestIsQuad && area < bestArea - 1e-3);
+        if (better) {
+            bestIdx = i;
+            bestIsQuad = quadHit;
+            bestArea = area;
+        }
+    }
+    if (bestIdx >= 0) {
+        outPage = pageIdx;
+        outAnnot = annots[bestIdx];
+        return true;
     }
     return false;
 }

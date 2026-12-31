@@ -577,6 +577,9 @@ private:
             {QStringLiteral("action"), QStringLiteral("edit_note")},
             {QStringLiteral("page"), a->pageIndex},
             {QStringLiteral("xref"), a->xref},
+            {QStringLiteral("annot_type"), a->type},
+            {QStringLiteral("rect"), QJsonArray{a->rect.left(), a->rect.top(),
+                                                a->rect.right(), a->rect.bottom()}},
             {QStringLiteral("text"), next},
         });
         if (cb_.onEdit) {
@@ -604,6 +607,9 @@ private:
             {QStringLiteral("action"), QStringLiteral("delete_annot")},
             {QStringLiteral("page"), a->pageIndex},
             {QStringLiteral("xref"), a->xref},
+            {QStringLiteral("annot_type"), a->type},
+            {QStringLiteral("rect"), QJsonArray{a->rect.left(), a->rect.top(),
+                                                a->rect.right(), a->rect.bottom()}},
         });
         if (cb_.onEdit) {
             cb_.onEdit(ops, trKo("주석을 삭제했습니다."));

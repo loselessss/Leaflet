@@ -1864,6 +1864,36 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("Dx12Canvas::EditOverlayMode::DrawAnnotInk", rt_cpp)
         self.assertIn("updateDefaultCursor()", canvas_cpp)
 
+    def test_annot_delete_fallback_hit_test_and_restore_banner_auto_dismiss(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        ops_cpp = (ROOT / "native" / "qt_shell" / "src" / "editor_worker" / "editor_pdf_ops.cpp").read_text(encoding="utf-8")
+        canvas_cpp = (ROOT / "native" / "qt_shell" / "src" / "dx12_canvas.cpp").read_text(encoding="utf-8")
+        rt_cpp = (ROOT / "native" / "qt_shell" / "src" / "reader_tab.cpp").read_text(encoding="utf-8")
+        ad_h = (ROOT / "native" / "qt_shell" / "src" / "annotation_dialog.h").read_text(encoding="utf-8")
+        mw_h = (ROOT / "native" / "qt_shell" / "src" / "main_window.h").read_text(encoding="utf-8")
+        mw_cpp = (ROOT / "native" / "qt_shell" / "src" / "main_window.cpp").read_text(encoding="utf-8")
+
+        self.assertIn("findMatchingAnnot", ops_cpp)
+        self.assertIn('"annot_type"', ops_cpp)
+        self.assertIn("삭제할 주석을 찾을 수 없습니다.", ops_cpp)
+        self.assertIn("adjusted(-5.0, -5.0, 5.0, 5.0)", canvas_cpp)
+        self.assertIn("annot_type", rt_cpp)
+        self.assertIn("annot_type", ad_h)
+        self.assertIn("secondaryCanvas_, &Dx12Canvas::annotDeleteRequested", rt_cpp)
+        self.assertIn("secondaryCanvas_, &Dx12Canvas::annotEditRequested", rt_cpp)
+        self.assertIn("initializingSession_", mw_h)
+        open_idx = mw_cpp.index("bool MainWindow::openDocument(")
+        open_body = mw_cpp[open_idx:mw_cpp.index("void MainWindow::onOpenDialog(")]
+        self.assertIn("dismissSessionRestoreBanner(true);", open_body)
+        self.assertIn("dismissSessionRestoreBanner(false);", open_body)
+
+        root = ET.parse(ROOT / "pdfeditor" / "catalogs" / "leaflet_en.ts").getroot()
+        ko_ctx = next(c for c in root.findall("context") if c.findtext("name") == "LeafletKorean")
+        ko_keys = {m.findtext("source") or "" for m in ko_ctx.findall("message")}
+        self.assertIn("삭제할 주석을 찾을 수 없습니다.", ko_keys)
+        self.assertIn("선택한 주석(%1)을 삭제할까요?", ko_keys)
+
 
 if __name__ == "__main__":
     unittest.main()

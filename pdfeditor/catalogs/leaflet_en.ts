@@ -6090,6 +6090,14 @@ For strict archival compliance, also enable 'Save as image PDF'.</translation>
       <source>메모 추가...</source>
       <translation>Add Note...</translation>
     </message>
+    <message>
+      <source>삭제할 주석을 찾을 수 없습니다.</source>
+      <translation>Could not find the annotation to delete.</translation>
+    </message>
+    <message>
+      <source>선택한 주석(%1)을 삭제할까요?</source>
+      <translation>Delete the selected annotation (%1)?</translation>
+    </message>
   </context>
   <context>
     <name>LeafletPattern</name>

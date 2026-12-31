@@ -2377,6 +2377,20 @@ void ReaderTab::commitOutlineDragOrder() {
     applyInPlaceEdit(ops, trKo("책갈피 순서를 변경했습니다."), false);
 }
 
+static QString annotKindDisplayName(const QString& type) {
+    if (type == QLatin1String("highlight")) return trKo("하이라이트");
+    if (type == QLatin1String("note")) return trKo("메모");
+    if (type == QLatin1String("underline")) return trKo("밑줄");
+    if (type == QLatin1String("strikeout")) return trKo("취소선");
+    if (type == QLatin1String("squiggly")) return trKo("물결 밑줄");
+    if (type == QLatin1String("freetext")) return trKo("텍스트");
+    if (type == QLatin1String("square")) return trKo("사각형");
+    if (type == QLatin1String("circle")) return trKo("원형");
+    if (type == QLatin1String("line")) return trKo("화살표 / 선");
+    if (type == QLatin1String("ink")) return trKo("자유 필기");
+    return type.isEmpty() ? trKo("주석") : type;
+}
+
 void ReaderTab::editCanvasAnnotation(const PdfAnnot& annot) {
     if (annot.xref <= 0) return;
     const bool ro = QCoreApplication::arguments().contains(QStringLiteral("--read-only"));
@@ -2398,9 +2412,14 @@ void ReaderTab::editCanvasAnnotation(const PdfAnnot& annot) {
         {QStringLiteral("action"), QStringLiteral("edit_note")},
         {QStringLiteral("page"), annot.pageIndex},
         {QStringLiteral("xref"), annot.xref},
+        {QStringLiteral("annot_type"), annot.type},
+        {QStringLiteral("rect"), QJsonArray{annot.rect.left(), annot.rect.top(),
+                                            annot.rect.right(), annot.rect.bottom()}},
         {QStringLiteral("text"), next},
     };
-    applyReaderAnnotationOp(op, trKo("메모를 수정했습니다 (Ctrl+S로 저장)."));
+    if (applyReaderAnnotationOp(op, trKo("메모를 수정했습니다 (Ctrl+S로 저장)."))) {
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+    }
 }
 
 void ReaderTab::deleteCanvasAnnotation(const PdfAnnot& annot) {
@@ -2413,15 +2432,20 @@ void ReaderTab::deleteCanvasAnnotation(const PdfAnnot& annot) {
     }
     if (QMessageBox::question(
             this, trKo("주석 삭제"),
-            trKo("선택한 주석을 삭제할까요?")) != QMessageBox::Yes) {
+            trKo("선택한 주석(%1)을 삭제할까요?").arg(annotKindDisplayName(annot.type))) != QMessageBox::Yes) {
         return;
     }
     QJsonObject op{
         {QStringLiteral("action"), QStringLiteral("delete_annot")},
         {QStringLiteral("page"), annot.pageIndex},
         {QStringLiteral("xref"), annot.xref},
+        {QStringLiteral("annot_type"), annot.type},
+        {QStringLiteral("rect"), QJsonArray{annot.rect.left(), annot.rect.top(),
+                                            annot.rect.right(), annot.rect.bottom()}},
     };
-    applyReaderAnnotationOp(op, trKo("주석을 삭제했습니다 (Ctrl+S로 저장)."));
+    if (applyReaderAnnotationOp(op, trKo("주석을 삭제했습니다 (Ctrl+S로 저장)."))) {
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+    }
 }
 
 bool ReaderTab::applyInPlaceEdit(
@@ -2774,6 +2798,12 @@ void ReaderTab::setSplitMode(SplitMode mode) {
         });
         connect(secondaryCanvas_, &Dx12Canvas::addBookmarkRequested,
                 this, &ReaderTab::addBookmarkAtCurrentPage);
+        connect(secondaryCanvas_, &Dx12Canvas::noteAnnotClicked,
+                this, &ReaderTab::editCanvasAnnotation);
+        connect(secondaryCanvas_, &Dx12Canvas::annotEditRequested,
+                this, &ReaderTab::editCanvasAnnotation);
+        connect(secondaryCanvas_, &Dx12Canvas::annotDeleteRequested,
+                this, &ReaderTab::deleteCanvasAnnotation);
         connect(secondaryCanvas_, &Dx12Canvas::highlightSelectionRequested,
                 this, &ReaderTab::highlightSelection);
         connect(secondaryCanvas_, &Dx12Canvas::highlightWithNoteRequested,
