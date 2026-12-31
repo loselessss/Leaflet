@@ -1,6 +1,6 @@
 # 변경 이력
 
-## 미배포 (1.45.0)
+## 1.45.0 - 2026-12-31
 
 ### 새 기능
 
@@ -15,8 +15,7 @@
 ### 개선
 
 - 보안 및 장기 지원을 위해 핵심 네이티브 의존성을 업그레이드했습니다: **Qt `6.8.3 → 6.12.1 LTS`**, **PyMuPDF `2.1 → 2.3`** (내장 **MuPDF `1.28.6 → 1.28.7`**), **ONNX Runtime `1.31.1 → 1.32.0`**, **NumPy `2.5.4 → 2.6.0`**, 슬림 **rhwp** 한글 문서 엔진 **`0.9.1 → 0.9.3`**.
-- Qt 6.12+ 분리 MSVC 저장소 경로를 지원하고 CI 다운로드 아카이브를 `qtbase`·`qtsvg`·`qttools`로 축소하는 `tools/build/install_qt.py`를 추가했으며, 네이티브 빌드·번역 스크립트가 Qt SDK 버전을 숫자 기준으로 선택하고 `windeployqt --force`로 배포 DLL을 깔끔하게 교체하도록 개선했습니다.
-- `ocr/leaflet-ocr.exe`가 상위 폴더의 `../Qt6Core.dll`을 공유하도록 변경해(`/DELAYLOAD:Qt6Core.dll`, `QT_NO_VERSION_TAGGING` 및 Win32 선로드, `../mupdfcpp64.dll`과 동일) 배포 용량을 약 10 MiB 절감(`147.0 MiB → 137.0 MiB`)했으며, GitHub Actions 릴리스·MSIX 워크플로에 슬림 `rhwp` 엔진 `actions/cache@v6` 캐싱을 추가했습니다.
+- `ocr/leaflet-ocr.exe`가 상위 폴더의 `../Qt6Core.dll`을 공유하도록 변경해(`/DELAYLOAD:Qt6Core.dll`, `QT_NO_VERSION_TAGGING` 및 Win32 선로드, `../mupdfcpp64.dll`과 동일) 배포 용량을 약 10 MiB 절감(`147.0 MiB → 137.0 MiB`)했습니다.
 
 ### 버그 수정
 

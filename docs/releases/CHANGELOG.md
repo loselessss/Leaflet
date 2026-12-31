@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (1.45.0)
+## 1.45.0 - 2026-12-31
 
 ### Added
 
@@ -15,8 +15,7 @@
 ### Improved
 
 - Upgraded core native dependencies for security and long-term support: **Qt `6.8.3 → 6.12.1 LTS`**, **PyMuPDF `2.1 → 2.3`** (bundled **MuPDF `1.28.6 → 1.28.7`**), **ONNX Runtime `1.31.1 → 1.32.0`**, **NumPy `2.5.4 → 2.6.0`**, and the slim **rhwp** Hangul document engine **`0.9.1 → 0.9.3`**.
-- Added `tools/build/install_qt.py` to support Qt 6.12+ split MSVC repository paths while trimming CI SDK downloads to `qtbase`, `qtsvg`, and `qttools`, and updated native build/translation scripts to sort Qt SDK versions semantically and refresh deployed DLLs cleanly with `windeployqt --force`.
-- Shared `../Qt6Core.dll` with `ocr/leaflet-ocr.exe` via `/DELAYLOAD:Qt6Core.dll` (`QT_NO_VERSION_TAGGING` + Win32 preload, mirroring `../mupdfcpp64.dll`), saving ~10 MiB from the packaged app (`147.0 MiB → 137.0 MiB`), and added `actions/cache@v6` for the slim `rhwp` engine in GitHub Actions release/MSIX workflows.
+- Shared `../Qt6Core.dll` with `ocr/leaflet-ocr.exe` via `/DELAYLOAD:Qt6Core.dll` (`QT_NO_VERSION_TAGGING` + Win32 preload, mirroring `../mupdfcpp64.dll`), saving ~10 MiB from the packaged app (`147.0 MiB → 137.0 MiB`).
 
 ### Fixed
 

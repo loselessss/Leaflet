@@ -1,6 +1,12 @@
 # Leaflet Release Notes
 
-## Unreleased (1.45.0)
+## 1.45.0 - 2026-12-31
+
+- Added direct **EPUB 2/3** reflow reading with a compact toolbar (font size, margin presets, Auto/Light/Sepia/Dark themes, automatic window-width reflow preserving your reading position, and **Save as PDF...**), integrated with table of contents, internal links, search, copy, bookmarks, recent files, favorites, session restore, split view, and printing.
+- Added **image replacement** (for both existing embedded PDF images and newly added images) and **permanent blackout redaction** (permanently removing underlying text, vector art, and image pixels) in the **PDF Editor**.
+- Added one-step **Highlight + Add Note...** (`Ctrl+Shift+H`), reorganized the right-click menu with an **Add annotation** submenu and Fluent icons throughout, added per-button visibility toggles under **View → Ribbon menu** (while keeping menus and shortcuts active), and added an **Add annotation** menu plus shape and freehand-ink filters in **Annotation Manager**.
+- Upgraded core libraries for security and long-term support (**Qt 6.12.1 LTS**, **MuPDF 1.28.7**, **ONNX Runtime 1.32.0**, **NumPy 2.6.0**, and **rhwp 0.9.3**) and reduced packaged app size by about 10 MiB by sharing `Qt6Core.dll` with the OCR worker.
+- Fixed **Windows Aero Snap** (`Win+Arrow` and edge snapping), missing English translations across recent features, freehand ink and shape annotation visibility/editing/hit-testing (including split-view sync and delete confirmations), automatic dismissal of the **Session Restore** banner when opening or switching documents, and full-document white-flash flickering on annotation edits via single-page in-place refreshes.
 
 ## 1.44.0 - 2026-12-29
 

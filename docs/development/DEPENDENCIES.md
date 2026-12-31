@@ -1,6 +1,6 @@
 # Dependency updates / 라이브러리 업데이트
 
-The verified build versions are pinned in [`requirements-build.txt`](../../requirements-build.txt).
+The verified build versions are pinned in [`packaging/requirements-build.txt`](../../packaging/requirements-build.txt).
 Run `python -m tools.ci.run_tests` with output redirected to a file; inspect failing
 cases only. After library changes, verify a packaged GPU page and actual OCR,
 and compare installation size. Preserve the independent OCR DLL directory.

@@ -17,6 +17,7 @@
 #include "window_chrome.h"
 
 #include <QAction>
+#include <initializer_list>
 #include <QActionGroup>
 #include <QApplication>
 #include <QBuffer>
@@ -130,6 +131,14 @@ QString readTextAsset(const QString& relativePath) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return {};
     return QString::fromUtf8(f.readAll());
+}
+
+QString readTextAssetFirst(std::initializer_list<const char*> relativePaths) {
+    for (const char* rel : relativePaths) {
+        const QString text = readTextAsset(QString::fromLatin1(rel));
+        if (!text.isEmpty()) return text;
+    }
+    return {};
 }
 
 QString formatCacheBytes(qint64 bytes) {
@@ -769,12 +778,12 @@ void MainWindow::showLicensesDialog() {
     ).arg(QStringLiteral(LEAFLET_APP_VERSION), sourceUrl);
     addTextTab(trKo("요약"), summaryHtml, true);
     addTextTab(QStringLiteral("MIT (Leaflet)"), readTextAsset(QStringLiteral("LICENSE")));
-    addTextTab(trKo("라이선스 목록"), readTextAsset(QStringLiteral("LICENSES.md")));
+    addTextTab(trKo("라이선스 목록"), readTextAssetFirst({"LICENSES.md", "licenses/LICENSES.md"}));
     addTextTab(QStringLiteral("AGPL-3.0"), readTextAsset(QStringLiteral("licenses/AGPL-3.0.txt")));
     addTextTab(QStringLiteral("GPL-3.0"), readTextAsset(QStringLiteral("licenses/GPL-3.0.txt")));
     addTextTab(QStringLiteral("LGPL-3.0"), readTextAsset(QStringLiteral("licenses/LGPL-3.0.txt")));
     addTextTab(QStringLiteral("Apache-2.0"), readTextAsset(QStringLiteral("licenses/Apache-2.0.txt")));
-    addTextTab(trKo("소스 안내"), readTextAsset(QStringLiteral("SOURCE_CODE.md")));
+    addTextTab(trKo("소스 안내"), readTextAssetFirst({"SOURCE_CODE.md", "docs/development/SOURCE_CODE.md"}));
     layout->addWidget(tabs, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);

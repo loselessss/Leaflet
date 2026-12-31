@@ -33,21 +33,26 @@ class LicenseDialog(QDialog):
         summary.setOpenExternalLinks(True)  # Only an explicit click opens a URL.
         summary.setHtml(summary_html())
         self.tabs.addTab(summary, localize('License / Source code', context='license_dialog'))
-        for label, relative in (
-            ("MIT", "LICENSE"),
-            (localize('Third-party notices', context='license_dialog'), "LICENSES.md"),
-            ("AGPL v3", "licenses/AGPL-3.0.txt"),
-            ("GPL v3", "licenses/GPL-3.0.txt"),
-            ("LGPL v3", "licenses/LGPL-3.0.txt"),
-            ("Apache 2.0", "licenses/Apache-2.0.txt"),
-            (localize('Source guide', context='license_dialog'), "SOURCE_CODE.md"),
+        for label, candidates in (
+            ("MIT", ("LICENSE",)),
+            (localize('Third-party notices', context='license_dialog'), ("LICENSES.md", "licenses/LICENSES.md")),
+            ("AGPL v3", ("licenses/AGPL-3.0.txt",)),
+            ("GPL v3", ("licenses/GPL-3.0.txt",)),
+            ("LGPL v3", ("licenses/LGPL-3.0.txt",)),
+            ("Apache 2.0", ("licenses/Apache-2.0.txt",)),
+            (localize('Source guide', context='license_dialog'), ("SOURCE_CODE.md", "docs/development/SOURCE_CODE.md")),
         ):
             browser = QTextBrowser(self)
             # Plain text keeps local license documents offline and inert.
-            try:
-                content = Path(resource(*relative.split("/"))).read_text(encoding="utf-8")
-            except OSError:
-                content = localize('License file is missing: ', context='license_dialog') + relative
+            content = None
+            for relative in candidates:
+                try:
+                    content = Path(resource(*relative.split("/"))).read_text(encoding="utf-8")
+                    break
+                except OSError:
+                    continue
+            if content is None:
+                content = localize('License file is missing: ', context='license_dialog') + candidates[0]
             browser.setPlainText(content)
             self.tabs.addTab(browser, label)
         self.tabs.setUsesScrollButtons(True)

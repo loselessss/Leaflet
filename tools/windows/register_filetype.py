@@ -23,15 +23,15 @@ HERE = str(Path(__file__).resolve().parents[2])
 
 
 def _pythonw():
-    """run.pyw를 콘솔 없이 띄울 pythonw.exe 경로."""
+    """run.py를 콘솔 없이 띄울 pythonw.exe 경로."""
     cand = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     return cand if os.path.exists(cand) else sys.executable
 
 
 def register():
     pythonw = _pythonw()
-    runpyw = os.path.join(HERE, "run.pyw")
-    command = '"%s" "%s" "%%1"' % (pythonw, runpyw)
+    runpy = os.path.join(HERE, "run.py")
+    command = '"%s" "%s" "%%1"' % (pythonw, runpy)
 
     for extension, prog_id, label, icon in FILE_TYPES:
         base = r"Software\Classes\%s" % prog_id

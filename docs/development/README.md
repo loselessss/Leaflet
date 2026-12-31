@@ -5,7 +5,7 @@ Run these commands from the repository root with the prepared Python environment
 
 | 작업 / Task | 명령 / Command |
 | --- | --- |
-| 개발 실행 / Launch | `python run.py` 또는 `python run.pyw` |
+| 개발 실행 / Launch | `python run.py` |
 | 함수 검사기 / Function inspector | `python run.py --profile` 또는 `python run_profile.pyw` |
 | 전체 검사 / Full tests | `python -m tools.ci.run_tests` |
 | 특정 검사 / Selected tests | `python -m tools.ci.run_tests --only test_release_packaging` |
@@ -18,7 +18,7 @@ Run these commands from the repository root with the prepared Python environment
 실행 파일을 먼저 빌드한 뒤 설치 파일을 만듭니다. 결과물은 기존과 같이 `dist/`와 `Output/`에 생성됩니다.
 Build executables before the installer. Outputs remain in `dist/` and `Output/`.
 
-- [소스·의존성·빌드 환경 / Source and build requirements](../../SOURCE_CODE.md)
+- [소스·의존성·빌드 환경 / Source and build requirements](SOURCE_CODE.md)
 - [개발 런처와 실행 환경](RUNTIME.ko.md) / [Development runtime](RUNTIME.md)
 - [도구 목록 / Tool reference](../../tools/README.md)
 - [기여 시 저장소 규칙 / Repository rules](../../AGENTS.md)

@@ -540,7 +540,7 @@ class NativeQtShellTests(unittest.TestCase):
         env.pop("QT_QPA_PLATFORM", None)
         venv_py = ROOT / ".venv" / "Scripts" / "python.exe"
         py_exe = str(venv_py) if venv_py.is_file() else sys.executable
-        for launcher in ("run.py", "run.pyw", "run_profile.pyw"):
+        for launcher in ("run.py", "run_profile.pyw"):
             for extra_args in ([], ["--native-qt"]):
                 with self.subTest(launcher=launcher, extra_args=extra_args):
                     res = subprocess.run(

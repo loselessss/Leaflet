@@ -44,6 +44,11 @@ class PureNativeStageTests(unittest.TestCase):
         (root / "assets").mkdir(parents=True)
         (root / "assets" / "spdf.ico").write_bytes(b"ico")
         (root / "LICENSE").write_text("MIT", encoding="utf-8")
+        (root / "licenses").mkdir(parents=True)
+        (root / "licenses" / "LICENSES.md").write_text("Notices", encoding="utf-8")
+        (root / "licenses" / "AGPL-3.0.txt").write_text("AGPL", encoding="utf-8")
+        (root / "docs" / "development").mkdir(parents=True)
+        (root / "docs" / "development" / "SOURCE_CODE.md").write_text("Source", encoding="utf-8")
         (root / "build" / "ocr-models").mkdir(parents=True)
         return root, qt_dir, native_bin, runtime_dir
 
@@ -78,6 +83,10 @@ class PureNativeStageTests(unittest.TestCase):
             self.assertFalse((out / "ocr" / "Qt6Core.dll").exists())
             self.assertFalse((out / "ocr" / "mupdfcpp64.dll").exists())
             self.assertFalse((base / "dist" / "Leaflet-ocr").exists())
+            self.assertTrue((out / "_internal" / "LICENSES.md").is_file())
+            self.assertTrue((out / "_internal" / "SOURCE_CODE.md").is_file())
+            self.assertTrue((out / "_internal" / "licenses" / "AGPL-3.0.txt").is_file())
+            self.assertFalse((out / "_internal" / "licenses" / "LICENSES.md").exists())
             for name in MSVC_REQUIRED_DLLS:
                 self.assertTrue((out / name).is_file())
                 self.assertTrue((out / "ocr" / name).is_file())

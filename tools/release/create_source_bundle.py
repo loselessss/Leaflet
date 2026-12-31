@@ -139,7 +139,7 @@ def dependency_document(version, records):
         "이 소스들은 앱 소스 ZIP과 함께 사용합니다. 링크가 끊기면 배포자가 대응 소스를 제공해야 합니다.",
         "PyMuPDF's sdist contains its MuPDF source archive; retain its build configuration.",
         "Upstream archives may require submodules or build tools described in their own documentation.",
-        "This inventory does not replace a native-binary/license audit. See SOURCE_CODE.md.", "",
+        "This inventory does not replace a native-binary/license audit. See docs/development/SOURCE_CODE.md.", "",
     ]
     for record in records:
         lines += ["## %s %s" % (record["name"], record["version"]), "",

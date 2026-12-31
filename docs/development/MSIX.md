@@ -75,7 +75,7 @@ signtool verify /pa /v Output\Leaflet_VERSION_x64_unsigned.msix
 After successful signing/verification, rename the signed copy to omit `unsigned`.
 Test install, file opening, reader/editor handoff, OCR, GPU workers, upgrade and
 uninstall before enabling release uploads. Keep version-matched source assets
-in the same release as any MSIX download, as for EXE releases (see [SOURCE_CODE.md](../../SOURCE_CODE.md)).
+in the same release as any MSIX download, as for EXE releases (see [SOURCE_CODE.md](SOURCE_CODE.md)).
 Unsigned workflow artifacts expire and are not a public corresponding-source host.
 
 MSIX도 EXE와 같은 소스 제공 의무가 적용됩니다. 같은 릴리스에 해당 버전의

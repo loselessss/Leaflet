@@ -26,7 +26,7 @@ class DevelopmentStartupTests(unittest.TestCase):
         package.mkdir()
         (package / '__init__.py').write_text('', encoding='utf-8')
         shutil.copy2(ROOT / 'pdfeditor/dev_startup.py', package / 'dev_startup.py')
-        for entry in ('run.py', 'run.pyw', 'run_cpu.py'):
+        for entry in ('run.py', 'run_profile.pyw'):
             shutil.copy2(ROOT / entry, cls.root / entry)
         # Substitute only the native executable boundary in this venv fixture.
         with (package / "dev_startup.py").open("a", encoding="utf-8") as f:
@@ -111,9 +111,9 @@ def main(*,allow_residency=True,development=False):
         return value
 
     def test_system_python_pyw_relaunches_pythonw_in_project_venv_before_native_imports(self):
-        value = self.invoke('run.pyw')
+        value = self.invoke('run_profile.pyw')
         self.assertTrue(Path(value['executable']).samefile(self.root / '.venv/Scripts/pythonw.exe'))
-        self.assertFalse(value['allow_residency'])
+        self.assertTrue(value['allow_residency'])
         self.assertEqual(value['ignore_environment'], 1)
         self.assertEqual(value['no_user_site'], 1)
         self.assertIsNone(value['pythonpath'])
@@ -125,31 +125,20 @@ def main(*,allow_residency=True,development=False):
         self.assertEqual(value['ignore_environment'], 1)
 
     def test_already_selected_project_interpreter_does_not_relaunch(self):
-        value = self.invoke('run.pyw', already_in_venv=True)
+        value = self.invoke('run_profile.pyw', already_in_venv=True)
         self.assertTrue(Path(value['executable']).samefile(self.root / '.venv/Scripts/python.exe'))
         self.assertEqual(value['ignore_environment'], 0)
-        self.assertFalse(value['allow_residency'])
-
-    def test_cpu_launcher_uses_project_python_and_opens_a_fresh_cpu_reader(self):
-        value = self.invoke('run_cpu.py')
-        self.assertEqual(value['render_backend'], 'cpu')
-        self.assertFalse(value['allow_residency'])
-        self.assertTrue(Path(value['executable']).samefile(self.root / '.venv/Scripts/python.exe'))
-
-    def test_cpu_launcher_also_works_inside_project_environment(self):
-        value = self.invoke('run_cpu.py', already_in_venv=True)
-        self.assertEqual(value['render_backend'], 'cpu')
-        self.assertFalse(value['allow_residency'])
+        self.assertTrue(value['allow_residency'])
 
 
 class DevelopmentStartupFallbackTests(unittest.TestCase):
     def test_packaged_executable_never_uses_source_venv(self):
         with patch.object(sys, 'frozen', True, create=True), \
                 patch.object(dev_startup.subprocess, 'Popen', side_effect=AssertionError('unexpected relaunch')):
-            dev_startup.ensure_project_environment('run.pyw', windowless=True)
+            dev_startup.ensure_project_environment('run_profile.pyw', windowless=True)
 
     def test_checkout_without_venv_keeps_explicit_interpreter(self):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(dev_startup, '__file__', str(Path(directory) / 'pdfeditor/dev_startup.py')), \
                 patch.object(dev_startup.subprocess, 'Popen', side_effect=AssertionError('unexpected relaunch')):
-            dev_startup.ensure_project_environment('run.pyw', windowless=True)
+            dev_startup.ensure_project_environment('run_profile.pyw', windowless=True)

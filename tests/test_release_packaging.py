@@ -112,7 +112,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(installer.count('AppUserModelID: "{#MyEditorAppUserModelId}"'), 2)
         from pdfeditor.windows_integration import EDITOR_APP_USER_MODEL_ID
         self.assertIn('#define MyEditorAppUserModelId "%s"' % EDITOR_APP_USER_MODEL_ID, installer)
-        worker = (ROOT / "ocr_worker_main.py").read_text(encoding="utf-8")
+        worker = (ROOT / "pdfeditor" / "ocr_worker_main.py").read_text(encoding="utf-8")
         self.assertIn("set_current_process_app_id()", worker)
 
     def test_installer_creates_leaflet_and_editor_shortcuts(self):

@@ -84,9 +84,9 @@ Source: "..\assets\leaflet_hwp.ico"; DestDir: "{app}\assets"; Flags: ignoreversi
 Source: "..\assets\leaflet_hwpx.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 ; Keep legal documents accessible without starting sPDF.
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\SOURCE_CODE.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\licenses\LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\docs\development\SOURCE_CODE.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\dist\Leaflet\_internal\third-party\*"; DestDir: "{app}\third-party"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

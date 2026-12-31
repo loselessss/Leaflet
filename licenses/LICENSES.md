@@ -5,12 +5,12 @@
 Copyright (c) 2026 loselessss and contributors.
 
 Leaflet's original source code is licensed under the MIT License. See
-[LICENSE](LICENSE) for the complete terms. This declaration applies to the
+[LICENSE](../LICENSE) for the complete terms. This declaration applies to the
 Leaflet application source, its OCR worker, native renderer, build scripts, tests
 and documentation to the extent those files are owned by the Leaflet authors.
 
 Leaflet이 직접 작성한 소스 코드는 MIT License로 제공합니다. 전체 조건은
-[LICENSE](LICENSE)에 있습니다. 이 선언은 Leaflet 작성자가 권리를 보유한 범위에서
+[LICENSE](../LICENSE)에 있습니다. 이 선언은 Leaflet 작성자가 권리를 보유한 범위에서
 앱 소스·OCR 워커·네이티브 렌더러·빌드 스크립트·테스트·문서에 적용합니다.
 
 ### Distribution scope / 배포 적용 범위
@@ -73,7 +73,7 @@ AGPL·GPL·LGPL·Apache 원문은 `licenses/`에 포함합니다. 각 프로젝�
 
 ## Source and redistribution / 소스 제공·재배포
 
-See [SOURCE_CODE.md](SOURCE_CODE.md) for version-matched sources, dependencies
+See [SOURCE_CODE.md](../docs/development/SOURCE_CODE.md) for version-matched sources, dependencies
 and build instructions. Supplying an executable requires the applicable
 corresponding-source access and license notices, not merely a public repository.
 If you modify AGPL-covered dependencies for remote network use, review AGPL
@@ -81,7 +81,7 @@ section 13. Embedding Leaflet or using read-only mode does not create an exempti
 from applicable third-party licenses.
 Ordinary PDF documents processed by Leaflet do not become AGPL merely through use.
 
-버전에 맞는 소스·의존성·빌드 안내는 [SOURCE_CODE.md](SOURCE_CODE.md)를 참고하세요.
+버전에 맞는 소스·의존성·빌드 안내는 [SOURCE_CODE.md](../docs/development/SOURCE_CODE.md)를 참고하세요.
 실행 파일 배포에는 대응 소스 접근과 고지가 필요하며, 저장소 공개만으로 모든
 조건을 충족했다고 보지 않습니다. AGPL 적용 의존성을 수정해 네트워크 서비스로
 제공할 경우 AGPL 13조도 검토해야 합니다. 내장 모드나 읽기 전용 모드는 적용되는

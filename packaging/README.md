@@ -1,6 +1,7 @@
 # 패키징 설정 / Packaging configuration
 
-- `spdf.spec`: PyInstaller GUI·독립 OCR 작업 프로세스 구성 / GUI and isolated OCR builds.
+- `requirements-build.txt`: Windows 릴리스 빌드용 직접 Python 의존성 고정 목록 / Direct Python dependencies pinned for Windows release builds.
+- `requirements-qt-reader.txt`: PyQt 없는 개발용 리더 의존성 목록 / Dependencies for the PyQt-free development reader.
 - `installer.iss`: Inno Setup 설치·파일 연결·바로가기 / Installation, file associations, shortcuts.
 
 `installer.iss`의 `MyAppVersion`은 `pdfeditor/meta.py`의 `APP_VERSION`과 동일하게 유지합니다.

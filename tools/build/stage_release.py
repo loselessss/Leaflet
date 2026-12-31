@@ -214,12 +214,24 @@ def stage_release(
         if src.is_file():
             shutil.copy2(src, assets_dest / name)
 
-    for name in ("LICENSE", "LICENSES.md", "SOURCE_CODE.md"):
-        src = root / name
-        if src.is_file():
-            shutil.copy2(src, internal / name)
-    if (root / "licenses").is_dir():
-        shutil.copytree(root / "licenses", internal / "licenses")
+    license_sources = (
+        ("LICENSE", ("LICENSE",)),
+        ("LICENSES.md", ("licenses/LICENSES.md", "LICENSES.md")),
+        ("SOURCE_CODE.md", ("docs/development/SOURCE_CODE.md", "SOURCE_CODE.md")),
+    )
+    for dest_name, candidates in license_sources:
+        for rel in candidates:
+            src = root.joinpath(*rel.split("/"))
+            if src.is_file():
+                shutil.copy2(src, internal / dest_name)
+                break
+    licenses_dir = root / "licenses"
+    if licenses_dir.is_dir():
+        dest_licenses = internal / "licenses"
+        dest_licenses.mkdir(parents=True, exist_ok=True)
+        for item in licenses_dir.iterdir():
+            if item.is_file() and item.name != "LICENSES.md":
+                shutil.copy2(item, dest_licenses / item.name)
 
     with tempfile.TemporaryDirectory(prefix="leaflet-legal-") as tmp:
         legal_dir = Path(tmp) / "third-party"

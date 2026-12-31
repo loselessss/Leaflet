@@ -90,7 +90,7 @@ Leaflet을 다시 빌드합니다. 소스 ZIP 밖의 의존성 소스도 필요�
   without Actions artifact access or an expiry date.
 - The installer SHA-256 is included in the release body; GitHub asset digests
   continue to protect updater downloads. Existing historic releases are not rewritten.
-- MSIX preparation and signing directions are in [MSIX.md](docs/development/MSIX.md).
+- MSIX preparation and signing directions are in [MSIX.md](MSIX.md).
 - Check upstream source links remain accessible for as long as required. If
   an upstream source disappears, host an exact copy yourself; a dead URL is
   not a source offer. Retain dependency archives and any local patches.

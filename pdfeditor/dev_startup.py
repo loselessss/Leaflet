@@ -77,7 +77,7 @@ def maybe_launch_native_qt(entry_script, *, default=False, windowless=False):
     if spec and spec.origin:
         env.setdefault("LEAFLET_MUPDF_DIR", str(Path(spec.origin).parent))
     if Path(entry_script).name.lower() in {
-        "run.py", "run.pyw", "run_profile.pyw", "run_cpu.py", "run_dx12.py",
+        "run.py", "run_profile.pyw",
     }:
         try:
             from .meta import APP_VERSION
