@@ -1565,7 +1565,7 @@ class CompositeIntegrationTests(unittest.TestCase):
                 self.assertEqual(flags(s._handle), 1, "Unexpected Direct2D factory or device")
 
     def test_acb_dx12_color_import_keeps_d2d_device_uninitialized(self):
-        from pdfeditor.reader_widget import probe_d2d_backend
+        import importlib.util
         from pdfeditor.rust_scene_compiler import compile_vector_page
         s = self.surface
         flags = s._library.spdf_gpu_backend_resources
@@ -1574,6 +1574,9 @@ class CompositeIntegrationTests(unittest.TestCase):
         pdf = next((Path(__file__).resolve().parents[1] / "test").rglob("*ACB2015*.pdf"), None)
         if not pdf or not flags(s._handle) & 1:
             self.skipTest("Requires ACB2015 and native DX12")
+        if importlib.util.find_spec("PyQt5") is None:
+            self.skipTest("Requires PyQt5 for reader_widget probe")
+        from pdfeditor.reader_widget import probe_d2d_backend
         with unittest.mock.patch.dict(os.environ), pymupdf.open(pdf) as doc:
             os.environ.pop("LEAFLET_DX12_COLOR_IMPORT", None)
             self.assertTrue(probe_d2d_backend().is_dx12)

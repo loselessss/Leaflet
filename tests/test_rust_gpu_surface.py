@@ -8,7 +8,6 @@ import time
 import unittest
 
 from pdfeditor import _path_packer
-from pdfeditor.dev_function_inspector import classify_logical_module
 
 
 def _create_hidden_hwnd(width=64, height=64):
@@ -74,7 +73,12 @@ class RustGpuSurfaceTests(unittest.TestCase):
         )
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("PyQt5") is not None,
+        "PyQt5 is required for legacy dev_function_inspector",
+    )
     def test_classify_logical_module_maps_rust_gpu_surface(self):
+        from pdfeditor.dev_function_inspector import classify_logical_module
         self.assertEqual(
             classify_logical_module(None, None, is_c_call=True, qualname="GpuSurface.begin_frame"),
             "Present",

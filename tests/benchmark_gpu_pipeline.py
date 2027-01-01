@@ -20,10 +20,8 @@ import statistics
 import time
 
 import pymupdf
-from PyQt5.QtWidgets import QApplication
 
 from pdfeditor.gpu_raster import vector_page_from_pymupdf
-from pdfeditor.reader_view import ReaderPageView
 
 
 def process_memory():
@@ -97,6 +95,8 @@ def render_sample(surface, retained, transform, width, height, mode, poll_second
 
 
 def main():
+    from PyQt5.QtWidgets import QApplication
+    from pdfeditor.reader_view import ReaderPageView
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdf", nargs="+", type=Path)
     parser.add_argument("--library", action="append", default=[], metavar="NAME=DLL",

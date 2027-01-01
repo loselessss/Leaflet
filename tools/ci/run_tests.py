@@ -26,7 +26,16 @@ sys.path.insert(0, str(ROOT))
 TESTS = ROOT / "tests"
 DOCUMENT_WORKFLOW = TESTS / "test_document_workflow.py"
 HAS_PYQT5 = importlib.util.find_spec("PyQt5") is not None
-LEGACY_PYQT5_MODULES = {"test_reader_view", "test_reader_cjk_wheel"}
+LEGACY_PYQT5_MODULES = {
+    "test_reader_view",
+    "test_reader_cjk_wheel",
+    "test_background_update",
+    "test_dev_profile_process",
+    "test_gpu_recovery",
+    "test_i18n",
+    "test_pdf_pages",
+    "test_thumbnail_scheduling",
+}
 
 
 def _requires_d2d(module, method):
