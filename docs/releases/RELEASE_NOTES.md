@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.45.1)
+
 ## 1.45.0 - 2026-12-31
 
 - Added direct **EPUB 2/3** reflow reading with a compact toolbar (font size, margin presets, Auto/Light/Sepia/Dark themes, automatic window-width reflow preserving your reading position, and **Save as PDF...**), integrated with table of contents, internal links, search, copy, bookmarks, recent files, favorites, session restore, split view, and printing.

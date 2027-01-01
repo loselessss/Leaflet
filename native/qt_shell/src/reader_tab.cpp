@@ -123,7 +123,7 @@
 #include <windows.h>
 
 #ifndef LEAFLET_APP_VERSION
-#define LEAFLET_APP_VERSION "1.45.0"
+#define LEAFLET_APP_VERSION "1.45.1"
 #endif
 
 class CanvasRulerWidget : public QWidget {
