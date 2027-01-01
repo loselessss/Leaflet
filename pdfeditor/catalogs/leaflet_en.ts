@@ -3025,6 +3025,14 @@ Open tabs will be restored on the next launch.</translation>
       <translation>New text</translation>
     </message>
     <message>
+      <source>프레젠테이션 종료 (Esc)</source>
+      <translation>Exit presentation (Esc)</translation>
+    </message>
+    <message>
+      <source>수정할 주석을 찾을 수 없습니다.</source>
+      <translation>Could not find the annotation to edit.</translation>
+    </message>
+    <message>
       <source>글자 크기</source>
       <translation>Font size</translation>
     </message>

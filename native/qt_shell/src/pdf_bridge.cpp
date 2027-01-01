@@ -586,6 +586,7 @@ QVector<PdfAnnot> PdfBridge::pageAnnots(const QString& pdfPath, int pageIndex) c
         PdfAnnot a;
         a.pageIndex = pageIndex;
         a.xref = obj.value(QStringLiteral("xref")).toInt(0);
+        a.nm = obj.value(QStringLiteral("nm")).toString();
         a.type = obj.value(QStringLiteral("type")).toString();
         a.rect = QRectF(QPointF(r[0].toDouble(), r[1].toDouble()),
                         QPointF(r[2].toDouble(), r[3].toDouble())).normalized();

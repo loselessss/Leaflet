@@ -431,6 +431,13 @@ void MainWindow::changeEvent(QEvent* event) {
                 refreshPowerMode(false);
             }
         }
+        if (!presentationActive_ && !isFullScreen() && !isMinimized()) {
+            QTimer::singleShot(0, this, [this]() {
+                if (!presentationActive_ && !isFullScreen() && !isMinimized()) {
+                    enableWindowsAeroSnapFrame(this);
+                }
+            });
+        }
     }
     if (event->type() == QEvent::WindowActivate ||
         (event->type() == QEvent::ActivationChange && isActiveWindow())) {
@@ -1083,6 +1090,7 @@ void MainWindow::setupUi() {
     presentationAct_->setShortcutContext(Qt::WindowShortcut);
     presentationAct_->setToolTip(trKo("프레젠테이션 모드 (F5)"));
     connect(presentationAct_, &QAction::triggered, this, &MainWindow::togglePresentationMode);
+    addAction(presentationAct_);
 
     fullAct_ = new QAction(fluentIcon(QStringLiteral("fullscreen")), trKo("전체화면"), this);
     fullAct_->setCheckable(true);
@@ -1090,6 +1098,7 @@ void MainWindow::setupUi() {
     fullAct_->setShortcutContext(Qt::WindowShortcut);
     fullAct_->setToolTip(trKo("전체화면 (F11)"));
     connect(fullAct_, &QAction::triggered, this, &MainWindow::toggleFullScreenMode);
+    addAction(fullAct_);
 
     nextAct_ = new QAction(fluentIcon(QStringLiteral("chevron_down")), trKo("다음 페이지"), this);
     connect(nextAct_, &QAction::triggered, this, [this]() {
@@ -1242,6 +1251,32 @@ void MainWindow::setupUi() {
     addRibbonAction(QStringLiteral("rotate_ccw"), trKo("왼쪽으로 회전"), QStringLiteral("rotate_ccw"), rotateCcwAct_);
     addRibbonAction(QStringLiteral("rotate_cw"), trKo("오른쪽으로 회전"), QStringLiteral("rotate_cw"), rotateCwAct_);
     addRibbonAction(QStringLiteral("search"), trKo("문서 내 찾기"), QStringLiteral("search"), searchAct_);
+
+    annotRibbonMenu_ = new QMenu(this);
+    annotRibbonMenu_->addAction(highlightAct_);
+    annotRibbonMenu_->addAction(highlightNoteAct_);
+    annotRibbonMenu_->addAction(underlineAct_);
+    annotRibbonMenu_->addAction(strikeoutAct_);
+    annotRibbonMenu_->addSeparator();
+    annotRibbonMenu_->addAction(noteAct_);
+    annotRibbonMenu_->addAction(annotRectAct_);
+    annotRibbonMenu_->addAction(annotArrowAct_);
+    annotRibbonMenu_->addAction(annotInkAct_);
+    annotRibbonMenu_->addSeparator();
+    annotRibbonMenu_->addAction(annotManagerAct_);
+
+    annotRibbonBtn_ = new QToolButton(commandBar_);
+    annotRibbonBtn_->setObjectName(QStringLiteral("annotRibbonButton"));
+    annotRibbonBtn_->setText(trKo("주석 추가"));
+    annotRibbonBtn_->setAccessibleName(trKo("주석 추가"));
+    annotRibbonBtn_->setToolTip(trKo("주석 추가"));
+    annotRibbonBtn_->setIcon(fluentIcon(QStringLiteral("annotate")));
+    annotRibbonBtn_->setIconSize(QSize(20, 20));
+    annotRibbonBtn_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    annotRibbonBtn_->setPopupMode(QToolButton::InstantPopup);
+    annotRibbonBtn_->setMenu(annotRibbonMenu_);
+    addRibbonWidget(QStringLiteral("annotations"), trKo("주석 추가"), QStringLiteral("annotate"), annotRibbonBtn_);
+
     addRibbonSep();
     addRibbonAction(QStringLiteral("favorite"), trKo("즐겨찾기"), QStringLiteral("star"), favAct_);
     addRibbonSep();
@@ -1434,16 +1469,6 @@ void MainWindow::setupUi() {
             }
         }
     });
-
-    fullscreenExitShortcut_ = new QShortcut(QKeySequence(Qt::Key_F11), this);
-    fullscreenExitShortcut_->setContext(Qt::WindowShortcut);
-    fullscreenExitShortcut_->setEnabled(false);
-    connect(fullscreenExitShortcut_, &QShortcut::activated, this, &MainWindow::toggleFullScreenMode);
-
-    presentationExitShortcut_ = new QShortcut(QKeySequence(Qt::Key_F5), this);
-    presentationExitShortcut_->setContext(Qt::WindowShortcut);
-    presentationExitShortcut_->setEnabled(false);
-    connect(presentationExitShortcut_, &QShortcut::activated, this, &MainWindow::togglePresentationMode);
 
     renderDiagLabel_ = new QLabel(this);
     renderDiagLabel_->setProperty("role", QStringLiteral("secondary"));
@@ -2237,17 +2262,34 @@ void MainWindow::toggleFullScreenMode() {
         return;
     }
     if (isFullScreen()) {
-        showNormal();
-        enableWindowsAeroSnapFrame(this);
+        if (fullScreenPrevMaximized_) {
+            showNormal();
+            if (fullScreenPrevNormalGeometry_.isValid()) {
+                setGeometry(fullScreenPrevNormalGeometry_);
+            }
+            enableWindowsAeroSnapFrame(this);
+            showMaximized();
+        } else {
+            showNormal();
+            if (fullScreenPrevNormalGeometry_.isValid()) {
+                setGeometry(fullScreenPrevNormalGeometry_);
+            }
+            enableWindowsAeroSnapFrame(this);
+        }
+        QTimer::singleShot(0, this, [this]() {
+            if (!presentationActive_ && !isFullScreen() && !isMinimized()) {
+                enableWindowsAeroSnapFrame(this);
+            }
+        });
     } else {
+        fullScreenPrevMaximized_ = isMaximized();
+        fullScreenPrevNormalGeometry_ = normalGeometry();
+        disableWindowsAeroSnapFrame(this);
         showFullScreen();
     }
     const bool full = isFullScreen();
     if (chrome_) {
         chrome_->setVisible(!full);
-    }
-    if (fullscreenExitShortcut_) {
-        fullscreenExitShortcut_->setEnabled(full);
     }
     syncToolbar();
 }
@@ -2259,6 +2301,7 @@ void MainWindow::togglePresentationMode() {
         presentationActive_ = true;
         presentationPrevFullscreen_ = isFullScreen();
         presentationPrevMaximized_ = isMaximized();
+        presentationPrevNormalGeometry_ = normalGeometry();
         presentationPrevPage_ = tab->canvas()->currentPage();
         presentationPrevZoom_ = tab->canvas()->zoom();
         presentationPrevScrollX_ = tab->canvas()->scrollX();
@@ -2267,8 +2310,10 @@ void MainWindow::togglePresentationMode() {
 
         tab->setPresentationChromeHidden(true);
         if (chrome_) chrome_->setVisible(false);
+        if (sessionRestoreBanner_) sessionRestoreBanner_->setVisible(false);
         commandBar_->setVisible(false);
         statusBar()->setVisible(false);
+        disableWindowsAeroSnapFrame(this);
         showFullScreen();
         tab->canvas()->setFocus(Qt::OtherFocusReason);
 
@@ -2285,23 +2330,31 @@ void MainWindow::togglePresentationMode() {
         if (presentationPrevFullscreen_) {
             showFullScreen();
         } else if (presentationPrevMaximized_) {
-            showMaximized();
+            showNormal();
+            if (presentationPrevNormalGeometry_.isValid()) {
+                setGeometry(presentationPrevNormalGeometry_);
+            }
             enableWindowsAeroSnapFrame(this);
+            showMaximized();
         } else {
             showNormal();
+            if (presentationPrevNormalGeometry_.isValid()) {
+                setGeometry(presentationPrevNormalGeometry_);
+            }
             enableWindowsAeroSnapFrame(this);
         }
-        if (chrome_) chrome_->setVisible(!isFullScreen());
-        if (fullscreenExitShortcut_) {
-            fullscreenExitShortcut_->setEnabled(isFullScreen());
+        if (!isFullScreen()) {
+            QTimer::singleShot(0, this, [this]() {
+                if (!presentationActive_ && !isFullScreen() && !isMinimized()) {
+                    enableWindowsAeroSnapFrame(this);
+                }
+            });
         }
+        if (chrome_) chrome_->setVisible(!isFullScreen());
         if (tab) {
             tab->setPresentationChromeHidden(false);
             tab->setSidebarMode(presentationPrevSidebar_);
         }
-    }
-    if (presentationExitShortcut_) {
-        presentationExitShortcut_->setEnabled(presentationActive_);
     }
     syncToolbar();
     if (!presentationActive_ && tab) {
@@ -3099,6 +3152,11 @@ bool MainWindow::openDocument(const QString& path, const ReadingPosition* overri
             fullOcrAct_->trigger();
         }
     });
+    connect(tab, &ReaderTab::exitPresentationRequested, this, [this]() {
+        if (presentationActive_) {
+            togglePresentationMode();
+        }
+    });
     if (homePage_) {
         const auto entry = homePage_->lookupPreview(path);
         if (entry.status == HomePage::PreviewStatus::Ready && !entry.image.isNull()) {
@@ -3545,6 +3603,7 @@ void MainWindow::syncToolbar() {
     findPrevAct_->setEnabled(hasDoc);
     favAct_->setEnabled(tab && !tab->displayPath().isEmpty());
     sidebarRibbonBtn_->setEnabled(hasDoc);
+    if (annotRibbonBtn_) annotRibbonBtn_->setEnabled(hasDoc && tab && !tab->isEpub());
     sidebarCycleAct_->setEnabled(hasDoc);
     presentationAct_->setEnabled(hasDoc);
 

@@ -168,6 +168,9 @@ private:
     bool presentationActive_ = false;
     bool presentationPrevFullscreen_ = false;
     bool presentationPrevMaximized_ = false;
+    QRect presentationPrevNormalGeometry_;
+    bool fullScreenPrevMaximized_ = false;
+    QRect fullScreenPrevNormalGeometry_;
     int presentationPrevPage_ = 0;
     double presentationPrevZoom_ = 1.0;
     double presentationPrevScrollX_ = 0.0;
@@ -195,8 +198,10 @@ private:
     QMenu* appearanceMenu_ = nullptr;
     QMenu* sidebarMenu_ = nullptr;
     QMenu* ribbonMenu_ = nullptr;
+    QMenu* annotRibbonMenu_ = nullptr;
     QToolBar* commandBar_ = nullptr;
     QToolButton* themeRibbonBtn_ = nullptr;
+    QToolButton* annotRibbonBtn_ = nullptr;
     QToolButton* sidebarRibbonBtn_ = nullptr;
     struct RibbonSlot {
         QString id;
@@ -340,8 +345,6 @@ private:
     QAction* aboutAct_ = nullptr;
 
     QShortcut* escShortcut_ = nullptr;
-    QShortcut* fullscreenExitShortcut_ = nullptr;
-    QShortcut* presentationExitShortcut_ = nullptr;
 
     QLabel* renderDiagLabel_ = nullptr;
     QWidget* pageJumpBox_ = nullptr;

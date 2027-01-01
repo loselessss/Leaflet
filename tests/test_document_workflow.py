@@ -35,7 +35,7 @@ class DocumentWorkflowTests(unittest.TestCase):
     def setUp(self):
         import pymupdf as fitz
         from pdfeditor import settings
-        from pdfeditor.app import AppWindow
+        from pdfeditor.legacy_app import AppWindow
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.settings_patch = patch.object(settings, "PATH", str(self.root / "settings.json"))
@@ -89,7 +89,7 @@ class DocumentWorkflowTests(unittest.TestCase):
         self.assertEqual(tab.page_index, 2)
         self.assertEqual(tab.view.zoom, 2)
 
-    @patch("pdfeditor.app.AppWindow.file_history_enabled", True)
+    @patch("pdfeditor.legacy_app.AppWindow.file_history_enabled", True)
     def test_reopen_restores_reading_position(self):
         tab = self.tab
         tab.show_page(2)

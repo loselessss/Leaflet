@@ -1,6 +1,7 @@
 """Parity tests for the native C++/Qt 6 leaflet-editor.exe worker."""
 import base64
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -24,8 +25,15 @@ def run_editor(req, *, check=True):
     return result.returncode, reply
 
 
-@unittest.skipUnless(EDITOR_EXE.is_file(), "leaflet-editor.exe not built")
+@unittest.skipUnless(
+    EDITOR_EXE.is_file() or os.environ.get("LEAFLET_STRICT_NATIVE_TESTS") == "1",
+    "leaflet-editor.exe not built",
+)
 class NativeEditorCppTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not EDITOR_EXE.is_file():
+            raise AssertionError("leaflet-editor.exe not built (required under --strict-native)")
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -1734,6 +1742,8 @@ class NativeEditorCppTests(unittest.TestCase):
 
         bridge_dll = Path(__file__).resolve().parents[1] / "native" / "bin" / "leaflet_mupdf_path.dll"
         if not bridge_dll.is_file():
+            if os.environ.get("LEAFLET_STRICT_NATIVE_TESTS") == "1":
+                raise AssertionError("leaflet_mupdf_path.dll not built (required under --strict-native)")
             self.skipTest("leaflet_mupdf_path.dll not built")
 
         src = self.root / "ink_src.pdf"
@@ -1853,6 +1863,91 @@ class NativeEditorCppTests(unittest.TestCase):
             output=str(self.root / "ink_missing.pdf"),
             preserve_xrefs=True,
             operations=[dict(action="delete_annot", page=0, xref=99999, annot_type="line", rect=[0, 0, 10, 10])],
+        ), check=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("error", reply)
+
+    def test_overlapping_notes_use_pdf_nm_and_edit_note_fails_when_missing(self):
+        import ctypes
+        import os
+
+        bridge_dll = Path(__file__).resolve().parents[1] / "native" / "bin" / "leaflet_mupdf_path.dll"
+        if not bridge_dll.is_file():
+            if os.environ.get("LEAFLET_STRICT_NATIVE_TESTS") == "1":
+                raise AssertionError("leaflet_mupdf_path.dll not built (required under --strict-native)")
+            self.skipTest("leaflet_mupdf_path.dll not built")
+
+        src = self.root / "nm_src.pdf"
+        created = self.root / "nm_created.pdf"
+        edited = self.root / "nm_edited.pdf"
+        deleted = self.root / "nm_deleted.pdf"
+        with pymupdf.open() as doc:
+            doc.new_page(width=400, height=400).insert_text((40, 40), "NM Test", fontsize=12)
+            doc.save(src)
+
+        run_editor(dict(
+            source=str(src),
+            output=str(created),
+            preserve_xrefs=True,
+            operations=[
+                dict(action="note", page=0, x=100, y=100, text="First Note"),
+                dict(action="note", page=0, x=100, y=100, text="Second Note"),
+            ],
+        ))
+
+        mupdf_dir = str(Path(pymupdf.__file__).parent)
+        os.add_dll_directory(mupdf_dir)
+        lib = ctypes.PyDLL(str(bridge_dll))
+        lib.leaflet_pdf_page_annots.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+        lib.leaflet_pdf_page_annots.restype = ctypes.c_int
+        lib.leaflet_pdf_free.argtypes = [ctypes.c_void_p]
+
+        def read_annots(path):
+            ptr = ctypes.c_void_p()
+            self.assertEqual(lib.leaflet_pdf_page_annots(str(path).encode("utf-8"), 0, ctypes.byref(ptr)), 1)
+            try:
+                return json.loads(ctypes.string_at(ptr.value).decode("utf-8"))
+            finally:
+                if ptr.value:
+                    lib.leaflet_pdf_free(ptr)
+
+        annots = read_annots(created)
+        self.assertEqual(len(annots), 2)
+        first = next(a for a in annots if a["contents"] == "First Note")
+        second = next(a for a in annots if a["contents"] == "Second Note")
+        self.assertTrue(first["nm"])
+        self.assertTrue(second["nm"])
+        self.assertNotEqual(first["nm"], second["nm"])
+
+        # Edit ONLY the second overlapping note using a stale xref and its exact /NM identity.
+        run_editor(dict(
+            source=str(created),
+            output=str(edited),
+            preserve_xrefs=True,
+            operations=[dict(action="edit_note", page=0, xref=999999, nm=second["nm"], text="Second Edited")],
+        ))
+        after_edit = {a["nm"]: a["contents"] for a in read_annots(edited)}
+        self.assertEqual(after_edit[first["nm"]], "First Note")
+        self.assertEqual(after_edit[second["nm"]], "Second Edited")
+
+        # Delete ONLY the second overlapping note by /NM even with stale xref.
+        run_editor(dict(
+            source=str(edited),
+            output=str(deleted),
+            preserve_xrefs=True,
+            operations=[dict(action="delete_annot", page=0, xref=999999, nm=second["nm"])],
+        ))
+        remaining = read_annots(deleted)
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(remaining[0]["nm"], first["nm"])
+        self.assertEqual(remaining[0]["contents"], "First Note")
+
+        # Editing a nonexistent annotation must fail explicitly instead of silently succeeding.
+        rc, reply = run_editor(dict(
+            source=str(deleted),
+            output=str(self.root / "nm_missing.pdf"),
+            preserve_xrefs=True,
+            operations=[dict(action="edit_note", page=0, xref=999999, nm="does-not-exist", text="Nope")],
         ), check=False)
         self.assertNotEqual(rc, 0)
         self.assertIn("error", reply)

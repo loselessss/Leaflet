@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 
 from pdfeditor.i18n import (
@@ -55,6 +56,7 @@ class InternationalEditionTests(unittest.TestCase):
         for guide in (HELP_HTML, HELP_HTML_EN):
             self.assertIn("Ctrl+Shift+A", guide)
 
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5") is not None, "PyQt5 is required")
     def test_late_children_and_language_switch(self):
         from PyQt5.QtWidgets import QApplication, QPushButton
         from pdfeditor.i18n import install

@@ -249,9 +249,16 @@ int main(int argc, char* argv[]) {
     if (smoke) {
         if (!selfTestSuite.isEmpty()) {
             window.setAttribute(Qt::WA_ShowWithoutActivating, true);
-            window.setWindowFlags(window.windowFlags() | Qt::Tool | Qt::WindowDoesNotAcceptFocus);
-            window.setWindowOpacity(0.0);
-            window.move(-32000, -32000);
+            if (selfTestSuite == QLatin1String("ui_runtime")) {
+                window.setWindowFlags(window.windowFlags() | Qt::WindowDoesNotAcceptFocus);
+                window.setWindowOpacity(0.0);
+                window.resize(960, 700);
+                window.move(80, 80);
+            } else {
+                window.setWindowFlags(window.windowFlags() | Qt::Tool | Qt::WindowDoesNotAcceptFocus);
+                window.setWindowOpacity(0.0);
+                window.move(-32000, -32000);
+            }
             window.show();
             QApplication::processEvents();
             QJsonObject result = window.runSelfTest(selfTestSuite, initialPdfs);

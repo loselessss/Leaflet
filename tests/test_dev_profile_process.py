@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import sys
 import unittest
@@ -48,6 +49,7 @@ class RecorderTests(unittest.TestCase):
             sys.setprofile(previous)
         self.assertEqual(recorder.publish(), (4, 6, 0, []))
 
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5") is not None, "PyQt5 is required")
     def test_reset_pause_and_resume(self):
         from PyQt5.QtWidgets import QApplication
         from pdfeditor.dev_profile_process import RemoteInspector

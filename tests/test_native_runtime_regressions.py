@@ -27,6 +27,8 @@ def run_native_self_test(
     timeout: int = 60,
 ) -> dict:
     if not QT_SHELL_EXE.is_file():
+        if os.environ.get("LEAFLET_STRICT_NATIVE_TESTS") == "1":
+            raise AssertionError("leaflet-qt.exe not built (required under --strict-native)")
         raise unittest.SkipTest("leaflet-qt.exe not built")
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
@@ -513,6 +515,14 @@ class NativeRuntimeRegressionTests(unittest.TestCase):
                 self.assertEqual((meta.get("title") or "").strip(), "")
                 self.assertEqual((meta.get("author") or "").strip(), "")
                 self.assertEqual(list(doc[0].annots()), [])
+
+    def test_native_ui_runtime_presentation_ribbon_inplace_hittest_i18n(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pdf1 = _make_pdf(Path(td) / "ui1.pdf", "UI Runtime One", pages=2)
+            pdf2 = _make_pdf(Path(td) / "ui2.pdf", "UI Runtime Two", pages=1)
+            data = run_native_self_test("ui_runtime", [str(pdf1), str(pdf2)], timeout=90)
+            for key, passed in data["checks"].items():
+                self.assertTrue(passed, f"ui_runtime check failed: {key} -> {data}")
 
 
 if __name__ == "__main__":

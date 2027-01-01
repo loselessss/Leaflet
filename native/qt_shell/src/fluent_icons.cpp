@@ -860,6 +860,20 @@ void paintVectorIcon(QPainter* painter, const QRectF& targetRect, const QString&
         painter->drawPath(arc);
         line(16.0, 4.2, 17.5, 7.6);
         line(17.5, 7.6, 13.8, 8.2);
+    } else if (name == QLatin1String("annotate")) {
+        QPainterPath body(QPointF(5.2, 15.0));
+        body.lineTo(15.6, 4.6);
+        body.quadTo(17.1, 3.1, 18.6, 4.6);
+        body.lineTo(19.4, 5.4);
+        body.quadTo(20.9, 6.9, 19.4, 8.4);
+        body.lineTo(9.0, 18.8);
+        body.lineTo(3.8, 20.2);
+        body.closeSubpath();
+        painter->fillPath(body, softFill);
+        painter->drawPath(body);
+        painter->setPen(thinPen);
+        line(13.6, 6.6, 17.4, 10.4);
+        line(5.2, 15.0, 9.0, 18.8);
     }
 
     painter->restore();

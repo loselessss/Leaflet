@@ -3,9 +3,10 @@
 English | [한국어](README.ko.md)
 
 A Windows PDF reader and editor with GPU-accelerated zooming and panning,
-annotations, page organization, text editing, and offline Korean/English OCR.
+annotations, page organization, text editing, offline Korean/English OCR, and
+native EPUB 2/3 reflow reading.
 
-**Development: 1.45.1** · **Latest release: 1.45.0** · Windows · English and Korean
+**Development: 1.45.1** · **Latest release: 1.45.1** · Windows · English and Korean
 
 ## Download
 
@@ -16,6 +17,7 @@ See [release notes](docs/releases/RELEASE_NOTES.md) for recent improvements.
 
 ## What you can do
 
+- **EPUB:** Open EPUB 2/3 ebooks directly with reflow reading (font size, margins, Auto/Light/Sepia/Dark themes, auto window-width reflow preserving reading position, TOC, search, bookmarks, and Save as PDF).
 - **HWPX:** View paginated documents in Reader mode. Use Editor mode to update plain body or table-cell text and save the original HWPX format.
 - **Read:** Zoom up to 3200%, pan smoothly, search, use bookmarks and two-page view, and detach tabs into separate windows.
 - **Home:** Browse PDF previews with compact favorites and the latest 30 recent files in one responsive, scrollable screen. Previews are saved for the next launch.

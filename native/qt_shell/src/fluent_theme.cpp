@@ -212,13 +212,15 @@ QToolBar#command_bar QSpinBox {
     padding: 0 4px;
 }
 
-QToolBar#command_bar QToolButton#sidebarRibbonButton {
-    min-width: 42px;
-    max-width: 42px;
-    padding: 0 12px 0 4px;
+QToolBar#command_bar QToolButton#sidebarRibbonButton,
+QToolBar#command_bar QToolButton#annotRibbonButton {
+    min-width: 22px;
+    max-width: 22px;
+    padding: 0 14px 0 4px;
 }
 
-QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
+QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator,
+QToolBar#command_bar QToolButton#annotRibbonButton::menu-indicator {
     subcontrol-position: right center;
     subcontrol-origin: padding;
     right: 4px;
@@ -874,13 +876,15 @@ QToolBar#command_bar QSpinBox {
     padding: 0 4px;
 }
 
-QToolBar#command_bar QToolButton#sidebarRibbonButton {
-    min-width: 42px;
-    max-width: 42px;
-    padding: 0 12px 0 4px;
+QToolBar#command_bar QToolButton#sidebarRibbonButton,
+QToolBar#command_bar QToolButton#annotRibbonButton {
+    min-width: 22px;
+    max-width: 22px;
+    padding: 0 14px 0 4px;
 }
 
-QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
+QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator,
+QToolBar#command_bar QToolButton#annotRibbonButton::menu-indicator {
     subcontrol-position: right center;
     subcontrol-origin: padding;
     right: 4px;
@@ -891,20 +895,6 @@ QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
 QToolBar#command_bar QToolButton:hover {
     background: #383838;
     border-color: transparent;
-}
-
-QToolBar#command_bar QToolButton#sidebarRibbonButton {
-    min-width: 42px;
-    max-width: 42px;
-    padding: 0 12px 0 4px;
-}
-
-QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
-    subcontrol-position: right center;
-    subcontrol-origin: padding;
-    right: 4px;
-    width: 8px;
-    height: 8px;
 }
 
 QToolBar#command_bar QToolButton#backToReaderButton {

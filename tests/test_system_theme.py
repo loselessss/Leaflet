@@ -1,8 +1,12 @@
+import importlib.util
 import os
 import unittest
 from unittest.mock import patch
 
+HAS_PYQT5 = importlib.util.find_spec('PyQt5') is not None
 
+
+@unittest.skipUnless(HAS_PYQT5, 'PyQt5 is required')
 class SystemThemeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -69,6 +73,7 @@ class SystemThemeTests(unittest.TestCase):
         self.assertNotIn('WHITE_TEXT', DARK_STYLESHEET)
 
 
+@unittest.skipUnless(HAS_PYQT5, 'PyQt5 is required')
 class AppearanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

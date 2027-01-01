@@ -1,6 +1,7 @@
 #include "main_window.h"
 
 #include "dx12_canvas.h"
+#include "fluent_theme.h"
 #include "home_page.h"
 #include "pdf_bridge.h"
 #include "raster_pool.h"
@@ -23,12 +24,20 @@
 #include <QJsonObject>
 #include <QLocalSocket>
 #include <QMenu>
+#include <QMenuBar>
+#include <QMetaMethod>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QScreen>
+#include <QShortcut>
 #include <QStackedWidget>
+#include <QStatusBar>
+#include <QTabBar>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QToolBar>
+#include <QToolButton>
+#include <QTranslator>
 #include <QUuid>
 #include <QWidget>
 #include <atomic>
@@ -637,6 +646,260 @@ QJsonObject MainWindow::runSelfTest(const QString& suite, const QStringList& ext
         qintptr res = 0;
         const bool swallowed = nativeEvent(QByteArrayLiteral("windows_generic_MSG"), &fakeMsg, &res);
         r.check(QStringLiteral("wm_dpichanged_not_swallowed"), !swallowed);
+
+        return r.toJson(suite);
+    }
+
+    if (suite == QLatin1String("ui_runtime")) {
+        if (extraPaths.size() < 2) {
+            r.check(QStringLiteral("args"), false, QStringLiteral("Expected 2 PDF paths"));
+            return r.toJson(suite);
+        }
+        const QString pdf1 = extraPaths[0];
+        const QString pdf2 = extraPaths[1];
+
+        // 1. Compiled leaflet_en.qm runtime QTranslator check
+        {
+            QTranslator enTrans;
+            const QString qmPath = findAssetPath(QStringLiteral("pdfeditor/catalogs/leaflet_en.qm"));
+            const bool loaded = !qmPath.isEmpty() && enTrans.load(qmPath);
+            r.check(QStringLiteral("en_qm_loaded"), loaded, qmPath);
+            if (loaded) {
+                auto hasHangul = [](const QString& s) {
+                    for (const QChar ch : s) {
+                        const ushort u = ch.unicode();
+                        if ((u >= 0xAC00 && u <= 0xD7A3) || (u >= 0x3131 && u <= 0x318E)) return true;
+                    }
+                    return false;
+                };
+                for (const char* ko : {
+                    "주석 추가",
+                    "리본 메뉴",
+                    "영구 먹칠 (리댁션)",
+                    "프레젠테이션 모드",
+                    "프레젠테이션 종료 (Esc)",
+                    "하이라이트 + 메모 추가...",
+                    "수정할 주석을 찾을 수 없습니다.",
+                }) {
+                    const QString t = enTrans.translate("LeafletKorean", ko);
+                    r.check(QStringLiteral("qm_") + QString::fromUtf8(ko),
+                            !t.isEmpty() && !hasHangul(t), t);
+                }
+            }
+        }
+
+        r.check(QStringLiteral("epub_ico_present"),
+                !findAssetPath(QStringLiteral("assets/leaflet_epub.ico")).isEmpty());
+
+        // Open PDF1 in normal window
+        showNormal();
+        resize(960, 700);
+        enableWindowsAeroSnapFrame(this);
+        show();
+        pumpEventsMs(120);
+        openDocument(pdf1);
+        for (int i = 0; i < 60; ++i) {
+            if (auto* t = currentTab(); t && t->canvas()->hasDocument()) break;
+            pumpEventsMs(50);
+        }
+        ReaderTab* tab = currentTab();
+        r.check(QStringLiteral("ui_tab_ready"), tab && tab->canvas()->hasDocument());
+        if (!tab || !tab->canvas()->hasDocument()) return r.toJson(suite);
+
+        // 2. Presentation Mode (F5) & Full Screen (F11) round-trip on normal and maximized windows
+        auto hasAeroFrame = [this]() -> bool {
+            const HWND hwnd = reinterpret_cast<HWND>(winId());
+            const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            const LONG_PTR want = WS_THICKFRAME | WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX;
+            return (style & want) == want;
+        };
+        auto checkNoDuplicateKey = [this](Qt::Key key) -> bool {
+            int count = 0;
+            const QKeySequence target(key);
+            for (QAction* act : actions()) {
+                if (act && act->isEnabled() && act->shortcut() == target) ++count;
+            }
+            for (QShortcut* sc : findChildren<QShortcut*>()) {
+                if (sc && sc->isEnabled() && sc->key() == target) ++count;
+            }
+            return count == 1;
+        };
+        r.check(QStringLiteral("f5_single_binding"), checkNoDuplicateKey(Qt::Key_F5));
+        r.check(QStringLiteral("f11_single_binding"), checkNoDuplicateKey(Qt::Key_F11));
+
+        auto stateDetail = [&]() -> QString {
+            const LONG_PTR st = GetWindowLongPtrW(reinterpret_cast<HWND>(winId()), GWL_STYLE);
+            return QStringLiteral("pres=%1 full=%2 max=%3 size=%4x%5 chrome=%6 tabs=%7 menu=%8 cmd=%9 status=%10 aero=%11 style=0x%12")
+                .arg(presentationActive_).arg(isFullScreen()).arg(isMaximized())
+                .arg(width()).arg(height())
+                .arg(!chrome_ || chrome_->isVisible())
+                .arg(!captionTabBar_ || captionTabBar_->isVisible())
+                .arg(!menuBar_ || menuBar_->isVisible())
+                .arg(commandBar_->isVisible()).arg(statusBar()->isVisible())
+                .arg(hasAeroFrame()).arg(QString::number(static_cast<qulonglong>(st), 16));
+        };
+
+        // Normal -> Presentation -> Exit (via presentationAct_->trigger())
+        if (annotRectAct_) annotRectAct_->trigger();
+        pumpEventsMs(40);
+        r.check(QStringLiteral("pres_info_banner_before"), tab->isInfoBannerVisible());
+
+        const QSize prevSize = size();
+        togglePresentationMode();
+        pumpEventsMs(120);
+        r.check(QStringLiteral("pres_normal_entered"),
+                presentationActive_ && isFullScreen() && !commandBar_->isVisible() &&
+                !statusBar()->isVisible() && !tab->isInfoBannerVisible(),
+                stateDetail());
+        if (presentationAct_) {
+            presentationAct_->trigger();
+        } else {
+            togglePresentationMode();
+        }
+        pumpEventsMs(150);
+        const bool normalSizeRestored =
+            qAbs(width() - prevSize.width()) <= 4 && qAbs(height() - prevSize.height()) <= 4;
+        r.check(QStringLiteral("pres_normal_restored"),
+                !presentationActive_ && !isFullScreen() && !isMaximized() &&
+                normalSizeRestored &&
+                (!chrome_ || chrome_->isVisible()) &&
+                (!captionTabBar_ || captionTabBar_->isVisible()) &&
+                (!menuBar_ || menuBar_->isVisible()) &&
+                commandBar_->isVisible() && statusBar()->isVisible() &&
+                hasAeroFrame(),
+                stateDetail() + QStringLiteral(" prevSize=%1x%2").arg(prevSize.width()).arg(prevSize.height()));
+        r.check(QStringLiteral("pres_info_banner_restored"), tab->isInfoBannerVisible());
+        if (annotRectAct_) annotRectAct_->trigger();
+        pumpEventsMs(40);
+
+        // Maximized -> Presentation -> Exit
+        showMaximized();
+        enableWindowsAeroSnapFrame(this);
+        pumpEventsMs(150);
+        togglePresentationMode();
+        pumpEventsMs(120);
+        r.check(QStringLiteral("pres_max_entered"), presentationActive_ && isFullScreen(), stateDetail());
+        togglePresentationMode();
+        pumpEventsMs(180);
+        r.check(QStringLiteral("pres_max_restored"),
+                !presentationActive_ && !isFullScreen() && isMaximized() &&
+                (!chrome_ || chrome_->isVisible()) &&
+                commandBar_->isVisible() && statusBar()->isVisible() &&
+                hasAeroFrame(),
+                stateDetail());
+
+        // Fullscreen (F11) round-trip from maximized
+        toggleFullScreenMode();
+        pumpEventsMs(120);
+        r.check(QStringLiteral("full_entered"), !presentationActive_ && isFullScreen(), stateDetail());
+        toggleFullScreenMode();
+        pumpEventsMs(180);
+        r.check(QStringLiteral("full_restored"),
+                !presentationActive_ && !isFullScreen() && isMaximized() &&
+                (!chrome_ || chrome_->isVisible()) &&
+                commandBar_->isVisible() && statusBar()->isVisible() &&
+                hasAeroFrame(),
+                stateDetail());
+        showNormal();
+        enableWindowsAeroSnapFrame(this);
+        pumpEventsMs(120);
+
+        // 3. Ribbon Add Annotation button & View -> Ribbon menu customization
+        r.check(QStringLiteral("ribbon_annot_btn_exists"),
+                annotRibbonBtn_ != nullptr && annotRibbonMenu_ != nullptr &&
+                annotRibbonMenu_->actions().size() >= 8 && annotRibbonBtn_->isEnabled());
+        QAction* annotToggle = ribbonToggleActs_.value(QStringLiteral("annotations"), nullptr);
+        r.check(QStringLiteral("ribbon_annot_toggle_exists"), annotToggle != nullptr);
+        if (annotToggle) {
+            annotToggle->setChecked(false);
+            pumpEventsMs(40);
+            r.check(QStringLiteral("ribbon_annot_hidden_keeps_shortcuts"),
+                    !annotRibbonBtn_->isVisible() && highlightAct_->isEnabled() && noteAct_->isEnabled());
+            annotToggle->setChecked(true);
+            pumpEventsMs(40);
+            r.check(QStringLiteral("ribbon_annot_restored"), annotRibbonBtn_->isVisible());
+        }
+
+        // 4. In-place single-page annotation refresh + undo/redo
+        tab->canvas()->setZoom(1.25);
+        pumpEventsMs(60);
+        const int beforePage = tab->canvas()->currentPage();
+        const double beforeZoom = tab->canvas()->zoom();
+        const bool opOk = tab->applyReaderAnnotationOp(
+            QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("note")},
+                {QStringLiteral("page"), 0},
+                {QStringLiteral("x"), 90.0},
+                {QStringLiteral("y"), 90.0},
+                {QStringLiteral("text"), QStringLiteral("InPlaceNote")},
+            },
+            QStringLiteral("Added"));
+        pumpEventsMs(120);
+        const auto annotsAfterAdd = PdfBridge::instance().pageAnnots(tab->renderPdfPath(), 0);
+        r.check(QStringLiteral("inplace_refresh_keeps_view"),
+                opOk && tab->canvas()->hasDocument() &&
+                tab->canvas()->currentPage() == beforePage &&
+                std::fabs(tab->canvas()->zoom() - beforeZoom) < 0.05 &&
+                !annotsAfterAdd.isEmpty());
+        const bool undoOk = tab->undoReaderAnnotation();
+        pumpEventsMs(100);
+        const bool redoOk = tab->redoReaderAnnotation();
+        pumpEventsMs(100);
+        r.check(QStringLiteral("inplace_undo_redo_ok"),
+                undoOk && redoOk && tab->canvas()->hasDocument() &&
+                !PdfBridge::instance().pageAnnots(tab->renderPdfPath(), 0).isEmpty());
+
+        // 5. annotAtViewportPos hit-testing: small sticky note preferred inside large arrow bbox
+        tab->applyReaderAnnotationOp(
+            QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("annot_arrow")},
+                {QStringLiteral("page"), 0},
+                {QStringLiteral("x0"), 50.0},
+                {QStringLiteral("y0"), 50.0},
+                {QStringLiteral("x1"), 250.0},
+                {QStringLiteral("y1"), 250.0},
+            },
+            QStringLiteral("Arrow added"));
+        pumpEventsMs(120);
+        tab->canvas()->invalidatePageAnnotsCache();
+        const QRect noteVpRect = tab->canvas()->pageRectToCanvasRect(0, QRectF(90.0, 90.0, 24.0, 24.0));
+        int hitPage = -1;
+        PdfAnnot hitAnnot;
+        const bool hitNoteOk = tab->canvas()->annotAtViewportPos(
+            QPointF(noteVpRect.center()), hitPage, hitAnnot, true);
+        r.check(QStringLiteral("hittest_prefers_note_over_arrow"),
+                hitNoteOk && hitAnnot.type == QLatin1String("note") && !hitAnnot.nm.isEmpty(),
+                hitAnnot.type);
+        const QRect emptyVpRect = tab->canvas()->pageRectToCanvasRect(0, QRectF(360.0, 500.0, 20.0, 20.0));
+        int missPage = -1;
+        PdfAnnot missAnnot;
+        const bool missOk = !tab->canvas()->annotAtViewportPos(
+            QPointF(emptyVpRect.center()), missPage, missAnnot, true);
+        r.check(QStringLiteral("hittest_empty_area_misses"), missOk);
+        tab->discardReaderAnnotations();
+
+        // 6. Split-view secondary canvas signal wiring & Session Restore auto-dismiss on openDocument
+        tab->setSplitMode(ReaderTab::SplitMode::Horizontal);
+        pumpEventsMs(80);
+        Dx12Canvas* sec = tab->secondaryCanvas();
+        r.check(QStringLiteral("split_secondary_signals_wired"),
+                sec != nullptr && sec->hasSplitAnnotationSignalsConnected());
+        tab->setSplitMode(ReaderTab::SplitMode::None);
+
+        SessionState fakeSession;
+        SessionTabState fakeTab;
+        fakeTab.path = pdf2;
+        fakeSession.tabs.append(fakeTab);
+        showSessionRestoreBanner(fakeSession, false);
+        pumpEventsMs(40);
+        r.check(QStringLiteral("restore_banner_shown"),
+                sessionRestoreBanner_ && sessionRestoreBanner_->isVisible() &&
+                !pendingRestoreSession_.tabs.isEmpty());
+        openDocument(pdf2);
+        pumpEventsMs(120);
+        r.check(QStringLiteral("restore_banner_autodismissed"),
+                (!sessionRestoreBanner_ || !sessionRestoreBanner_->isVisible()) &&
+                pendingRestoreSession_.tabs.isEmpty());
 
         return r.toJson(suite);
     }

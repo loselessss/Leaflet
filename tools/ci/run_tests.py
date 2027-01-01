@@ -89,13 +89,6 @@ def _run_single(test_name, failure_report=None):
     """Return the unittest result without running unstable Qt DLL teardown."""
     suite = unittest.defaultTestLoader.loadTestsFromNames(test_name.split(","))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    if (not HAS_PYQT5 and not result.failures and not result.unexpectedSuccesses
-            and result.errors
-            and all("ModuleNotFoundError: No module named 'PyQt5'" in tb for _, tb in result.errors)):
-        print(f"SKIPPED (PyQt5 not installed): {test_name}", flush=True)
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(0)
     if failure_report is not None and not result.wasSuccessful():
         failed = result.failures + result.errors
         cases = [test for test, _ in failed] + result.unexpectedSuccesses
@@ -151,13 +144,19 @@ def _discover(include_legacy=False):
                 skipped_legacy.append("test_document_workflow.DocumentWorkflowTests")
             test_names.append("test_document_workflow.RecoveryStoreTests")
         elif path.stem == "test_embedded_mode":
-            if include_legacy and HAS_PYQT5:
-                test_names.extend(
-                    f"{path.stem}.LegacyEmbeddedModeTests.{method}"
-                    for method in _window_tests(path, "LegacyEmbeddedModeTests"))
-            else:
-                skipped_legacy.append(f"{path.stem}.LegacyEmbeddedModeTests")
-            test_names.append(f"{path.stem}.NativeEmbeddedModeTests")
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in tree.body:
+                if not isinstance(node, ast.ClassDef):
+                    continue
+                if node.name == "LegacyEmbeddedModeTests":
+                    if include_legacy and HAS_PYQT5:
+                        test_names.extend(
+                            f"{path.stem}.{node.name}.{method}"
+                            for method in _window_tests(path, node.name))
+                    else:
+                        skipped_legacy.append(f"{path.stem}.{node.name}")
+                elif node.name.endswith("Tests"):
+                    test_names.append(f"{path.stem}.{node.name}")
         elif not include_legacy and (
                 path.stem in LEGACY_PYQT5_MODULES or _imports_pyqt5_top_level(path)):
             skipped_legacy.append(path.stem)
@@ -175,7 +174,11 @@ def main():
                         help="Include legacy PyQt5 GUI test modules")
     parser.add_argument("--list", action="store_true",
                         help="List discovered tests and skipped legacy modules without running")
+    parser.add_argument("--strict-native", action="store_true",
+                        help="Fail instead of skipping when compiled native binaries are missing")
     args = parser.parse_args()
+    if args.strict_native:
+        os.environ["LEAFLET_STRICT_NATIVE_TESTS"] = "1"
     if args.only:
         targets, skipped_legacy = list(args.only), []
     else:

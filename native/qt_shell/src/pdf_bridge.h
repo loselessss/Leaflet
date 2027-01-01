@@ -45,6 +45,7 @@ struct PdfWordHit {
 struct PdfAnnot {
     int pageIndex = 0;
     int xref = 0;
+    QString nm;
     QString type;
     QRectF rect;
     QVector<QRectF> quads;

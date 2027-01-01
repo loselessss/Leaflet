@@ -92,6 +92,10 @@ public:
         }
         const QString hwpIco = findAssetPath(QStringLiteral("assets/leaflet_hwp.ico"));
         hwpIcon_ = hwpIco.isEmpty() ? hwpxIcon_ : QIcon(hwpIco);
+        const QString epubIco = findAssetPath(QStringLiteral("assets/leaflet_epub.ico"));
+        if (!epubIco.isEmpty()) {
+            epubIcon_ = QIcon(epubIco);
+        }
         favStarLight_ = fluentIcon(QStringLiteral("star_filled"), QColor(QStringLiteral("#0f6cbd")), 16);
         outlineStarLight_ = fluentIcon(QStringLiteral("star"), QColor(QStringLiteral("#7a7a7a")), 16);
         favStarDark_ = fluentIcon(QStringLiteral("star_filled"), QColor(QStringLiteral("#60b4ff")), 16);
@@ -151,6 +155,14 @@ public:
         } else if (isHancomFile(path) && !(isHwpFile(path) ? hwpIcon_ : hwpxIcon_).isNull()) {
             constexpr int iconSize = 64;
             (isHwpFile(path) ? hwpIcon_ : hwpxIcon_).paint(painter, QRect(
+                preview.center().x() - iconSize / 2,
+                preview.center().y() - iconSize / 2,
+                iconSize,
+                iconSize
+            ));
+        } else if (isEpubFile(path) && !epubIcon_.isNull()) {
+            constexpr int iconSize = 64;
+            epubIcon_.paint(painter, QRect(
                 preview.center().x() - iconSize / 2,
                 preview.center().y() - iconSize / 2,
                 iconSize,
@@ -228,6 +240,7 @@ private:
     HomePage* home_ = nullptr;
     QIcon hwpIcon_;
     QIcon hwpxIcon_;
+    QIcon epubIcon_;
     QIcon favStarLight_;
     QIcon outlineStarLight_;
     QIcon favStarDark_;

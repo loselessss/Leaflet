@@ -668,10 +668,11 @@ void MainWindow::showHelpDialog() {
     if (korean) {
         browser->setHtml(QStringLiteral(
             "<h2>Leaflet v%1 사용법</h2>"
-            "<p style='color:#666'>가벼운 PDF·AI·EPS·HWP/HWPX 보기 · 양식 입력 · 서명 · 주석 · OCR · 편집 도구</p>"
+            "<p style='color:#666'>가벼운 PDF·EPUB·AI·EPS·HWP/HWPX 보기 · 양식 입력 · 서명 · 주석 · OCR · 편집 도구</p>"
             "<h3>파일 · 탭 · 업데이트</h3>"
             "<ul>"
             "<li><b>Ctrl+O / Ctrl+T / Ctrl+W</b>: 열기(다중 선택) / 새 탭 / 탭 닫기</li>"
+            "<li><b>EPUB</b>: 글꼴 크기·여백·테마·자동 리플로우·목차·검색·북마크·PDF로 저장</li>"
             "<li><b>Ctrl+Shift+T / Ctrl+Shift+N</b>: 닫은 탭 다시 열기 / 새 창 (탭 드래그로 분리)</li>"
             "<li><b>Ctrl+S</b>: 리더의 미저장 주석 또는 편집기 변경 사항을 안전하게 저장</li>"
             "<li><b>Ctrl+P</b>: 통합 인쇄 미리보기 (프린터·범위·방향·역순·매수·양면·오버프린트 확인)</li>"
@@ -706,10 +707,11 @@ void MainWindow::showHelpDialog() {
     } else {
         browser->setHtml(QStringLiteral(
             "<h2>Leaflet v%1 User Guide</h2>"
-            "<p style='color:#666'>Lightweight PDF, AI, EPS, HWP/HWPX reader, forms, signatures, annotations, OCR, and editor</p>"
+            "<p style='color:#666'>Lightweight PDF, EPUB, AI, EPS, HWP/HWPX reader, forms, signatures, annotations, OCR, and editor</p>"
             "<h3>Files, Tabs, and Updates</h3>"
             "<ul>"
             "<li><b>Ctrl+O / Ctrl+T / Ctrl+W</b>: Open (multi-select) / New tab / Close tab</li>"
+            "<li><b>EPUB</b>: Reflow reading with font size, margins, themes, TOC, search, bookmarks, and Save as PDF</li>"
             "<li><b>Ctrl+Shift+T / Ctrl+Shift+N</b>: Reopen closed tab / New window (drag tab to detach)</li>"
             "<li><b>Ctrl+S</b>: Safely save unsaved reader annotations or editor changes</li>"
             "<li><b>Ctrl+P</b>: Integrated print preview with range, duplex, orientation, and overprint check</li>"

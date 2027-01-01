@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import unittest
 
@@ -41,6 +42,7 @@ class UiPolicyTests(unittest.TestCase):
         self.assertEqual([q.take(.55)[0][1] for _ in range(3)],
                          [Lane.SIDEBAR, Lane.ORGANIZER, Lane.PREFETCH])
 
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5") is not None, "PyQt5 is required")
     def test_bridge_coalesces_and_skips_deleted_widget(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt5.QtWidgets import QApplication, QWidget

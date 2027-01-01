@@ -8,6 +8,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
+#include <QMetaMethod>
 #include <QPointF>
 #include <QRectF>
 #include <QSet>
@@ -174,6 +175,12 @@ public:
     void invalidatePageAnnotsCache();
     std::int32_t lastSharpRequestHr() const { return lastSharpRequestHr_; }
     bool hasBaseScene(int pageIndex) const { return baseSceneCache_.contains(pageIndex); }
+    bool annotAtViewportPos(const QPointF& vpPos, int& outPage, PdfAnnot& outAnnot, bool syncFallback = false) const;
+    bool hasSplitAnnotationSignalsConnected() const {
+        return isSignalConnected(QMetaMethod::fromSignal(&Dx12Canvas::annotEditRequested)) &&
+               isSignalConnected(QMetaMethod::fromSignal(&Dx12Canvas::annotDeleteRequested)) &&
+               isSignalConnected(QMetaMethod::fromSignal(&Dx12Canvas::exitPresentationRequested));
+    }
 
     void setSearchHighlights(const QVector<SearchHit>& hits, int activeIndex);
     void scrollToSearchHit(int index);
@@ -226,6 +233,7 @@ signals:
     void annotDeleteRequested(const PdfAnnot& annot);
     void navigateBackRequested();
     void navigateForwardRequested();
+    void exitPresentationRequested();
     void cursorViewportMoved(const QPointF& pos);
     void viewportResized();
 
@@ -320,7 +328,6 @@ private:
     const QVector<PdfLink>& linksForPage(int pageIndex, bool syncFallback = false) const;
     bool linkAtViewportPos(const QPointF& vpPos, int& outPage, PdfLink& outLink, bool syncFallback = false) const;
     const QVector<PdfAnnot>& annotsForPage(int pageIndex, bool syncFallback = false) const;
-    bool annotAtViewportPos(const QPointF& vpPos, int& outPage, PdfAnnot& outAnnot, bool syncFallback = false) const;
     void updateDefaultCursor();
     void updateSelectionTo(const QPointF& vpPos, bool force);
 
@@ -451,6 +458,7 @@ private:
     int annotLoadGen_ = 0;
     int hoveredAnnotPage_ = -1;
     int hoveredAnnotXref_ = -1;
+    QString hoveredAnnotNm_;
     bool pressedAnnotValid_ = false;
     PdfAnnot pressedAnnot_;
     QPointF pressedAnnotVp_;

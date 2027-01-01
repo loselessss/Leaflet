@@ -115,3 +115,4 @@ bool handleNativeFramelessEvent(
     QWidget* window, const QByteArray& eventType, void* message, qintptr* result);
 void applyWindows11RoundedCorners(QWidget* window);
 void enableWindowsAeroSnapFrame(QWidget* window);
+void disableWindowsAeroSnapFrame(QWidget* window);

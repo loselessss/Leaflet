@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased (1.45.1)
+## 1.45.1 - 2027-01-01
+
+### Added
+
+- Added `.epub` file-type associations (installer and MSIX), dedicated EPUB document/overlay icons, Home card icon rendering, and EPUB support documentation across README, Help, and Usage Guide.
+- Added an **Add annotation** dropdown button to the Reader command bar with a dedicated Fluent pen icon (`annotate`), aligned spacing and chevron indicator matching **Left Panel**, and **View → Ribbon menu** customization (reusing Highlight, Highlight + Note, Underline, Strikeout, Note, Rectangle, Arrow, Freehand ink, and Annotation Manager actions).
+
+### Fixed
+
+- Fixed **Presentation Mode (`F5`)** and **Full Screen (`F11`)** failing to restore cleanly by removing duplicate window-level `F5`/`F11` shortcuts, disabling/re-enabling the Win32 Aero Snap frame across fullscreen transitions, preserving normal and maximized window geometry, hiding the top info and session-restore banners during presentation, and adding **Exit presentation (Esc)** to the presentation right-click menu.
+- Fixed **Windows Aero Snap** (`Win+Arrow` and edge snapping) being silently skipped on the main window due to a `(windowFlags() & Qt::Tool)` bitmask check that evaluated truthy for all `Qt::Window` instances (`Qt::WindowType_Mask`).
+- Fixed sticky-note hover tooltips flickering and chasing the cursor by anchoring each tooltip once at the annotation bounding rect and hiding it cleanly on leave.
+- Replaced bbox-only stale-xref annotation matching with standard PDF `/NM` unique annotation IDs so overlapping annotations edit and delete accurately, and made `edit_note` report an explicit error instead of silently succeeding when its target annotation is missing.
+- Improved **EPUB** relayout reading-position preservation across theme/margin CSS changes with normalized chapter text-anchor matching (and kept strict `fz_bookmark` resolution for layout-only changes).
 
 ## 1.45.0 - 2026-12-31
 

@@ -33,9 +33,15 @@ class NativeQtShellTests(unittest.TestCase):
             p1.insert_text((30, 60), "Page 2")
             doc.save(self.pdf_path)
 
+    def _require_or_skip(self, condition, message):
+        if condition:
+            return
+        if os.environ.get("LEAFLET_STRICT_NATIVE_TESTS") == "1":
+            raise AssertionError(f"{message} (required under --strict-native)")
+        self.skipTest(message)
+
     def test_mupdf_bridge_inspect_and_bgra_render(self):
-        if not BRIDGE_DLL.is_file():
-            self.skipTest("leaflet_mupdf_path.dll not built")
+        self._require_or_skip(BRIDGE_DLL.is_file(), "leaflet_mupdf_path.dll not built")
         mupdf_dir = str(Path(pymupdf.__file__).parent)
         os.add_dll_directory(mupdf_dir)
         lib = ctypes.WinDLL(str(BRIDGE_DLL))
@@ -279,8 +285,7 @@ class NativeQtShellTests(unittest.TestCase):
                 lib.leaflet_pdf_free(toc_ptr)
 
     def test_external_inspector_receives_samples_and_exits_on_pipe_close(self):
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
         import time
         from ctypes import wintypes
         user = ctypes.WinDLL("user32")
@@ -327,8 +332,7 @@ class NativeQtShellTests(unittest.TestCase):
             "sortItems(sortCol, sortOrder)",
         ):
             self.assertIn(token, profile_cpp)
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
         import time
         from ctypes import wintypes
         user = ctypes.WinDLL("user32")
@@ -372,8 +376,7 @@ class NativeQtShellTests(unittest.TestCase):
                     proc.kill()
 
     def test_raster_worker_renders_concurrently_and_exits_on_eof(self):
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
         magic = 0x4C525731
         path_bytes = str(self.pdf_path).encode("utf-8")
         worker_env = dict(
@@ -427,8 +430,7 @@ class NativeQtShellTests(unittest.TestCase):
                         stream.close()
 
     def test_banded_clip_render_matches_full_page_without_seams(self):
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
         import math
         magic = 0x4C525731
         path_bytes = str(self.pdf_path).encode("utf-8")
@@ -509,8 +511,7 @@ class NativeQtShellTests(unittest.TestCase):
                     stream.close()
 
     def test_native_qt_smoke_gpu_render(self):
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
 
         env = dict(
             os.environ,
@@ -534,8 +535,7 @@ class NativeQtShellTests(unittest.TestCase):
         self.assertEqual(payload.get("fallback_reason", ""), "", payload)
 
     def test_run_py_native_qt_flag_launches_shell_smoke(self):
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
         env = dict(os.environ)
         env.pop("QT_QPA_PLATFORM", None)
         venv_py = ROOT / ".venv" / "Scripts" / "python.exe"
@@ -556,8 +556,7 @@ class NativeQtShellTests(unittest.TestCase):
                     self.assertEqual(payload["pages"], 2)
 
     def test_native_qt_smoke_cpu_mode_and_image_pdf(self):
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
 
         img_pdf = Path(self.folder.name) / "packed_image.pdf"
         pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 256, 256), False)
@@ -601,8 +600,7 @@ class NativeQtShellTests(unittest.TestCase):
         self.assertFalse(cpu_payload.get("gpu_scene"), cpu_payload)
 
     def test_exe_embeds_group_icon_and_version_info(self):
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
         import pefile
         from pdfeditor.meta import APP_VERSION
         pe = pefile.PE(str(QT_SHELL_EXE))
@@ -618,8 +616,7 @@ class NativeQtShellTests(unittest.TestCase):
             pe.close()
 
     def test_encrypted_pdf_auth_and_raster_worker(self):
-        if not QT_SHELL_EXE.is_file() or not BRIDGE_DLL.is_file():
-            self.skipTest("native binaries not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file() and BRIDGE_DLL.is_file(), "native binaries not built")
         enc_pdf = Path(self.folder.name) / "protected.pdf"
         with pymupdf.open() as doc:
             page = doc.new_page(width=300, height=400)
@@ -682,8 +679,7 @@ class NativeQtShellTests(unittest.TestCase):
                     stream.close()
 
     def test_mupdf_bridge_links_word_reading_order_and_annots(self):
-        if not BRIDGE_DLL.is_file():
-            self.skipTest("leaflet_mupdf_path.dll not built")
+        self._require_or_skip(BRIDGE_DLL.is_file(), "leaflet_mupdf_path.dll not built")
         pdf = Path(self.folder.name) / "wave2a.pdf"
         with pymupdf.open() as doc:
             doc.new_page(width=600, height=800)
@@ -761,8 +757,7 @@ class NativeQtShellTests(unittest.TestCase):
 
     def test_qt_shell_excludes_unused_dxc_compiler_dlls(self):
         out_dir = QT_SHELL_EXE.parent
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
         self.assertFalse((out_dir / "dxcompiler.dll").exists(), "dxcompiler.dll should not be deployed")
         self.assertFalse((out_dir / "dxil.dll").exists(), "dxil.dll should not be deployed")
 
@@ -785,8 +780,7 @@ class NativeQtShellTests(unittest.TestCase):
             draw_partial_idx, draw_motion_idx,
             "api.draw_sharp_partial must overlay after draw_scene_motion, never skip it",
         )
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
         pdf = self.pdf_path
         env = dict(
             os.environ,
@@ -822,8 +816,7 @@ class NativeQtShellTests(unittest.TestCase):
         self.assertIn('env.setdefault("LEAFLET_DIRECT_STORAGE", "0")', dev_startup)
 
     def test_battery_saver_mode_override_smoke(self):
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
         pdf = self.pdf_path
         for override, expected in (("1", True), ("0", False)):
             env = dict(
@@ -856,8 +849,7 @@ class NativeQtShellTests(unittest.TestCase):
         chk_body = main_cpp[sched_end:chk_end]
         self.assertIn("if (silent && leafletIsMeteredConnection()) return;", chk_body)
         self.assertIn("if (leafletIsMeteredConnection()) return;", chk_body[chk_body.index("connect(reply"):])
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
         pdf = self.pdf_path
         for override, expected in (("1", True), ("0", False)):
             env = dict(
@@ -986,8 +978,7 @@ class NativeQtShellTests(unittest.TestCase):
         self.assertIn("if (PdfBridge::instance().isEncrypted(renderPdfPath_))", main_cpp)
         self.assertIn("if (!image.isNull() && !cacheFile.isEmpty() && !PdfBridge::instance().isEncrypted(p))", home_cpp)
 
-        if not QT_SHELL_EXE.is_file():
-            self.skipTest("leaflet-qt.exe not built")
+        self._require_or_skip(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
 
         with tempfile.TemporaryDirectory(prefix="leaflet-enc-gpu-") as _td:
             temp_dir = Path(_td)
@@ -1115,8 +1106,7 @@ class NativeQtShellTests(unittest.TestCase):
             self.assertNotEqual(status3, 0, "Wrong password must fail even when cache row exists")
 
     def test_mupdf_bridge_xycut_reading_order_and_annot_metadata(self):
-        if not BRIDGE_DLL.is_file():
-            self.skipTest("leaflet_mupdf_path.dll not built")
+        self._require_or_skip(BRIDGE_DLL.is_file(), "leaflet_mupdf_path.dll not built")
         import ctypes
         import json
 
@@ -1218,8 +1208,7 @@ class NativeQtShellTests(unittest.TestCase):
             self.assertIn("highlighted phrase", annots[0]["quote"])
 
     def test_mupdf_bridge_single_open_chunked_search_fast(self):
-        if not BRIDGE_DLL.is_file():
-            self.skipTest("leaflet_mupdf_path.dll not built")
+        self._require_or_skip(BRIDGE_DLL.is_file(), "leaflet_mupdf_path.dll not built")
         import ctypes
         import json
         import time

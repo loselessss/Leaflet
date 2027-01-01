@@ -29,6 +29,7 @@ FILE_ASSOCIATIONS = (
     ('.eps', 'EPS', 'EpsLogo', 'leaflet_eps.ico'),
     ('.hwp', 'HWP', 'HwpLogo', 'leaflet_hwp.ico'),
     ('.hwpx', 'HWPX', 'HwpxLogo', 'leaflet_hwpx.ico'),
+    ('.epub', 'EPUB', 'EpubLogo', 'leaflet_epub.ico'),
 )
 FILE_ASSOCIATION_LOGO_SIZE = 96
 ET.register_namespace('', NS)

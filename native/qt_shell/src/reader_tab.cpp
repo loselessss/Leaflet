@@ -1544,6 +1544,7 @@ ReaderTab::ReaderTab(
     connect(canvas_, &Dx12Canvas::noteAnnotClicked, this, &ReaderTab::editCanvasAnnotation);
     connect(canvas_, &Dx12Canvas::annotEditRequested, this, &ReaderTab::editCanvasAnnotation);
     connect(canvas_, &Dx12Canvas::annotDeleteRequested, this, &ReaderTab::deleteCanvasAnnotation);
+    connect(canvas_, &Dx12Canvas::exitPresentationRequested, this, &ReaderTab::exitPresentationRequested);
     connect(infoBannerToggleBtn_, &QToolButton::toggled, this, [this](bool on) {
         if (canvas_) canvas_->setFormHighlightEnabled(on);
     });
@@ -2421,6 +2422,7 @@ void ReaderTab::editCanvasAnnotation(const PdfAnnot& annot) {
         {QStringLiteral("action"), QStringLiteral("edit_note")},
         {QStringLiteral("page"), annot.pageIndex},
         {QStringLiteral("xref"), annot.xref},
+        {QStringLiteral("nm"), annot.nm},
         {QStringLiteral("annot_type"), annot.type},
         {QStringLiteral("rect"), QJsonArray{annot.rect.left(), annot.rect.top(),
                                             annot.rect.right(), annot.rect.bottom()}},
@@ -2448,6 +2450,7 @@ void ReaderTab::deleteCanvasAnnotation(const PdfAnnot& annot) {
         {QStringLiteral("action"), QStringLiteral("delete_annot")},
         {QStringLiteral("page"), annot.pageIndex},
         {QStringLiteral("xref"), annot.xref},
+        {QStringLiteral("nm"), annot.nm},
         {QStringLiteral("annot_type"), annot.type},
         {QStringLiteral("rect"), QJsonArray{annot.rect.left(), annot.rect.top(),
                                             annot.rect.right(), annot.rect.bottom()}},
@@ -2813,6 +2816,8 @@ void ReaderTab::setSplitMode(SplitMode mode) {
                 this, &ReaderTab::editCanvasAnnotation);
         connect(secondaryCanvas_, &Dx12Canvas::annotDeleteRequested,
                 this, &ReaderTab::deleteCanvasAnnotation);
+        connect(secondaryCanvas_, &Dx12Canvas::exitPresentationRequested,
+                this, &ReaderTab::exitPresentationRequested);
         connect(secondaryCanvas_, &Dx12Canvas::highlightSelectionRequested,
                 this, &ReaderTab::highlightSelection);
         connect(secondaryCanvas_, &Dx12Canvas::highlightWithNoteRequested,
@@ -2950,7 +2955,7 @@ void ReaderTab::unlockPdfAEditing() {
 void ReaderTab::updateInfoBanner() {
     if (!infoBanner_ || !infoBannerLabel_ || !infoBannerActionBtn_ ||
         !infoBannerToggleBtn_ || !infoBannerCloseBtn_) return;
-    if (embeddedInEditor_) {
+    if (embeddedInEditor_ || presentationHidden_) {
         infoBanner_->setVisible(false);
         return;
     }
@@ -4696,6 +4701,10 @@ void ReaderTab::setSidebarMode(const QString& mode) {
     emit tabUpdated();
 }
 
+bool ReaderTab::isInfoBannerVisible() const {
+    return infoBanner_ && infoBanner_->isVisible();
+}
+
 void ReaderTab::setPresentationChromeHidden(bool hidden) {
     presentationHidden_ = hidden;
     canvas_->setPresentationMode(hidden);
@@ -4719,6 +4728,7 @@ void ReaderTab::setPresentationChromeHidden(bool hidden) {
         if (rulersVisible_) syncRulers();
         if (secondaryPane_ && splitMode_ != SplitMode::None) secondaryPane_->setVisible(true);
     }
+    updateInfoBanner();
 }
 
 void ReaderTab::setRulersVisible(bool visible) {

@@ -320,6 +320,7 @@ void Dx12Canvas::updateDocumentInPlace(const QString& path, const PdfInfo& info,
         if (hoveredAnnotPage_ == changedPage) {
             hoveredAnnotPage_ = -1;
             hoveredAnnotXref_ = -1;
+            hoveredAnnotNm_.clear();
             pressedAnnotValid_ = false;
             QToolTip::hideText();
         }
@@ -3041,6 +3042,7 @@ void Dx12Canvas::invalidatePageAnnotsCache() {
     ++annotLoadGen_;
     hoveredAnnotPage_ = -1;
     hoveredAnnotXref_ = -1;
+    hoveredAnnotNm_.clear();
     pressedAnnotValid_ = false;
     QToolTip::hideText();
 }
@@ -3838,24 +3840,36 @@ void Dx12Canvas::mouseMoveEvent(QMouseEvent* event) {
         const bool overAnnot = annotAtViewportPos(event->position(), ap, annot, false) &&
                                (annot.type == QLatin1String("note") || !annot.contents.trimmed().isEmpty());
         if (overAnnot) {
-            QString tip = annot.contents.trimmed();
-            if (tip.isEmpty()) {
-                tip = trKo("메모 (클릭하여 보기/편집)");
-            }
-            if (!annot.author.trimmed().isEmpty()) {
-                tip = annot.author.trimmed() + QStringLiteral("\n") + tip;
-            }
-            QToolTip::showText(event->globalPosition().toPoint(), tip, this);
-            if (hoveredAnnotPage_ != ap || hoveredAnnotXref_ != annot.xref) {
+            const bool annotChanged =
+                (hoveredAnnotPage_ != ap || hoveredAnnotXref_ != annot.xref || hoveredAnnotNm_ != annot.nm);
+            if (annotChanged) {
                 hoveredAnnotPage_ = ap;
                 hoveredAnnotXref_ = annot.xref;
+                hoveredAnnotNm_ = annot.nm;
                 if (annot.type == QLatin1String("note") && hoveredWidgetPage_ < 0 && hoveredLinkPage_ < 0) {
                     setCursor(Qt::PointingHandCursor);
+                } else if (hoveredWidgetPage_ < 0 && hoveredLinkPage_ < 0) {
+                    updateDefaultCursor();
                 }
+            }
+            if (annotChanged || !QToolTip::isVisible()) {
+                QString tip = annot.contents.trimmed();
+                if (tip.isEmpty()) {
+                    tip = trKo("메모 (클릭하여 보기/편집)");
+                }
+                if (!annot.author.trimmed().isEmpty()) {
+                    tip = annot.author.trimmed() + QStringLiteral("\n") + tip;
+                }
+                const QRect annotVpRect = pageRectToCanvasRect(ap, annot.rect).adjusted(-6, -6, 6, 6);
+                const QPoint anchor = annotVpRect.isValid()
+                    ? mapToGlobal(QPoint(annotVpRect.right(), annotVpRect.top()))
+                    : event->globalPosition().toPoint();
+                QToolTip::showText(anchor, tip, this, annotVpRect);
             }
         } else if (hoveredAnnotPage_ >= 0) {
             hoveredAnnotPage_ = -1;
             hoveredAnnotXref_ = -1;
+            hoveredAnnotNm_.clear();
             QToolTip::hideText();
             if (hoveredWidgetPage_ < 0 && hoveredLinkPage_ < 0) {
                 updateDefaultCursor();
@@ -4128,6 +4142,11 @@ void Dx12Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
 
 void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
     QMenu menu(this);
+    if (presentationMode_) {
+        connect(menu.addAction(fluentIcon(QStringLiteral("presentation")), trKo("프레젠테이션 종료 (Esc)")),
+                &QAction::triggered, this, &Dx12Canvas::exitPresentationRequested);
+        menu.addSeparator();
+    }
     if (hasDocument()) {
         int ap = -1;
         PdfAnnot annot;
@@ -4172,7 +4191,7 @@ void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
                           viewportToPagePoint(QPointF(event->pos()), ctxPage, ctxPagePt);
     const bool canMarkup = hasDocument() && !isEpub_ && selectionPage_ >= 0 && !selectionRects_.isEmpty();
 
-    QMenu* addAnnotMenu = menu.addMenu(fluentIcon(QStringLiteral("notes")), trKo("주석 추가"));
+    QMenu* addAnnotMenu = menu.addMenu(fluentIcon(QStringLiteral("annotate")), trKo("주석 추가"));
     addAnnotMenu->setEnabled(hasDocument() && !isEpub_);
     QAction* quickNoteAct = addAnnotMenu->addAction(fluentIcon(QStringLiteral("notes")), trKo("여기에 메모 추가..."));
     quickNoteAct->setEnabled(hasCtxPt && ctxPage >= 0);
@@ -4354,6 +4373,12 @@ void Dx12Canvas::keyReleaseEvent(QKeyEvent* event) {
 }
 
 void Dx12Canvas::leaveEvent(QEvent* event) {
+    if (hoveredAnnotPage_ >= 0) {
+        hoveredAnnotPage_ = -1;
+        hoveredAnnotXref_ = -1;
+        hoveredAnnotNm_.clear();
+        QToolTip::hideText();
+    }
     emit cursorViewportMoved(QPointF(-1.0, -1.0));
     QWidget::leaveEvent(event);
 }

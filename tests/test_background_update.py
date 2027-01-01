@@ -1,8 +1,9 @@
 import hashlib
+import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from pdfeditor import background_update as bg, settings
@@ -66,6 +67,7 @@ class BackgroundTests(TestCase):
             self.assertFalse(bg.BackgroundUpdate.on_close(state, object()))
             install.assert_not_called()
 
+    @skipUnless(importlib.util.find_spec("PyQt5") is not None, "PyQt5 is required")
     def test_download_ready_before_install_and_cleanup(self):
         from PyQt5.QtCore import QCoreApplication
         from PyQt5.QtTest import QTest

@@ -3953,6 +3953,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         }
         if (quads.empty()) fail(trKo("하이라이트 영역을 지정하세요."));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_HIGHLIGHT);
+        {
+            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
+        }
         mupdf::ll_pdf_set_annot_quad_points(annot, static_cast<int>(quads.size()), quads.data());
         const float yellow[3] = {1.0f, 1.0f, 0.0f};
         mupdf::ll_pdf_set_annot_color(annot, 3, yellow);
@@ -3979,6 +3983,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         if (quads.empty()) fail(trKo("표시할 텍스트 영역을 먼저 선택하세요."));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(
             page.get(), isUnderline ? PDF_ANNOT_UNDERLINE : PDF_ANNOT_STRIKE_OUT);
+        {
+            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
+        }
         mupdf::ll_pdf_set_annot_quad_points(annot, static_cast<int>(quads.size()), quads.data());
         float col[3] = {
             isUnderline ? 0.09f : 0.86f,
@@ -4009,6 +4017,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const float y1 = static_cast<float>(std::max(ra[1].toDouble(), ra[3].toDouble()));
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_SQUARE);
+        {
+            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
+        }
         mupdf::ll_pdf_set_annot_rect(annot, {x0, y0, x1, y1});
         float col[3] = {0.15f, 0.39f, 0.92f};
         if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
@@ -4034,6 +4046,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const float y1 = static_cast<float>(op.value(QStringLiteral("y1")).toDouble());
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_LINE);
+        {
+            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
+        }
         mupdf::ll_pdf_set_annot_line(annot, {x0, y0}, {x1, y1});
         mupdf::ll_pdf_set_annot_line_ending_styles(annot, PDF_ANNOT_LE_NONE, PDF_ANNOT_LE_OPEN_ARROW);
         float col[3] = {0.86f, 0.15f, 0.15f};
@@ -4058,6 +4074,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         if (strokes.isEmpty()) fail(trKo("잉크 필기 경로가 비어 있습니다."));
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_INK);
+        {
+            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
+        }
         int totalPts = 0;
         for (const auto& sv : strokes) {
             const QJsonArray pts = sv.toArray();
@@ -4098,6 +4118,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const float x = static_cast<float>(op.value(QStringLiteral("x")).toDouble());
         const float y = static_cast<float>(op.value(QStringLiteral("y")).toDouble());
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_TEXT);
+        {
+            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
+        }
         mupdf::ll_pdf_set_annot_rect(annot, {x, y, x + 24.0f, y + 24.0f});
         const std::string textUtf8 = toUtf8(op.value(QStringLiteral("text")).toString());
         mupdf::ll_pdf_set_annot_contents(annot, textUtf8.c_str());
@@ -4118,14 +4142,37 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
             default: return {};
             }
         };
+        auto readAnnotNm = [](pdf_annot* a) -> QString {
+            pdf_obj* obj = mupdf::ll_pdf_annot_obj(a);
+            if (!obj) return {};
+            pdf_obj* nmObj = mupdf::ll_pdf_dict_gets(obj, "NM");
+            if (!nmObj) return {};
+            const char* raw = mupdf::ll_pdf_to_text_string(nmObj);
+            return raw ? QString::fromUtf8(raw) : QString();
+        };
         auto findMatchingAnnot = [&](pdf_page* p) -> pdf_annot* {
+            const QString targetNm = op.value(QStringLiteral("nm")).toString();
+            if (!targetNm.isEmpty()) {
+                for (pdf_annot* a = mupdf::ll_pdf_first_annot(p); a; a = mupdf::ll_pdf_next_annot(a)) {
+                    if (readAnnotNm(a) == targetNm) {
+                        return a;
+                    }
+                }
+            }
             const int targetXref = op.value(QStringLiteral("xref")).toInt(-1);
             if (targetXref > 0) {
                 for (pdf_annot* a = mupdf::ll_pdf_first_annot(p); a; a = mupdf::ll_pdf_next_annot(a)) {
                     if (mupdf::ll_pdf_to_num(mupdf::ll_pdf_annot_obj(a)) == targetXref) {
-                        return a;
+                        const QString candNm = readAnnotNm(a);
+                        if (targetNm.isEmpty() || candNm.isEmpty() || candNm == targetNm) {
+                            return a;
+                        }
                     }
                 }
+            }
+            // Bbox proximity fallback only for legacy annotations without PDF /NM identity.
+            if (!targetNm.isEmpty()) {
+                return nullptr;
             }
             const QJsonArray ra = op.value(QStringLiteral("rect")).toArray();
             if (ra.size() == 4) {
@@ -4167,11 +4214,12 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
         pdf_annot* target = findMatchingAnnot(page.get());
         if (action == QLatin1String("edit_note")) {
-            if (target) {
-                const std::string textUtf8 = toUtf8(op.value(QStringLiteral("text")).toString());
-                mupdf::ll_pdf_set_annot_contents(target, textUtf8.c_str());
-                mupdf::ll_pdf_update_annot(target);
+            if (!target) {
+                fail(trKo("수정할 주석을 찾을 수 없습니다."));
             }
+            const std::string textUtf8 = toUtf8(op.value(QStringLiteral("text")).toString());
+            mupdf::ll_pdf_set_annot_contents(target, textUtf8.c_str());
+            mupdf::ll_pdf_update_annot(target);
         } else {
             if (!target) {
                 fail(trKo("삭제할 주석을 찾을 수 없습니다."));

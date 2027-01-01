@@ -17,7 +17,10 @@ LEGACY_PROG_ID = "PDFEditor.Document"
 from pdfeditor.meta import APP_NAME
 FILE_TYPES = ((".pdf", PROG_ID, "PDF", "spdf_doc.ico"),
               (".ai", "Leaflet.Illustrator", "AI", "leaflet_ai.ico"),
-              (".eps", "Leaflet.EPS", "EPS", "leaflet_eps.ico"))
+              (".eps", "Leaflet.EPS", "EPS", "leaflet_eps.ico"),
+              (".hwp", "Leaflet.HWP", "HWP", "leaflet_hwp.ico"),
+              (".hwpx", "Leaflet.HWPX", "HWPX", "leaflet_hwpx.ico"),
+              (".epub", "Leaflet.EPUB", "EPUB", "leaflet_epub.ico"))
 EXTENSIONS = tuple(item[0] for item in FILE_TYPES)
 HERE = str(Path(__file__).resolve().parents[2])
 

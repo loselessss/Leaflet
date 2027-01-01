@@ -1744,6 +1744,7 @@ extern "C" __declspec(dllexport) int leaflet_pdf_page_annots(
                 contents = nullptr;
             }
             const char* author = nullptr;
+            const char* nm = nullptr;
             if (obj) {
                 try {
                     if (pdf_obj* tObj = mupdf::ll_pdf_dict_gets(obj, "T")) {
@@ -1751,6 +1752,13 @@ extern "C" __declspec(dllexport) int leaflet_pdf_page_annots(
                     }
                 } catch (...) {
                     author = nullptr;
+                }
+                try {
+                    if (pdf_obj* nmObj = mupdf::ll_pdf_dict_gets(obj, "NM")) {
+                        nm = mupdf::ll_pdf_to_text_string(nmObj);
+                    }
+                } catch (...) {
+                    nm = nullptr;
                 }
             }
             std::vector<fz_rect> quadBoxes;
@@ -1791,6 +1799,8 @@ extern "C" __declspec(dllexport) int leaflet_pdf_page_annots(
             first = false;
             json.append("{\"xref\":");
             json.append(std::to_string(xref));
+            json.append(",\"nm\":");
+            appendJsonEscaped(json, nm ? nm : "");
             json.append(",\"type\":");
             appendJsonEscaped(json, tname);
             json.append(",\"rect\":");
@@ -1962,6 +1972,83 @@ extern "C" __declspec(dllexport) int leaflet_pdf_is_reflowable(const char* filen
     }
 }
 
+namespace {
+std::string normalizeNoWhitespaceUtf8(fz_stext_page* stext) {
+    if (!stext) return {};
+    std::string out;
+    for (fz_stext_block* b = stext->first_block; b; b = b->next) {
+        if (b->type != FZ_STEXT_BLOCK_TEXT) continue;
+        for (fz_stext_line* l = b->u.t.first_line; l; l = l->next) {
+            for (fz_stext_char* c = l->first_char; c; c = c->next) {
+                const int cp = c->c;
+                if (cp <= 0x20 || cp == 0xA0 || cp == 0x3000) continue;
+                char buf[8];
+                const int n = mupdf::ll_fz_runetochar(buf, cp);
+                if (n > 0) out.append(buf, static_cast<size_t>(n));
+            }
+        }
+    }
+    return out;
+}
+
+std::string extractPageAnchorText(fz_document* doc, int pageIndex) {
+    if (!doc || pageIndex < 0) return {};
+    try {
+        std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc, pageIndex));
+        if (!page) return {};
+        std::unique_ptr<fz_stext_page, StextDrop> stext(
+            mupdf::ll_fz_new_stext_page_from_page(page.get(), nullptr));
+        std::string norm = normalizeNoWhitespaceUtf8(stext.get());
+        // Keep up to 36 UTF-8 code points (skipping nothing) for stable matching.
+        size_t bytes = 0;
+        int chars = 0;
+        while (bytes < norm.size() && chars < 36) {
+            const unsigned char ch = static_cast<unsigned char>(norm[bytes]);
+            const size_t step = (ch < 0x80) ? 1 : (ch < 0xE0) ? 2 : (ch < 0xF0) ? 3 : 4;
+            if (bytes + step > norm.size()) break;
+            bytes += step;
+            ++chars;
+        }
+        norm.resize(bytes);
+        return (chars >= 4) ? norm : std::string();
+    } catch (...) {
+        return {};
+    }
+}
+
+int findAnchorInChapter(fz_document* doc, int chapter, const std::string& anchor, double targetRatio) {
+    if (!doc || chapter < 0 || anchor.empty()) return -1;
+    try {
+        const int chCount = mupdf::ll_fz_count_chapters(doc);
+        if (chapter >= chCount) return -1;
+        const int chPages = mupdf::ll_fz_count_chapter_pages(doc, chapter);
+        const int scanLimit = (std::min)(chPages, 256);
+        const double expectedLocal = std::clamp(targetRatio, 0.0, 1.0) * double((std::max)(1, chPages));
+        int bestGlobal = -1;
+        double bestDist = 1e9;
+        for (int p = 0; p < scanLimit; ++p) {
+            const fz_location loc{chapter, p};
+            const int globalPage = mupdf::ll_fz_page_number_from_location(doc, loc);
+            std::unique_ptr<fz_page, PageDrop> page(mupdf::ll_fz_load_page(doc, globalPage));
+            if (!page) continue;
+            std::unique_ptr<fz_stext_page, StextDrop> stext(
+                mupdf::ll_fz_new_stext_page_from_page(page.get(), nullptr));
+            const std::string norm = normalizeNoWhitespaceUtf8(stext.get());
+            if (norm.find(anchor) != std::string::npos) {
+                const double dist = std::fabs(double(p) - expectedLocal);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestGlobal = globalPage;
+                }
+            }
+        }
+        return bestGlobal;
+    } catch (...) {
+    }
+    return -1;
+}
+} // namespace
+
 extern "C" __declspec(dllexport) int leaflet_pdf_relayout(
     const char* filename,
     int current_page,
@@ -1997,13 +2084,15 @@ extern "C" __declspec(dllexport) int leaflet_pdf_relayout(
         const int oldChapterPages = (oldLoc.chapter >= 0)
             ? mupdf::ll_fz_count_chapter_pages(doc.get(), oldLoc.chapter)
             : 0;
-        // fz_style_document rebuilds the HTML box DOM and invalidates fz_bookmark pointers,
-        // so only carry a bookmark across pure layout-only changes (same CSS).
+        // fz_style_document rebuilds the HTML box DOM and invalidates fz_bookmark pointers:
+        // carry fz_bookmark strictly across layout-only changes, and anchor on chapter text
+        // when CSS changes.
         fz_bookmark mark = 0;
-        bool hasMark = false;
+        std::string anchor;
         if (!cssChanged) {
             mark = mupdf::ll_fz_make_bookmark(doc.get(), oldLoc);
-            hasMark = true;
+        } else {
+            anchor = extractPageAnchorText(doc.get(), clampedPage);
         }
 
         applyReflowLayout(doc.get(), nextSpec, cssChanged);
@@ -2019,27 +2108,32 @@ extern "C" __declspec(dllexport) int leaflet_pdf_relayout(
         *out_page_count = newCount;
         if (out_new_page && newCount > 0) {
             int resolved = 0;
-            if (!cssChanged && hasMark) {
+            if (!cssChanged) {
                 const fz_location newLoc = mupdf::ll_fz_lookup_bookmark(doc.get(), mark);
                 resolved = mupdf::ll_fz_page_number_from_location(doc.get(), newLoc);
-            }
-            if (cssChanged || !hasMark || (resolved == 0 && clampedPage > 0)) {
-                const int newChapters = mupdf::ll_fz_count_chapters(doc.get());
-                if (oldLoc.chapter >= 0 && oldLoc.chapter < newChapters && oldChapterPages > 0) {
-                    const int newChapterPages = mupdf::ll_fz_count_chapter_pages(doc.get(), oldLoc.chapter);
-                    if (newChapterPages > 0) {
-                        const double ratio = double(oldLoc.page) / double(oldChapterPages);
-                        const int targetInChapter = std::clamp(
-                            int(std::lround(ratio * double(newChapterPages))),
-                            0,
-                            newChapterPages - 1);
-                        const fz_location chLoc{oldLoc.chapter, targetInChapter};
-                        resolved = mupdf::ll_fz_page_number_from_location(doc.get(), chLoc);
+            } else {
+                const double ratio = (oldChapterPages > 0)
+                    ? (double(oldLoc.page) / double(oldChapterPages))
+                    : 0.0;
+                const int matched = findAnchorInChapter(doc.get(), oldLoc.chapter, anchor, ratio);
+                if (matched >= 0) {
+                    resolved = matched;
+                } else {
+                    const int newChapters = mupdf::ll_fz_count_chapters(doc.get());
+                    if (oldLoc.chapter >= 0 && oldLoc.chapter < newChapters && oldChapterPages > 0) {
+                        const int newChapterPages = mupdf::ll_fz_count_chapter_pages(doc.get(), oldLoc.chapter);
+                        if (newChapterPages > 0) {
+                            const int targetInChapter = std::clamp(
+                                int(std::lround(ratio * double(newChapterPages))),
+                                0,
+                                newChapterPages - 1);
+                            const fz_location chLoc{oldLoc.chapter, targetInChapter};
+                            resolved = mupdf::ll_fz_page_number_from_location(doc.get(), chLoc);
+                        }
+                    } else if (clampedPage > 0 && oldCount > 1) {
+                        const double docRatio = double(clampedPage) / double(oldCount);
+                        resolved = int(std::lround(docRatio * double(newCount)));
                     }
-                }
-                if (resolved == 0 && clampedPage > 0 && oldCount > 1) {
-                    const double docRatio = double(clampedPage) / double(oldCount);
-                    resolved = int(std::lround(docRatio * double(newCount)));
                 }
             }
             *out_new_page = std::clamp(resolved, 0, newCount - 1);

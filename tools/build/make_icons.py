@@ -23,6 +23,7 @@ AI_ACCENT = (166, 88, 10, 255)
 EPS_ACCENT = (109, 70, 173, 255)
 HWP_ACCENT = (19, 122, 166, 255)
 HWPX_ACCENT = (28, 85, 166, 255)
+EPUB_ACCENT = (47, 133, 90, 255)
 
 
 def draw_app_icon(px, accent=ACCENT, label=None):
@@ -105,10 +106,12 @@ def main():
     build("leaflet_eps.ico", "EPS", EPS_ACCENT)
     build("leaflet_hwp.ico", "HWP", HWP_ACCENT)
     build("leaflet_hwpx.ico", "HWPX", HWPX_ACCENT)
+    build("leaflet_epub.ico", "EPUB", EPUB_ACCENT)
     build("ai_overlay.ico", None, AI_ACCENT)
     build("eps_overlay.ico", None, EPS_ACCENT)
     build("hwp_overlay.ico", None, HWP_ACCENT)
     build("hwpx_overlay.ico", None, HWPX_ACCENT)
+    build("epub_overlay.ico", None, EPUB_ACCENT)
 
 
 if __name__ == "__main__":

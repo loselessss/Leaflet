@@ -1,4 +1,5 @@
 """Background result ownership, GUI responsiveness, cancellation and staleness."""
+import importlib.util
 from pathlib import Path
 import pickle
 import tempfile
@@ -9,7 +10,9 @@ from unittest.mock import Mock, patch, PropertyMock
 
 from pdfeditor import scene_worker_result as results
 from pdfeditor.gpu_raster import VectorPage
-from tests import test_reader_view as fixtures
+HAS_PYQT5 = importlib.util.find_spec("PyQt5") is not None
+if HAS_PYQT5:
+    from tests import test_reader_view as fixtures
 
 
 def wait_ready(reader):
@@ -51,13 +54,15 @@ class SceneResultReadTests(unittest.TestCase):
                 self.assertEqual(first.take(), (None, None))
 
 
+@unittest.skipUnless(HAS_PYQT5, "PyQt5 is required")
 class ReaderResultHandoffTests(unittest.TestCase):
-    setUpClass = classmethod(fixtures.ReaderViewTests.setUpClass.__func__)
-    setUp = fixtures.ReaderViewTests.setUp
-    tearDown = fixtures.ReaderViewTests.tearDown
-    _finish_test_raster = fixtures.ReaderViewTests._finish_test_raster
-    finish_worker_result = fixtures.ReaderViewTests.finish_worker_result
-    finish_tiles = fixtures.ReaderViewTests.finish_tiles
+    if HAS_PYQT5:
+        setUpClass = classmethod(fixtures.ReaderViewTests.setUpClass.__func__)
+        setUp = fixtures.ReaderViewTests.setUp
+        tearDown = fixtures.ReaderViewTests.tearDown
+        _finish_test_raster = fixtures.ReaderViewTests._finish_test_raster
+        finish_worker_result = fixtures.ReaderViewTests.finish_worker_result
+        finish_tiles = fixtures.ReaderViewTests.finish_tiles
 
     def make_job(self):
         directory = tempfile.mkdtemp(dir=self.directory.name)

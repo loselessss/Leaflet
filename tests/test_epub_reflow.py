@@ -171,15 +171,27 @@ def _load_bridge():
     ]
     lib.leaflet_pdf_search_chunk.restype = ctypes.c_int
     lib.leaflet_pdf_search_close.argtypes = [ctypes.c_void_p]
+    lib.leaflet_pdf_select_text.argtypes = [
+        ctypes.c_char_p, ctypes.c_int,
+        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        ctypes.POINTER(ctypes.c_float), ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.leaflet_pdf_select_text.restype = ctypes.c_int
     lib.leaflet_pdf_convert_to_pdf.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
     lib.leaflet_pdf_convert_to_pdf.restype = ctypes.c_int
     return lib
 
 
-@unittest.skipUnless(BRIDGE_DLL.is_file(), "leaflet_mupdf_path.dll not built")
+@unittest.skipUnless(
+    BRIDGE_DLL.is_file() or os.environ.get("LEAFLET_STRICT_NATIVE_TESTS") == "1",
+    "leaflet_mupdf_path.dll not built",
+)
 class EpubReflowBridgeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not BRIDGE_DLL.is_file():
+            raise AssertionError("leaflet_mupdf_path.dll not built (required under --strict-native)")
         cls.lib = _load_bridge()
 
     def _read_json(self, ptr):
@@ -316,6 +328,26 @@ class EpubReflowBridgeTests(unittest.TestCase):
                 sizes = (ctypes.c_double * 1024)()
                 self.assertEqual(self.lib.leaflet_pdf_inspect(pb, ctypes.byref(count), sizes, 512, None, None), 1)
                 self.assertGreaterEqual(count.value, 60)
+                import re as _re
+
+                def page_text(pg_idx):
+                    rects = (ctypes.c_float * (512 * 4))()
+                    rect_count = ctypes.c_int()
+                    raw_txt = ctypes.c_void_p()
+                    self.assertEqual(self.lib.leaflet_pdf_select_text(
+                        pb, pg_idx, 0.0, 0.0, 2000.0, 2400.0,
+                        rects, 512, ctypes.byref(rect_count), ctypes.byref(raw_txt)), 1)
+                    try:
+                        return ctypes.cast(raw_txt, ctypes.c_char_p).value.decode("utf-8", errors="replace") if raw_txt.value else ""
+                    finally:
+                        if raw_txt.value:
+                            self.lib.leaflet_pdf_free(raw_txt)
+
+                before_txt = page_text(20)
+                m = _re.search(r"Chapter \d+ Details|제\d+장 한글 챕터|Marker-\d+", before_txt)
+                self.assertIsNotNone(m, f"Expected chapter anchor on page 20, got: {before_txt[:120]!r}")
+                anchor_marker = m.group(0)
+
                 new_pg = ctypes.c_int()
                 new_count = ctypes.c_int()
                 self.assertEqual(self.lib.leaflet_pdf_relayout(
@@ -323,7 +355,11 @@ class EpubReflowBridgeTests(unittest.TestCase):
                     ctypes.byref(new_pg), ctypes.byref(new_count), sizes, 512), 1)
                 self.assertGreater(new_count.value, count.value)
                 self.assertGreaterEqual(new_pg.value, 10)
-                # Second relayout with identical CSS exercises the fz_bookmark layout-only path
+                after_css_txt = " ".join(page_text(new_pg.value).split())
+                self.assertIn(anchor_marker, after_css_txt,
+                              f"Expected {anchor_marker!r} on page {new_pg.value} after CSS change, got {after_css_txt[:120]!r}")
+
+                # Second relayout with identical CSS exercises the strict fz_bookmark layout-only path
                 same_css_pg = ctypes.c_int()
                 same_css_count = ctypes.c_int()
                 self.assertEqual(self.lib.leaflet_pdf_relayout(
@@ -331,12 +367,22 @@ class EpubReflowBridgeTests(unittest.TestCase):
                     ctypes.byref(same_css_pg), ctypes.byref(same_css_count), sizes, 512), 1)
                 self.assertGreater(same_css_count.value, 0)
                 self.assertGreaterEqual(same_css_pg.value, 10)
+                after_same_txt = " ".join(page_text(same_css_pg.value).split())
+                self.assertIn(anchor_marker, after_same_txt,
+                              f"Expected {anchor_marker!r} on page {same_css_pg.value} after same-CSS relayout, got {after_same_txt[:120]!r}")
             finally:
                 self.lib.leaflet_pdf_evict_doc(pb)
 
 
-@unittest.skipUnless(QT_SHELL_EXE.is_file(), "leaflet-qt.exe not built")
+@unittest.skipUnless(
+    QT_SHELL_EXE.is_file() or os.environ.get("LEAFLET_STRICT_NATIVE_TESTS") == "1",
+    "leaflet-qt.exe not built",
+)
 class EpubQtShellSmokeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not QT_SHELL_EXE.is_file():
+            raise AssertionError("leaflet-qt.exe not built (required under --strict-native)")
     def test_native_qt_shell_smoke_opens_epub(self):
         with tempfile.TemporaryDirectory() as td:
             epub = Path(td) / "smoke.epub"

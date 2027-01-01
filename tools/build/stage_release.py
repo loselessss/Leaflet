@@ -18,6 +18,7 @@ MSVC_OPTIONAL_DLLS = ("msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll")
 ICON_FILES = (
     "spdf.ico", "spdf_doc.ico", "leaflet_ai.ico",
     "leaflet_eps.ico", "leaflet_hwp.ico", "leaflet_hwpx.ico",
+    "leaflet_epub.ico",
 )
 NATIVE_REQUIRED = (
     "spdf_d2d_renderer.dll",

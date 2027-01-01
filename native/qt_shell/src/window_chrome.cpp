@@ -555,7 +555,7 @@ void applyWindows11RoundedCorners(QWidget* window) {
 }
 
 void enableWindowsAeroSnapFrame(QWidget* window) {
-    if (!window || window->isFullScreen() || (window->windowFlags() & Qt::Tool)) return;
+    if (!window || window->isFullScreen() || ((window->windowFlags() & Qt::WindowType_Mask) == Qt::Tool)) return;
     const HWND hwnd = reinterpret_cast<HWND>(window->winId());
     if (!hwnd) return;
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
@@ -563,6 +563,21 @@ void enableWindowsAeroSnapFrame(QWidget* window) {
     if ((style & want) != want) {
         SetWindowLongPtrW(hwnd, GWL_STYLE, style | want);
         const MARGINS margins{0, 0, 0, 1};
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+}
+
+void disableWindowsAeroSnapFrame(QWidget* window) {
+    if (!window || ((window->windowFlags() & Qt::WindowType_Mask) == Qt::Tool)) return;
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    if (!hwnd) return;
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    const LONG_PTR strip = WS_THICKFRAME | WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX;
+    if ((style & strip) != 0) {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~strip);
+        const MARGINS margins{0, 0, 0, 0};
         DwmExtendFrameIntoClientArea(hwnd, &margins);
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);

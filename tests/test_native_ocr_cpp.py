@@ -1,5 +1,6 @@
 """End-to-end tests for the native C++ ONNX Runtime leaflet-ocr.exe worker."""
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -43,8 +44,15 @@ def make_scan_pdf(path, draw_fn, *, width=480, height=160, zoom=2.0, password=No
             scan.save(path)
 
 
-@unittest.skipUnless(OCR_EXE.is_file(), "leaflet-ocr.exe not built")
+@unittest.skipUnless(
+    OCR_EXE.is_file() or os.environ.get("LEAFLET_STRICT_NATIVE_TESTS") == "1",
+    "leaflet-ocr.exe not built",
+)
 class NativeOcrCppTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not OCR_EXE.is_file():
+            raise AssertionError("leaflet-ocr.exe not built (required under --strict-native)")
     def test_english_roundtrip_with_native_editor(self):
         with TemporaryDirectory() as tmp:
             src = Path(tmp) / "scan_en.pdf"

@@ -79,6 +79,7 @@ public:
     QString sidebarMode() const { return sidebarMode_; }
     void setSidebarMode(const QString& mode);
     void setPresentationChromeHidden(bool hidden);
+    bool isInfoBannerVisible() const;
     void setRulersVisible(bool visible);
     bool areRulersVisible() const { return rulersVisible_; }
     void setGridVisible(bool visible);
@@ -172,6 +173,7 @@ signals:
     void sidebarModeChanged(const QString& mode);
     void sidebarWidthChanged(int width);
     void requestOcr();
+    void exitPresentationRequested();
 
 private:
     bool openPdfInternal(const QString& pdfPath, QString* errorOut);

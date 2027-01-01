@@ -1524,6 +1524,46 @@ class CompositeIntegrationTests(unittest.TestCase):
             s.end_frame()
             self.assertEqual(resources(s._handle), 1)
 
+    def test_synthetic_dx12_color_import_and_sharp_zoom(self):
+        from pdfeditor.rust_scene_compiler import compile_vector_page
+        s = self.surface
+        flags = s._library.spdf_gpu_backend_resources
+        flags.argtypes = [ctypes.c_void_p]
+        flags.restype = ctypes.c_uint32
+        if not (flags(s._handle) & 1) or s.info.feature_level < 0xC000 or os.environ.get("LEAFLET_DX12_TILES") == "0":
+            self.skipTest("Requires native DX12 hardware backend")
+        with unittest.mock.patch.dict(os.environ), pymupdf.open(
+            stream=blended_mask_pdf_bytes(image=True), filetype="pdf"
+        ) as doc:
+            os.environ["LEAFLET_DX12_COLOR_IMPORT"] = "1"
+            page = doc[0]
+            compiled = compile_vector_page(page)
+            self.assertTrue(compiled.supported, compiled.reason)
+            s.resize(640, 480, 96.)
+            with closing(s.create_rust_scene(compiled, page.rect.width, page.rect.height)) as scene:
+                s.begin_frame(0xffffffff)
+                try:
+                    s.draw_scene(scene, (1.0, 0., 0., 1.0, 0., 0.), reuse_groups=True)
+                    self.assertEqual(s.take_drawn_tile_backends(), 2)
+                finally:
+                    s.end_frame()
+                self.assertEqual(flags(s._handle), 1, "Unexpected Direct2D factory or device")
+                xf_zoom = (2.0, 0., 0., 2.0, 0., 0.)
+                self.assertTrue(s.request_sharp_scene(scene, xf_zoom))
+                deadline = time.monotonic() + 10
+                status = s.sharp_status()
+                while status in (1, 3) and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                    status = s.sharp_status()
+                self.assertEqual(status, 2)
+                s.begin_frame(0xffffffff)
+                try:
+                    self.assertTrue(s.draw_sharp_scene(scene, xf_zoom))
+                    self.assertEqual(s.take_drawn_tile_backends(), 2)
+                finally:
+                    s.end_frame()
+                self.assertEqual(flags(s._handle), 1, "Unexpected Direct2D factory or device")
+
     def test_acb_dx12_color_import_keeps_d2d_device_uninitialized(self):
         from pdfeditor.reader_widget import probe_d2d_backend
         from pdfeditor.rust_scene_compiler import compile_vector_page

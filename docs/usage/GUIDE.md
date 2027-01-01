@@ -2,7 +2,7 @@
 
 English | [한국어](GUIDE.ko.md) · [Privacy policy / 개인정보 처리방침](../../PRIVACY.md)
 
-A Windows PDF reader and editor with GPU-accelerated zooming and panning, annotations, page organization, text editing, offline Korean/English OCR, and read-only Hangul (`.hwp`/`.hwpx`) viewing.
+A Windows PDF reader and editor with GPU-accelerated zooming and panning, annotations, page organization, text editing, offline Korean/English OCR, EPUB 2/3 reflow reading, and read-only Hangul (`.hwp`/`.hwpx`) viewing.
 
 ## Download
 
@@ -20,6 +20,7 @@ The latest standalone installer is also available from [GitHub Releases](https:/
 ## Supported file formats
 
 - **PDF** — Password-protected PDFs prompt for a password and respect document editing/copying restrictions.
+- **EPUB (`.epub`)** — Direct EPUB 2/3 reflow reading with font size, margins, Auto/Light/Sepia/Dark themes, automatic window-width reflow preserving reading position, TOC, search, bookmarks, split view, printing, and Save as PDF.
 - **Hangul (`.hwp`, `.hwpx`)** — Read-only viewing with search, text copy, print, **File → Export to PDF...**, and automatic reload when the source file changes.
 - **Illustrator (`.ai`) · EPS (`.eps`)** — Multi-file open is supported. EPS requires [Ghostscript](https://www.ghostscript.com/releases/gsdnld.html) installed on the PC to convert to a temporary PDF. Modified AI files save as PDF.
 

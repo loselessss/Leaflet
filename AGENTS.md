@@ -47,6 +47,7 @@
 
 ## Development and verification
 
+- 버그 수정은 가능하면 정공법으로 합니다. 우회나 쉽게 가기가 필요하면 사용자에게 확인합니다.
 - Prefer focused changes that follow the current module boundaries.
 - Treat `README.md` as the current feature/status reference and `docs/plans/PLAN.md` as design history plus enduring constraints. When they conflict, verify against the current code and favor the newer implemented behavior.
 - Run syntax/import checks or the most relevant available tests for changed Python modules.
