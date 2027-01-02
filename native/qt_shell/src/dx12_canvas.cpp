@@ -129,6 +129,8 @@ void Dx12Canvas::setDocument(const QString& path, const PdfInfo& info) {
     invalidatePageAnnotsCache();
     activeAnnotPage_ = -1;
     activeAnnotRect_ = QRectF();
+    selectedAnnotValid_ = false;
+    selectedAnnot_ = PdfAnnot{};
     notePlacementMode_ = false;
     formWidgetsByPage_.clear();
     formEditable_ = false;
@@ -183,6 +185,8 @@ void Dx12Canvas::clearDocument() {
     invalidatePageAnnotsCache();
     activeAnnotPage_ = -1;
     activeAnnotRect_ = QRectF();
+    selectedAnnotValid_ = false;
+    selectedAnnot_ = PdfAnnot{};
     notePlacementMode_ = false;
     formWidgetsByPage_.clear();
     formEditable_ = false;
@@ -329,6 +333,10 @@ void Dx12Canvas::updateDocumentInPlace(const QString& path, const PdfInfo& info,
             hoveredAnnotNm_.clear();
             pressedAnnotValid_ = false;
             QToolTip::hideText();
+        }
+        if (selectedAnnotValid_ && selectedAnnot_.pageIndex == changedPage) {
+            selectedAnnotValid_ = false;
+            selectedAnnot_ = PdfAnnot{};
         }
         pageLinksCache_.remove(changedPage);
         pendingLinkPages_.remove(changedPage);
@@ -1553,6 +1561,8 @@ void Dx12Canvas::setNotePlacementMode(bool enabled) {
     if (notePlacementMode_ == enabled) return;
     notePlacementMode_ = enabled;
     if (enabled) {
+        selectedAnnotValid_ = false;
+        selectedAnnot_ = PdfAnnot{};
         setCursor(Qt::CrossCursor);
         emit statusMessage(trKo("메모를 놓을 위치를 클릭하세요 (Esc로 취소)"));
     } else {
@@ -1567,6 +1577,8 @@ void Dx12Canvas::setEditOverlayMode(EditOverlayMode mode) {
         notePlacementMode_ = false;
         panning_ = false;
         selecting_ = false;
+        selectedAnnotValid_ = false;
+        selectedAnnot_ = PdfAnnot{};
     }
     cropDragging_ = false;
     cropDragPage_ = -1;
@@ -1716,6 +1728,19 @@ void Dx12Canvas::clearActiveAnnotationHighlight() {
     if (activeAnnotPage_ < 0) return;
     activeAnnotPage_ = -1;
     activeAnnotRect_ = QRectF();
+    update();
+}
+
+void Dx12Canvas::selectAnnotation(const PdfAnnot& annot) {
+    selectedAnnotValid_ = true;
+    selectedAnnot_ = annot;
+    update();
+}
+
+void Dx12Canvas::clearSelectedAnnotation() {
+    if (!selectedAnnotValid_) return;
+    selectedAnnotValid_ = false;
+    selectedAnnot_ = PdfAnnot{};
     update();
 }
 
@@ -2661,6 +2686,22 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
             }
         }
 
+        // Draw transparent-interior selection outline around the clicked annotation in the document.
+        if (selectedAnnotValid_ && selectedAnnot_.pageIndex >= 0 && selectedAnnot_.rect.isValid() && api.stroke_rect) {
+            api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            for (const PageRect& r : visibleRects) {
+                if (r.index != selectedAnnot_.pageIndex) continue;
+                const QRectF vr = pageRectToViewport(r, selectedAnnot_.rect).adjusted(-3.0, -3.0, 3.0, 3.0);
+                api.stroke_rect(surface_,
+                                static_cast<float>(vr.left()),
+                                static_cast<float>(vr.top()),
+                                static_cast<float>(vr.right()),
+                                static_cast<float>(vr.bottom()),
+                                darkTheme_ ? 0xFF60B4FFu : 0xFF0F6CBDu, 2.0f);
+                break;
+            }
+        }
+
         // Draw AcroForm interactive field highlights.
         if (formHighlightEnabled_ && !formWidgetsByPage_.isEmpty()) {
             api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
@@ -3120,6 +3161,8 @@ void Dx12Canvas::invalidatePageAnnotsCache() {
     hoveredAnnotXref_ = -1;
     hoveredAnnotNm_.clear();
     pressedAnnotValid_ = false;
+    selectedAnnotValid_ = false;
+    selectedAnnot_ = PdfAnnot{};
     QToolTip::hideText();
 }
 
@@ -4044,7 +4087,16 @@ void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
         const bool shortClick = (event->position() - pressedAnnotVp_).manhattanLength() < 4.0;
         pressedAnnotValid_ = false;
         if (shortClick) {
-            emit noteAnnotClicked(annot);
+            const bool wasSameNote =
+                selectedAnnotValid_ &&
+                selectedAnnot_.pageIndex == annot.pageIndex &&
+                ((!annot.nm.isEmpty() && selectedAnnot_.nm == annot.nm) ||
+                 (annot.nm.isEmpty() && selectedAnnot_.xref == annot.xref));
+            selectAnnotation(annot);
+            setFocus();
+            if (wasSameNote) {
+                emit noteAnnotClicked(annot);
+            }
         }
         event->accept();
         return;
@@ -4157,6 +4209,17 @@ void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
             PdfLink link;
             if (linkAtViewportPos(event->position(), lp, link, true)) {
                 emit linkActivated(link);
+            } else if (editOverlayMode_ == EditOverlayMode::None && !notePlacementMode_ && hasDocument()) {
+                int ap = -1;
+                PdfAnnot annot;
+                if (annotAtViewportPos(event->position(), ap, annot, true) &&
+                    (annot.xref > 0 || !annot.nm.isEmpty())) {
+                    selectAnnotation(annot);
+                    setFocus();
+                } else {
+                    clearSelectedAnnotation();
+                    clearActiveAnnotationHighlight();
+                }
             }
         }
         updateDefaultCursor();
@@ -4167,6 +4230,18 @@ void Dx12Canvas::mouseReleaseEvent(QMouseEvent* event) {
         selecting_ = false;
         if ((event->position() - selectAnchorVp_).manhattanLength() < 4.0) {
             clearSelection();
+            if (editOverlayMode_ == EditOverlayMode::None && !notePlacementMode_ && hasDocument()) {
+                int ap = -1;
+                PdfAnnot annot;
+                if (annotAtViewportPos(event->position(), ap, annot, true) &&
+                    (annot.xref > 0 || !annot.nm.isEmpty())) {
+                    selectAnnotation(annot);
+                    setFocus();
+                } else {
+                    clearSelectedAnnotation();
+                    clearActiveAnnotationHighlight();
+                }
+            }
         } else {
             updateSelectionTo(event->position(), true);
         }
@@ -4199,6 +4274,17 @@ void Dx12Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
                 event->accept();
                 return;
             }
+            if (editOverlayMode_ == EditOverlayMode::None) {
+                int ap = -1;
+                PdfAnnot annot;
+                if (annotAtViewportPos(event->position(), ap, annot, true) &&
+                    annot.type == QLatin1String("note")) {
+                    selectAnnotation(annot);
+                    emit noteAnnotClicked(annot);
+                    event->accept();
+                    return;
+                }
+            }
             const PdfWordHit hit = PdfBridge::instance().wordAt(pdfPath_, pageIdx, pagePt);
             if (!hit.text.isEmpty() && hit.rect.isValid()) {
                 selectionPage_ = pageIdx;
@@ -4227,6 +4313,7 @@ void Dx12Canvas::contextMenuEvent(QContextMenuEvent* event) {
         int ap = -1;
         PdfAnnot annot;
         if (annotAtViewportPos(event->pos(), ap, annot, true) && annot.xref > 0) {
+            selectAnnotation(annot);
             const bool canEditComment =
                 annot.type == QLatin1String("note") ||
                 annot.type == QLatin1String("highlight") ||
@@ -4353,6 +4440,34 @@ void Dx12Canvas::keyPressEvent(QKeyEvent* event) {
                     break;
                 }
             }
+            event->accept();
+            return;
+        }
+    }
+    if (selectedAnnotValid_ && editOverlayMode_ == EditOverlayMode::None && !notePlacementMode_) {
+        if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
+            const PdfAnnot target = selectedAnnot_;
+            emit annotDeleteRequested(target);
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            const QString& t = selectedAnnot_.type;
+            const bool canEditComment =
+                t == QLatin1String("note") || t == QLatin1String("highlight") ||
+                t == QLatin1String("underline") || t == QLatin1String("strikeout") ||
+                t == QLatin1String("squiggly") || t == QLatin1String("square") ||
+                t == QLatin1String("circle") || t == QLatin1String("line") ||
+                t == QLatin1String("ink");
+            if (canEditComment) {
+                emit annotEditRequested(selectedAnnot_);
+                event->accept();
+                return;
+            }
+        }
+        if (event->key() == Qt::Key_Escape) {
+            clearSelectedAnnotation();
+            clearActiveAnnotationHighlight();
             event->accept();
             return;
         }

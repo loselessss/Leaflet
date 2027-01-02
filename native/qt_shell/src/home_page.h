@@ -83,6 +83,8 @@ private:
 
     QTimer layoutTimer_;
     QTimer previewTimer_;
+    QTimer previewPruneTimer_;
+    QString pendingPruneDir_;
     QHash<QString, PreviewEntry> previews_;
     QSet<QString> favoriteKeys_;
 };

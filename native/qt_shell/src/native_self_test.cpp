@@ -870,6 +870,23 @@ QJsonObject MainWindow::runSelfTest(const QString& suite, const QStringList& ext
         r.check(QStringLiteral("hittest_prefers_note_over_arrow"),
                 hitNoteOk && hitAnnot.type == QLatin1String("note") && !hitAnnot.nm.isEmpty(),
                 hitAnnot.type);
+        {
+            const QPointF clickPt(noteVpRect.center());
+            QMouseEvent press(QEvent::MouseButtonPress, clickPt, tab->canvas()->mapToGlobal(clickPt.toPoint()),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent rel(QEvent::MouseButtonRelease, clickPt, tab->canvas()->mapToGlobal(clickPt.toPoint()),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(tab->canvas(), &press);
+            QCoreApplication::sendEvent(tab->canvas(), &rel);
+            pumpEventsMs(40);
+            r.check(QStringLiteral("annot_click_selected"),
+                    tab->canvas()->hasSelectedAnnotation() &&
+                        tab->canvas()->selectedAnnotation().type == QLatin1String("note"));
+            QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QCoreApplication::sendEvent(tab->canvas(), &esc);
+            pumpEventsMs(30);
+            r.check(QStringLiteral("annot_esc_cleared"), !tab->canvas()->hasSelectedAnnotation());
+        }
         const QRect emptyVpRect = tab->canvas()->pageRectToCanvasRect(0, QRectF(360.0, 500.0, 20.0, 20.0));
         int missPage = -1;
         PdfAnnot missAnnot;

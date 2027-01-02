@@ -636,9 +636,15 @@ void RasterWorkerPool::enqueue(Job job) {
         const int activeLimit = workerCount_;
         int preferred = -1;
         if (activeLimit > 0 && static_cast<int>(workerBusy_.size()) >= activeLimit) {
+            std::vector<bool> reserved(static_cast<size_t>(activeLimit), false);
+            for (const Job& queued : queue_) {
+                if (queued.preferredWorker >= 0 && queued.preferredWorker < activeLimit) {
+                    reserved[static_cast<size_t>(queued.preferredWorker)] = true;
+                }
+            }
             for (int off = 0; off < activeLimit; ++off) {
                 const int cand = (nextWorkerTurn_ + off) % activeLimit;
-                if (!workerBusy_[static_cast<size_t>(cand)]) {
+                if (!workerBusy_[static_cast<size_t>(cand)] && !reserved[static_cast<size_t>(cand)]) {
                     preferred = cand;
                     nextWorkerTurn_ = (cand + 1) % activeLimit;
                     break;

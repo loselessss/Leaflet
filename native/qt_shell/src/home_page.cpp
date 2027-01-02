@@ -668,6 +668,35 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
     layoutTimer_.setInterval(0);
     connect(&layoutTimer_, &QTimer::timeout, this, &HomePage::fitFavorites);
 
+    auto pruneHomePreviewCache = [](const QString& dirPath) {
+        constexpr int kMaxHomePreviewFiles = 200;
+        constexpr qint64 kMaxHomePreviewBytes = 64LL * 1024 * 1024;
+        QDir dir(dirPath);
+        if (!dir.exists()) return;
+        const QFileInfoList entries = dir.entryInfoList(
+            {QStringLiteral("*.png")}, QDir::Files, QDir::Time | QDir::Reversed);
+        qint64 totalBytes = 0;
+        for (const QFileInfo& e : entries) totalBytes += e.size();
+        int remaining = static_cast<int>(entries.size());
+        for (const QFileInfo& e : entries) {
+            if (remaining <= kMaxHomePreviewFiles && totalBytes <= kMaxHomePreviewBytes) break;
+            const qint64 sz = e.size();
+            if (QFile::remove(e.absoluteFilePath())) {
+                totalBytes -= sz;
+                --remaining;
+            }
+        }
+    };
+    previewPruneTimer_.setSingleShot(true);
+    previewPruneTimer_.setInterval(1500);
+    connect(&previewPruneTimer_, &QTimer::timeout, this, [this, pruneHomePreviewCache]() {
+        const QString dirPath = pendingPruneDir_;
+        if (dirPath.isEmpty()) return;
+        QThreadPool::globalInstance()->start([dirPath, pruneHomePreviewCache]() {
+            pruneHomePreviewCache(dirPath);
+        });
+    });
+
     powerSaver_ = spdf_power::is_battery_saver_active();
     previewTimer_.setSingleShot(true);
     previewTimer_.setInterval(powerSaver_ ? 120 : 30);
@@ -725,25 +754,6 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
         std::stable_sort(jobs.begin(), jobs.end(), [](const Candidate& a, const Candidate& b) {
             return a.size > b.size;
         });
-        auto pruneHomePreviewCache = [](const QString& dirPath) {
-            constexpr int kMaxHomePreviewFiles = 200;
-            constexpr qint64 kMaxHomePreviewBytes = 64LL * 1024 * 1024;
-            QDir dir(dirPath);
-            if (!dir.exists()) return;
-            const QFileInfoList entries = dir.entryInfoList(
-                {QStringLiteral("*.png")}, QDir::Files, QDir::Time | QDir::Reversed);
-            qint64 totalBytes = 0;
-            for (const QFileInfo& e : entries) totalBytes += e.size();
-            int remaining = static_cast<int>(entries.size());
-            for (const QFileInfo& e : entries) {
-                if (remaining <= kMaxHomePreviewFiles && totalBytes <= kMaxHomePreviewBytes) break;
-                const qint64 sz = e.size();
-                if (QFile::remove(e.absoluteFilePath())) {
-                    totalBytes -= sz;
-                    --remaining;
-                }
-            }
-        };
         for (const Candidate& job : jobs) {
             QPointer<HomePage> target(this);
             const QString p = job.path;
@@ -758,7 +768,8 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
                 240,
                 false,
                 [target]() { return !target; },
-                [target, p, k, cacheFile, pruneHomePreviewCache](QImage image) {
+                [target, p, k, cacheFile](QImage image) {
+                    QString committedDir;
                     if (!image.isNull() && !cacheFile.isEmpty() && !PdfBridge::instance().isEncrypted(p)) {
                         const QString dirPath = QFileInfo(cacheFile).absolutePath();
                         QDir().mkpath(dirPath);
@@ -766,16 +777,20 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
                         if (out.open(QIODevice::WriteOnly)) {
                             image.save(&out, "PNG");
                             if (out.commit()) {
-                                pruneHomePreviewCache(dirPath);
+                                committedDir = dirPath;
                             }
                         }
                     }
                     const PreviewStatus status = image.isNull() ? PreviewStatus::Unavailable : PreviewStatus::Ready;
                     QMetaObject::invokeMethod(
                         qApp,
-                        [target, k, status, image = std::move(image)]() {
+                        [target, k, status, committedDir, image = std::move(image)]() {
                             if (target) {
                                 target->onPreviewReady(k, status, image);
+                                if (!committedDir.isEmpty()) {
+                                    target->pendingPruneDir_ = committedDir;
+                                    target->previewPruneTimer_.start();
+                                }
                             }
                         },
                         Qt::QueuedConnection);

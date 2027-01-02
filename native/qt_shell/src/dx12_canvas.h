@@ -172,6 +172,10 @@ public:
     QRect pageRectToCanvasRect(int pageIndex, const QRectF& pageRect) const;
     void setActiveAnnotationHighlight(int pageIndex, const QRectF& pageRect);
     void clearActiveAnnotationHighlight();
+    void selectAnnotation(const PdfAnnot& annot);
+    void clearSelectedAnnotation();
+    bool hasSelectedAnnotation() const { return selectedAnnotValid_; }
+    PdfAnnot selectedAnnotation() const { return selectedAnnot_; }
     void invalidatePageAnnotsCache();
     std::int32_t lastSharpRequestHr() const { return lastSharpRequestHr_; }
     bool hasBaseScene(int pageIndex) const { return baseSceneCache_.contains(pageIndex); }
@@ -465,6 +469,8 @@ private:
     QPointF pressedAnnotVp_;
     int activeAnnotPage_ = -1;
     QRectF activeAnnotRect_;
+    bool selectedAnnotValid_ = false;
+    PdfAnnot selectedAnnot_;
 
     QVector<SearchHit> searchHits_;
     int activeSearchIndex_ = -1;

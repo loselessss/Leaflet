@@ -4,6 +4,8 @@
 
 - Added `.epub` file associations (installer and MSIX), dedicated EPUB document/overlay icons, Home card icon rendering, and EPUB coverage across README, Help, and Usage Guide.
 - Added an **Add annotation** dropdown button to the Reader command bar with a Fluent pen icon (`annotate`), aligned dropdown spacing and chevron indicator matching **Left Panel**, and **View → Ribbon menu** toggle support.
+- Added in-document annotation click selection with a transparent-interior outline rectangle (`Delete`/`Backspace` to delete, `Enter`/double-click to edit notes, right-click highlight, `Esc`/outside-click to clear).
+- Improved Home preview `CPU Worker` load balancing via dynamic LPT work-stealing in `RasterWorkerPool` and debounced off-worker cache directory pruning.
 - Fixed **Presentation Mode (`F5`)** and **Full Screen (`F11`)** restore, hid top info and session-restore banners while presenting, added **Exit presentation (Esc)** to the presentation right-click menu, and fixed **Windows Aero Snap** (`Win+Arrow` and edge snapping) by correcting the `Qt::WindowType_Mask` check.
 - Fixed sticky-note hover tooltips flickering and chasing the cursor by anchoring each tooltip once at the annotation bounding rect, and upgraded live **Arrow** and **Freehand ink** drawing previews to HiDPI antialiased rendering.
 - Improved annotation accuracy with standard PDF `/NM` unique IDs and explicit `edit_note` missing-target errors, and improved **EPUB** relayout reading-position preservation across theme/margin CSS changes with normalized chapter text-anchor matching.

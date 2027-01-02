@@ -6,6 +6,11 @@
 
 - Added `.epub` file-type associations (installer and MSIX), dedicated EPUB document/overlay icons, Home card icon rendering, and EPUB support documentation across README, Help, and Usage Guide.
 - Added an **Add annotation** dropdown button to the Reader command bar with a dedicated Fluent pen icon (`annotate`), aligned spacing and chevron indicator matching **Left Panel**, and **View → Ribbon menu** customization (reusing Highlight, Highlight + Note, Underline, Strikeout, Note, Rectangle, Arrow, Freehand ink, and Annotation Manager actions).
+- Added in-document annotation click selection with a transparent-interior outline rectangle (supporting `Delete`/`Backspace` deletion, `Enter`/double-click note editing, right-click selection highlight, and `Esc`/outside-click clear).
+
+### Performance
+
+- Improved Home preview `CPU Worker` load balancing by keeping backlog jobs unpinned for dynamic LPT work-stealing in `RasterWorkerPool` and debouncing cache directory pruning off the worker hot path.
 
 ### Fixed
 
