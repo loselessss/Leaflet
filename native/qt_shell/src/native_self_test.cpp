@@ -862,8 +862,16 @@ QJsonObject MainWindow::runSelfTest(const QString& suite, const QStringList& ext
             tab->canvas()->selectAnnotation(styledArrow);
             pumpEventsMs(50);
             r.check(QStringLiteral("annot_select_auto_expands_row2"), annotRibbonBar_->isVisible());
+            r.check(QStringLiteral("annot_style_sliders_synced"),
+                    annotWidthSlider_ != nullptr && annotOpacitySlider_ != nullptr &&
+                        annotWidthSlider_->value() == 10 && annotOpacitySlider_->value() == 70,
+                    QStringLiteral("w=%1 op=%2")
+                        .arg(annotWidthSlider_ ? annotWidthSlider_->value() : -1)
+                        .arg(annotOpacitySlider_ ? annotOpacitySlider_->value() : -1));
 
-            tab->updateSelectedAnnotStyle(QColor(QStringLiteral("#2563eb")), 3.0, 1.0);
+            annotWidthSlider_->setValue(6); // 3.0pt
+            pumpEventsMs(80);
+            annotOpacitySlider_->setValue(85); // 85%
             pumpEventsMs(80);
             const QVector<PdfAnnot> arrows2 = PdfBridge::instance().pageAnnots(tab->renderPdfPath(), 0);
             PdfAnnot updatedArrow;
@@ -871,17 +879,19 @@ QJsonObject MainWindow::runSelfTest(const QString& suite, const QStringList& ext
                 if (a.nm == styledArrow.nm) updatedArrow = a;
             }
             const bool updatedStyleOk = updatedArrow.color.isValid() &&
-                                        std::abs(updatedArrow.color.red() - 0x25) <= 4 &&
-                                        std::abs(updatedArrow.color.green() - 0x63) <= 4 &&
-                                        std::abs(updatedArrow.color.blue() - 0xEB) <= 4 &&
+                                        std::abs(updatedArrow.color.red() - 0x22) <= 4 &&
+                                        std::abs(updatedArrow.color.green() - 0xC5) <= 4 &&
+                                        std::abs(updatedArrow.color.blue() - 0x5E) <= 4 &&
                                         std::abs(updatedArrow.borderWidth - 3.0f) <= 0.1f &&
-                                        std::abs(updatedArrow.opacity - 1.0f) <= 0.05f &&
+                                        std::abs(updatedArrow.opacity - 0.85f) <= 0.05f &&
                                         tab->canvas()->hasSelectedAnnotation();
             r.check(QStringLiteral("annot_style_updated_keeps_selection"), updatedStyleOk,
                     QStringLiteral("%1 w=%2 op=%3 sel=%4").arg(updatedArrow.color.name())
                         .arg(updatedArrow.borderWidth).arg(updatedArrow.opacity)
                         .arg(tab->canvas()->hasSelectedAnnotation() ? 1 : 0));
 
+            tab->undoReaderAnnotation();
+            pumpEventsMs(60);
             tab->undoReaderAnnotation();
             pumpEventsMs(60);
             const QVector<PdfAnnot> arrowsUndo = PdfBridge::instance().pageAnnots(tab->renderPdfPath(), 0);
@@ -892,7 +902,8 @@ QJsonObject MainWindow::runSelfTest(const QString& suite, const QStringList& ext
             r.check(QStringLiteral("annot_style_undo_restores"),
                     revertedArrow.color.isValid() &&
                         std::abs(revertedArrow.color.green() - 0xC5) <= 4 &&
-                        std::abs(revertedArrow.borderWidth - 5.0f) <= 0.1f);
+                        std::abs(revertedArrow.borderWidth - 5.0f) <= 0.1f &&
+                        std::abs(revertedArrow.opacity - 0.7f) <= 0.05f);
 
             // Presentation mode hides row 2 too
             annotRibbonBtn_->click();

@@ -42,6 +42,7 @@ class QMenuBar;
 class QPushButton;
 class QScrollBar;
 class QShortcut;
+class QSlider;
 class QSpinBox;
 class QSplitter;
 class QStackedWidget;
@@ -216,10 +217,13 @@ private:
     QStringList annotPresetColors_;
     QToolButton* annotCustomColorBtn_ = nullptr;
     QAction* annotWidthSep_ = nullptr;
-    QVector<QToolButton*> annotWidthBtns_;
-    QVector<double> annotWidthValues_;
-    QVector<QToolButton*> annotOpacityBtns_;
-    QVector<double> annotOpacityValues_;
+    QAction* annotWidthAction_ = nullptr;
+    QSlider* annotWidthSlider_ = nullptr;
+    QLabel* annotWidthValueLabel_ = nullptr;
+    QSlider* annotOpacitySlider_ = nullptr;
+    QLabel* annotOpacityValueLabel_ = nullptr;
+    int annotWidthCommitted_ = 4;    // half-pt units (4 == 2.0pt)
+    int annotOpacityCommitted_ = 100; // percent (10..100)
     QToolButton* annotSelNoteBtn_ = nullptr;
     QToolButton* annotSelDeleteBtn_ = nullptr;
     QToolButton* annotCollapseBtn_ = nullptr;

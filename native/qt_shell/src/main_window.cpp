@@ -105,6 +105,7 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QShowEvent>
+#include <QSlider>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -1473,35 +1474,111 @@ void MainWindow::setupUi() {
     annotRibbonBar_->addWidget(annotCustomColorBtn_);
 
     annotWidthSep_ = annotRibbonBar_->addSeparator();
-    annotWidthValues_ = {1.0, 2.0, 3.0, 5.0};
-    for (double w : annotWidthValues_) {
-        auto* wb = new QToolButton(annotRibbonBar_);
-        wb->setText(QStringLiteral("%1pt").arg(static_cast<int>(w)));
-        wb->setToolTip(trKo("선 두께 %1pt").arg(static_cast<int>(w)));
-        wb->setCheckable(true);
-        wb->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        wb->setIconSize(QSize(14, 12));
-        connect(wb, &QToolButton::clicked, this, [this, w]() {
-            applyAnnotStyleChange(QColor(), w, 0.0, false, true, false);
-        });
-        annotRibbonBar_->addWidget(wb);
-        annotWidthBtns_.append(wb);
-    }
+    auto* widthWrap = new QWidget(annotRibbonBar_);
+    auto* widthLayout = new QHBoxLayout(widthWrap);
+    widthLayout->setContentsMargins(4, 0, 4, 0);
+    widthLayout->setSpacing(5);
+    auto* widthLbl = new QLabel(trKo("두께"), widthWrap);
+    widthLbl->setObjectName(QStringLiteral("annotSliderLabel"));
+    annotWidthSlider_ = new QSlider(Qt::Horizontal, widthWrap);
+    annotWidthSlider_->setObjectName(QStringLiteral("annotWidthSlider"));
+    annotWidthSlider_->setRange(1, 24);
+    annotWidthSlider_->setSingleStep(1);
+    annotWidthSlider_->setPageStep(2);
+    annotWidthSlider_->setValue(4);
+    annotWidthSlider_->setFixedWidth(84);
+    annotWidthSlider_->setToolTip(trKo("선 두께 조절 (0.5~12pt)"));
+    annotWidthSlider_->setCursor(Qt::PointingHandCursor);
+    annotWidthValueLabel_ = new QLabel(QStringLiteral("2pt"), widthWrap);
+    annotWidthValueLabel_->setObjectName(QStringLiteral("annotSliderValue"));
+    annotWidthValueLabel_->setFixedWidth(34);
+    annotWidthValueLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    widthLayout->addWidget(widthLbl);
+    widthLayout->addWidget(annotWidthSlider_);
+    widthLayout->addWidget(annotWidthValueLabel_);
+    connect(annotWidthSlider_, &QSlider::valueChanged, this, [this](int val) {
+        if (annotWidthValueLabel_) {
+            const double pt = val * 0.5;
+            annotWidthValueLabel_->setText(
+                (val % 2 == 0) ? QStringLiteral("%1pt").arg(val / 2)
+                               : QStringLiteral("%1pt").arg(pt, 0, 'f', 1));
+        }
+        if (annotWidthSlider_->isSliderDown()) {
+            if (auto* tab = currentTab(); tab && !tab->hasSelectedAnnotation()) {
+                const QColor curColor(settings_.annotStyle(annotActiveStyleKind_).color);
+                const float op = annotOpacitySlider_ ? static_cast<float>(annotOpacitySlider_->value() / 100.0) : 1.0f;
+                tab->canvas()->setAnnotDrawStyle(curColor, static_cast<float>(val * 0.5), op);
+                if (tab->secondaryCanvas()) {
+                    tab->secondaryCanvas()->setAnnotDrawStyle(curColor, static_cast<float>(val * 0.5), op);
+                }
+            }
+            return;
+        }
+        if (val != annotWidthCommitted_) {
+            annotWidthCommitted_ = val;
+            applyAnnotStyleChange(QColor(), val * 0.5, 0.0, false, true, false);
+        }
+    });
+    connect(annotWidthSlider_, &QSlider::sliderReleased, this, [this]() {
+        const int val = annotWidthSlider_->value();
+        if (val != annotWidthCommitted_) {
+            annotWidthCommitted_ = val;
+            applyAnnotStyleChange(QColor(), val * 0.5, 0.0, false, true, false);
+        }
+    });
+    annotWidthAction_ = annotRibbonBar_->addWidget(widthWrap);
 
     annotRibbonBar_->addSeparator();
-    annotOpacityValues_ = {0.4, 0.7, 1.0};
-    for (double op : annotOpacityValues_) {
-        const int pct = qRound(op * 100.0);
-        auto* ob = new QToolButton(annotRibbonBar_);
-        ob->setText(QStringLiteral("%1%").arg(pct));
-        ob->setToolTip(trKo("투명도 %1%").arg(pct));
-        ob->setCheckable(true);
-        connect(ob, &QToolButton::clicked, this, [this, op]() {
-            applyAnnotStyleChange(QColor(), 0.0, op, false, false, true);
-        });
-        annotRibbonBar_->addWidget(ob);
-        annotOpacityBtns_.append(ob);
-    }
+    auto* opacityWrap = new QWidget(annotRibbonBar_);
+    auto* opacityLayout = new QHBoxLayout(opacityWrap);
+    opacityLayout->setContentsMargins(4, 0, 4, 0);
+    opacityLayout->setSpacing(5);
+    auto* opacityLbl = new QLabel(trKo("투명도"), opacityWrap);
+    opacityLbl->setObjectName(QStringLiteral("annotSliderLabel"));
+    annotOpacitySlider_ = new QSlider(Qt::Horizontal, opacityWrap);
+    annotOpacitySlider_->setObjectName(QStringLiteral("annotOpacitySlider"));
+    annotOpacitySlider_->setRange(10, 100);
+    annotOpacitySlider_->setSingleStep(5);
+    annotOpacitySlider_->setPageStep(10);
+    annotOpacitySlider_->setValue(100);
+    annotOpacitySlider_->setFixedWidth(84);
+    annotOpacitySlider_->setToolTip(trKo("투명도 조절 (10~100%)"));
+    annotOpacitySlider_->setCursor(Qt::PointingHandCursor);
+    annotOpacityValueLabel_ = new QLabel(QStringLiteral("100%"), opacityWrap);
+    annotOpacityValueLabel_->setObjectName(QStringLiteral("annotSliderValue"));
+    annotOpacityValueLabel_->setFixedWidth(34);
+    annotOpacityValueLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    opacityLayout->addWidget(opacityLbl);
+    opacityLayout->addWidget(annotOpacitySlider_);
+    opacityLayout->addWidget(annotOpacityValueLabel_);
+    connect(annotOpacitySlider_, &QSlider::valueChanged, this, [this](int val) {
+        if (annotOpacityValueLabel_) {
+            annotOpacityValueLabel_->setText(QStringLiteral("%1%").arg(val));
+        }
+        if (annotOpacitySlider_->isSliderDown()) {
+            if (auto* tab = currentTab(); tab && !tab->hasSelectedAnnotation()) {
+                const QColor curColor(settings_.annotStyle(annotActiveStyleKind_).color);
+                const float wPt = annotWidthSlider_ ? static_cast<float>(annotWidthSlider_->value() * 0.5) : 2.0f;
+                tab->canvas()->setAnnotDrawStyle(curColor, wPt, static_cast<float>(val / 100.0));
+                if (tab->secondaryCanvas()) {
+                    tab->secondaryCanvas()->setAnnotDrawStyle(curColor, wPt, static_cast<float>(val / 100.0));
+                }
+            }
+            return;
+        }
+        if (val != annotOpacityCommitted_) {
+            annotOpacityCommitted_ = val;
+            applyAnnotStyleChange(QColor(), 0.0, val / 100.0, false, false, true);
+        }
+    });
+    connect(annotOpacitySlider_, &QSlider::sliderReleased, this, [this]() {
+        const int val = annotOpacitySlider_->value();
+        if (val != annotOpacityCommitted_) {
+            annotOpacityCommitted_ = val;
+            applyAnnotStyleChange(QColor(), 0.0, val / 100.0, false, false, true);
+        }
+    });
+    annotRibbonBar_->addWidget(opacityWrap);
 
     auto* spacer = new QWidget(annotRibbonBar_);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -3946,18 +4023,11 @@ QIcon makeColorSwatchIcon(const QColor& col, bool selected, bool dark) {
     return QIcon(pm);
 }
 
-QIcon makeStrokeWidthIcon(double widthPt, const QColor& col) {
-    QPixmap pm(28, 24);
-    pm.fill(Qt::transparent);
-    pm.setDevicePixelRatio(2.0);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const qreal h = std::clamp(widthPt * 0.9, 1.0, 4.5);
-    p.setPen(Qt::NoPen);
-    p.setBrush(col);
-    p.drawRoundedRect(QRectF(1.0, 6.0 - h * 0.5, 12.0, h), h * 0.5, h * 0.5);
-    p.end();
-    return QIcon(pm);
+QString formatStrokeWidthLabel(int halfPt) {
+    const double pt = halfPt * 0.5;
+    return (halfPt % 2 == 0)
+        ? QStringLiteral("%1pt").arg(halfPt / 2)
+        : QStringLiteral("%1pt").arg(pt, 0, 'f', 1);
 }
 
 QString annotKindDisplayName(const QString& kind) {
@@ -4090,23 +4160,28 @@ void MainWindow::syncAnnotRibbonBar() {
 
     const bool hasStroke = annotKindHasStrokeWidth(kind);
     if (annotWidthSep_) annotWidthSep_->setVisible(hasStroke);
-    for (int i = 0; i < annotWidthBtns_.size(); ++i) {
-        QToolButton* wb = annotWidthBtns_[i];
-        const double w = annotWidthValues_[i];
-        wb->setVisible(hasStroke);
-        wb->setEnabled(editable);
-        wb->blockSignals(true);
-        wb->setChecked(std::abs(curWidth - w) < 0.49);
-        wb->setIcon(makeStrokeWidthIcon(w, curColor));
-        wb->blockSignals(false);
+    if (annotWidthAction_) annotWidthAction_->setVisible(hasStroke);
+    if (annotWidthSlider_) {
+        annotWidthSlider_->setEnabled(editable && hasStroke);
+        if (!annotWidthSlider_->isSliderDown()) {
+            const int halfPt = std::clamp(qRound(curWidth * 2.0), 1, 24);
+            annotWidthCommitted_ = halfPt;
+            annotWidthSlider_->blockSignals(true);
+            annotWidthSlider_->setValue(halfPt);
+            annotWidthSlider_->blockSignals(false);
+            if (annotWidthValueLabel_) annotWidthValueLabel_->setText(formatStrokeWidthLabel(halfPt));
+        }
     }
-    for (int i = 0; i < annotOpacityBtns_.size(); ++i) {
-        QToolButton* ob = annotOpacityBtns_[i];
-        const double op = annotOpacityValues_[i];
-        ob->setEnabled(editable);
-        ob->blockSignals(true);
-        ob->setChecked(std::abs(curOpacity - op) < 0.12);
-        ob->blockSignals(false);
+    if (annotOpacitySlider_) {
+        annotOpacitySlider_->setEnabled(editable);
+        if (!annotOpacitySlider_->isSliderDown()) {
+            const int pct = std::clamp(qRound(curOpacity * 100.0), 10, 100);
+            annotOpacityCommitted_ = pct;
+            annotOpacitySlider_->blockSignals(true);
+            annotOpacitySlider_->setValue(pct);
+            annotOpacitySlider_->blockSignals(false);
+            if (annotOpacityValueLabel_) annotOpacityValueLabel_->setText(QStringLiteral("%1%").arg(pct));
+        }
     }
     if (annotSelNoteBtn_) {
         annotSelNoteBtn_->setVisible(hasSel && editable);

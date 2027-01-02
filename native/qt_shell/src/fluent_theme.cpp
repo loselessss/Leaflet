@@ -271,6 +271,69 @@ QLabel#annotStyleBadge {
     font-weight: 600;
 }
 
+QLabel#annotSliderLabel {
+    color: #5f6368;
+    font-size: 11px;
+}
+
+QLabel#annotSliderLabel:disabled {
+    color: #a0a0a0;
+}
+
+QLabel#annotSliderValue {
+    color: #1f2937;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel#annotSliderValue:disabled {
+    color: #a0a0a0;
+}
+
+QSlider::groove:horizontal {
+    height: 4px;
+    background: #d5dbe3;
+    border-radius: 2px;
+}
+
+QSlider::groove:horizontal:disabled {
+    background: #e5e7eb;
+}
+
+QSlider::sub-page:horizontal {
+    height: 4px;
+    background: #0f6cbd;
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal:disabled {
+    background: #c5ccd4;
+}
+
+QSlider::handle:horizontal {
+    width: 12px;
+    height: 12px;
+    margin: -5px 0;
+    border-radius: 7px;
+    background: #ffffff;
+    border: 2px solid #0f6cbd;
+}
+
+QSlider::handle:horizontal:hover {
+    background: #f0f7ff;
+    border-color: #115ea3;
+}
+
+QSlider::handle:horizontal:pressed {
+    background: #0f6cbd;
+    border-color: #0b5394;
+}
+
+QSlider::handle:horizontal:disabled {
+    background: #f3f4f6;
+    border-color: #c5ccd4;
+}
+
 QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
     subcontrol-position: right center;
     subcontrol-origin: padding;
@@ -985,6 +1048,69 @@ QLabel#annotStyleBadge {
     padding: 1px 7px;
     font-size: 11px;
     font-weight: 600;
+}
+
+QLabel#annotSliderLabel {
+    color: #b4b9c2;
+    font-size: 11px;
+}
+
+QLabel#annotSliderLabel:disabled {
+    color: #6b7078;
+}
+
+QLabel#annotSliderValue {
+    color: #f0f3f7;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel#annotSliderValue:disabled {
+    color: #6b7078;
+}
+
+QSlider::groove:horizontal {
+    height: 4px;
+    background: #484f58;
+    border-radius: 2px;
+}
+
+QSlider::groove:horizontal:disabled {
+    background: #34383f;
+}
+
+QSlider::sub-page:horizontal {
+    height: 4px;
+    background: #60b4ff;
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal:disabled {
+    background: #4f5560;
+}
+
+QSlider::handle:horizontal {
+    width: 12px;
+    height: 12px;
+    margin: -5px 0;
+    border-radius: 7px;
+    background: #2b2f36;
+    border: 2px solid #60b4ff;
+}
+
+QSlider::handle:horizontal:hover {
+    background: #354152;
+    border-color: #82c6ff;
+}
+
+QSlider::handle:horizontal:pressed {
+    background: #60b4ff;
+    border-color: #9cd2ff;
+}
+
+QSlider::handle:horizontal:disabled {
+    background: #282c32;
+    border-color: #4f5560;
 }
 
 QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {

@@ -6139,6 +6139,18 @@ For strict archival compliance, also enable 'Save as image PDF'.</translation>
       <translation>Stroke width %1pt</translation>
     </message>
     <message>
+      <source>두께</source>
+      <translation>Width</translation>
+    </message>
+    <message>
+      <source>선 두께 조절 (0.5~12pt)</source>
+      <translation>Adjust stroke width (0.5–12pt)</translation>
+    </message>
+    <message>
+      <source>투명도 조절 (10~100%)</source>
+      <translation>Adjust opacity (10–100%)</translation>
+    </message>
+    <message>
       <source>투명도 %1%</source>
       <translation>Opacity %1%</translation>
     </message>

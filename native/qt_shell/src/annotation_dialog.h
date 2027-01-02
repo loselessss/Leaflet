@@ -27,6 +27,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QSlider>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTextEdit>
@@ -190,29 +191,79 @@ public:
         });
         styleRow->addWidget(styleCustomColorBtn_);
         styleRow->addSpacing(8);
-        widthValues_ = {1.0, 2.0, 3.0, 5.0};
-        for (double w : widthValues_) {
-            auto* wb = new QToolButton(this);
-            wb->setText(QStringLiteral("%1pt").arg(static_cast<int>(w)));
-            wb->setCheckable(true);
-            connect(wb, &QToolButton::clicked, this, [this, w]() {
-                applyStyleToSelected(QColor(), w, 0.0, false, true, false);
-            });
-            styleRow->addWidget(wb);
-            styleWidthBtns_.append(wb);
-        }
+        styleWidthLabel_ = new QLabel(trKo("두께"), this);
+        styleWidthLabel_->setObjectName(QStringLiteral("annotSliderLabel"));
+        styleRow->addWidget(styleWidthLabel_);
+        styleWidthSlider_ = new QSlider(Qt::Horizontal, this);
+        styleWidthSlider_->setRange(1, 24);
+        styleWidthSlider_->setSingleStep(1);
+        styleWidthSlider_->setPageStep(2);
+        styleWidthSlider_->setValue(4);
+        styleWidthSlider_->setFixedWidth(96);
+        styleWidthSlider_->setToolTip(trKo("선 두께 조절 (0.5~12pt)"));
+        styleWidthSlider_->setCursor(Qt::PointingHandCursor);
+        styleRow->addWidget(styleWidthSlider_);
+        styleWidthValueLabel_ = new QLabel(QStringLiteral("2pt"), this);
+        styleWidthValueLabel_->setObjectName(QStringLiteral("annotSliderValue"));
+        styleWidthValueLabel_->setFixedWidth(36);
+        styleWidthValueLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        styleRow->addWidget(styleWidthValueLabel_);
+        connect(styleWidthSlider_, &QSlider::valueChanged, this, [this](int val) {
+            if (styleWidthValueLabel_) {
+                const double pt = val * 0.5;
+                styleWidthValueLabel_->setText(
+                    (val % 2 == 0) ? QStringLiteral("%1pt").arg(val / 2)
+                                   : QStringLiteral("%1pt").arg(pt, 0, 'f', 1));
+            }
+            if (styleWidthSlider_->isSliderDown()) return;
+            if (val != styleWidthCommitted_) {
+                styleWidthCommitted_ = val;
+                applyStyleToSelected(QColor(), val * 0.5, 0.0, false, true, false);
+            }
+        });
+        connect(styleWidthSlider_, &QSlider::sliderReleased, this, [this]() {
+            const int val = styleWidthSlider_->value();
+            if (val != styleWidthCommitted_) {
+                styleWidthCommitted_ = val;
+                applyStyleToSelected(QColor(), val * 0.5, 0.0, false, true, false);
+            }
+        });
+
         styleRow->addSpacing(8);
-        opacityValues_ = {0.4, 0.7, 1.0};
-        for (double op : opacityValues_) {
-            auto* ob = new QToolButton(this);
-            ob->setText(QStringLiteral("%1%").arg(qRound(op * 100.0)));
-            ob->setCheckable(true);
-            connect(ob, &QToolButton::clicked, this, [this, op]() {
-                applyStyleToSelected(QColor(), 0.0, op, false, false, true);
-            });
-            styleRow->addWidget(ob);
-            styleOpacityBtns_.append(ob);
-        }
+        styleOpacityLabel_ = new QLabel(trKo("투명도"), this);
+        styleOpacityLabel_->setObjectName(QStringLiteral("annotSliderLabel"));
+        styleRow->addWidget(styleOpacityLabel_);
+        styleOpacitySlider_ = new QSlider(Qt::Horizontal, this);
+        styleOpacitySlider_->setRange(10, 100);
+        styleOpacitySlider_->setSingleStep(5);
+        styleOpacitySlider_->setPageStep(10);
+        styleOpacitySlider_->setValue(100);
+        styleOpacitySlider_->setFixedWidth(96);
+        styleOpacitySlider_->setToolTip(trKo("투명도 조절 (10~100%)"));
+        styleOpacitySlider_->setCursor(Qt::PointingHandCursor);
+        styleRow->addWidget(styleOpacitySlider_);
+        styleOpacityValueLabel_ = new QLabel(QStringLiteral("100%"), this);
+        styleOpacityValueLabel_->setObjectName(QStringLiteral("annotSliderValue"));
+        styleOpacityValueLabel_->setFixedWidth(36);
+        styleOpacityValueLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        styleRow->addWidget(styleOpacityValueLabel_);
+        connect(styleOpacitySlider_, &QSlider::valueChanged, this, [this](int val) {
+            if (styleOpacityValueLabel_) {
+                styleOpacityValueLabel_->setText(QStringLiteral("%1%").arg(val));
+            }
+            if (styleOpacitySlider_->isSliderDown()) return;
+            if (val != styleOpacityCommitted_) {
+                styleOpacityCommitted_ = val;
+                applyStyleToSelected(QColor(), 0.0, val / 100.0, false, false, true);
+            }
+        });
+        connect(styleOpacitySlider_, &QSlider::sliderReleased, this, [this]() {
+            const int val = styleOpacitySlider_->value();
+            if (val != styleOpacityCommitted_) {
+                styleOpacityCommitted_ = val;
+                applyStyleToSelected(QColor(), 0.0, val / 100.0, false, false, true);
+            }
+        });
         styleRow->addStretch(1);
         layout->addLayout(styleRow);
 
@@ -624,18 +675,47 @@ private:
             sw->blockSignals(false);
         }
         if (styleCustomColorBtn_) styleCustomColorBtn_->setEnabled(styleOk);
-        for (int i = 0; i < styleWidthBtns_.size(); ++i) {
-            styleWidthBtns_[i]->setVisible(!a || hasStroke);
-            styleWidthBtns_[i]->setEnabled(styleOk && hasStroke);
-            styleWidthBtns_[i]->blockSignals(true);
-            styleWidthBtns_[i]->setChecked(styleOk && hasStroke && std::abs(a->borderWidth - widthValues_[i]) < 0.49);
-            styleWidthBtns_[i]->blockSignals(false);
+        const bool showWidth = (!a || hasStroke);
+        if (styleWidthLabel_) {
+            styleWidthLabel_->setVisible(showWidth);
+            styleWidthLabel_->setEnabled(styleOk && hasStroke);
         }
-        for (int i = 0; i < styleOpacityBtns_.size(); ++i) {
-            styleOpacityBtns_[i]->setEnabled(styleOk);
-            styleOpacityBtns_[i]->blockSignals(true);
-            styleOpacityBtns_[i]->setChecked(styleOk && std::abs(a->opacity - opacityValues_[i]) < 0.12);
-            styleOpacityBtns_[i]->blockSignals(false);
+        if (styleWidthValueLabel_) {
+            styleWidthValueLabel_->setVisible(showWidth);
+            styleWidthValueLabel_->setEnabled(styleOk && hasStroke);
+        }
+        if (styleWidthSlider_) {
+            styleWidthSlider_->setVisible(showWidth);
+            styleWidthSlider_->setEnabled(styleOk && hasStroke);
+            if (!styleWidthSlider_->isSliderDown()) {
+                const double wPt = (a && a->borderWidth > 0.0f) ? static_cast<double>(a->borderWidth) : 2.0;
+                const int halfPt = std::clamp(qRound(wPt * 2.0), 1, 24);
+                styleWidthCommitted_ = halfPt;
+                styleWidthSlider_->blockSignals(true);
+                styleWidthSlider_->setValue(halfPt);
+                styleWidthSlider_->blockSignals(false);
+                if (styleWidthValueLabel_) {
+                    styleWidthValueLabel_->setText(
+                        (halfPt % 2 == 0) ? QStringLiteral("%1pt").arg(halfPt / 2)
+                                          : QStringLiteral("%1pt").arg(halfPt * 0.5, 0, 'f', 1));
+                }
+            }
+        }
+        if (styleOpacityLabel_) styleOpacityLabel_->setEnabled(styleOk);
+        if (styleOpacityValueLabel_) styleOpacityValueLabel_->setEnabled(styleOk);
+        if (styleOpacitySlider_) {
+            styleOpacitySlider_->setEnabled(styleOk);
+            if (!styleOpacitySlider_->isSliderDown()) {
+                const double op = (a && a->opacity > 0.0f) ? static_cast<double>(a->opacity) : 1.0;
+                const int pct = std::clamp(qRound(op * 100.0), 10, 100);
+                styleOpacityCommitted_ = pct;
+                styleOpacitySlider_->blockSignals(true);
+                styleOpacitySlider_->setValue(pct);
+                styleOpacitySlider_->blockSignals(false);
+                if (styleOpacityValueLabel_) {
+                    styleOpacityValueLabel_->setText(QStringLiteral("%1%").arg(pct));
+                }
+            }
         }
     }
 
@@ -899,10 +979,14 @@ private:
     QStringList presetHexes_;
     QVector<QToolButton*> styleColorBtns_;
     QToolButton* styleCustomColorBtn_ = nullptr;
-    QVector<double> widthValues_;
-    QVector<QToolButton*> styleWidthBtns_;
-    QVector<double> opacityValues_;
-    QVector<QToolButton*> styleOpacityBtns_;
+    QLabel* styleWidthLabel_ = nullptr;
+    QSlider* styleWidthSlider_ = nullptr;
+    QLabel* styleWidthValueLabel_ = nullptr;
+    QLabel* styleOpacityLabel_ = nullptr;
+    QSlider* styleOpacitySlider_ = nullptr;
+    QLabel* styleOpacityValueLabel_ = nullptr;
+    int styleWidthCommitted_ = 4;
+    int styleOpacityCommitted_ = 100;
     QTimer* loadTimer_ = nullptr;
     std::shared_ptr<std::atomic<int>> loadGen_ = std::make_shared<std::atomic<int>>(0);
     bool chunkInFlight_ = false;

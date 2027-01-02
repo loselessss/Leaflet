@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added annotation style customization (6 preset colors + custom color picker, stroke thickness `1/2/3/5pt` for shapes/arrows/freehand ink, and opacity `40%/70%/100%`) in a fixed 2nd ribbon row toggled by the `✎ ▾` button on the Reader command bar (auto-expanding while drawing or selecting an annotation) and inside the **Annotation Manager** details bar. Styles persist per annotation type in `~/.spdf.json`, drive live HiDPI drawing previews, and support live in-place editing of existing annotations with Undo/Redo.
+- Added annotation style customization (6 preset colors + custom color picker, stroke thickness slider `0.5–12pt` for shapes/arrows/freehand ink, and opacity slider `10–100%`) in a fixed 2nd ribbon row toggled by the `✎ ▾` button on the Reader command bar (auto-expanding while drawing or selecting an annotation) and inside the **Annotation Manager** details bar. Styles persist per annotation type in `~/.spdf.json`, drive live HiDPI drawing previews, and support live in-place editing of existing annotations with Undo/Redo.
 
 ### Performance
 
