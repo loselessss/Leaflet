@@ -1,5 +1,4 @@
 import ctypes
-import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -41,27 +40,15 @@ class RustGpuSurfaceTests(unittest.TestCase):
         self.assertEqual(rust_info.hresult, py_info.hresult)
 
     def test_production_imports_do_not_load_d2d_backend(self):
-        if importlib.util.find_spec("PyQt5") is not None:
-            script = (
-                "import sys; "
-                "from PyQt5.QtWidgets import QApplication; "
-                "app = QApplication([]); "
-                "import pdfeditor.reader_widget; "
-                "import pdfeditor.app; "
-                "import pdfeditor.gpu_report; "
-                "import pdfeditor.dev_function_inspector; "
-                "assert 'pdfeditor.d2d_backend' not in sys.modules, list(sys.modules); "
-                "assert 'pdfeditor.reader_prefetch' not in sys.modules"
-            )
-        else:
-            script = (
-                "import sys; "
-                "import pdfeditor.gpu_report; "
-                "import pdfeditor.dev_function_inspector; "
-                "import pdfeditor.native_scene_worker; "
-                "assert 'pdfeditor.d2d_backend' not in sys.modules, list(sys.modules); "
-                "assert 'pdfeditor.reader_prefetch' not in sys.modules"
-            )
+        script = (
+            "import sys; "
+            "import pdfeditor.app; "
+            "import pdfeditor.native_scene_service; "
+            "import pdfeditor.rust_scene_compiler; "
+            "assert 'pdfeditor.d2d_backend' not in sys.modules, list(sys.modules); "
+            "assert 'pdfeditor.reader_prefetch' not in sys.modules; "
+            "assert 'PyQt5' not in sys.modules, list(sys.modules)"
+        )
         env = dict(os.environ)
         env.setdefault("QT_QPA_PLATFORM", "offscreen")
         completed = subprocess.run(
@@ -72,37 +59,6 @@ class RustGpuSurfaceTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
-
-    @unittest.skipUnless(
-        importlib.util.find_spec("PyQt5") is not None,
-        "PyQt5 is required for legacy dev_function_inspector",
-    )
-    def test_classify_logical_module_maps_rust_gpu_surface(self):
-        from pdfeditor.dev_function_inspector import classify_logical_module
-        self.assertEqual(
-            classify_logical_module(None, None, is_c_call=True, qualname="GpuSurface.begin_frame"),
-            "Present",
-        )
-        self.assertEqual(
-            classify_logical_module(None, None, is_c_call=True, qualname="GpuSurface.end_frame"),
-            "Present",
-        )
-        self.assertEqual(
-            classify_logical_module(None, None, is_c_call=True, qualname="GpuSurface.create_rust_scene"),
-            "GPU Upload",
-        )
-        self.assertEqual(
-            classify_logical_module(None, None, is_c_call=True, qualname="GpuScene.configure_scratch_cache"),
-            "GPU Upload",
-        )
-        self.assertEqual(
-            classify_logical_module(None, None, is_c_call=True, qualname="GpuSurface.draw_scene"),
-            "GPU Worker",
-        )
-        self.assertEqual(
-            classify_logical_module(None, None, is_c_call=True, qualname="probe_gpu_backend"),
-            "CPU Orchestrator",
-        )
 
     def test_surface_drawing_readback_scene_sharp_and_timings(self):
         info = _path_packer.probe_gpu_backend()

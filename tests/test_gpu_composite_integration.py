@@ -1564,51 +1564,6 @@ class CompositeIntegrationTests(unittest.TestCase):
                     s.end_frame()
                 self.assertEqual(flags(s._handle), 1, "Unexpected Direct2D factory or device")
 
-    def test_acb_dx12_color_import_keeps_d2d_device_uninitialized(self):
-        import importlib.util
-        from pdfeditor.rust_scene_compiler import compile_vector_page
-        s = self.surface
-        flags = s._library.spdf_gpu_backend_resources
-        flags.argtypes = [ctypes.c_void_p]
-        flags.restype = ctypes.c_uint32
-        pdf = next((Path(__file__).resolve().parents[1] / "test").rglob("*ACB2015*.pdf"), None)
-        if not pdf or not flags(s._handle) & 1:
-            self.skipTest("Requires ACB2015 and native DX12")
-        if importlib.util.find_spec("PyQt5") is None:
-            self.skipTest("Requires PyQt5 for reader_widget probe")
-        from pdfeditor.reader_widget import probe_d2d_backend
-        with unittest.mock.patch.dict(os.environ), pymupdf.open(pdf) as doc:
-            os.environ.pop("LEAFLET_DX12_COLOR_IMPORT", None)
-            self.assertTrue(probe_d2d_backend().is_dx12)
-            self.assertEqual(os.environ.get("LEAFLET_DX12_COLOR_IMPORT"), "1")
-            page = doc[0]
-            compiled = compile_vector_page(page)
-            self.assertTrue(compiled.supported, compiled.reason)
-            with closing(s.create_rust_scene(compiled, page.rect.width, page.rect.height)) as scene:
-                s.begin_frame(0xffffffff)
-                try:
-                    s.draw_scene(scene, (.25, 0., 0., .25, -100., -320.))
-                    self.assertEqual(s.take_drawn_tile_backends(), 2)
-                finally:
-                    s.end_frame()
-                self.assertEqual(flags(s._handle), 1, "Unexpected Direct2D factory or device")
-
-    def test_dx12_reader_pan_never_references_d2d(self):
-        import subprocess
-        import sys
-        root = Path(__file__).resolve().parents[1]
-        pdf = next((root / "test").rglob("*ACB2015*.pdf"), None)
-        flags = self.surface._library.spdf_gpu_backend_resources
-        flags.argtypes = [ctypes.c_void_p]
-        if not pdf or flags(self.surface._handle) != 1:
-            self.skipTest("Requires ACB2015 and native DX12")
-        env = dict(os.environ, QT_QPA_PLATFORM="windows", LEAFLET_RENDER_BACKEND="gpu",
-                   LEAFLET_DX12_TILES="1", LEAFLET_SCENE_PREFETCH="0")
-        proc = subprocess.run(
-            [sys.executable, "-X", "faulthandler", "-m", "tests.dx12_reader_pan", str(pdf)],
-            cwd=root, env=env, capture_output=True, timeout=120)
-        self.assertEqual(proc.returncode, 0, (proc.stdout + proc.stderr).decode(errors="replace"))
-
     def test_dx12_acb_photo_zoom_after_previous_path(self):
         from pdfeditor.rust_scene_compiler import compile_vector_page
         pdf = next((Path(__file__).resolve().parents[1] / 'test').rglob('*ACB2015*.pdf'), None)

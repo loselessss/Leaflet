@@ -2,7 +2,6 @@
 
 import argparse
 import ast
-import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -24,18 +23,6 @@ if os.name == "nt":
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 TESTS = ROOT / "tests"
-DOCUMENT_WORKFLOW = TESTS / "test_document_workflow.py"
-HAS_PYQT5 = importlib.util.find_spec("PyQt5") is not None
-LEGACY_PYQT5_MODULES = {
-    "test_reader_view",
-    "test_reader_cjk_wheel",
-    "test_background_update",
-    "test_dev_profile_process",
-    "test_gpu_recovery",
-    "test_i18n",
-    "test_pdf_pages",
-    "test_thumbnail_scheduling",
-}
 
 
 def _requires_d2d(module, method):
@@ -126,53 +113,19 @@ def _window_tests(path, case):
     raise RuntimeError(f"{case} was not found")
 
 
-def _imports_pyqt5_top_level(path):
-    """Return True if a test module imports PyQt5 at top level."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Import) and any(
-                alias.name == "PyQt5" or alias.name.startswith("PyQt5.")
-                for alias in node.names):
-            return True
-        if isinstance(node, ast.ImportFrom) and node.module and (
-                node.module == "PyQt5" or node.module.startswith("PyQt5.")):
-            return True
-    return False
-
-
 def _discover(include_legacy=False):
+    del include_legacy
     test_names = []
-    skipped_legacy = []
     for path in sorted(TESTS.glob("test_*.py")):
-        if path == DOCUMENT_WORKFLOW:
-            if include_legacy and HAS_PYQT5:
-                test_names.extend(
-                    "test_document_workflow.DocumentWorkflowTests.%s" % method
-                    for method in _window_tests(path, "DocumentWorkflowTests"))
-            else:
-                skipped_legacy.append("test_document_workflow.DocumentWorkflowTests")
-            test_names.append("test_document_workflow.RecoveryStoreTests")
-        elif path.stem == "test_embedded_mode":
+        if path.stem == "test_embedded_mode":
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in tree.body:
-                if not isinstance(node, ast.ClassDef):
-                    continue
-                if node.name == "LegacyEmbeddedModeTests":
-                    if include_legacy and HAS_PYQT5:
-                        test_names.extend(
-                            f"{path.stem}.{node.name}.{method}"
-                            for method in _window_tests(path, node.name))
-                    else:
-                        skipped_legacy.append(f"{path.stem}.{node.name}")
-                elif node.name.endswith("Tests"):
+                if isinstance(node, ast.ClassDef) and node.name.endswith("Tests"):
                     test_names.append(f"{path.stem}.{node.name}")
-        elif not include_legacy and (
-                path.stem in LEGACY_PYQT5_MODULES or _imports_pyqt5_top_level(path)):
-            skipped_legacy.append(path.stem)
         else:
             test_names.append(path.stem)
 
-    return test_names, skipped_legacy
+    return test_names, []
 
 
 def main():

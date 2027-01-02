@@ -95,8 +95,6 @@ def render_sample(surface, retained, transform, width, height, mode, poll_second
 
 
 def main():
-    from PyQt5.QtWidgets import QApplication
-    from pdfeditor.reader_view import ReaderPageView
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdf", nargs="+", type=Path)
     parser.add_argument("--library", action="append", default=[], metavar="NAME=DLL",
@@ -143,9 +141,8 @@ def main():
     if min(args.viewport) <= 0 or not math.isfinite(args.dpi) or args.dpi <= 0:
         parser.error("--viewport and --dpi must be positive")
     args.output.mkdir(parents=True, exist_ok=True)
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    app = QApplication.instance() or QApplication([])
-    app.setQuitOnLastWindowClosed(False)
+    if not args.rust_scene:
+        raise SystemExit("Legacy PyQt5 ReaderPageView scene path was retired; pass --rust-scene.")
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p,
         ctypes.c_wchar_p, ctypes.c_uint32, *([ctypes.c_int] * 4),
@@ -201,19 +198,12 @@ def main():
                     0, 0, width, height, None, None, None, None)
                 if not hwnd:
                     raise ctypes.WinError(ctypes.get_last_error())
-                view = ReaderPageView(use_opengl=False)
-                lane = {"name": name, "view": view, "hwnd": hwnd}
+                lane = {"name": name, "hwnd": hwnd}
                 lanes.append(lane)
                 surface = SurfaceClass(hwnd, width, height, args.dpi, path=None if library is None else str(library))
                 lane["surface"] = surface
-                view._d2d_surface = surface
-                view._page_sizes = {0: (page_width, page_height)}
                 started = time.perf_counter()
-                if not args.rust_scene:
-                    view._native_vector_draws(0, scene)
-                    lane["draws"] = view._d2d_vector_paths[0][1]
-                lane["make_scene"] = (lambda s=surface: s.create_rust_scene(scene, page_width, page_height)) if args.rust_scene else (
-                    lambda s=surface, lane=lane: s.create_scene(page_width, page_height, lane["draws"]))
+                lane["make_scene"] = lambda s=surface: s.create_rust_scene(scene, page_width, page_height)
                 lane["result"] = {"name": name, "upload_ms": (time.perf_counter() - started) * 1000,
                     "adapter": surface.info.adapter_name, "driver": surface.info.driver, "cases": []}
                 if library is not None:
@@ -290,11 +280,8 @@ def main():
                 retained = lane.pop("retained", None)
                 if retained is not None:
                     retained.close()
-                lane["view"]._release_d2d_surface()
-                lane["view"].close()
-                lane["view"].deleteLater()
+                lane["surface"].close()
                 user32.DestroyWindow(lane["hwnd"])
-            app.processEvents()
         results["documents"].append(record)
         (args.output / "results.json").write_text(json.dumps(results, indent=2,
             ensure_ascii=False), encoding="utf-8")

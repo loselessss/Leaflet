@@ -315,26 +315,3 @@ class HwpxTests(unittest.TestCase):
         with pymupdf.open(pdf_out) as doc:
             self.assertGreaterEqual(doc.page_count, 1)
             self.assertIn("Leaflet HWP5 reader text", doc[0].get_text())
-
-        if importlib.util.find_spec("PyQt5") is not None:
-            from PyQt5.QtWidgets import QApplication
-            from pdfeditor.legacy_app import new_window
-
-            os.environ["QT_QPA_PLATFORM"] = "offscreen"
-            app = QApplication.instance() or QApplication([])
-            window = new_window(workspace_mode="editor")
-            try:
-                tab = window.open_in_tab(str(hwp_path))
-                deadline = time.monotonic() + 30.0
-                while tab.doc is None and getattr(tab, "_open_error", None) is None and time.monotonic() < deadline:
-                    app.processEvents()
-                    time.sleep(0.02)
-                self.assertIsNone(getattr(tab, "_open_error", None))
-                self.assertIsNotNone(tab.doc)
-                self.assertFalse(tab._can_edit_text())
-                self.assertFalse(tab.can_edit_source_memos())
-                self.assertFalse(tab._edit_act.isEnabled())
-                self.assertFalse(tab._save_act.isEnabled())
-            finally:
-                window.close()
-                app.processEvents()

@@ -46,32 +46,6 @@ class PoolTests(unittest.TestCase):
             self.pool.render(object(), "reader", job, req)
         self.assertIsNotNone(child.poll())
 
-    def test_ocr_input_uses_parent_pool(self):
-        try:
-            from pdfeditor.ocr import OcrWorker
-            from PyQt5.QtCore import QCoreApplication
-        except ModuleNotFoundError as exc:
-            if exc.name and exc.name.startswith("PyQt5"):
-                self.skipTest("PyQt5 not installed")
-            raise
-        app = QCoreApplication.instance() or QCoreApplication([])
-        script = """from pdfeditor import ocr_subprocess as o
-o._build_engine = lambda engine: None
-o._preprocess = lambda image: image
-o._recognize = lambda engine, img, zoom, tiled: [[img.shape[0], img.shape[1]]]
-raise SystemExit(o.main())"""
-        worker = OcrWorker(str(self.paths[0]), None, [0], "rapidocr")
-        errors, pages = [], []
-        worker.failed.connect(errors.append)
-        worker.page_done.connect(lambda page, items: pages.append(items))
-        with patch("pdfeditor.paths.ocr_command", return_value=[sys.executable, "-c", script]), \
-             patch("pdfeditor.raster_pool.pool", self.pool):
-            worker.run()
-        self.assertFalse(errors, errors)
-        self.assertEqual(pages, [[[600, 600]]])
-        self.assertIsNone(self.pool.slots[0].process.poll())
-        self.assertIsNone(self.pool.slots[0].owner)
-
     def test_four_pages_reuse_children_across_documents(self):
         from threading import Barrier
         from pdfeditor.sidebar_thumbnail_worker import _executor

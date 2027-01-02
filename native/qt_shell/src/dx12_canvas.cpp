@@ -19,6 +19,8 @@
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QResizeEvent>
 #include <QScreen>
@@ -230,8 +232,12 @@ void Dx12Canvas::releaseSurfaceResources() {
         if (stampPreviewBmp_ && api.destroy_bitmap) {
             api.destroy_bitmap(stampPreviewBmp_);
         }
+        if (annotPreviewBmp_ && api.destroy_bitmap) {
+            api.destroy_bitmap(annotPreviewBmp_);
+        }
     }
     stampPreviewBmp_ = nullptr;
+    annotPreviewBmp_ = nullptr;
     sceneCache_.clear();
     baseSceneCache_.clear();
     overviewPage_ = -1;
@@ -2254,6 +2260,8 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
     if (api.begin_frame(surface_, bgColor) < 0) {
         return;
     }
+    void* staleAnnotPreviewBmp = nullptr;
+    bool drewAnnotBitmapPreview = false;
     api.set_transform(surface_, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
 
     bool drewRealPageContent = false;
@@ -2752,50 +2760,115 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                                         static_cast<float>(vr.right()), static_cast<float>(vr.bottom()),
                                         0xFF2563EBu, 2.0f);
                     }
-                } else if (editOverlayMode_ == EditOverlayMode::DrawAnnotArrow) {
-                    const QPointF p0 = pageToViewport(r, annotDrawStartPt_);
-                    const QPointF p1 = pageToViewport(r, annotDrawCurPt_);
-                    auto drawSeg = [&](const QPointF& a, const QPointF& b, std::uint32_t col, float half) {
-                        const double dx = b.x() - a.x();
-                        const double dy = b.y() - a.y();
-                        const double len = std::hypot(dx, dy);
-                        const int steps = std::max(1, static_cast<int>(len / 3.0));
-                        for (int s = 0; s <= steps; ++s) {
-                            const double t = static_cast<double>(s) / steps;
-                            const float x = static_cast<float>(a.x() + dx * t);
-                            const float y = static_cast<float>(a.y() + dy * t);
-                            api.fill_rect(surface_, x - half, y - half, x + half, y + half, col);
-                        }
-                    };
-                    drawSeg(p0, p1, 0xFFDC2626u, 1.3f);
-                    const double ang = std::atan2(p1.y() - p0.y(), p1.x() - p0.x());
-                    const double headLen = 12.0;
-                    const QPointF h1(p1.x() - headLen * std::cos(ang - 0.5), p1.y() - headLen * std::sin(ang - 0.5));
-                    const QPointF h2(p1.x() - headLen * std::cos(ang + 0.5), p1.y() - headLen * std::sin(ang + 0.5));
-                    drawSeg(p1, h1, 0xFFDC2626u, 1.3f);
-                    drawSeg(p1, h2, 0xFFDC2626u, 1.3f);
-                } else if (editOverlayMode_ == EditOverlayMode::DrawAnnotInk && !annotInkPts_.isEmpty()) {
-                    if (annotInkPts_.size() == 1) {
-                        const QPointF pt = pageToViewport(r, annotInkPts_[0]);
-                        api.fill_rect(surface_, static_cast<float>(pt.x()) - 1.6f, static_cast<float>(pt.y()) - 1.6f,
-                                      static_cast<float>(pt.x()) + 1.6f, static_cast<float>(pt.y()) + 1.6f, 0xFFDC2626u);
+                } else if ((editOverlayMode_ == EditOverlayMode::DrawAnnotArrow ||
+                            (editOverlayMode_ == EditOverlayMode::DrawAnnotInk && !annotInkPts_.isEmpty())) &&
+                           api.create_bitmap && api.draw_bitmap) {
+                    const double strokeW = std::clamp(2.0 * zoom_, 1.75, 8.0);
+                    const double pad = strokeW + 4.0;
+                    const QRectF vpBounds(0.0, 0.0, static_cast<double>(width()), static_cast<double>(height()));
+                    QRectF rawBox;
+                    QPointF p0, p1, h1, h2;
+                    QVector<QPointF> inkVpPts;
+
+                    if (editOverlayMode_ == EditOverlayMode::DrawAnnotArrow) {
+                        p0 = pageToViewport(r, annotDrawStartPt_);
+                        p1 = pageToViewport(r, annotDrawCurPt_);
+                        const double ang = std::atan2(p1.y() - p0.y(), p1.x() - p0.x());
+                        const double headLen = std::clamp(11.0 * zoom_, 10.0, 32.0);
+                        h1 = QPointF(p1.x() - headLen * std::cos(ang - 0.48),
+                                     p1.y() - headLen * std::sin(ang - 0.48));
+                        h2 = QPointF(p1.x() - headLen * std::cos(ang + 0.48),
+                                     p1.y() - headLen * std::sin(ang + 0.48));
+                        const double minX = std::min({p0.x(), p1.x(), h1.x(), h2.x()});
+                        const double maxX = std::max({p0.x(), p1.x(), h1.x(), h2.x()});
+                        const double minY = std::min({p0.y(), p1.y(), h1.y(), h2.y()});
+                        const double maxY = std::max({p0.y(), p1.y(), h1.y(), h2.y()});
+                        rawBox = QRectF(QPointF(minX, minY), QPointF(maxX, maxY))
+                                     .adjusted(-pad, -pad, pad, pad);
                     } else {
-                        for (int i = 1; i < annotInkPts_.size(); ++i) {
-                            const QPointF a = pageToViewport(r, annotInkPts_[i - 1]);
-                            const QPointF b = pageToViewport(r, annotInkPts_[i]);
-                            const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
-                            const int steps = std::max(1, static_cast<int>(len / 2.5));
-                            for (int s = 0; s <= steps; ++s) {
-                                const double t = static_cast<double>(s) / steps;
-                                const float x = static_cast<float>(a.x() + (b.x() - a.x()) * t);
-                                const float y = static_cast<float>(a.y() + (b.y() - a.y()) * t);
-                                api.fill_rect(surface_, x - 1.6f, y - 1.6f, x + 1.6f, y + 1.6f, 0xFFDC2626u);
+                        inkVpPts.reserve(annotInkPts_.size());
+                        double minX = std::numeric_limits<double>::infinity();
+                        double maxX = -std::numeric_limits<double>::infinity();
+                        double minY = std::numeric_limits<double>::infinity();
+                        double maxY = -std::numeric_limits<double>::infinity();
+                        for (const QPointF& pt : annotInkPts_) {
+                            const QPointF vp = pageToViewport(r, pt);
+                            inkVpPts.append(vp);
+                            minX = std::min(minX, vp.x());
+                            maxX = std::max(maxX, vp.x());
+                            minY = std::min(minY, vp.y());
+                            maxY = std::max(maxY, vp.y());
+                        }
+                        rawBox = QRectF(QPointF(minX, minY), QPointF(maxX, maxY))
+                                     .adjusted(-pad, -pad, pad, pad);
+                    }
+
+                    const QRectF box = rawBox.intersected(vpBounds);
+                    if (box.width() >= 1.0 && box.height() >= 1.0) {
+                        const qreal previewDpr = std::max<qreal>(1.0, devicePixelRatioF());
+                        const int pw = std::clamp(static_cast<int>(std::ceil(box.width() * previewDpr)), 1, 4096);
+                        const int ph = std::clamp(static_cast<int>(std::ceil(box.height() * previewDpr)), 1, 4096);
+                        const QRectF drawBox(box.left(), box.top(),
+                                             static_cast<double>(pw) / previewDpr,
+                                             static_cast<double>(ph) / previewDpr);
+                        QImage img(pw, ph, QImage::Format_ARGB32_Premultiplied);
+                        img.fill(Qt::transparent);
+                        QPainter painter(&img);
+                        painter.setRenderHint(QPainter::Antialiasing, true);
+                        painter.scale(previewDpr, previewDpr);
+                        painter.translate(-drawBox.left(), -drawBox.top());
+                        const QColor col(0xDC, 0x26, 0x26);
+                        if (editOverlayMode_ == EditOverlayMode::DrawAnnotArrow) {
+                            QPen pen(col, strokeW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+                            painter.setPen(pen);
+                            painter.setBrush(Qt::NoBrush);
+                            painter.drawLine(p0, p1);
+                            QPainterPath head(h1);
+                            head.lineTo(p1);
+                            head.lineTo(h2);
+                            painter.drawPath(head);
+                        } else if (inkVpPts.size() == 1) {
+                            painter.setPen(Qt::NoPen);
+                            painter.setBrush(col);
+                            painter.drawEllipse(inkVpPts[0], strokeW * 0.5, strokeW * 0.5);
+                        } else {
+                            QPen pen(col, strokeW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+                            painter.setPen(pen);
+                            painter.setBrush(Qt::NoBrush);
+                            QPainterPath inkPath(inkVpPts[0]);
+                            for (int i = 1; i < inkVpPts.size(); ++i) {
+                                inkPath.lineTo(inkVpPts[i]);
                             }
+                            painter.drawPath(inkPath);
+                        }
+                        painter.end();
+
+                        void* newBmp = nullptr;
+                        if (api.create_bitmap(
+                                surface_,
+                                img.constBits(),
+                                static_cast<std::uint32_t>(pw),
+                                static_cast<std::uint32_t>(ph),
+                                static_cast<std::uint32_t>(img.bytesPerLine()),
+                                &newBmp) >= 0 && newBmp) {
+                            api.draw_bitmap(surface_, newBmp,
+                                            static_cast<float>(drawBox.left()),
+                                            static_cast<float>(drawBox.top()),
+                                            static_cast<float>(drawBox.right()),
+                                            static_cast<float>(drawBox.bottom()),
+                                            1.0f, 1u);
+                            staleAnnotPreviewBmp = annotPreviewBmp_;
+                            annotPreviewBmp_ = newBmp;
+                            drewAnnotBitmapPreview = true;
                         }
                     }
                 }
                 break;
             }
+        }
+        if (!drewAnnotBitmapPreview && annotPreviewBmp_) {
+            staleAnnotPreviewBmp = annotPreviewBmp_;
+            annotPreviewBmp_ = nullptr;
         }
 
         // Draw editor object arrangement overlays, corner handles, and magnetic snap guides.
@@ -2938,6 +3011,9 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
     }
 
     { NativeProfile::Scope end("DX12::end_frame"); api.end_frame(surface_); }
+    if (staleAnnotPreviewBmp && api.destroy_bitmap) {
+        api.destroy_bitmap(staleAnnotPreviewBmp);
+    }
 
     if (pendingSharpScene != nullptr && api.request_sharp) {
         NativeProfile::Scope request("DX12::request_sharp");

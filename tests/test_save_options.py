@@ -1,4 +1,3 @@
-import importlib.util
 import os
 from pathlib import Path
 import tempfile
@@ -103,104 +102,6 @@ class SaveCleanupTests(unittest.TestCase):
             self.assertTrue(pdf.authenticate("reader"))
             self.assertEqual(pdf.metadata["author"], "")
             self.assertEqual(pdf.get_xml_metadata(), "")
-
-
-@unittest.skipUnless(importlib.util.find_spec("PyQt5") is not None, "PyQt5 is required")
-class SaveOptionsDialogTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt5.QtWidgets import QApplication
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_defaults_choices_and_cancellation(self):
-        from PyQt5.QtWidgets import QCheckBox, QComboBox, QDialog
-        from pdfeditor.save_options import choose_save_options
-        def accept(dialog):
-            choices = dialog.findChildren(QCheckBox)
-            self.assertEqual([box.isChecked() for box in choices], [False, False, True, False])
-            dpi_combo = dialog.findChild(QComboBox, "saveAsImageDpi")
-            self.assertIsNotNone(dpi_combo)
-            self.assertFalse(dpi_combo.isEnabled())
-            self.assertEqual(dpi_combo.currentData(), 200)
-            choices[1].setChecked(True)
-            return QDialog.Accepted
-        with patch.object(QDialog, "exec_", accept):
-            self.assertEqual(choose_save_options(None), (False, True, True, None))
-        with patch.object(QDialog, "exec_", return_value=QDialog.Rejected):
-            self.assertIsNone(choose_save_options(None))
-
-    def test_rasterize_option_toggles_dpi_and_mutually_exclusive_choices(self):
-        from PyQt5.QtWidgets import QCheckBox, QComboBox, QDialog
-        from pdfeditor.save_options import choose_save_options
-        def accept(dialog):
-            choices = dialog.findChildren(QCheckBox)
-            illustrator = dialog.findChild(QCheckBox, "illustratorCompatibleSave")
-            rasterize = dialog.findChild(QCheckBox, "saveAsImagePdf")
-            dpi_combo = dialog.findChild(QComboBox, "saveAsImageDpi")
-            rasterize.setChecked(True)
-            self.assertTrue(dpi_combo.isEnabled())
-            self.assertFalse(choices[1].isEnabled())
-            self.assertFalse(illustrator.isEnabled())
-            dpi_combo.setCurrentIndex(2)
-            self.assertEqual(dpi_combo.currentData(), 300)
-            return QDialog.Accepted
-        with patch.object(QDialog, "exec_", accept):
-            self.assertEqual(choose_save_options(None), (False, False, None, 300))
-
-    def test_rasterize_disabled_for_encrypted_and_reader_mode_hides_editing(self):
-        from PyQt5.QtWidgets import QCheckBox, QDialog
-        from pdfeditor.save_options import choose_save_options
-        def inspect_encrypted(dialog):
-            rasterize = dialog.findChild(QCheckBox, "saveAsImagePdf")
-            self.assertFalse(rasterize.isEnabled())
-            return QDialog.Accepted
-        with patch.object(QDialog, "exec_", inspect_encrypted):
-            self.assertEqual(choose_save_options(None, allow_rasterize=False), (False, False, True, None))
-
-        def inspect_reader(dialog):
-            choices = dialog.findChildren(QCheckBox)
-            self.assertEqual(len(choices), 2)
-            choices[1].setChecked(True)
-            return QDialog.Accepted
-        with patch.object(QDialog, "exec_", inspect_reader):
-            self.assertEqual(
-                choose_save_options(None, reader_mode=True, show_illustrator=False),
-                (False, False, None, 200),
-            )
-
-    def test_illustrator_only_dialog_preserves_other_information(self):
-        from PyQt5.QtWidgets import QCheckBox, QDialog
-        from pdfeditor.save_options import choose_save_options
-        def accept(dialog):
-            choices = dialog.findChildren(QCheckBox)
-            self.assertEqual(len(choices), 1)
-            self.assertTrue(choices[0].isChecked())
-            choices[0].setChecked(False)
-            return QDialog.Accepted
-        with patch.object(QDialog, "exec_", accept):
-            self.assertEqual(choose_save_options(None, compatibility_only=True), (False, False, False))
-
-    def test_illustrator_option_uses_selected_ui_language(self):
-        from PyQt5.QtWidgets import QCheckBox, QDialog
-        from pdfeditor.i18n import set_language
-        from pdfeditor.save_options import choose_save_options
-        try:
-            for language, expected, expected_img in (
-                ("en", "Illustrator-compatible save", "Save pages as images"),
-                ("ko", "Illustrator 호환 저장", "그림으로 저장"),
-            ):
-                set_language(language)
-                def inspect(dialog):
-                    choice = dialog.findChild(QCheckBox, "illustratorCompatibleSave")
-                    rasterize = dialog.findChild(QCheckBox, "saveAsImagePdf")
-                    self.assertTrue(choice.text().startswith(expected))
-                    self.assertTrue(rasterize.text().startswith(expected_img))
-                    return QDialog.Rejected
-                with patch.object(QDialog, "exec_", inspect):
-                    self.assertIsNone(choose_save_options(None))
-        finally:
-            set_language("en")
 
 
 class RasterizeSaveTests(unittest.TestCase):

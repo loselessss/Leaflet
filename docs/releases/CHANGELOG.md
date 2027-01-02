@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.45.1 - 2027-01-01
+## 1.45.1 - 2027-01-02
 
 ### Added
 
@@ -12,6 +12,11 @@
 - Fixed **Presentation Mode (`F5`)** and **Full Screen (`F11`)** failing to restore cleanly by removing duplicate window-level `F5`/`F11` shortcuts, disabling/re-enabling the Win32 Aero Snap frame across fullscreen transitions, preserving normal and maximized window geometry, hiding the top info and session-restore banners during presentation, and adding **Exit presentation (Esc)** to the presentation right-click menu.
 - Fixed **Windows Aero Snap** (`Win+Arrow` and edge snapping) being silently skipped on the main window due to a `(windowFlags() & Qt::Tool)` bitmask check that evaluated truthy for all `Qt::Window` instances (`Qt::WindowType_Mask`).
 - Fixed sticky-note hover tooltips flickering and chasing the cursor by anchoring each tooltip once at the annotation bounding rect and hiding it cleanly on leave.
+- Upgraded live **Arrow** and **Freehand ink** annotation drawing previews to HiDPI antialiased `QPainter` rendering instead of stepped rectangles.
+
+### Removed
+
+- Retired all unused legacy Python/PyQt5 GUI modules (64 files) and legacy PyQt5-only test suites (18 files), keeping the external `pdfeditor.app` out-of-process embedded API and `d2d_backend` compatibility module intact.
 - Replaced bbox-only stale-xref annotation matching with standard PDF `/NM` unique annotation IDs so overlapping annotations edit and delete accurately, and made `edit_note` report an explicit error instead of silently succeeding when its target annotation is missing.
 - Improved **EPUB** relayout reading-position preservation across theme/margin CSS changes with normalized chapter text-anchor matching (and kept strict `fz_bookmark` resolution for layout-only changes).
 

@@ -415,6 +415,7 @@ private:
 
     QImage stampPreviewImg_;
     void* stampPreviewBmp_ = nullptr;
+    void* annotPreviewBmp_ = nullptr;
     double stampPreviewOpacity_ = 1.0;
     int stampHoverPage_ = -1;
     QPointF stampHoverPagePt_;

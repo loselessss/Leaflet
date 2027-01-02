@@ -1,4 +1,3 @@
-import importlib.util
 import hashlib
 import io
 import json
@@ -103,7 +102,7 @@ class LicensingTests(unittest.TestCase):
                      "docs/PAPER_ORGANIZER_INTEGRATION.md", "test/private.pdf",
                      "../secret", "/absolute", "dir\\escape", "Output/setup.exe"):
             self.assertFalse(include_source(name), name)
-        for name in ("pdfeditor/page_organizer.py", "tests/test_thumbnails.py", "LICENSE", ".github/workflows/release.yml"):
+        for name in ("pdfeditor/app.py", "tests/test_embedded_mode.py", "LICENSE", ".github/workflows/release.yml"):
             self.assertTrue(include_source(name), name)
 
     def test_only_regenerated_icons_can_differ_from_tag(self):
@@ -249,43 +248,6 @@ class LicensingTests(unittest.TestCase):
         installer = (ROOT / "packaging/installer.iss").read_text(encoding="utf-8")
         self.assertIn("LicenseFile=..\\LICENSE", installer)
         self.assertIn('DestDir: "{app}\\third-party"', installer)
-
-
-@unittest.skipUnless(importlib.util.find_spec("PyQt5"), "PyQt5 is required")
-class LicenseDialogTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt5.QtWidgets import QApplication
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_offline_texts_and_versioned_link_in_both_languages(self):
-        from pdfeditor.i18n import set_language
-        from pdfeditor.license_dialog import LicenseDialog, source_url
-        try:
-            for language, text in (("ko", "어떠한 보증"), ("en", "WITHOUT ANY WARRANTY")):
-                set_language(language)
-                dialog = LicenseDialog()
-                self.assertEqual(dialog.tabs.count(), 8)
-                self.assertIn(text, dialog.tabs.widget(0).toPlainText())
-                self.assertIn("MIT License", dialog.tabs.widget(0).toPlainText())
-                self.assertIn("/releases/tag/v" + APP_VERSION, source_url())
-                self.assertIn(source_url(), dialog.tabs.widget(0).toHtml())
-                self.assertIn("Permission is hereby granted", dialog.tabs.widget(1).toPlainText())
-                self.assertIn("GNU AFFERO GENERAL PUBLIC LICENSE", dialog.tabs.widget(3).toPlainText())
-                dialog.close()
-                dialog.deleteLater()
-                self.app.processEvents()
-        finally:
-            set_language("en")
-
-    def test_missing_license_is_reported_without_network_fallback(self):
-        from pdfeditor.license_dialog import LicenseDialog
-        with patch("pdfeditor.license_dialog.resource", return_value="/missing-spdf-license.txt"):
-            dialog = LicenseDialog()
-            self.assertIn("missing", dialog.tabs.widget(1).toPlainText())
-            dialog.close()
-            dialog.deleteLater()
 
 
 if __name__ == "__main__":
