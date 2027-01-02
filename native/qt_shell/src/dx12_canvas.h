@@ -176,6 +176,7 @@ public:
     void clearSelectedAnnotation();
     bool hasSelectedAnnotation() const { return selectedAnnotValid_; }
     PdfAnnot selectedAnnotation() const { return selectedAnnot_; }
+    void setAnnotDrawStyle(const QColor& color, float widthPt, float opacity);
     void invalidatePageAnnotsCache();
     std::int32_t lastSharpRequestHr() const { return lastSharpRequestHr_; }
     bool hasBaseScene(int pageIndex) const { return baseSceneCache_.contains(pageIndex); }
@@ -235,6 +236,7 @@ signals:
     void noteAnnotClicked(const PdfAnnot& annot);
     void annotEditRequested(const PdfAnnot& annot);
     void annotDeleteRequested(const PdfAnnot& annot);
+    void annotSelectionChanged(bool selected, const PdfAnnot& annot);
     void navigateBackRequested();
     void navigateForwardRequested();
     void exitPresentationRequested();
@@ -471,6 +473,9 @@ private:
     QRectF activeAnnotRect_;
     bool selectedAnnotValid_ = false;
     PdfAnnot selectedAnnot_;
+    QColor annotDrawColor_{0xDC, 0x26, 0x26};
+    float annotDrawWidth_ = 2.0f;
+    float annotDrawOpacity_ = 1.0f;
 
     QVector<SearchHit> searchHits_;
     int activeSearchIndex_ = -1;

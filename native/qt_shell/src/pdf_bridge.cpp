@@ -600,6 +600,19 @@ QVector<PdfAnnot> PdfBridge::pageAnnots(const QString& pdfPath, int pageIndex) c
         a.contents = obj.value(QStringLiteral("contents")).toString();
         a.author = obj.value(QStringLiteral("author")).toString();
         a.quote = obj.value(QStringLiteral("quote")).toString();
+        const QJsonArray colArr = obj.value(QStringLiteral("color")).toArray();
+        if (colArr.size() >= 3) {
+            a.color = QColor::fromRgbF(
+                static_cast<float>(std::clamp(colArr[0].toDouble(), 0.0, 1.0)),
+                static_cast<float>(std::clamp(colArr[1].toDouble(), 0.0, 1.0)),
+                static_cast<float>(std::clamp(colArr[2].toDouble(), 0.0, 1.0)));
+        }
+        if (obj.contains(QStringLiteral("width"))) {
+            a.borderWidth = static_cast<float>(std::clamp(obj.value(QStringLiteral("width")).toDouble(2.0), 0.0, 24.0));
+        }
+        if (obj.contains(QStringLiteral("opacity"))) {
+            a.opacity = static_cast<float>(std::clamp(obj.value(QStringLiteral("opacity")).toDouble(1.0), 0.05, 1.0));
+        }
         const QJsonArray quads = obj.value(QStringLiteral("quads")).toArray();
         for (const QJsonValue& qv : quads) {
             const QJsonArray qr = qv.toArray();

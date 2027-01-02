@@ -114,6 +114,7 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QUrl>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <QVersionNumber>
 #include <algorithm>
@@ -1380,27 +1381,35 @@ ReaderTab::ReaderTab(
     connect(canvas_, &Dx12Canvas::scrollMetricsChanged, this, &ReaderTab::syncScrollbars);
     connect(canvas_, &Dx12Canvas::annotRectDrawn, this, [this](int page, const QRectF& rr) {
         canvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
-        applyReaderAnnotationOp(
-            QJsonObject{
-                {QStringLiteral("action"), QStringLiteral("annot_rect")},
-                {QStringLiteral("page"), page},
-                {QStringLiteral("rect"), QJsonArray{rr.left(), rr.top(), rr.right(), rr.bottom()}},
-            },
-            trKo("사각형 주석을 추가했습니다 (Ctrl+S로 저장)."));
+        const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("square"));
+        const QColor c(st.color);
+        QJsonObject op{
+            {QStringLiteral("action"), QStringLiteral("annot_rect")},
+            {QStringLiteral("page"), page},
+            {QStringLiteral("rect"), QJsonArray{rr.left(), rr.top(), rr.right(), rr.bottom()}},
+            {QStringLiteral("width"), st.width},
+            {QStringLiteral("opacity"), st.opacity},
+        };
+        if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
+        applyReaderAnnotationOp(op, trKo("사각형 주석을 추가했습니다 (Ctrl+S로 저장)."));
         if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
     });
     connect(canvas_, &Dx12Canvas::annotArrowDrawn, this, [this](int page, const QPointF& a, const QPointF& b) {
         canvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
-        applyReaderAnnotationOp(
-            QJsonObject{
-                {QStringLiteral("action"), QStringLiteral("annot_arrow")},
-                {QStringLiteral("page"), page},
-                {QStringLiteral("x0"), a.x()},
-                {QStringLiteral("y0"), a.y()},
-                {QStringLiteral("x1"), b.x()},
-                {QStringLiteral("y1"), b.y()},
-            },
-            trKo("화살표 주석을 추가했습니다 (Ctrl+S로 저장)."));
+        const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("line"));
+        const QColor c(st.color);
+        QJsonObject op{
+            {QStringLiteral("action"), QStringLiteral("annot_arrow")},
+            {QStringLiteral("page"), page},
+            {QStringLiteral("x0"), a.x()},
+            {QStringLiteral("y0"), a.y()},
+            {QStringLiteral("x1"), b.x()},
+            {QStringLiteral("y1"), b.y()},
+            {QStringLiteral("width"), st.width},
+            {QStringLiteral("opacity"), st.opacity},
+        };
+        if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
+        applyReaderAnnotationOp(op, trKo("화살표 주석을 추가했습니다 (Ctrl+S로 저장)."));
         if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
     });
     connect(canvas_, &Dx12Canvas::annotInkDrawn, this, [this](int page, const QVector<QPointF>& pts) {
@@ -1408,13 +1417,17 @@ ReaderTab::ReaderTab(
         for (const QPointF& pt : pts) {
             stroke.append(QJsonArray{pt.x(), pt.y()});
         }
-        applyReaderAnnotationOp(
-            QJsonObject{
-                {QStringLiteral("action"), QStringLiteral("annot_ink")},
-                {QStringLiteral("page"), page},
-                {QStringLiteral("strokes"), QJsonArray{stroke}},
-            },
-            trKo("자유 필기 주석을 추가했습니다 (Ctrl+S로 저장)."));
+        const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("ink"));
+        const QColor c(st.color);
+        QJsonObject op{
+            {QStringLiteral("action"), QStringLiteral("annot_ink")},
+            {QStringLiteral("page"), page},
+            {QStringLiteral("strokes"), QJsonArray{stroke}},
+            {QStringLiteral("width"), st.width},
+            {QStringLiteral("opacity"), st.opacity},
+        };
+        if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
+        applyReaderAnnotationOp(op, trKo("자유 필기 주석을 추가했습니다 (Ctrl+S로 저장)."));
         if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
     });
     connect(canvas_, &Dx12Canvas::zoomChanged, this, [this](double) { syncRulers(); });
@@ -1525,14 +1538,21 @@ ReaderTab::ReaderTab(
         const QString text = QInputDialog::getMultiLineText(
             this, trKo("메모 추가"), trKo("메모 내용"), QString(), &ok);
         if (!ok || text.trimmed().isEmpty()) return;
+        const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("note"));
+        const QColor c(st.color);
         QJsonObject op{
             {QStringLiteral("action"), QStringLiteral("note")},
             {QStringLiteral("page"), pageIndex},
             {QStringLiteral("x"), pagePt.x()},
             {QStringLiteral("y"), pagePt.y()},
             {QStringLiteral("text"), text},
+            {QStringLiteral("opacity"), st.opacity},
         };
+        if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
         applyReaderAnnotationOp(op, trKo("메모를 추가했습니다 (Ctrl+S로 저장)."));
+    });
+    connect(canvas_, &Dx12Canvas::annotSelectionChanged, this, [this](bool selected, const PdfAnnot& annot) {
+        emit annotSelectionChanged(selected, annot);
     });
     connect(canvas_, &Dx12Canvas::highlightSelectionRequested, this, &ReaderTab::highlightSelection);
     connect(canvas_, &Dx12Canvas::highlightWithNoteRequested, this, &ReaderTab::highlightSelectionWithNote);
@@ -2515,11 +2535,15 @@ void ReaderTab::highlightSelection() {
     for (const QRectF& r : rects) {
         jsonRects.append(QJsonArray{r.left(), r.top(), r.right(), r.bottom()});
     }
+    const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("highlight"));
+    const QColor c(st.color);
     QJsonObject op{
         {QStringLiteral("action"), QStringLiteral("highlight")},
         {QStringLiteral("page"), page},
         {QStringLiteral("rects"), jsonRects},
+        {QStringLiteral("opacity"), st.opacity},
     };
+    if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
     if (applyReaderAnnotationOp(op, trKo("하이라이트를 추가했습니다 (Ctrl+S로 저장)."))) {
         canvas_->clearSelection();
         if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
@@ -2549,11 +2573,15 @@ void ReaderTab::highlightSelectionWithNote() {
         jsonRects.append(QJsonArray{r.left(), r.top(), r.right(), r.bottom()});
     }
     const QString trimmed = text.trimmed();
+    const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("highlight"));
+    const QColor c(st.color);
     QJsonObject op{
         {QStringLiteral("action"), QStringLiteral("highlight")},
         {QStringLiteral("page"), page},
         {QStringLiteral("rects"), jsonRects},
+        {QStringLiteral("opacity"), st.opacity},
     };
+    if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
     if (!trimmed.isEmpty()) {
         op.insert(QStringLiteral("contents"), trimmed);
     }
@@ -2572,13 +2600,17 @@ void ReaderTab::addQuickNoteAt(int page, const QPointF& pagePt) {
     const QString text = QInputDialog::getMultiLineText(
         this, trKo("메모 추가"), trKo("메모 내용"), QString(), &ok);
     if (!ok || text.trimmed().isEmpty()) return;
-    const QJsonObject op{
+    const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("note"));
+    const QColor c(st.color);
+    QJsonObject op{
         {QStringLiteral("action"), QStringLiteral("note")},
         {QStringLiteral("page"), page},
         {QStringLiteral("x"), pagePt.x()},
         {QStringLiteral("y"), pagePt.y()},
         {QStringLiteral("text"), text},
+        {QStringLiteral("opacity"), st.opacity},
     };
+    if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
     if (applyReaderAnnotationOp(op, trKo("메모를 추가했습니다 (Ctrl+S로 저장)."))) {
         if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
     }
@@ -2596,13 +2628,16 @@ void ReaderTab::underlineSelection() {
     for (const QRectF& r : rects) {
         jsonRects.append(QJsonArray{r.left(), r.top(), r.right(), r.bottom()});
     }
-    if (applyReaderAnnotationOp(
-            QJsonObject{
-                {QStringLiteral("action"), QStringLiteral("underline")},
-                {QStringLiteral("page"), page},
-                {QStringLiteral("rects"), jsonRects},
-            },
-            trKo("밑줄을 추가했습니다 (Ctrl+S로 저장)."))) {
+    const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("underline"));
+    const QColor c(st.color);
+    QJsonObject op{
+        {QStringLiteral("action"), QStringLiteral("underline")},
+        {QStringLiteral("page"), page},
+        {QStringLiteral("rects"), jsonRects},
+        {QStringLiteral("opacity"), st.opacity},
+    };
+    if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
+    if (applyReaderAnnotationOp(op, trKo("밑줄을 추가했습니다 (Ctrl+S로 저장)."))) {
         canvas_->clearSelection();
         if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
     }
@@ -2620,13 +2655,16 @@ void ReaderTab::strikeoutSelection() {
     for (const QRectF& r : rects) {
         jsonRects.append(QJsonArray{r.left(), r.top(), r.right(), r.bottom()});
     }
-    if (applyReaderAnnotationOp(
-            QJsonObject{
-                {QStringLiteral("action"), QStringLiteral("strikeout")},
-                {QStringLiteral("page"), page},
-                {QStringLiteral("rects"), jsonRects},
-            },
-            trKo("취소선을 추가했습니다 (Ctrl+S로 저장)."))) {
+    const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("strikeout"));
+    const QColor c(st.color);
+    QJsonObject op{
+        {QStringLiteral("action"), QStringLiteral("strikeout")},
+        {QStringLiteral("page"), page},
+        {QStringLiteral("rects"), jsonRects},
+        {QStringLiteral("opacity"), st.opacity},
+    };
+    if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
+    if (applyReaderAnnotationOp(op, trKo("취소선을 추가했습니다 (Ctrl+S로 저장)."))) {
         canvas_->clearSelection();
         if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
     }
@@ -2653,6 +2691,17 @@ void ReaderTab::startAnnotDrawMode(Dx12Canvas::EditOverlayMode mode) {
         return;
     }
     const bool toggleOff = (canvas_->editOverlayMode() == mode);
+    if (!toggleOff) {
+        QString kind = QStringLiteral("line");
+        if (mode == Dx12Canvas::EditOverlayMode::DrawAnnotRect) kind = QStringLiteral("square");
+        else if (mode == Dx12Canvas::EditOverlayMode::DrawAnnotArrow) kind = QStringLiteral("line");
+        else if (mode == Dx12Canvas::EditOverlayMode::DrawAnnotInk) kind = QStringLiteral("ink");
+        const AnnotStyle st = SettingsStore().annotStyle(kind);
+        canvas_->setAnnotDrawStyle(QColor(st.color), static_cast<float>(st.width), static_cast<float>(st.opacity));
+        if (secondaryCanvas_) {
+            secondaryCanvas_->setAnnotDrawStyle(QColor(st.color), static_cast<float>(st.width), static_cast<float>(st.opacity));
+        }
+    }
     canvas_->setEditOverlayMode(toggleOff ? Dx12Canvas::EditOverlayMode::None : mode);
     if (!toggleOff) {
         canvas_->setFocus();
@@ -2665,6 +2714,83 @@ void ReaderTab::startAnnotDrawMode(Dx12Canvas::EditOverlayMode mode) {
         emit canvas_->statusMessage(trKo("주석 그리기 모드를 종료했습니다."));
     }
     updateInfoBanner();
+    emit tabUpdated();
+}
+
+Dx12Canvas::EditOverlayMode ReaderTab::activeAnnotDrawMode() const {
+    return canvas_ ? canvas_->editOverlayMode() : Dx12Canvas::EditOverlayMode::None;
+}
+
+bool ReaderTab::hasSelectedAnnotation() const {
+    if (canvas_ && canvas_->hasSelectedAnnotation()) return true;
+    if (secondaryCanvas_ && secondaryCanvas_->hasSelectedAnnotation()) return true;
+    return false;
+}
+
+PdfAnnot ReaderTab::selectedAnnotation() const {
+    if (canvas_ && canvas_->hasSelectedAnnotation()) return canvas_->selectedAnnotation();
+    if (secondaryCanvas_ && secondaryCanvas_->hasSelectedAnnotation()) return secondaryCanvas_->selectedAnnotation();
+    return PdfAnnot{};
+}
+
+void ReaderTab::applyAnnotStyleForKind(const QString& kind, const AnnotStyle& style) {
+    SettingsStore().setAnnotStyle(kind, style);
+    if (!canvas_) return;
+    const Dx12Canvas::EditOverlayMode m = canvas_->editOverlayMode();
+    const bool matchesDraw =
+        (m == Dx12Canvas::EditOverlayMode::DrawAnnotRect && kind == QLatin1String("square")) ||
+        (m == Dx12Canvas::EditOverlayMode::DrawAnnotArrow && kind == QLatin1String("line")) ||
+        (m == Dx12Canvas::EditOverlayMode::DrawAnnotInk && kind == QLatin1String("ink"));
+    if (matchesDraw) {
+        const QColor col(style.color);
+        canvas_->setAnnotDrawStyle(col, static_cast<float>(style.width), static_cast<float>(style.opacity));
+        if (secondaryCanvas_) {
+            secondaryCanvas_->setAnnotDrawStyle(col, static_cast<float>(style.width), static_cast<float>(style.opacity));
+        }
+    }
+}
+
+void ReaderTab::updateSelectedAnnotStyle(const QColor& color, double widthPt, double opacity) {
+    if (!hasSelectedAnnotation() || isEpub_ || isHwpx_) return;
+    const PdfAnnot a = selectedAnnotation();
+    if (a.pageIndex < 0) return;
+    const bool hasStroke = (a.type == QLatin1String("square") || a.type == QLatin1String("circle") ||
+                            a.type == QLatin1String("line") || a.type == QLatin1String("ink") ||
+                            a.type == QLatin1String("freetext"));
+    QJsonObject op{
+        {QStringLiteral("action"), QStringLiteral("update_annot_style")},
+        {QStringLiteral("page"), a.pageIndex},
+        {QStringLiteral("nm"), a.nm},
+        {QStringLiteral("xref"), a.xref},
+        {QStringLiteral("annot_type"), a.type},
+        {QStringLiteral("rect"), QJsonArray{a.rect.left(), a.rect.top(), a.rect.right(), a.rect.bottom()}},
+        {QStringLiteral("opacity"), std::clamp(opacity, 0.05, 1.0)},
+    };
+    if (color.isValid()) {
+        op.insert(QStringLiteral("color"), QJsonArray{color.redF(), color.greenF(), color.blueF()});
+    }
+    if (hasStroke) {
+        op.insert(QStringLiteral("width"), std::clamp(widthPt, 0.5, 24.0));
+    }
+    if (applyReaderAnnotationOp(op, trKo("주석 스타일을 변경했습니다 (Ctrl+S로 저장)."))) {
+        if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
+    }
+    // Also persist as the default for that annotation kind.
+    AnnotStyle st;
+    st.color = color.isValid() ? color.name().toLower() : SettingsStore().annotStyle(a.type).color;
+    st.width = hasStroke ? std::clamp(widthPt, 0.5, 24.0) : 0.0;
+    st.opacity = std::clamp(opacity, 0.05, 1.0);
+    applyAnnotStyleForKind(a.type, st);
+}
+
+void ReaderTab::editSelectedAnnotationNote() {
+    if (!hasSelectedAnnotation()) return;
+    editCanvasAnnotation(selectedAnnotation());
+}
+
+void ReaderTab::deleteSelectedAnnotation() {
+    if (!hasSelectedAnnotation()) return;
+    deleteCanvasAnnotation(selectedAnnotation());
 }
 
 void ReaderTab::exportAnnotationsSummary() {
@@ -2830,29 +2956,40 @@ void ReaderTab::setSplitMode(SplitMode mode) {
                 this, &ReaderTab::addQuickNoteAt);
         connect(secondaryCanvas_, &Dx12Canvas::annotDrawModeRequested,
                 this, &ReaderTab::startAnnotDrawMode);
+        connect(secondaryCanvas_, &Dx12Canvas::annotSelectionChanged, this, [this](bool selected, const PdfAnnot& annot) {
+            emit annotSelectionChanged(selected, annot);
+        });
         connect(secondaryCanvas_, &Dx12Canvas::annotRectDrawn, this, [this](int page, const QRectF& rr) {
             if (secondaryCanvas_) secondaryCanvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
-            applyReaderAnnotationOp(
-                QJsonObject{
-                    {QStringLiteral("action"), QStringLiteral("annot_rect")},
-                    {QStringLiteral("page"), page},
-                    {QStringLiteral("rect"), QJsonArray{rr.left(), rr.top(), rr.right(), rr.bottom()}},
-                },
-                trKo("사각형 주석을 추가했습니다 (Ctrl+S로 저장)."));
+            const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("square"));
+            const QColor c(st.color);
+            QJsonObject op{
+                {QStringLiteral("action"), QStringLiteral("annot_rect")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("rect"), QJsonArray{rr.left(), rr.top(), rr.right(), rr.bottom()}},
+                {QStringLiteral("width"), st.width},
+                {QStringLiteral("opacity"), st.opacity},
+            };
+            if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
+            applyReaderAnnotationOp(op, trKo("사각형 주석을 추가했습니다 (Ctrl+S로 저장)."));
             if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
         });
         connect(secondaryCanvas_, &Dx12Canvas::annotArrowDrawn, this, [this](int page, const QPointF& a, const QPointF& b) {
             if (secondaryCanvas_) secondaryCanvas_->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
-            applyReaderAnnotationOp(
-                QJsonObject{
-                    {QStringLiteral("action"), QStringLiteral("annot_arrow")},
-                    {QStringLiteral("page"), page},
-                    {QStringLiteral("x0"), a.x()},
-                    {QStringLiteral("y0"), a.y()},
-                    {QStringLiteral("x1"), b.x()},
-                    {QStringLiteral("y1"), b.y()},
-                },
-                trKo("화살표 주석을 추가했습니다 (Ctrl+S로 저장)."));
+            const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("line"));
+            const QColor c(st.color);
+            QJsonObject op{
+                {QStringLiteral("action"), QStringLiteral("annot_arrow")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("x0"), a.x()},
+                {QStringLiteral("y0"), a.y()},
+                {QStringLiteral("x1"), b.x()},
+                {QStringLiteral("y1"), b.y()},
+                {QStringLiteral("width"), st.width},
+                {QStringLiteral("opacity"), st.opacity},
+            };
+            if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
+            applyReaderAnnotationOp(op, trKo("화살표 주석을 추가했습니다 (Ctrl+S로 저장)."));
             if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
         });
         connect(secondaryCanvas_, &Dx12Canvas::annotInkDrawn, this, [this](int page, const QVector<QPointF>& pts) {
@@ -2860,13 +2997,17 @@ void ReaderTab::setSplitMode(SplitMode mode) {
             for (const QPointF& pt : pts) {
                 stroke.append(QJsonArray{pt.x(), pt.y()});
             }
-            applyReaderAnnotationOp(
-                QJsonObject{
-                    {QStringLiteral("action"), QStringLiteral("annot_ink")},
-                    {QStringLiteral("page"), page},
-                    {QStringLiteral("strokes"), QJsonArray{stroke}},
-                },
-                trKo("자유 필기 주석을 추가했습니다 (Ctrl+S로 저장)."));
+            const AnnotStyle st = SettingsStore().annotStyle(QStringLiteral("ink"));
+            const QColor c(st.color);
+            QJsonObject op{
+                {QStringLiteral("action"), QStringLiteral("annot_ink")},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("strokes"), QJsonArray{stroke}},
+                {QStringLiteral("width"), st.width},
+                {QStringLiteral("opacity"), st.opacity},
+            };
+            if (c.isValid()) op.insert(QStringLiteral("color"), QJsonArray{c.redF(), c.greenF(), c.blueF()});
+            applyReaderAnnotationOp(op, trKo("자유 필기 주석을 추가했습니다 (Ctrl+S로 저장)."));
             if (sidebarMode_ == QStringLiteral("annotations")) refreshAnnotationSidebar();
         });
     }
@@ -3444,7 +3585,20 @@ bool ReaderTab::applyReaderAnnotationOp(const QJsonObject& op, const QString& su
     for (int i = 0; i < annotCursor_ && i < annotHistory_.size(); ++i) {
         nextOps.append(annotHistory_.at(i));
     }
-    nextOps.append(op);
+    QJsonObject stampedOp = op;
+    const QString opAction = stampedOp.value(QStringLiteral("action")).toString();
+    const bool isCreateAnnotOp =
+        (opAction == QLatin1String("highlight") ||
+         opAction == QLatin1String("underline") ||
+         opAction == QLatin1String("strikeout") ||
+         opAction == QLatin1String("annot_rect") ||
+         opAction == QLatin1String("annot_arrow") ||
+         opAction == QLatin1String("annot_ink") ||
+         opAction == QLatin1String("note"));
+    if (isCreateAnnotOp && stampedOp.value(QStringLiteral("nm")).toString().trimmed().isEmpty()) {
+        stampedOp.insert(QStringLiteral("nm"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+    }
+    nextOps.append(stampedOp);
     const QString outPdf = annotTmpDir_->filePath(QStringLiteral("annot_%1.pdf").arg(++annotRev_));
     QJsonObject reply;
     QString err;

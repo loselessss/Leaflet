@@ -3652,6 +3652,15 @@ QByteArray buildNewHwpxMemoXml(const QByteArray& nsPrefix, int number, quint32 f
         .toUtf8();
 }
 
+static void setAnnotNameFromOp(pdf_annot* annot, const QJsonObject& op) {
+    QString nmStr = op.value(QStringLiteral("nm")).toString().trimmed();
+    if (nmStr.isEmpty()) {
+        nmStr = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    }
+    const std::string nm = toUtf8(nmStr);
+    mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
+}
+
 void applyOperation(pdf_document* doc, const QJsonObject& op) {
     const QString action = op.value(QStringLiteral("action")).toString();
     if (action == QLatin1String("batch")) {
@@ -3931,6 +3940,27 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
     } else if (action == QLatin1String("ocr")) {
         insertOcrText(doc, pageIdx, op.value(QStringLiteral("items")).toArray());
     } else if (action == QLatin1String("highlight")) {
+        auto applyAnnotStyleFromOp = [](pdf_annot* target, const QJsonObject& o,
+                                        const float defaultRgb[3], bool applyBorderWidth) {
+            float col[3] = {defaultRgb[0], defaultRgb[1], defaultRgb[2]};
+            if (o.contains(QStringLiteral("color")) && o.value(QStringLiteral("color")).isArray()) {
+                const auto ca = o.value(QStringLiteral("color")).toArray();
+                if (ca.size() >= 3) {
+                    col[0] = static_cast<float>(std::clamp(ca[0].toDouble(), 0.0, 1.0));
+                    col[1] = static_cast<float>(std::clamp(ca[1].toDouble(), 0.0, 1.0));
+                    col[2] = static_cast<float>(std::clamp(ca[2].toDouble(), 0.0, 1.0));
+                }
+            }
+            mupdf::ll_pdf_set_annot_color(target, 3, col);
+            if (applyBorderWidth) {
+                const float w = static_cast<float>(std::clamp(o.value(QStringLiteral("width")).toDouble(2.0), 0.5, 24.0));
+                mupdf::ll_pdf_set_annot_border_width(target, w);
+            }
+            if (o.contains(QStringLiteral("opacity"))) {
+                const float opVal = static_cast<float>(std::clamp(o.value(QStringLiteral("opacity")).toDouble(1.0), 0.05, 1.0));
+                mupdf::ll_pdf_set_annot_opacity(target, opVal);
+            }
+        };
         const QJsonArray rects = op.value(QStringLiteral("rects")).toArray();
         if (rects.isEmpty()) fail(trKo("하이라이트 영역을 지정하세요."));
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
@@ -3953,13 +3983,10 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         }
         if (quads.empty()) fail(trKo("하이라이트 영역을 지정하세요."));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_HIGHLIGHT);
-        {
-            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
-            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
-        }
+        setAnnotNameFromOp(annot, op);
         mupdf::ll_pdf_set_annot_quad_points(annot, static_cast<int>(quads.size()), quads.data());
-        const float yellow[3] = {1.0f, 1.0f, 0.0f};
-        mupdf::ll_pdf_set_annot_color(annot, 3, yellow);
+        const float yellow[3] = {0.98f, 0.80f, 0.08f};
+        applyAnnotStyleFromOp(annot, op, yellow, false);
         const QString contents = op.value(QStringLiteral("contents")).toString();
         if (!contents.isEmpty()) {
             const std::string utf8 = toUtf8(contents);
@@ -3983,10 +4010,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         if (quads.empty()) fail(trKo("표시할 텍스트 영역을 먼저 선택하세요."));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(
             page.get(), isUnderline ? PDF_ANNOT_UNDERLINE : PDF_ANNOT_STRIKE_OUT);
-        {
-            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
-            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
-        }
+        setAnnotNameFromOp(annot, op);
         mupdf::ll_pdf_set_annot_quad_points(annot, static_cast<int>(quads.size()), quads.data());
         float col[3] = {
             isUnderline ? 0.09f : 0.86f,
@@ -3996,12 +4020,16 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
             const auto ca = op.value(QStringLiteral("color")).toArray();
             if (ca.size() >= 3) {
-                col[0] = static_cast<float>(ca[0].toDouble());
-                col[1] = static_cast<float>(ca[1].toDouble());
-                col[2] = static_cast<float>(ca[2].toDouble());
+                col[0] = static_cast<float>(std::clamp(ca[0].toDouble(), 0.0, 1.0));
+                col[1] = static_cast<float>(std::clamp(ca[1].toDouble(), 0.0, 1.0));
+                col[2] = static_cast<float>(std::clamp(ca[2].toDouble(), 0.0, 1.0));
             }
         }
         mupdf::ll_pdf_set_annot_color(annot, 3, col);
+        if (op.contains(QStringLiteral("opacity"))) {
+            mupdf::ll_pdf_set_annot_opacity(
+                annot, static_cast<float>(std::clamp(op.value(QStringLiteral("opacity")).toDouble(1.0), 0.05, 1.0)));
+        }
         const QString contents = op.value(QStringLiteral("contents")).toString();
         if (!contents.isEmpty()) {
             const std::string utf8 = toUtf8(contents);
@@ -4017,22 +4045,24 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const float y1 = static_cast<float>(std::max(ra[1].toDouble(), ra[3].toDouble()));
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_SQUARE);
-        {
-            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
-            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
-        }
+        setAnnotNameFromOp(annot, op);
         mupdf::ll_pdf_set_annot_rect(annot, {x0, y0, x1, y1});
         float col[3] = {0.15f, 0.39f, 0.92f};
         if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
             const auto ca = op.value(QStringLiteral("color")).toArray();
             if (ca.size() >= 3) {
-                col[0] = static_cast<float>(ca[0].toDouble());
-                col[1] = static_cast<float>(ca[1].toDouble());
-                col[2] = static_cast<float>(ca[2].toDouble());
+                col[0] = static_cast<float>(std::clamp(ca[0].toDouble(), 0.0, 1.0));
+                col[1] = static_cast<float>(std::clamp(ca[1].toDouble(), 0.0, 1.0));
+                col[2] = static_cast<float>(std::clamp(ca[2].toDouble(), 0.0, 1.0));
             }
         }
         mupdf::ll_pdf_set_annot_color(annot, 3, col);
-        mupdf::ll_pdf_set_annot_border_width(annot, static_cast<float>(op.value(QStringLiteral("width")).toDouble(2.0)));
+        mupdf::ll_pdf_set_annot_border_width(
+            annot, static_cast<float>(std::clamp(op.value(QStringLiteral("width")).toDouble(2.0), 0.5, 24.0)));
+        if (op.contains(QStringLiteral("opacity"))) {
+            mupdf::ll_pdf_set_annot_opacity(
+                annot, static_cast<float>(std::clamp(op.value(QStringLiteral("opacity")).toDouble(1.0), 0.05, 1.0)));
+        }
         const QString contents = op.value(QStringLiteral("contents")).toString();
         if (!contents.isEmpty()) {
             const std::string cUtf8 = toUtf8(contents);
@@ -4046,23 +4076,25 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const float y1 = static_cast<float>(op.value(QStringLiteral("y1")).toDouble());
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_LINE);
-        {
-            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
-            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
-        }
+        setAnnotNameFromOp(annot, op);
         mupdf::ll_pdf_set_annot_line(annot, {x0, y0}, {x1, y1});
         mupdf::ll_pdf_set_annot_line_ending_styles(annot, PDF_ANNOT_LE_NONE, PDF_ANNOT_LE_OPEN_ARROW);
         float col[3] = {0.86f, 0.15f, 0.15f};
         if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
             const auto ca = op.value(QStringLiteral("color")).toArray();
             if (ca.size() >= 3) {
-                col[0] = static_cast<float>(ca[0].toDouble());
-                col[1] = static_cast<float>(ca[1].toDouble());
-                col[2] = static_cast<float>(ca[2].toDouble());
+                col[0] = static_cast<float>(std::clamp(ca[0].toDouble(), 0.0, 1.0));
+                col[1] = static_cast<float>(std::clamp(ca[1].toDouble(), 0.0, 1.0));
+                col[2] = static_cast<float>(std::clamp(ca[2].toDouble(), 0.0, 1.0));
             }
         }
         mupdf::ll_pdf_set_annot_color(annot, 3, col);
-        mupdf::ll_pdf_set_annot_border_width(annot, static_cast<float>(op.value(QStringLiteral("width")).toDouble(2.0)));
+        mupdf::ll_pdf_set_annot_border_width(
+            annot, static_cast<float>(std::clamp(op.value(QStringLiteral("width")).toDouble(2.0), 0.5, 24.0)));
+        if (op.contains(QStringLiteral("opacity"))) {
+            mupdf::ll_pdf_set_annot_opacity(
+                annot, static_cast<float>(std::clamp(op.value(QStringLiteral("opacity")).toDouble(1.0), 0.05, 1.0)));
+        }
         const QString contents = op.value(QStringLiteral("contents")).toString();
         if (!contents.isEmpty()) {
             const std::string cUtf8 = toUtf8(contents);
@@ -4074,10 +4106,7 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         if (strokes.isEmpty()) fail(trKo("잉크 필기 경로가 비어 있습니다."));
         PageGuard page(mupdf::ll_pdf_load_page(doc, pageIdx));
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_INK);
-        {
-            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
-            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
-        }
+        setAnnotNameFromOp(annot, op);
         int totalPts = 0;
         for (const auto& sv : strokes) {
             const QJsonArray pts = sv.toArray();
@@ -4099,13 +4128,18 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
             const auto ca = op.value(QStringLiteral("color")).toArray();
             if (ca.size() >= 3) {
-                col[0] = static_cast<float>(ca[0].toDouble());
-                col[1] = static_cast<float>(ca[1].toDouble());
-                col[2] = static_cast<float>(ca[2].toDouble());
+                col[0] = static_cast<float>(std::clamp(ca[0].toDouble(), 0.0, 1.0));
+                col[1] = static_cast<float>(std::clamp(ca[1].toDouble(), 0.0, 1.0));
+                col[2] = static_cast<float>(std::clamp(ca[2].toDouble(), 0.0, 1.0));
             }
         }
         mupdf::ll_pdf_set_annot_color(annot, 3, col);
-        mupdf::ll_pdf_set_annot_border_width(annot, static_cast<float>(op.value(QStringLiteral("width")).toDouble(2.0)));
+        mupdf::ll_pdf_set_annot_border_width(
+            annot, static_cast<float>(std::clamp(op.value(QStringLiteral("width")).toDouble(2.0), 0.5, 24.0)));
+        if (op.contains(QStringLiteral("opacity"))) {
+            mupdf::ll_pdf_set_annot_opacity(
+                annot, static_cast<float>(std::clamp(op.value(QStringLiteral("opacity")).toDouble(1.0), 0.05, 1.0)));
+        }
         const QString contents = op.value(QStringLiteral("contents")).toString();
         if (!contents.isEmpty()) {
             const std::string cUtf8 = toUtf8(contents);
@@ -4118,15 +4152,28 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
         const float x = static_cast<float>(op.value(QStringLiteral("x")).toDouble());
         const float y = static_cast<float>(op.value(QStringLiteral("y")).toDouble());
         pdf_annot* annot = mupdf::ll_pdf_create_annot(page.get(), PDF_ANNOT_TEXT);
-        {
-            const std::string nm = toUtf8(QUuid::createUuid().toString(QUuid::WithoutBraces));
-            mupdf::ll_pdf_set_annot_name(annot, nm.c_str());
-        }
+        setAnnotNameFromOp(annot, op);
         mupdf::ll_pdf_set_annot_rect(annot, {x, y, x + 24.0f, y + 24.0f});
+        if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
+            const auto ca = op.value(QStringLiteral("color")).toArray();
+            if (ca.size() >= 3) {
+                const float col[3] = {
+                    static_cast<float>(std::clamp(ca[0].toDouble(), 0.0, 1.0)),
+                    static_cast<float>(std::clamp(ca[1].toDouble(), 0.0, 1.0)),
+                    static_cast<float>(std::clamp(ca[2].toDouble(), 0.0, 1.0)),
+                };
+                mupdf::ll_pdf_set_annot_color(annot, 3, col);
+            }
+        }
+        if (op.contains(QStringLiteral("opacity"))) {
+            mupdf::ll_pdf_set_annot_opacity(
+                annot, static_cast<float>(std::clamp(op.value(QStringLiteral("opacity")).toDouble(1.0), 0.05, 1.0)));
+        }
         const std::string textUtf8 = toUtf8(op.value(QStringLiteral("text")).toString());
         mupdf::ll_pdf_set_annot_contents(annot, textUtf8.c_str());
         mupdf::ll_pdf_update_annot(annot);
-    } else if (action == QLatin1String("edit_note") || action == QLatin1String("delete_annot")) {
+    } else if (action == QLatin1String("edit_note") || action == QLatin1String("delete_annot") ||
+               action == QLatin1String("update_annot_style")) {
         auto annotTypeStr = [](enum pdf_annot_type t) -> QString {
             switch (t) {
             case PDF_ANNOT_HIGHLIGHT: return QStringLiteral("highlight");
@@ -4219,6 +4266,34 @@ void applyOperation(pdf_document* doc, const QJsonObject& op) {
             }
             const std::string textUtf8 = toUtf8(op.value(QStringLiteral("text")).toString());
             mupdf::ll_pdf_set_annot_contents(target, textUtf8.c_str());
+            mupdf::ll_pdf_update_annot(target);
+        } else if (action == QLatin1String("update_annot_style")) {
+            if (!target) {
+                fail(trKo("수정할 주석을 찾을 수 없습니다."));
+            }
+            if (op.contains(QStringLiteral("color")) && op.value(QStringLiteral("color")).isArray()) {
+                const auto ca = op.value(QStringLiteral("color")).toArray();
+                if (ca.size() >= 3) {
+                    const float col[3] = {
+                        static_cast<float>(std::clamp(ca[0].toDouble(), 0.0, 1.0)),
+                        static_cast<float>(std::clamp(ca[1].toDouble(), 0.0, 1.0)),
+                        static_cast<float>(std::clamp(ca[2].toDouble(), 0.0, 1.0)),
+                    };
+                    mupdf::ll_pdf_set_annot_color(target, 3, col);
+                }
+            }
+            if (op.contains(QStringLiteral("width"))) {
+                const enum pdf_annot_type t = mupdf::ll_pdf_annot_type(target);
+                if (t == PDF_ANNOT_SQUARE || t == PDF_ANNOT_CIRCLE ||
+                    t == PDF_ANNOT_LINE || t == PDF_ANNOT_INK || t == PDF_ANNOT_FREE_TEXT) {
+                    const float w = static_cast<float>(std::clamp(op.value(QStringLiteral("width")).toDouble(2.0), 0.5, 24.0));
+                    mupdf::ll_pdf_set_annot_border_width(target, w);
+                }
+            }
+            if (op.contains(QStringLiteral("opacity"))) {
+                const float opVal = static_cast<float>(std::clamp(op.value(QStringLiteral("opacity")).toDouble(1.0), 0.05, 1.0));
+                mupdf::ll_pdf_set_annot_opacity(target, opVal);
+            }
             mupdf::ll_pdf_update_annot(target);
         } else {
             if (!target) {

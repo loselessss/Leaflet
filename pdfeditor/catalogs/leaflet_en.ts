@@ -6106,6 +6106,94 @@ For strict archival compliance, also enable 'Save as image PDF'.</translation>
       <source>선택한 주석(%1)을 삭제할까요?</source>
       <translation>Delete the selected annotation (%1)?</translation>
     </message>
+    <message>
+      <source>주석 도구</source>
+      <translation>Annotation Tools</translation>
+    </message>
+    <message>
+      <source>주석 도구 모음</source>
+      <translation>Annotation Toolbar</translation>
+    </message>
+    <message>
+      <source>주석 도구 리본 펼치기 / 접기</source>
+      <translation>Expand / collapse annotation ribbon</translation>
+    </message>
+    <message>
+      <source>주석 도구 모음 접기</source>
+      <translation>Collapse annotation toolbar</translation>
+    </message>
+    <message>
+      <source>선택됨: %1</source>
+      <translation>Selected: %1</translation>
+    </message>
+    <message>
+      <source>사용자 색상 선택...</source>
+      <translation>Choose custom color...</translation>
+    </message>
+    <message>
+      <source>주석 색상 선택</source>
+      <translation>Choose Annotation Color</translation>
+    </message>
+    <message>
+      <source>선 두께 %1pt</source>
+      <translation>Stroke width %1pt</translation>
+    </message>
+    <message>
+      <source>투명도 %1%</source>
+      <translation>Opacity %1%</translation>
+    </message>
+    <message>
+      <source>스타일:</source>
+      <translation>Style:</translation>
+    </message>
+    <message>
+      <source>선택한 주석 메모 편집</source>
+      <translation>Edit selected annotation note</translation>
+    </message>
+    <message>
+      <source>선택한 주석 삭제 (Delete)</source>
+      <translation>Delete selected annotation (Delete)</translation>
+    </message>
+    <message>
+      <source>주석 관리 (Ctrl+Shift+M)</source>
+      <translation>Annotation Manager (Ctrl+Shift+M)</translation>
+    </message>
+    <message>
+      <source>하이라이트 + 메모 추가 (Ctrl+Shift+H)</source>
+      <translation>Highlight + Add Note (Ctrl+Shift+H)</translation>
+    </message>
+    <message>
+      <source>메모 추가 (Ctrl+M)</source>
+      <translation>Add Note (Ctrl+M)</translation>
+    </message>
+    <message>
+      <source>주석 스타일을 변경했습니다 (Ctrl+S로 저장).</source>
+      <translation>Updated annotation style (press Ctrl+S to save).</translation>
+    </message>
+    <message>
+      <source>노랑</source>
+      <translation>Yellow</translation>
+    </message>
+    <message>
+      <source>초록</source>
+      <translation>Green</translation>
+    </message>
+    <message>
+      <source>하늘</source>
+      <translation>Sky Blue</translation>
+    </message>
+    <message>
+      <source>분홍</source>
+      <translation>Pink</translation>
+    </message>
+    <message>
+      <source>빨강</source>
+      <translation>Red</translation>
+    </message>
+    <message>
+      <source>파랑</source>
+      <translation>Blue</translation>
+    </message>
   </context>
   <context>
     <name>LeafletPattern</name>

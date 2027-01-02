@@ -117,6 +117,13 @@ public:
     void strikeoutSelection();
     void addQuickNoteAt(int page, const QPointF& pagePt);
     void startAnnotDrawMode(Dx12Canvas::EditOverlayMode mode);
+    Dx12Canvas::EditOverlayMode activeAnnotDrawMode() const;
+    bool hasSelectedAnnotation() const;
+    PdfAnnot selectedAnnotation() const;
+    void applyAnnotStyleForKind(const QString& kind, const AnnotStyle& style);
+    void updateSelectedAnnotStyle(const QColor& color, double widthPt, double opacity);
+    void editSelectedAnnotationNote();
+    void deleteSelectedAnnotation();
     void exportAnnotationsSummary();
     void refreshAnnotationSidebar();
     void startNotePlacement();
@@ -174,6 +181,7 @@ signals:
     void sidebarWidthChanged(int width);
     void requestOcr();
     void exitPresentationRequested();
+    void annotSelectionChanged(bool selected, const PdfAnnot& annot);
 
 private:
     bool openPdfInternal(const QString& pdfPath, QString* errorOut);

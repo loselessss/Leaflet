@@ -2,6 +2,10 @@
 
 ## Unreleased (1.45.2)
 
+### Added
+
+- Added annotation style customization (6 preset colors + custom color picker, stroke thickness `1/2/3/5pt` for shapes/arrows/freehand ink, and opacity `40%/70%/100%`) in a fixed 2nd ribbon row toggled by the `✎ ▾` button on the Reader command bar (auto-expanding while drawing or selecting an annotation) and inside the **Annotation Manager** details bar. Styles persist per annotation type in `~/.spdf.json`, drive live HiDPI drawing previews, and support live in-place editing of existing annotations with Undo/Redo.
+
 ### Performance
 
 - Added fast EPUB 2/3 cover image extraction for Home screen preview cards (reading the cover directly from the ZIP archive inside `--raster-worker` without running full-book reflow layout, with automatic page-0 render fallback when no cover image is present).

@@ -804,10 +804,16 @@ QJsonObject MainWindow::runSelfTest(const QString& suite, const QStringList& ext
         enableWindowsAeroSnapFrame(this);
         pumpEventsMs(120);
 
-        // 3. Ribbon Add Annotation button & View -> Ribbon menu customization
+        // 3. Ribbon Add Annotation 2-row toggle button & View -> Ribbon menu customization
         r.check(QStringLiteral("ribbon_annot_btn_exists"),
-                annotRibbonBtn_ != nullptr && annotRibbonMenu_ != nullptr &&
-                annotRibbonMenu_->actions().size() >= 8 && annotRibbonBtn_->isEnabled());
+                annotRibbonBtn_ != nullptr && annotRibbonBar_ != nullptr &&
+                annotRibbonBtn_->isCheckable() && annotRibbonBtn_->isEnabled());
+        annotRibbonBtn_->click();
+        pumpEventsMs(50);
+        r.check(QStringLiteral("ribbon_annot_row2_expanded"), annotRibbonBar_->isVisible());
+        annotRibbonBtn_->click();
+        pumpEventsMs(50);
+        r.check(QStringLiteral("ribbon_annot_row2_collapsed"), !annotRibbonBar_->isVisible());
         QAction* annotToggle = ribbonToggleActs_.value(QStringLiteral("annotations"), nullptr);
         r.check(QStringLiteral("ribbon_annot_toggle_exists"), annotToggle != nullptr);
         if (annotToggle) {
@@ -818,6 +824,90 @@ QJsonObject MainWindow::runSelfTest(const QString& suite, const QStringList& ext
             annotToggle->setChecked(true);
             pumpEventsMs(40);
             r.check(QStringLiteral("ribbon_annot_restored"), annotRibbonBtn_->isVisible());
+        }
+
+        // 3b. Annotation style (color, stroke width, opacity) creation, live edit, and undo
+        {
+            const AnnotStyle greenArrow{QStringLiteral("#22c55e"), 5.0, 0.7};
+            tab->applyAnnotStyleForKind(QStringLiteral("line"), greenArrow);
+            const bool addStyled = tab->applyReaderAnnotationOp(
+                QJsonObject{
+                    {QStringLiteral("action"), QStringLiteral("annot_arrow")},
+                    {QStringLiteral("page"), 0},
+                    {QStringLiteral("x0"), 80.0},
+                    {QStringLiteral("y0"), 220.0},
+                    {QStringLiteral("x1"), 190.0},
+                    {QStringLiteral("y1"), 250.0},
+                    {QStringLiteral("color"), QJsonArray{0x22 / 255.0, 0xC5 / 255.0, 0x5E / 255.0}},
+                    {QStringLiteral("width"), 5.0},
+                    {QStringLiteral("opacity"), 0.7},
+                },
+                QStringLiteral("styled arrow"));
+            pumpEventsMs(80);
+            const QVector<PdfAnnot> arrows1 = PdfBridge::instance().pageAnnots(tab->renderPdfPath(), 0);
+            PdfAnnot styledArrow;
+            for (const PdfAnnot& a : arrows1) {
+                if (a.type == QLatin1String("line")) styledArrow = a;
+            }
+            const bool createdStyleOk = addStyled && styledArrow.color.isValid() &&
+                                        std::abs(styledArrow.color.red() - 0x22) <= 4 &&
+                                        std::abs(styledArrow.color.green() - 0xC5) <= 4 &&
+                                        std::abs(styledArrow.color.blue() - 0x5E) <= 4 &&
+                                        std::abs(styledArrow.borderWidth - 5.0f) <= 0.1f &&
+                                        std::abs(styledArrow.opacity - 0.7f) <= 0.05f;
+            r.check(QStringLiteral("annot_style_created_readback"), createdStyleOk,
+                    QStringLiteral("%1 w=%2 op=%3").arg(styledArrow.color.name())
+                        .arg(styledArrow.borderWidth).arg(styledArrow.opacity));
+
+            tab->canvas()->selectAnnotation(styledArrow);
+            pumpEventsMs(50);
+            r.check(QStringLiteral("annot_select_auto_expands_row2"), annotRibbonBar_->isVisible());
+
+            tab->updateSelectedAnnotStyle(QColor(QStringLiteral("#2563eb")), 3.0, 1.0);
+            pumpEventsMs(80);
+            const QVector<PdfAnnot> arrows2 = PdfBridge::instance().pageAnnots(tab->renderPdfPath(), 0);
+            PdfAnnot updatedArrow;
+            for (const PdfAnnot& a : arrows2) {
+                if (a.nm == styledArrow.nm) updatedArrow = a;
+            }
+            const bool updatedStyleOk = updatedArrow.color.isValid() &&
+                                        std::abs(updatedArrow.color.red() - 0x25) <= 4 &&
+                                        std::abs(updatedArrow.color.green() - 0x63) <= 4 &&
+                                        std::abs(updatedArrow.color.blue() - 0xEB) <= 4 &&
+                                        std::abs(updatedArrow.borderWidth - 3.0f) <= 0.1f &&
+                                        std::abs(updatedArrow.opacity - 1.0f) <= 0.05f &&
+                                        tab->canvas()->hasSelectedAnnotation();
+            r.check(QStringLiteral("annot_style_updated_keeps_selection"), updatedStyleOk,
+                    QStringLiteral("%1 w=%2 op=%3 sel=%4").arg(updatedArrow.color.name())
+                        .arg(updatedArrow.borderWidth).arg(updatedArrow.opacity)
+                        .arg(tab->canvas()->hasSelectedAnnotation() ? 1 : 0));
+
+            tab->undoReaderAnnotation();
+            pumpEventsMs(60);
+            const QVector<PdfAnnot> arrowsUndo = PdfBridge::instance().pageAnnots(tab->renderPdfPath(), 0);
+            PdfAnnot revertedArrow;
+            for (const PdfAnnot& a : arrowsUndo) {
+                if (a.nm == styledArrow.nm) revertedArrow = a;
+            }
+            r.check(QStringLiteral("annot_style_undo_restores"),
+                    revertedArrow.color.isValid() &&
+                        std::abs(revertedArrow.color.green() - 0xC5) <= 4 &&
+                        std::abs(revertedArrow.borderWidth - 5.0f) <= 0.1f);
+
+            // Presentation mode hides row 2 too
+            annotRibbonBtn_->click();
+            if (!annotRibbonBar_->isVisible()) annotRibbonBtn_->click();
+            pumpEventsMs(40);
+            togglePresentationMode();
+            pumpEventsMs(100);
+            r.check(QStringLiteral("presentation_hides_annot_row2"), !annotRibbonBar_->isVisible());
+            togglePresentationMode();
+            pumpEventsMs(100);
+            tab->canvas()->clearSelectedAnnotation();
+            tab->discardReaderAnnotations();
+            annotRibbonUserExpanded_ = false;
+            annotRibbonAutoExpanded_ = false;
+            syncAnnotRibbonBar();
         }
 
         // 4. In-place single-page annotation refresh + undo/redo

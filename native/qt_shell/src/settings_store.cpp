@@ -916,3 +916,71 @@ void SettingsStore::setHiddenRibbonItems(const QStringList& ids) {
     obj.insert(QStringLiteral("hidden_ribbon_items"), stringsToArray(cleaned));
     save(obj);
 }
+
+namespace {
+
+QString normalizeAnnotStyleKind(const QString& raw) {
+    const QString k = raw.trimmed().toLower();
+    if (k == QLatin1String("arrow")) return QStringLiteral("line");
+    if (k == QLatin1String("rect")) return QStringLiteral("square");
+    if (k == QLatin1String("circle")) return QStringLiteral("square");
+    if (k == QLatin1String("squiggly")) return QStringLiteral("underline");
+    if (k == QLatin1String("highlight") || k == QLatin1String("underline") ||
+        k == QLatin1String("strikeout") || k == QLatin1String("note") ||
+        k == QLatin1String("square") || k == QLatin1String("line") ||
+        k == QLatin1String("ink")) {
+        return k;
+    }
+    return QStringLiteral("line");
+}
+
+AnnotStyle defaultAnnotStyle(const QString& kind) {
+    const QString k = normalizeAnnotStyleKind(kind);
+    if (k == QLatin1String("highlight")) return {QStringLiteral("#facc15"), 0.0, 1.0};
+    if (k == QLatin1String("underline")) return {QStringLiteral("#16a34a"), 0.0, 1.0};
+    if (k == QLatin1String("strikeout")) return {QStringLiteral("#dc2626"), 0.0, 1.0};
+    if (k == QLatin1String("note")) return {QStringLiteral("#facc15"), 0.0, 1.0};
+    if (k == QLatin1String("square")) return {QStringLiteral("#2563eb"), 2.0, 1.0};
+    if (k == QLatin1String("ink")) return {QStringLiteral("#dc2626"), 2.0, 1.0};
+    return {QStringLiteral("#dc2626"), 2.0, 1.0};
+}
+
+} // namespace
+
+AnnotStyle SettingsStore::annotStyle(const QString& kind) const {
+    const QString k = normalizeAnnotStyleKind(kind);
+    AnnotStyle out = defaultAnnotStyle(k);
+    const QJsonObject all = load().value(QStringLiteral("annot_styles")).toObject();
+    const QJsonObject item = all.value(k).toObject();
+    if (item.isEmpty()) return out;
+    const QString col = item.value(QStringLiteral("color")).toString().trimmed();
+    if (!col.isEmpty()) out.color = col;
+    if (item.contains(QStringLiteral("width"))) {
+        const double w = item.value(QStringLiteral("width")).toDouble(out.width);
+        out.width = (k == QLatin1String("square") || k == QLatin1String("line") || k == QLatin1String("ink"))
+                        ? std::clamp(w, 0.5, 24.0)
+                        : 0.0;
+    }
+    if (item.contains(QStringLiteral("opacity"))) {
+        out.opacity = std::clamp(item.value(QStringLiteral("opacity")).toDouble(out.opacity), 0.05, 1.0);
+    }
+    return out;
+}
+
+void SettingsStore::setAnnotStyle(const QString& kind, const AnnotStyle& style) {
+    const QString k = normalizeAnnotStyleKind(kind);
+    const bool hasStroke = (k == QLatin1String("square") || k == QLatin1String("line") || k == QLatin1String("ink"));
+    const AnnotStyle def = defaultAnnotStyle(k);
+    const QString col = style.color.trimmed().isEmpty() ? def.color : style.color.trimmed().toLower();
+    const double w = hasStroke ? std::clamp(style.width, 0.5, 24.0) : 0.0;
+    const double op = std::clamp(style.opacity, 0.05, 1.0);
+    QJsonObject root = load();
+    QJsonObject all = root.value(QStringLiteral("annot_styles")).toObject();
+    all.insert(k, QJsonObject{
+        {QStringLiteral("color"), col},
+        {QStringLiteral("width"), w},
+        {QStringLiteral("opacity"), op},
+    });
+    root.insert(QStringLiteral("annot_styles"), all);
+    save(root);
+}

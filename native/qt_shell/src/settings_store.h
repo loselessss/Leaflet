@@ -7,6 +7,12 @@
 #include <QStringList>
 #include <QVector>
 
+struct AnnotStyle {
+    QString color;
+    double width = 2.0;
+    double opacity = 1.0;
+};
+
 struct DisplayCalibration {
     bool manual = false;
     double diagonalInches = 0.0;                  // 0.0 = auto; when manual: clamped [6.0, 120.0]
@@ -115,6 +121,9 @@ public:
 
     QStringList hiddenRibbonItems() const;
     void setHiddenRibbonItems(const QStringList& ids);
+
+    AnnotStyle annotStyle(const QString& kind) const;
+    void setAnnotStyle(const QString& kind, const AnnotStyle& style);
 
     double epubFontSize() const;
     void setEpubFontSize(double pt);

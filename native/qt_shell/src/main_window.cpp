@@ -26,6 +26,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -764,43 +765,57 @@ void MainWindow::setupUi() {
     highlightAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
     highlightAct_->setShortcutContext(Qt::WindowShortcut);
     connect(highlightAct_, &QAction::triggered, this, [this]() {
+        annotActiveStyleKind_ = QStringLiteral("highlight");
         if (auto* tab = currentTab()) {
             tab->highlightSelection();
         }
+        syncAnnotRibbonBar();
     });
 
     highlightNoteAct_ = new QAction(fluentIcon(QStringLiteral("notes")), trKo("하이라이트 + 메모 추가..."), this);
     highlightNoteAct_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H));
     highlightNoteAct_->setShortcutContext(Qt::WindowShortcut);
     connect(highlightNoteAct_, &QAction::triggered, this, [this]() {
+        annotActiveStyleKind_ = QStringLiteral("highlight");
         if (auto* tab = currentTab()) {
             tab->highlightSelectionWithNote();
         }
+        syncAnnotRibbonBar();
     });
 
     underlineAct_ = new QAction(fluentIcon(QStringLiteral("underline")), trKo("선택 영역 밑줄"), this);
     connect(underlineAct_, &QAction::triggered, this, [this]() {
+        annotActiveStyleKind_ = QStringLiteral("underline");
         if (auto* tab = currentTab()) tab->underlineSelection();
+        syncAnnotRibbonBar();
     });
 
     strikeoutAct_ = new QAction(fluentIcon(QStringLiteral("strikeout")), trKo("선택 영역 취소선"), this);
     connect(strikeoutAct_, &QAction::triggered, this, [this]() {
+        annotActiveStyleKind_ = QStringLiteral("strikeout");
         if (auto* tab = currentTab()) tab->strikeoutSelection();
+        syncAnnotRibbonBar();
     });
 
     annotRectAct_ = new QAction(fluentIcon(QStringLiteral("rectangle")), trKo("사각형 주석"), this);
     connect(annotRectAct_, &QAction::triggered, this, [this]() {
+        annotActiveStyleKind_ = QStringLiteral("square");
         if (auto* tab = currentTab()) tab->startAnnotDrawMode(Dx12Canvas::EditOverlayMode::DrawAnnotRect);
+        syncAnnotRibbonBar();
     });
 
     annotArrowAct_ = new QAction(fluentIcon(QStringLiteral("arrow")), trKo("화살표 주석"), this);
     connect(annotArrowAct_, &QAction::triggered, this, [this]() {
+        annotActiveStyleKind_ = QStringLiteral("line");
         if (auto* tab = currentTab()) tab->startAnnotDrawMode(Dx12Canvas::EditOverlayMode::DrawAnnotArrow);
+        syncAnnotRibbonBar();
     });
 
     annotInkAct_ = new QAction(fluentIcon(QStringLiteral("ink")), trKo("자유 필기 (잉크)"), this);
     connect(annotInkAct_, &QAction::triggered, this, [this]() {
+        annotActiveStyleKind_ = QStringLiteral("ink");
         if (auto* tab = currentTab()) tab->startAnnotDrawMode(Dx12Canvas::EditOverlayMode::DrawAnnotInk);
+        syncAnnotRibbonBar();
     });
 
     exportAnnotsAct_ = new QAction(fluentIcon(QStringLiteral("download")), trKo("주석 요약 내보내기..."), this);
@@ -1252,29 +1267,30 @@ void MainWindow::setupUi() {
     addRibbonAction(QStringLiteral("rotate_cw"), trKo("오른쪽으로 회전"), QStringLiteral("rotate_cw"), rotateCwAct_);
     addRibbonAction(QStringLiteral("search"), trKo("문서 내 찾기"), QStringLiteral("search"), searchAct_);
 
-    annotRibbonMenu_ = new QMenu(this);
-    annotRibbonMenu_->addAction(highlightAct_);
-    annotRibbonMenu_->addAction(highlightNoteAct_);
-    annotRibbonMenu_->addAction(underlineAct_);
-    annotRibbonMenu_->addAction(strikeoutAct_);
-    annotRibbonMenu_->addSeparator();
-    annotRibbonMenu_->addAction(noteAct_);
-    annotRibbonMenu_->addAction(annotRectAct_);
-    annotRibbonMenu_->addAction(annotArrowAct_);
-    annotRibbonMenu_->addAction(annotInkAct_);
-    annotRibbonMenu_->addSeparator();
-    annotRibbonMenu_->addAction(annotManagerAct_);
-
     annotRibbonBtn_ = new QToolButton(commandBar_);
     annotRibbonBtn_->setObjectName(QStringLiteral("annotRibbonButton"));
-    annotRibbonBtn_->setText(trKo("주석 추가"));
-    annotRibbonBtn_->setAccessibleName(trKo("주석 추가"));
-    annotRibbonBtn_->setToolTip(trKo("주석 추가"));
-    annotRibbonBtn_->setIcon(fluentIcon(QStringLiteral("annotate")));
-    annotRibbonBtn_->setIconSize(QSize(20, 20));
+    annotRibbonBtn_->setText(trKo("주석 도구"));
+    annotRibbonBtn_->setAccessibleName(trKo("주석 도구"));
+    annotRibbonBtn_->setToolTip(trKo("주석 도구 리본 펼치기 / 접기"));
+    annotRibbonBtn_->setCheckable(true);
+    annotRibbonBtn_->setIconSize(QSize(28, 20));
     annotRibbonBtn_->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    annotRibbonBtn_->setPopupMode(QToolButton::InstantPopup);
-    annotRibbonBtn_->setMenu(annotRibbonMenu_);
+    connect(annotRibbonBtn_, &QToolButton::clicked, this, [this](bool checked) {
+        annotRibbonUserExpanded_ = checked;
+        if (!checked) {
+            annotRibbonAutoExpanded_ = false;
+            if (auto* tab = currentTab()) {
+                const auto m = tab->activeAnnotDrawMode();
+                if (m == Dx12Canvas::EditOverlayMode::DrawAnnotRect ||
+                    m == Dx12Canvas::EditOverlayMode::DrawAnnotArrow ||
+                    m == Dx12Canvas::EditOverlayMode::DrawAnnotInk) {
+                    tab->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+                }
+                tab->canvas()->clearSelectedAnnotation();
+            }
+        }
+        syncAnnotRibbonBar();
+    });
     addRibbonWidget(QStringLiteral("annotations"), trKo("주석 추가"), QStringLiteral("annotate"), annotRibbonBtn_);
 
     addRibbonSep();
@@ -1361,6 +1377,183 @@ void MainWindow::setupUi() {
         });
     }
     applyRibbonVisibility();
+
+    // Fixed 2nd ribbon row for annotation tools & style customization.
+    addToolBarBreak(Qt::TopToolBarArea);
+    annotRibbonBar_ = addToolBar(trKo("주석 도구 모음"));
+    annotRibbonBar_->setObjectName(QStringLiteral("annot_ribbon_bar"));
+    annotRibbonBar_->setMovable(false);
+    annotRibbonBar_->setFloatable(false);
+    annotRibbonBar_->setIconSize(QSize(16, 16));
+    annotRibbonBar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    annotRibbonBar_->setContextMenuPolicy(Qt::PreventContextMenu);
+    annotRibbonBar_->toggleViewAction()->setVisible(false);
+    annotRibbonBar_->setFixedHeight(36);
+    annotRibbonBar_->setVisible(false);
+
+    auto addAnnotBarActionBtn = [this](QAction* act, const QString& tip) -> QToolButton* {
+        auto* btn = new QToolButton(annotRibbonBar_);
+        btn->setDefaultAction(act);
+        btn->setToolTip(tip);
+        btn->setIconSize(QSize(16, 16));
+        btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        btn->setAutoRaise(true);
+        annotRibbonBar_->addWidget(btn);
+        return btn;
+    };
+    addAnnotBarActionBtn(highlightAct_, trKo("선택 영역 하이라이트 (Ctrl+H)"));
+    addAnnotBarActionBtn(highlightNoteAct_, trKo("하이라이트 + 메모 추가 (Ctrl+Shift+H)"));
+    addAnnotBarActionBtn(underlineAct_, trKo("선택 영역 밑줄"));
+    addAnnotBarActionBtn(strikeoutAct_, trKo("선택 영역 취소선"));
+    addAnnotBarActionBtn(noteAct_, trKo("메모 추가 (Ctrl+M)"));
+    annotRibbonBar_->addSeparator();
+
+    auto makeDrawToggleBtn = [this](QAction* act, const QString& tip) -> QToolButton* {
+        auto* btn = new QToolButton(annotRibbonBar_);
+        btn->setIcon(act->icon());
+        btn->setText(act->text());
+        btn->setToolTip(tip);
+        btn->setCheckable(true);
+        btn->setIconSize(QSize(16, 16));
+        btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        btn->setAutoRaise(true);
+        connect(btn, &QToolButton::clicked, act, &QAction::trigger);
+        annotRibbonBar_->addWidget(btn);
+        return btn;
+    };
+    annotRectBarBtn_ = makeDrawToggleBtn(annotRectAct_, trKo("사각형 주석"));
+    annotArrowBarBtn_ = makeDrawToggleBtn(annotArrowAct_, trKo("화살표 주석"));
+    annotInkBarBtn_ = makeDrawToggleBtn(annotInkAct_, trKo("자유 필기 (잉크)"));
+    annotRibbonBar_->addSeparator();
+
+    annotStyleBadge_ = new QLabel(trKo("화살표"), annotRibbonBar_);
+    annotStyleBadge_->setObjectName(QStringLiteral("annotStyleBadge"));
+    annotStyleBadge_->setAlignment(Qt::AlignCenter);
+    annotRibbonBar_->addWidget(annotStyleBadge_);
+
+    annotPresetColors_ = {
+        QStringLiteral("#facc15"),
+        QStringLiteral("#22c55e"),
+        QStringLiteral("#38bdf8"),
+        QStringLiteral("#f472b6"),
+        QStringLiteral("#ef4444"),
+        QStringLiteral("#2563eb"),
+    };
+    const QStringList presetNames = {
+        trKo("노랑"), trKo("초록"), trKo("하늘"), trKo("분홍"), trKo("빨강"), trKo("파랑"),
+    };
+    for (int i = 0; i < annotPresetColors_.size(); ++i) {
+        const QString hex = annotPresetColors_[i];
+        auto* sw = new QToolButton(annotRibbonBar_);
+        sw->setFixedSize(22, 22);
+        sw->setToolTip(presetNames.value(i));
+        sw->setCheckable(true);
+        sw->setProperty("annotHex", hex);
+        connect(sw, &QToolButton::clicked, this, [this, hex]() {
+            applyAnnotStyleChange(QColor(hex), 0.0, 0.0, true, false, false);
+        });
+        annotRibbonBar_->addWidget(sw);
+        annotColorBtns_.append(sw);
+    }
+    annotCustomColorBtn_ = new QToolButton(annotRibbonBar_);
+    annotCustomColorBtn_->setText(QStringLiteral("+"));
+    annotCustomColorBtn_->setToolTip(trKo("사용자 색상 선택..."));
+    annotCustomColorBtn_->setFixedSize(22, 22);
+    connect(annotCustomColorBtn_, &QToolButton::clicked, this, [this]() {
+        const QString kind = annotActiveStyleKind_;
+        QColor initial(settings_.annotStyle(kind).color);
+        if (auto* tab = currentTab(); tab && tab->hasSelectedAnnotation() && tab->selectedAnnotation().color.isValid()) {
+            initial = tab->selectedAnnotation().color;
+        }
+        const QColor picked = QColorDialog::getColor(initial, this, trKo("주석 색상 선택"));
+        if (picked.isValid()) {
+            applyAnnotStyleChange(picked, 0.0, 0.0, true, false, false);
+        }
+    });
+    annotRibbonBar_->addWidget(annotCustomColorBtn_);
+
+    annotWidthSep_ = annotRibbonBar_->addSeparator();
+    annotWidthValues_ = {1.0, 2.0, 3.0, 5.0};
+    for (double w : annotWidthValues_) {
+        auto* wb = new QToolButton(annotRibbonBar_);
+        wb->setText(QStringLiteral("%1pt").arg(static_cast<int>(w)));
+        wb->setToolTip(trKo("선 두께 %1pt").arg(static_cast<int>(w)));
+        wb->setCheckable(true);
+        wb->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        wb->setIconSize(QSize(14, 12));
+        connect(wb, &QToolButton::clicked, this, [this, w]() {
+            applyAnnotStyleChange(QColor(), w, 0.0, false, true, false);
+        });
+        annotRibbonBar_->addWidget(wb);
+        annotWidthBtns_.append(wb);
+    }
+
+    annotRibbonBar_->addSeparator();
+    annotOpacityValues_ = {0.4, 0.7, 1.0};
+    for (double op : annotOpacityValues_) {
+        const int pct = qRound(op * 100.0);
+        auto* ob = new QToolButton(annotRibbonBar_);
+        ob->setText(QStringLiteral("%1%").arg(pct));
+        ob->setToolTip(trKo("투명도 %1%").arg(pct));
+        ob->setCheckable(true);
+        connect(ob, &QToolButton::clicked, this, [this, op]() {
+            applyAnnotStyleChange(QColor(), 0.0, op, false, false, true);
+        });
+        annotRibbonBar_->addWidget(ob);
+        annotOpacityBtns_.append(ob);
+    }
+
+    auto* spacer = new QWidget(annotRibbonBar_);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    annotRibbonBar_->addWidget(spacer);
+
+    annotSelNoteBtn_ = new QToolButton(annotRibbonBar_);
+    annotSelNoteBtn_->setText(trKo("메모"));
+    annotSelNoteBtn_->setToolTip(trKo("선택한 주석 메모 편집"));
+    annotSelNoteBtn_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    annotSelNoteBtn_->setVisible(false);
+    connect(annotSelNoteBtn_, &QToolButton::clicked, this, [this]() {
+        if (auto* tab = currentTab()) tab->editSelectedAnnotationNote();
+    });
+    annotRibbonBar_->addWidget(annotSelNoteBtn_);
+
+    annotSelDeleteBtn_ = new QToolButton(annotRibbonBar_);
+    annotSelDeleteBtn_->setText(trKo("삭제"));
+    annotSelDeleteBtn_->setToolTip(trKo("선택한 주석 삭제 (Delete)"));
+    annotSelDeleteBtn_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    annotSelDeleteBtn_->setVisible(false);
+    connect(annotSelDeleteBtn_, &QToolButton::clicked, this, [this]() {
+        if (auto* tab = currentTab()) tab->deleteSelectedAnnotation();
+    });
+    annotRibbonBar_->addWidget(annotSelDeleteBtn_);
+
+    auto* mgrBtn = new QToolButton(annotRibbonBar_);
+    mgrBtn->setDefaultAction(annotManagerAct_);
+    mgrBtn->setToolTip(trKo("주석 관리 (Ctrl+Shift+M)"));
+    mgrBtn->setIconSize(QSize(16, 16));
+    mgrBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    mgrBtn->setAutoRaise(true);
+    annotRibbonBar_->addWidget(mgrBtn);
+
+    annotCollapseBtn_ = new QToolButton(annotRibbonBar_);
+    annotCollapseBtn_->setText(QStringLiteral("▴"));
+    annotCollapseBtn_->setToolTip(trKo("주석 도구 모음 접기"));
+    annotCollapseBtn_->setFixedSize(24, 24);
+    connect(annotCollapseBtn_, &QToolButton::clicked, this, [this]() {
+        annotRibbonUserExpanded_ = false;
+        annotRibbonAutoExpanded_ = false;
+        if (auto* tab = currentTab()) {
+            const auto m = tab->activeAnnotDrawMode();
+            if (m == Dx12Canvas::EditOverlayMode::DrawAnnotRect ||
+                m == Dx12Canvas::EditOverlayMode::DrawAnnotArrow ||
+                m == Dx12Canvas::EditOverlayMode::DrawAnnotInk) {
+                tab->canvas()->setEditOverlayMode(Dx12Canvas::EditOverlayMode::None);
+            }
+            tab->canvas()->clearSelectedAnnotation();
+        }
+        syncAnnotRibbonBar();
+    });
+    annotRibbonBar_->addWidget(annotCollapseBtn_);
 
     stack_ = new QStackedWidget(this);
     homePage_ = new HomePage(&settings_, smokeMode_, stack_);
@@ -2101,6 +2294,7 @@ void MainWindow::applyAppearanceChoice(const QString& choice) {
         chrome_->applyTheme(dark);
     }
     homePage_->applyTheme(dark);
+    syncAnnotRibbonBar();
     for (int i = 0; i < tabs_->count(); ++i) {
         if (auto* tab = qobject_cast<ReaderTab*>(tabs_->widget(i))) {
             tab->applyTheme(dark, docNight);
@@ -2312,6 +2506,7 @@ void MainWindow::togglePresentationMode() {
         if (chrome_) chrome_->setVisible(false);
         if (sessionRestoreBanner_) sessionRestoreBanner_->setVisible(false);
         commandBar_->setVisible(false);
+        if (annotRibbonBar_) annotRibbonBar_->setVisible(false);
         statusBar()->setVisible(false);
         disableWindowsAeroSnapFrame(this);
         showFullScreen();
@@ -3157,6 +3352,14 @@ bool MainWindow::openDocument(const QString& path, const ReadingPosition* overri
             togglePresentationMode();
         }
     });
+    connect(tab, &ReaderTab::annotSelectionChanged, this, [this](bool selected, const PdfAnnot& annot) {
+        Q_UNUSED(annot);
+        if (selected) {
+            annotRibbonAutoExpanded_ = true;
+            if (!annot.type.isEmpty()) annotActiveStyleKind_ = annot.type;
+        }
+        syncAnnotRibbonBar();
+    });
     if (homePage_) {
         const auto entry = homePage_->lookupPreview(path);
         if (entry.status == HomePage::PreviewStatus::Ready && !entry.image.isNull()) {
@@ -3603,7 +3806,8 @@ void MainWindow::syncToolbar() {
     findPrevAct_->setEnabled(hasDoc);
     favAct_->setEnabled(tab && !tab->displayPath().isEmpty());
     sidebarRibbonBtn_->setEnabled(hasDoc);
-    if (annotRibbonBtn_) annotRibbonBtn_->setEnabled(hasDoc && tab && !tab->isEpub());
+    if (annotRibbonBtn_) annotRibbonBtn_->setEnabled(hasDoc && tab && !tab->isEpub() && !tab->isHwpx());
+    syncAnnotRibbonBar();
     sidebarCycleAct_->setEnabled(hasDoc);
     presentationAct_->setEnabled(hasDoc);
 
@@ -3691,6 +3895,225 @@ void MainWindow::syncToolbar() {
     handAct_->blockSignals(false);
 
     updateRenderDiagnostics(tab, onDoc, true);
+    syncAnnotRibbonBar();
+}
+
+namespace {
+
+QIcon makeAnnotRibbonToggleIcon(bool expanded, const QColor& activeColor, bool dark) {
+    QPixmap pm(56, 40); // 2x crisp icon for 28x20 slot
+    pm.fill(Qt::transparent);
+    pm.setDevicePixelRatio(2.0);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QColor fg = dark ? QColor(QStringLiteral("#ececec")) : QColor(QStringLiteral("#2b2b2b"));
+    const QIcon pen = fluentIcon(QStringLiteral("annotate"), fg, 16);
+    pen.paint(&p, QRect(1, 1, 16, 15));
+    // Active color bar under the pen glyph
+    p.setPen(Qt::NoPen);
+    p.setBrush(activeColor.isValid() ? activeColor : QColor(QStringLiteral("#dc2626")));
+    p.drawRoundedRect(QRectF(2.0, 16.5, 14.0, 2.5), 1.2, 1.2);
+    // Right-side expand/collapse chevron
+    QPen chevPen(fg, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    p.setPen(chevPen);
+    p.setBrush(Qt::NoBrush);
+    if (expanded) {
+        p.drawLine(QPointF(20.0, 11.5), QPointF(23.0, 8.5));
+        p.drawLine(QPointF(23.0, 8.5), QPointF(26.0, 11.5));
+    } else {
+        p.drawLine(QPointF(20.0, 8.5), QPointF(23.0, 11.5));
+        p.drawLine(QPointF(23.0, 11.5), QPointF(26.0, 8.5));
+    }
+    p.end();
+    return QIcon(pm);
+}
+
+QIcon makeColorSwatchIcon(const QColor& col, bool selected, bool dark) {
+    QPixmap pm(36, 36);
+    pm.fill(Qt::transparent);
+    pm.setDevicePixelRatio(2.0);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    if (selected) {
+        p.setPen(QPen(dark ? QColor(QStringLiteral("#60b4ff")) : QColor(QStringLiteral("#0f6cbd")), 1.8));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QRectF(1.5, 1.5, 15.0, 15.0));
+    }
+    p.setPen(QPen(dark ? QColor(255, 255, 255, 55) : QColor(0, 0, 0, 45), 0.8));
+    p.setBrush(col);
+    p.drawEllipse(QRectF(3.5, 3.5, 11.0, 11.0));
+    p.end();
+    return QIcon(pm);
+}
+
+QIcon makeStrokeWidthIcon(double widthPt, const QColor& col) {
+    QPixmap pm(28, 24);
+    pm.fill(Qt::transparent);
+    pm.setDevicePixelRatio(2.0);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const qreal h = std::clamp(widthPt * 0.9, 1.0, 4.5);
+    p.setPen(Qt::NoPen);
+    p.setBrush(col);
+    p.drawRoundedRect(QRectF(1.0, 6.0 - h * 0.5, 12.0, h), h * 0.5, h * 0.5);
+    p.end();
+    return QIcon(pm);
+}
+
+QString annotKindDisplayName(const QString& kind) {
+    if (kind == QLatin1String("highlight")) return trKo("하이라이트");
+    if (kind == QLatin1String("underline")) return trKo("밑줄");
+    if (kind == QLatin1String("strikeout")) return trKo("취소선");
+    if (kind == QLatin1String("note")) return trKo("메모");
+    if (kind == QLatin1String("square") || kind == QLatin1String("circle")) return trKo("사각형");
+    if (kind == QLatin1String("line")) return trKo("화살표");
+    if (kind == QLatin1String("ink")) return trKo("자유 필기");
+    return trKo("주석");
+}
+
+bool annotKindHasStrokeWidth(const QString& kind) {
+    return kind == QLatin1String("square") || kind == QLatin1String("circle") ||
+           kind == QLatin1String("line") || kind == QLatin1String("ink") ||
+           kind == QLatin1String("freetext");
+}
+
+} // namespace
+
+void MainWindow::applyAnnotStyleChange(
+    const QColor& color, double widthPt, double opacity,
+    bool changeColor, bool changeWidth, bool changeOpacity) {
+    ReaderTab* tab = currentTab();
+    if (!tab || tab->isEpub() || tab->isHwpx()) return;
+    if (tab->hasSelectedAnnotation()) {
+        const PdfAnnot sel = tab->selectedAnnotation();
+        const AnnotStyle fallback = settings_.annotStyle(sel.type);
+        const QColor finalColor = changeColor ? color : (sel.color.isValid() ? sel.color : QColor(fallback.color));
+        const double finalWidth = changeWidth ? widthPt : (sel.borderWidth > 0.0f ? sel.borderWidth : fallback.width);
+        const double finalOpacity = changeOpacity ? opacity : (sel.opacity > 0.0f ? sel.opacity : fallback.opacity);
+        tab->updateSelectedAnnotStyle(finalColor, finalWidth, finalOpacity);
+    } else {
+        AnnotStyle st = settings_.annotStyle(annotActiveStyleKind_);
+        if (changeColor && color.isValid()) st.color = color.name().toLower();
+        if (changeWidth) st.width = widthPt;
+        if (changeOpacity) st.opacity = opacity;
+        tab->applyAnnotStyleForKind(annotActiveStyleKind_, st);
+    }
+    syncAnnotRibbonBar();
+}
+
+void MainWindow::syncAnnotRibbonBar() {
+    if (!annotRibbonBar_ || !annotRibbonBtn_ || !stack_ || !tabs_) return;
+    ReaderTab* tab = currentTab();
+    const bool onDoc = (stack_->currentWidget() == tabs_);
+    const bool inEditor = onDoc && tab && tab->isEditing();
+    const bool hasDoc = tab && tab->canvas() && tab->canvas()->hasDocument();
+    const bool editable = onDoc && !inEditor && hasDoc && !tab->isEpub() && !tab->isHwpx() &&
+                          !tab->isPdfAProtected() && !isEditorBlocked();
+    const Dx12Canvas::EditOverlayMode drawMode = tab ? tab->activeAnnotDrawMode() : Dx12Canvas::EditOverlayMode::None;
+    const bool isDrawing = (drawMode == Dx12Canvas::EditOverlayMode::DrawAnnotRect ||
+                            drawMode == Dx12Canvas::EditOverlayMode::DrawAnnotArrow ||
+                            drawMode == Dx12Canvas::EditOverlayMode::DrawAnnotInk);
+    const bool hasSel = tab && tab->hasSelectedAnnotation();
+    if (!isDrawing && !hasSel) {
+        annotRibbonAutoExpanded_ = false;
+    } else {
+        annotRibbonAutoExpanded_ = true;
+    }
+    const bool showBar = onDoc && !inEditor && !commandBarUserHidden_ && !presentationActive_ &&
+                         hasDoc && !tab->isEpub() && !tab->isHwpx() &&
+                         (annotRibbonUserExpanded_ || annotRibbonAutoExpanded_);
+    annotRibbonBar_->setVisible(showBar);
+
+    QString kind = annotActiveStyleKind_;
+    QColor curColor;
+    double curWidth = 2.0;
+    double curOpacity = 1.0;
+    if (hasSel) {
+        const PdfAnnot sel = tab->selectedAnnotation();
+        kind = sel.type;
+        annotActiveStyleKind_ = kind;
+        const AnnotStyle def = settings_.annotStyle(kind);
+        curColor = sel.color.isValid() ? sel.color : QColor(def.color);
+        curWidth = sel.borderWidth > 0.0f ? static_cast<double>(sel.borderWidth) : def.width;
+        curOpacity = sel.opacity > 0.0f ? static_cast<double>(sel.opacity) : def.opacity;
+    } else {
+        if (drawMode == Dx12Canvas::EditOverlayMode::DrawAnnotRect) kind = QStringLiteral("square");
+        else if (drawMode == Dx12Canvas::EditOverlayMode::DrawAnnotArrow) kind = QStringLiteral("line");
+        else if (drawMode == Dx12Canvas::EditOverlayMode::DrawAnnotInk) kind = QStringLiteral("ink");
+        annotActiveStyleKind_ = kind;
+        const AnnotStyle st = settings_.annotStyle(kind);
+        curColor = QColor(st.color);
+        curWidth = st.width;
+        curOpacity = st.opacity;
+    }
+    if (!curColor.isValid()) curColor = QColor(QStringLiteral("#dc2626"));
+
+    annotRibbonBtn_->blockSignals(true);
+    annotRibbonBtn_->setChecked(showBar);
+    annotRibbonBtn_->setIcon(makeAnnotRibbonToggleIcon(showBar, curColor, darkTheme_));
+    annotRibbonBtn_->blockSignals(false);
+
+    if (annotRectBarBtn_) {
+        annotRectBarBtn_->setEnabled(editable);
+        annotRectBarBtn_->blockSignals(true);
+        annotRectBarBtn_->setChecked(drawMode == Dx12Canvas::EditOverlayMode::DrawAnnotRect);
+        annotRectBarBtn_->blockSignals(false);
+    }
+    if (annotArrowBarBtn_) {
+        annotArrowBarBtn_->setEnabled(editable);
+        annotArrowBarBtn_->blockSignals(true);
+        annotArrowBarBtn_->setChecked(drawMode == Dx12Canvas::EditOverlayMode::DrawAnnotArrow);
+        annotArrowBarBtn_->blockSignals(false);
+    }
+    if (annotInkBarBtn_) {
+        annotInkBarBtn_->setEnabled(editable);
+        annotInkBarBtn_->blockSignals(true);
+        annotInkBarBtn_->setChecked(drawMode == Dx12Canvas::EditOverlayMode::DrawAnnotInk);
+        annotInkBarBtn_->blockSignals(false);
+    }
+    if (annotStyleBadge_) {
+        const QString name = annotKindDisplayName(kind);
+        annotStyleBadge_->setText(hasSel ? trKo("선택됨: %1").arg(name) : name);
+    }
+
+    const QString curHex = curColor.name().toLower();
+    for (QToolButton* sw : annotColorBtns_) {
+        const QString hex = sw->property("annotHex").toString().toLower();
+        const bool sel = (hex == curHex);
+        sw->setEnabled(editable);
+        sw->blockSignals(true);
+        sw->setChecked(sel);
+        sw->setIcon(makeColorSwatchIcon(QColor(hex), sel, darkTheme_));
+        sw->blockSignals(false);
+    }
+    if (annotCustomColorBtn_) annotCustomColorBtn_->setEnabled(editable);
+
+    const bool hasStroke = annotKindHasStrokeWidth(kind);
+    if (annotWidthSep_) annotWidthSep_->setVisible(hasStroke);
+    for (int i = 0; i < annotWidthBtns_.size(); ++i) {
+        QToolButton* wb = annotWidthBtns_[i];
+        const double w = annotWidthValues_[i];
+        wb->setVisible(hasStroke);
+        wb->setEnabled(editable);
+        wb->blockSignals(true);
+        wb->setChecked(std::abs(curWidth - w) < 0.49);
+        wb->setIcon(makeStrokeWidthIcon(w, curColor));
+        wb->blockSignals(false);
+    }
+    for (int i = 0; i < annotOpacityBtns_.size(); ++i) {
+        QToolButton* ob = annotOpacityBtns_[i];
+        const double op = annotOpacityValues_[i];
+        ob->setEnabled(editable);
+        ob->blockSignals(true);
+        ob->setChecked(std::abs(curOpacity - op) < 0.12);
+        ob->blockSignals(false);
+    }
+    if (annotSelNoteBtn_) {
+        annotSelNoteBtn_->setVisible(hasSel && editable);
+    }
+    if (annotSelDeleteBtn_) {
+        annotSelDeleteBtn_->setVisible(hasSel && editable);
+    }
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event) {

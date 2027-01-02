@@ -212,15 +212,66 @@ QToolBar#command_bar QSpinBox {
     padding: 0 4px;
 }
 
-QToolBar#command_bar QToolButton#sidebarRibbonButton,
-QToolBar#command_bar QToolButton#annotRibbonButton {
+QToolBar#command_bar QToolButton#sidebarRibbonButton {
     min-width: 22px;
     max-width: 22px;
     padding: 0 14px 0 4px;
 }
 
-QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator,
-QToolBar#command_bar QToolButton#annotRibbonButton::menu-indicator {
+QToolBar#command_bar QToolButton#annotRibbonButton {
+    min-width: 34px;
+    max-width: 34px;
+    padding: 0 3px;
+}
+
+QToolBar#command_bar QToolButton#annotRibbonButton:checked {
+    background: #e5f1fb;
+    border-color: #99c6ec;
+}
+
+QToolBar#annot_ribbon_bar {
+    background: #fafafa;
+    border: none;
+    border-bottom: 1px solid #e5e5e5;
+    spacing: 2px;
+    padding: 2px 8px;
+}
+
+QToolBar#annot_ribbon_bar QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0 5px;
+    font-size: 12px;
+}
+
+QToolBar#annot_ribbon_bar QToolButton:hover {
+    background: #eaeaea;
+}
+
+QToolBar#annot_ribbon_bar QToolButton:checked {
+    background: #e5f1fb;
+    border-color: #0f6cbd;
+    color: #0b5394;
+}
+
+QToolBar#annot_ribbon_bar QToolButton:disabled {
+    color: #a0a0a0;
+}
+
+QLabel#annotStyleBadge {
+    background: #eef2f6;
+    color: #1f2937;
+    border: 1px solid #d5dbe3;
+    border-radius: 4px;
+    padding: 1px 7px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
     subcontrol-position: right center;
     subcontrol-origin: padding;
     right: 4px;
@@ -876,15 +927,67 @@ QToolBar#command_bar QSpinBox {
     padding: 0 4px;
 }
 
-QToolBar#command_bar QToolButton#sidebarRibbonButton,
-QToolBar#command_bar QToolButton#annotRibbonButton {
+QToolBar#command_bar QToolButton#sidebarRibbonButton {
     min-width: 22px;
     max-width: 22px;
     padding: 0 14px 0 4px;
 }
 
-QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator,
-QToolBar#command_bar QToolButton#annotRibbonButton::menu-indicator {
+QToolBar#command_bar QToolButton#annotRibbonButton {
+    min-width: 34px;
+    max-width: 34px;
+    padding: 0 3px;
+}
+
+QToolBar#command_bar QToolButton#annotRibbonButton:checked {
+    background: #223b54;
+    border-color: #3c6e9c;
+}
+
+QToolBar#annot_ribbon_bar {
+    background: #282828;
+    border: none;
+    border-bottom: 1px solid #3a3a3a;
+    spacing: 2px;
+    padding: 2px 8px;
+}
+
+QToolBar#annot_ribbon_bar QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0 5px;
+    font-size: 12px;
+    color: #f0f0f0;
+}
+
+QToolBar#annot_ribbon_bar QToolButton:hover {
+    background: #383838;
+}
+
+QToolBar#annot_ribbon_bar QToolButton:checked {
+    background: #1f3a52;
+    border-color: #60b4ff;
+    color: #cfe8ff;
+}
+
+QToolBar#annot_ribbon_bar QToolButton:disabled {
+    color: #777777;
+}
+
+QLabel#annotStyleBadge {
+    background: #343942;
+    color: #f0f3f7;
+    border: 1px solid #484f58;
+    border-radius: 4px;
+    padding: 1px 7px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QToolBar#command_bar QToolButton#sidebarRibbonButton::menu-indicator {
     subcontrol-position: right center;
     subcontrol-origin: padding;
     right: 4px;

@@ -6,6 +6,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -22,6 +23,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
+#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
 #include <QShowEvent>
@@ -30,6 +32,7 @@
 #include <QTextEdit>
 #include <QThreadPool>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -150,6 +153,68 @@ public:
 
         countLabel_ = new QLabel(this);
         layout->addWidget(countLabel_);
+
+        auto* styleRow = new QHBoxLayout();
+        styleRow->setSpacing(4);
+        styleLabel_ = new QLabel(trKo("스타일:"), this);
+        styleRow->addWidget(styleLabel_);
+        presetHexes_ = {
+            QStringLiteral("#facc15"),
+            QStringLiteral("#22c55e"),
+            QStringLiteral("#38bdf8"),
+            QStringLiteral("#f472b6"),
+            QStringLiteral("#ef4444"),
+            QStringLiteral("#2563eb"),
+        };
+        for (const QString& hex : presetHexes_) {
+            auto* sw = new QToolButton(this);
+            sw->setFixedSize(22, 22);
+            sw->setCheckable(true);
+            sw->setProperty("annotHex", hex);
+            sw->setToolTip(hex.toUpper());
+            connect(sw, &QToolButton::clicked, this, [this, hex]() {
+                applyStyleToSelected(QColor(hex), 0.0, 0.0, true, false, false);
+            });
+            styleRow->addWidget(sw);
+            styleColorBtns_.append(sw);
+        }
+        styleCustomColorBtn_ = new QToolButton(this);
+        styleCustomColorBtn_->setText(QStringLiteral("+"));
+        styleCustomColorBtn_->setFixedSize(22, 22);
+        styleCustomColorBtn_->setToolTip(trKo("사용자 색상 선택..."));
+        connect(styleCustomColorBtn_, &QToolButton::clicked, this, [this]() {
+            const PdfAnnot* a = selectedAnnot();
+            const QColor init = (a && a->color.isValid()) ? a->color : QColor(QStringLiteral("#ef4444"));
+            const QColor picked = QColorDialog::getColor(init, this, trKo("주석 색상 선택"));
+            if (picked.isValid()) applyStyleToSelected(picked, 0.0, 0.0, true, false, false);
+        });
+        styleRow->addWidget(styleCustomColorBtn_);
+        styleRow->addSpacing(8);
+        widthValues_ = {1.0, 2.0, 3.0, 5.0};
+        for (double w : widthValues_) {
+            auto* wb = new QToolButton(this);
+            wb->setText(QStringLiteral("%1pt").arg(static_cast<int>(w)));
+            wb->setCheckable(true);
+            connect(wb, &QToolButton::clicked, this, [this, w]() {
+                applyStyleToSelected(QColor(), w, 0.0, false, true, false);
+            });
+            styleRow->addWidget(wb);
+            styleWidthBtns_.append(wb);
+        }
+        styleRow->addSpacing(8);
+        opacityValues_ = {0.4, 0.7, 1.0};
+        for (double op : opacityValues_) {
+            auto* ob = new QToolButton(this);
+            ob->setText(QStringLiteral("%1%").arg(qRound(op * 100.0)));
+            ob->setCheckable(true);
+            connect(ob, &QToolButton::clicked, this, [this, op]() {
+                applyStyleToSelected(QColor(), 0.0, op, false, false, true);
+            });
+            styleRow->addWidget(ob);
+            styleOpacityBtns_.append(ob);
+        }
+        styleRow->addStretch(1);
+        layout->addLayout(styleRow);
 
         auto* actions = new QHBoxLayout();
         actions->setSpacing(6);
@@ -523,6 +588,85 @@ private:
         redoBtn_->setEnabled(!isHwpxMode_ && st.editable && st.canRedo);
         saveBtn_->setEnabled(!isHwpxMode_ && st.editable && st.canSave);
         exportBtn_->setEnabled(!isHwpxMode_ && cb_.onExportSummary != nullptr);
+
+        const bool styleOk = !isHwpxMode_ && st.editable && a != nullptr && a->xref > 0;
+        const bool hasStroke = a != nullptr && (a->type == QLatin1String("square") ||
+                                                a->type == QLatin1String("circle") ||
+                                                a->type == QLatin1String("line") ||
+                                                a->type == QLatin1String("ink") ||
+                                                a->type == QLatin1String("freetext"));
+        const QString curHex = (a && a->color.isValid()) ? a->color.name().toLower() : QString();
+        auto makeSw = [&](const QColor& col, bool sel) {
+            QPixmap pm(32, 32);
+            pm.fill(Qt::transparent);
+            pm.setDevicePixelRatio(2.0);
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            if (sel) {
+                p.setPen(QPen(darkTheme_ ? QColor("#60b4ff") : QColor("#0f6cbd"), 1.6));
+                p.setBrush(Qt::NoBrush);
+                p.drawEllipse(QRectF(1.2, 1.2, 13.6, 13.6));
+            }
+            p.setPen(QPen(darkTheme_ ? QColor(255, 255, 255, 55) : QColor(0, 0, 0, 45), 0.8));
+            p.setBrush(col);
+            p.drawEllipse(QRectF(3.0, 3.0, 10.0, 10.0));
+            p.end();
+            return QIcon(pm);
+        };
+        if (styleLabel_) styleLabel_->setEnabled(styleOk);
+        for (QToolButton* sw : styleColorBtns_) {
+            const QString hex = sw->property("annotHex").toString().toLower();
+            const bool sel = styleOk && (hex == curHex);
+            sw->setEnabled(styleOk);
+            sw->blockSignals(true);
+            sw->setChecked(sel);
+            sw->setIcon(makeSw(QColor(hex), sel));
+            sw->blockSignals(false);
+        }
+        if (styleCustomColorBtn_) styleCustomColorBtn_->setEnabled(styleOk);
+        for (int i = 0; i < styleWidthBtns_.size(); ++i) {
+            styleWidthBtns_[i]->setVisible(!a || hasStroke);
+            styleWidthBtns_[i]->setEnabled(styleOk && hasStroke);
+            styleWidthBtns_[i]->blockSignals(true);
+            styleWidthBtns_[i]->setChecked(styleOk && hasStroke && std::abs(a->borderWidth - widthValues_[i]) < 0.49);
+            styleWidthBtns_[i]->blockSignals(false);
+        }
+        for (int i = 0; i < styleOpacityBtns_.size(); ++i) {
+            styleOpacityBtns_[i]->setEnabled(styleOk);
+            styleOpacityBtns_[i]->blockSignals(true);
+            styleOpacityBtns_[i]->setChecked(styleOk && std::abs(a->opacity - opacityValues_[i]) < 0.12);
+            styleOpacityBtns_[i]->blockSignals(false);
+        }
+    }
+
+    void applyStyleToSelected(const QColor& col, double widthPt, double opacity,
+                              bool changeCol, bool changeWidth, bool changeOpacity) {
+        const PdfAnnot* a = selectedAnnot();
+        if (!a || isHwpxMode_ || !cb_.onEdit || a->pageIndex < 0) return;
+        const bool hasStroke = (a->type == QLatin1String("square") || a->type == QLatin1String("circle") ||
+                                a->type == QLatin1String("line") || a->type == QLatin1String("ink") ||
+                                a->type == QLatin1String("freetext"));
+        QJsonObject op{
+            {QStringLiteral("action"), QStringLiteral("update_annot_style")},
+            {QStringLiteral("page"), a->pageIndex},
+            {QStringLiteral("nm"), a->nm},
+            {QStringLiteral("xref"), a->xref},
+            {QStringLiteral("annot_type"), a->type},
+            {QStringLiteral("rect"), QJsonArray{a->rect.left(), a->rect.top(), a->rect.right(), a->rect.bottom()}},
+        };
+        if (changeCol && col.isValid()) {
+            op.insert(QStringLiteral("color"), QJsonArray{col.redF(), col.greenF(), col.blueF()});
+        }
+        if (changeWidth && hasStroke) {
+            op.insert(QStringLiteral("width"), std::clamp(widthPt, 0.5, 24.0));
+        }
+        if (changeOpacity) {
+            op.insert(QStringLiteral("opacity"), std::clamp(opacity, 0.05, 1.0));
+        }
+        savedKeyPage_ = a->pageIndex;
+        savedKeyXref_ = a->xref;
+        cb_.onEdit(QJsonArray{op}, trKo("주석 스타일을 변경했습니다 (Ctrl+S로 저장)."));
+        refresh();
     }
 
     void onSelectionChanged() {
@@ -751,6 +895,14 @@ private:
     QPushButton* saveBtn_ = nullptr;
     QPushButton* exportBtn_ = nullptr;
     QPushButton* closeBtn_ = nullptr;
+    QLabel* styleLabel_ = nullptr;
+    QStringList presetHexes_;
+    QVector<QToolButton*> styleColorBtns_;
+    QToolButton* styleCustomColorBtn_ = nullptr;
+    QVector<double> widthValues_;
+    QVector<QToolButton*> styleWidthBtns_;
+    QVector<double> opacityValues_;
+    QVector<QToolButton*> styleOpacityBtns_;
     QTimer* loadTimer_ = nullptr;
     std::shared_ptr<std::atomic<int>> loadGen_ = std::make_shared<std::atomic<int>>(0);
     bool chunkInFlight_ = false;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QColor>
 #include <QHash>
 #include <QImage>
 #include <QMutex>
@@ -52,6 +53,9 @@ struct PdfAnnot {
     QString contents;
     QString author;
     QString quote;
+    QColor color;
+    float borderWidth = 2.0f;
+    float opacity = 1.0f;
 };
 
 struct PdfSearchHit {

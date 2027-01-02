@@ -131,6 +131,7 @@ void Dx12Canvas::setDocument(const QString& path, const PdfInfo& info) {
     activeAnnotRect_ = QRectF();
     selectedAnnotValid_ = false;
     selectedAnnot_ = PdfAnnot{};
+    emit annotSelectionChanged(false, PdfAnnot{});
     notePlacementMode_ = false;
     formWidgetsByPage_.clear();
     formEditable_ = false;
@@ -187,6 +188,7 @@ void Dx12Canvas::clearDocument() {
     activeAnnotRect_ = QRectF();
     selectedAnnotValid_ = false;
     selectedAnnot_ = PdfAnnot{};
+    emit annotSelectionChanged(false, PdfAnnot{});
     notePlacementMode_ = false;
     formWidgetsByPage_.clear();
     formEditable_ = false;
@@ -335,8 +337,24 @@ void Dx12Canvas::updateDocumentInPlace(const QString& path, const PdfInfo& info,
             QToolTip::hideText();
         }
         if (selectedAnnotValid_ && selectedAnnot_.pageIndex == changedPage) {
-            selectedAnnotValid_ = false;
-            selectedAnnot_ = PdfAnnot{};
+            bool kept = false;
+            if (!selectedAnnot_.nm.isEmpty()) {
+                const QVector<PdfAnnot> fresh = PdfBridge::instance().pageAnnots(pdfPath_, changedPage);
+                pageAnnotsCache_.insert(changedPage, fresh);
+                for (const PdfAnnot& a : fresh) {
+                    if (a.nm == selectedAnnot_.nm) {
+                        selectedAnnot_ = a;
+                        kept = true;
+                        emit annotSelectionChanged(true, selectedAnnot_);
+                        break;
+                    }
+                }
+            }
+            if (!kept) {
+                selectedAnnotValid_ = false;
+                selectedAnnot_ = PdfAnnot{};
+                emit annotSelectionChanged(false, PdfAnnot{});
+            }
         }
         pageLinksCache_.remove(changedPage);
         pendingLinkPages_.remove(changedPage);
@@ -1561,8 +1579,7 @@ void Dx12Canvas::setNotePlacementMode(bool enabled) {
     if (notePlacementMode_ == enabled) return;
     notePlacementMode_ = enabled;
     if (enabled) {
-        selectedAnnotValid_ = false;
-        selectedAnnot_ = PdfAnnot{};
+        clearSelectedAnnotation();
         setCursor(Qt::CrossCursor);
         emit statusMessage(trKo("메모를 놓을 위치를 클릭하세요 (Esc로 취소)"));
     } else {
@@ -1577,8 +1594,7 @@ void Dx12Canvas::setEditOverlayMode(EditOverlayMode mode) {
         notePlacementMode_ = false;
         panning_ = false;
         selecting_ = false;
-        selectedAnnotValid_ = false;
-        selectedAnnot_ = PdfAnnot{};
+        clearSelectedAnnotation();
     }
     cropDragging_ = false;
     cropDragPage_ = -1;
@@ -1734,6 +1750,7 @@ void Dx12Canvas::clearActiveAnnotationHighlight() {
 void Dx12Canvas::selectAnnotation(const PdfAnnot& annot) {
     selectedAnnotValid_ = true;
     selectedAnnot_ = annot;
+    emit annotSelectionChanged(true, selectedAnnot_);
     update();
 }
 
@@ -1741,7 +1758,19 @@ void Dx12Canvas::clearSelectedAnnotation() {
     if (!selectedAnnotValid_) return;
     selectedAnnotValid_ = false;
     selectedAnnot_ = PdfAnnot{};
+    emit annotSelectionChanged(false, PdfAnnot{});
     update();
+}
+
+void Dx12Canvas::setAnnotDrawStyle(const QColor& color, float widthPt, float opacity) {
+    if (color.isValid()) {
+        annotDrawColor_ = color;
+    }
+    annotDrawWidth_ = std::clamp(widthPt, 0.5f, 24.0f);
+    annotDrawOpacity_ = std::clamp(opacity, 0.05f, 1.0f);
+    if (annotDrawing_) {
+        update();
+    }
 }
 
 void Dx12Canvas::clearSelection() {
@@ -2794,18 +2823,26 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                 if (r.index != annotDrawPage_) continue;
                 if (editOverlayMode_ == EditOverlayMode::DrawAnnotRect) {
                     const QRectF vr = pageRectToViewport(r, QRectF(annotDrawStartPt_, annotDrawCurPt_).normalized());
+                    const std::uint32_t rC = static_cast<std::uint32_t>(annotDrawColor_.red());
+                    const std::uint32_t gC = static_cast<std::uint32_t>(annotDrawColor_.green());
+                    const std::uint32_t bC = static_cast<std::uint32_t>(annotDrawColor_.blue());
+                    const std::uint32_t fillA = static_cast<std::uint32_t>(std::clamp(qRound(annotDrawOpacity_ * 255.0 * 0.12), 4, 180));
+                    const std::uint32_t strokeA = static_cast<std::uint32_t>(std::clamp(qRound(annotDrawOpacity_ * 255.0), 12, 255));
+                    const std::uint32_t fillArgb = (fillA << 24) | (rC << 16) | (gC << 8) | bC;
+                    const std::uint32_t strokeArgb = (strokeA << 24) | (rC << 16) | (gC << 8) | bC;
                     api.fill_rect(surface_, static_cast<float>(vr.left()), static_cast<float>(vr.top()),
-                                  static_cast<float>(vr.right()), static_cast<float>(vr.bottom()), 0x1A2563EBu);
+                                  static_cast<float>(vr.right()), static_cast<float>(vr.bottom()), fillArgb);
                     if (api.stroke_rect) {
+                        const float sw = static_cast<float>(std::clamp(annotDrawWidth_ * zoom_, 1.5, 16.0));
                         api.stroke_rect(surface_, static_cast<float>(vr.left()), static_cast<float>(vr.top()),
                                         static_cast<float>(vr.right()), static_cast<float>(vr.bottom()),
-                                        0xFF2563EBu, 2.0f);
+                                        strokeArgb, sw);
                     }
                 } else if ((editOverlayMode_ == EditOverlayMode::DrawAnnotArrow ||
                             (editOverlayMode_ == EditOverlayMode::DrawAnnotInk && !annotInkPts_.isEmpty())) &&
                            api.create_bitmap && api.draw_bitmap) {
-                    const double strokeW = std::clamp(2.0 * zoom_, 1.75, 8.0);
-                    const double pad = strokeW + 4.0;
+                    const double strokeW = std::clamp(static_cast<double>(annotDrawWidth_) * zoom_, 1.5, 24.0);
+                    const double pad = strokeW + 6.0;
                     const QRectF vpBounds(0.0, 0.0, static_cast<double>(width()), static_cast<double>(height()));
                     QRectF rawBox;
                     QPointF p0, p1, h1, h2;
@@ -2815,7 +2852,7 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                         p0 = pageToViewport(r, annotDrawStartPt_);
                         p1 = pageToViewport(r, annotDrawCurPt_);
                         const double ang = std::atan2(p1.y() - p0.y(), p1.x() - p0.x());
-                        const double headLen = std::clamp(11.0 * zoom_, 10.0, 32.0);
+                        const double headLen = std::clamp(std::max(11.0 * zoom_, strokeW * 3.8), 10.0, 48.0);
                         h1 = QPointF(p1.x() - headLen * std::cos(ang - 0.48),
                                      p1.y() - headLen * std::sin(ang - 0.48));
                         h2 = QPointF(p1.x() - headLen * std::cos(ang + 0.48),
@@ -2858,7 +2895,8 @@ void Dx12Canvas::paintEvent(QPaintEvent* /*event*/) {
                         painter.setRenderHint(QPainter::Antialiasing, true);
                         painter.scale(previewDpr, previewDpr);
                         painter.translate(-drawBox.left(), -drawBox.top());
-                        const QColor col(0xDC, 0x26, 0x26);
+                        QColor col = annotDrawColor_.isValid() ? annotDrawColor_ : QColor(0xDC, 0x26, 0x26);
+                        col.setAlphaF(std::clamp(annotDrawOpacity_, 0.05f, 1.0f));
                         if (editOverlayMode_ == EditOverlayMode::DrawAnnotArrow) {
                             QPen pen(col, strokeW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
                             painter.setPen(pen);
@@ -3161,8 +3199,12 @@ void Dx12Canvas::invalidatePageAnnotsCache() {
     hoveredAnnotXref_ = -1;
     hoveredAnnotNm_.clear();
     pressedAnnotValid_ = false;
+    const bool wasSelected = selectedAnnotValid_;
     selectedAnnotValid_ = false;
     selectedAnnot_ = PdfAnnot{};
+    if (wasSelected) {
+        emit annotSelectionChanged(false, PdfAnnot{});
+    }
     QToolTip::hideText();
 }
 

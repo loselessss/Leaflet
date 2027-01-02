@@ -147,6 +147,8 @@ private:
     void updateRenderDiagnostics(ReaderTab* tab, bool onDoc, bool hasDoc);
     void refreshPowerMode(bool force = false);
     void applyRibbonVisibility();
+    void syncAnnotRibbonBar();
+    void applyAnnotStyleChange(const QColor& color, double widthPt, double opacity, bool changeColor, bool changeWidth, bool changeOpacity);
     void showHome();
     void showTabs();
 
@@ -198,11 +200,29 @@ private:
     QMenu* appearanceMenu_ = nullptr;
     QMenu* sidebarMenu_ = nullptr;
     QMenu* ribbonMenu_ = nullptr;
-    QMenu* annotRibbonMenu_ = nullptr;
     QToolBar* commandBar_ = nullptr;
+    QToolBar* annotRibbonBar_ = nullptr;
     QToolButton* themeRibbonBtn_ = nullptr;
     QToolButton* annotRibbonBtn_ = nullptr;
     QToolButton* sidebarRibbonBtn_ = nullptr;
+    bool annotRibbonUserExpanded_ = false;
+    bool annotRibbonAutoExpanded_ = false;
+    QString annotActiveStyleKind_ = QStringLiteral("line");
+    QLabel* annotStyleBadge_ = nullptr;
+    QToolButton* annotRectBarBtn_ = nullptr;
+    QToolButton* annotArrowBarBtn_ = nullptr;
+    QToolButton* annotInkBarBtn_ = nullptr;
+    QVector<QToolButton*> annotColorBtns_;
+    QStringList annotPresetColors_;
+    QToolButton* annotCustomColorBtn_ = nullptr;
+    QAction* annotWidthSep_ = nullptr;
+    QVector<QToolButton*> annotWidthBtns_;
+    QVector<double> annotWidthValues_;
+    QVector<QToolButton*> annotOpacityBtns_;
+    QVector<double> annotOpacityValues_;
+    QToolButton* annotSelNoteBtn_ = nullptr;
+    QToolButton* annotSelDeleteBtn_ = nullptr;
+    QToolButton* annotCollapseBtn_ = nullptr;
     struct RibbonSlot {
         QString id;
         QString label;

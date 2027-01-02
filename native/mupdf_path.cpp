@@ -1818,6 +1818,48 @@ extern "C" __declspec(dllexport) int leaflet_pdf_page_annots(
             appendJsonEscaped(json, author ? author : "");
             json.append(",\"quote\":");
             appendJsonEscaped(json, quote.c_str());
+            try {
+                int cn = 0;
+                float c[4] = {};
+                mupdf::ll_pdf_annot_color(a, &cn, c);
+                if (cn > 0) {
+                    float rgb[3] = {0.0f, 0.0f, 0.0f};
+                    if (cn == 1) {
+                        rgb[0] = rgb[1] = rgb[2] = std::clamp(c[0], 0.0f, 1.0f);
+                    } else if (cn == 3) {
+                        rgb[0] = std::clamp(c[0], 0.0f, 1.0f);
+                        rgb[1] = std::clamp(c[1], 0.0f, 1.0f);
+                        rgb[2] = std::clamp(c[2], 0.0f, 1.0f);
+                    } else if (cn == 4) {
+                        const float k = std::clamp(c[3], 0.0f, 1.0f);
+                        rgb[0] = std::clamp((1.0f - c[0]) * (1.0f - k), 0.0f, 1.0f);
+                        rgb[1] = std::clamp((1.0f - c[1]) * (1.0f - k), 0.0f, 1.0f);
+                        rgb[2] = std::clamp((1.0f - c[2]) * (1.0f - k), 0.0f, 1.0f);
+                    }
+                    json.append(",\"color\":[");
+                    json.append(std::to_string(rgb[0]));
+                    json.push_back(',');
+                    json.append(std::to_string(rgb[1]));
+                    json.push_back(',');
+                    json.append(std::to_string(rgb[2]));
+                    json.push_back(']');
+                }
+            } catch (...) {}
+            try {
+                const float bw = mupdf::ll_pdf_annot_border_width(a);
+                if (std::isfinite(bw) && bw >= 0.0f) {
+                    json.append(",\"width\":");
+                    json.append(std::to_string(bw));
+                }
+            } catch (...) {}
+            try {
+                float opVal = mupdf::ll_pdf_annot_opacity(a);
+                if (std::isfinite(opVal)) {
+                    opVal = std::clamp(opVal, 0.0f, 1.0f);
+                    json.append(",\"opacity\":");
+                    json.append(std::to_string(opVal));
+                }
+            } catch (...) {}
             json.push_back('}');
             ++emitted;
         }
