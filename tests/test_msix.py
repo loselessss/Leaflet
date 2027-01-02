@@ -37,10 +37,8 @@ class MsixTests(unittest.TestCase):
             handler = association.find('{' + DESKTOP2 + '}ThumbnailHandler')
             self.assertEqual(association.get('{' + DESKTOP5 + '}ThumbnailTypeOverlay'),
                              found[extension].replace('Logo', 'Overlay'))
-            if extension in ('.pdf', '.ai'):
-                self.assertEqual(handler.get('Clsid'), PDF_THUMBNAIL_CLSID)
-            else:
-                self.assertIsNone(handler)
+            self.assertIsNotNone(handler, extension)
+            self.assertEqual(handler.get('Clsid'), PDF_THUMBNAIL_CLSID)
         thumbnail_class = root.find('.//{' + COM + '}Class')
         self.assertEqual(thumbnail_class.get('Id'), PDF_THUMBNAIL_CLSID)
         self.assertEqual(thumbnail_class.get('Path'), r'app\_internal\native\leaflet_pdf_thumbnail.dll')

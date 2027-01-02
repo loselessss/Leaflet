@@ -37,39 +37,41 @@ Leaflet ZIP만으로 외부 라이브러리 소스 전체가 제공되는 것은
    Use the Python version and architecture recorded in
    `third-party/build-environment.json` (official builds use 64-bit Python 3.12).
 2. Create a clean virtual environment. Install the exact versions recorded in
-   `third-party/build-requirements.txt` with `python -m pip install --no-deps -r`.
-   The inventory includes transitive dependencies. Using `--no-deps` preserves
-   the selected headless OpenCV wheel instead of adding the regular wheel
-   requested by RapidOCR's metadata; both variants provide the same `cv2` import.
-3. Install Rust (MSVC x64, Cargo on PATH) and Visual Studio C++ Build Tools.
+   `third-party/build-requirements.txt` (or `packaging/requirements-build.txt`) with
+   `python -m pip install --no-deps -r`.
+3. Install Rust (MSVC x64, Cargo on PATH), Visual Studio C++ Build Tools, and the
+   standalone Qt 6.12.1 LTS SDK (`python -m tools.build.install_qt` via `aqtinstall`).
    Run `python native/build_path_packer.py` to build the Python extension and the
-   independent Rust reader worker, then `python -m tools.ci.run_tests`.
-   Build the MuPDF bridge with `python native/build_mupdf_path.py` before tests
-   to include its native tests. It uses the headers and import library from the
-   installed PyMuPDF wheel; do not substitute a different MuPDF DLL at runtime.
+   independent Rust reader worker, then `python native/build_mupdf_path.py` to build
+   the MuPDF bridge using the headers and import library from the installed PyMuPDF
+   wheel (do not substitute a different MuPDF DLL at runtime).
+   Run `python -m tools.ci.run_tests --strict-native` to verify the pure-native build.
    The Rust build uses `native/path_packer/Cargo.lock`; exact crate source links,
    checksums, compiler version and notices are in `third-party/rust/`.
    Install Inno Setup 6 at the location documented
    by `tools/build/build_installer.bat`.
-4. Run `tools/build/build_exe.bat`, then `tools/build/build_installer.bat`. Run with the virtual
-   environment's Python on PATH. Outputs appear in `dist/` and `Output/`.
+4. Run `tools/build/build_exe.bat` (stages the pure-native Qt 6 + `rhwp` + ONNX Runtime
+   distribution without PyInstaller), then `tools/build/build_installer.bat`. Run with the
+   virtual environment's Python on PATH. Outputs appear in `dist/` and `Output/`.
 5. To change a dependency, obtain its source from the dependency document,
-   follow its included build instructions, install your rebuilt wheel, and
-   rebuild Leaflet. For PyMuPDF, retain its matching MuPDF source/configuration;
-   for PyQt5, retain the matching Qt source and PyQt build tooling.
+   follow its included build instructions, and rebuild Leaflet. For PyMuPDF, retain its
+   matching MuPDF source/configuration; for Qt 6, retain the matching Qt 6 source
+   distribution (historical `<= 1.41.x` releases used PyQt5).
 
 소스 ZIP을 풀고 `third-party/build-environment.json`의 Python 환경과
-`third-party/build-requirements.txt`의 패키지 버전을 사용합니다. 모든 하위 의존성이
-기록되어 있으므로 `pip install --no-deps -r`로 설치하여 OpenCV 일반판과 경량판이
-함께 설치되지 않도록 합니다.
-Rust(MSVC x64)와 C++ 빌드 도구를 설치하고 Cargo를 PATH에 추가한 뒤
-`python native/build_path_packer.py`로 확장과 독립 Rust 열람 작업 프로세스를 빌드합니다. Rust 의존성은
-Cargo.lock에 고정되며 실제 컴파일러·원본 고지·소스 링크는 `third-party/rust/`에 기록됩니다.
-`python native/build_mupdf_path.py`도 실행해 설치된 PyMuPDF와 동일한 SDK로
-좌표 추출 브리지를 빌드합니다. 실행 시 다른 버전의 MuPDF DLL로 교체하지 마세요.
-테스트 후 `tools/build/build_exe.bat` → `tools/build/build_installer.bat` 순서로 실행하세요.
+`third-party/build-requirements.txt`(또는 `packaging/requirements-build.txt`)의 패키지 버전을
+`pip install --no-deps -r`로 설치합니다.
+Rust(MSVC x64), C++ 빌드 도구, 독립 Qt 6.12.1 LTS SDK(`python -m tools.build.install_qt`)를
+준비하고 Cargo를 PATH에 추가한 뒤 `python native/build_path_packer.py`와
+`python native/build_mupdf_path.py`를 실행합니다. Rust 의존성은 `Cargo.lock`에 고정되며 실제
+컴파일러·원본 고지·소스 링크는 `third-party/rust/`에 기록됩니다.
+`python native/build_mupdf_path.py`는 설치된 PyMuPDF와 동일한 SDK로 좌표 추출 브리지를
+빌드하므로 실행 시 다른 버전의 MuPDF DLL로 교체하지 마세요.
+`python -m tools.ci.run_tests --strict-native`로 검증한 뒤 `tools/build/build_exe.bat`(PyInstaller
+없는 순수 네이티브 Qt 6·`rhwp`·ONNX Runtime 배포본) → `tools/build/build_installer.bat` 순서로 실행하세요.
 라이브러리 자체를 수정하려면 해당 소스의 빌드 설명을 따라 새 패키지를 만든 뒤
-Leaflet을 다시 빌드합니다. 소스 ZIP 밖의 의존성 소스도 필요할 수 있습니다.
+Leaflet을 다시 빌드합니다(`1.41.x` 이하 과거 릴리스에서만 PyQt5 사용).
+소스 ZIP 밖의 의존성 소스도 필요할 수 있습니다.
 이 안내는 빌드 절차를 제공하며, 서명·타임스탬프까지 동일한 실행 파일 생성을
 보장한다는 뜻은 아닙니다.
 
@@ -79,7 +81,7 @@ Leaflet을 다시 빌드합니다. 소스 ZIP 밖의 의존성 소스도 필요�
   notices and exact package versions without importing OCR or Qt into the GUI.
 - `tools/release/create_source_bundle.py` uses a clean Git tag matching `APP_VERSION`, never
   a recursive copy of the working folder. It resolves exact-version source
-  archives for PyMuPDF and PyQt5 and the matching Qt source distribution.
+  archives for PyMuPDF/MuPDF, Qt 6, ONNX Runtime, `rhwp`, and recorded Python build dependencies.
   Generated icons and the rebuilt native DLL may differ; their tagged
   generators and native source/build script are included. Other local source changes stop publication.
 - Run `python -m tools.release.create_release_bundle --version VERSION` after creating installer checksums.

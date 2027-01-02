@@ -19,15 +19,15 @@ See [release notes](docs/releases/RELEASE_NOTES.md) for recent improvements.
 
 - **EPUB:** Open EPUB 2/3 ebooks directly with reflow reading (font size, margins, Auto/Light/Sepia/Dark themes, auto window-width reflow preserving reading position, TOC, search, bookmarks, and Save as PDF).
 - **HWPX:** View paginated documents in Reader mode. Use Editor mode to update plain body or table-cell text and save the original HWPX format.
-- **Read:** Zoom up to 3200%, pan smoothly, search, use bookmarks and two-page view, and detach tabs into separate windows.
-- **Home:** Browse PDF previews with compact favorites and the latest 30 recent files in one responsive, scrollable screen. Previews are saved for the next launch.
+- **Read & Compare:** Zoom up to 3200%, pan smoothly, search, use bookmarks, two-page view, Split View (`Ctrl+\`), Visual Diff document comparison, real-size mm rulers/grid, and detach tabs into separate windows.
+- **Home:** Browse PDF/EPUB/HWPX previews with compact favorites and the latest 30 recent files in one responsive, scrollable screen. Previews are saved for the next launch.
 - **Appearance:** Switch Dark mode from the ribbon or View → Dark mode (with include/exclude document options) or follow Windows settings. Display colors never change the PDF file.
 - **Copy in reading order:** Press Ctrl+Shift+C to analyze the selected text or current page locally. Model memory is released after each job.
-- **Annotate:** Highlight text, add notes, and manage annotations in one window.
-- **Edit:** Change text and add or adjust images and shapes.
+- **Annotate, Forms & Sign:** Highlight + Note (`Ctrl+Shift+H`), notes, underline/strikeout, rectangle, arrow, freehand ink, click-to-select editing, customizable ribbon buttons, Annotation Manager with summary export, AcroForm filling, and Signature/Stamp (`Ctrl+Shift+S`).
+- **Edit:** Double-click inline text editing, image replacement (embedded and added), permanent blackout redaction, object placement with magnetic guides, and Artboard overview (`Ctrl+Shift+G`).
 - **Organize:** Reorder, rotate, crop, merge, split, and extract pages.
-- **Recognize scans:** Add searchable Korean and English text with local OCR.
-- **Export:** Print, compress PDFs, and convert between PDFs and images.
+- **Recognize scans:** Add searchable Korean and English text with offline local OCR.
+- **Protect & Export:** AES-256 encryption/decryption, PDF/A-2b archival export, Sanitize document, native Windows Share, print with overprint preview, compress PDFs, and visual Export (images/text/original images).
 
 Launch **Leaflet** or **Leaflet Editor** from the Start menu. Switch with
 **Edit → Open in editor** (Ctrl+E) or **Back to reader**, and press **F1** for help.
@@ -53,6 +53,6 @@ Run the development app with `python run.py` (or `python run_profile.pyw` for wi
 ## License and privacy
 
 Leaflet's original code uses the [MIT License](LICENSE). Third-party components
-retain their own terms; builds using AGPL PyMuPDF and GPL PyQt5 are subject to those terms.
+retain their own terms; pure-native builds using AGPL PyMuPDF/MuPDF and LGPLv3 Qt 6 are subject to those terms.
 See [third-party notices](licenses/LICENSES.md), [source availability](docs/development/SOURCE_CODE.md), and the [privacy policy](PRIVACY.md).
 Contact: [loseless@naver.com](mailto:loseless@naver.com)

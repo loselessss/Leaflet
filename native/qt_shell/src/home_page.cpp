@@ -704,13 +704,22 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
         if (smokeMode_ || embeddedMode || !isVisible() || windowMinimized_) return;
         const bool qaNoDiskCache = !qEnvironmentVariableIsEmpty("LEAFLET_QA_VERSION");
         const QString cacheDir = (!qaNoDiskCache && settings_) ? settings_->homePreviewCacheDir() : QString();
-        auto cacheFileFor = [&cacheDir](const QString& path, const QFileInfo& fi) -> QString {
+        const qreal dpr = std::clamp(devicePixelRatioF(), 1.0, 3.0);
+        const int dprPct = qRound(dpr * 100.0);
+        const int previewMaxDim = std::clamp(qRound(240.0 * dpr), 240, 640);
+        const float previewScale = static_cast<float>(0.35 * dpr);
+        if (dprPct > previewDprPct_) {
+            previewDprPct_ = dprPct;
+            previews_.clear();
+        }
+        auto cacheFileFor = [&cacheDir, previewMaxDim](const QString& path, const QFileInfo& fi) -> QString {
             Q_UNUSED(path);
             if (cacheDir.isEmpty()) return {};
-            const QString key = QStringLiteral("%1|%2|%3")
+            const QString key = QStringLiteral("%1|%2|%3|d%4")
                                     .arg(QDir::cleanPath(fi.absoluteFilePath()).toLower())
                                     .arg(fi.size())
-                                    .arg(fi.lastModified().toMSecsSinceEpoch());
+                                    .arg(fi.lastModified().toMSecsSinceEpoch())
+                                    .arg(previewMaxDim);
             const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();
             return QDir(cacheDir).filePath(QString::fromLatin1(digest) + QStringLiteral(".png"));
         };
@@ -734,10 +743,6 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
                 previews_.insert(k, PreviewEntry{PreviewStatus::Missing, QImage()});
                 continue;
             }
-            if (isHancomFile(p)) {
-                previews_.insert(k, PreviewEntry{PreviewStatus::Unavailable, QImage()});
-                continue;
-            }
             const QString cacheFile = cacheFileFor(p, fi);
             if (!cacheFile.isEmpty() && QFileInfo::exists(cacheFile)) {
                 QImage cached(cacheFile);
@@ -759,18 +764,18 @@ HomePage::HomePage(SettingsStore* settings, bool smokeMode, QWidget* parent)
             const QString p = job.path;
             const QString k = job.key;
             const QString cacheFile = job.cacheFile;
-            RasterWorkerPool::instance().enqueueRenderBgra(
+            const bool checkPdfEnc = !isHancomFile(p) && !isEpubFile(p);
+            RasterWorkerPool::instance().enqueueRenderHomePreview(
                 2,
                 trKo("홈 미리보기"),
                 p,
-                0,
-                0.35f,
-                240,
-                false,
+                previewScale,
+                previewMaxDim,
                 [target]() { return !target; },
-                [target, p, k, cacheFile](QImage image) {
+                [target, p, k, cacheFile, checkPdfEnc](QImage image) {
                     QString committedDir;
-                    if (!image.isNull() && !cacheFile.isEmpty() && !PdfBridge::instance().isEncrypted(p)) {
+                    if (!image.isNull() && !cacheFile.isEmpty() &&
+                        (!checkPdfEnc || !PdfBridge::instance().isEncrypted(p))) {
                         const QString dirPath = QFileInfo(cacheFile).absolutePath();
                         QDir().mkpath(dirPath);
                         QSaveFile out(cacheFile);

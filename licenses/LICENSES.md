@@ -15,16 +15,18 @@ Leaflet이 직접 작성한 소스 코드는 MIT License로 제공합니다. 전
 
 ### Distribution scope / 배포 적용 범위
 
-The MIT license does not relicense third-party components. The current packaged
-application includes PyMuPDF/MuPDF under AGPL v3 and PyQt5 under GPL v3 unless
-the distributor has obtained appropriate commercial licenses. Therefore a
-packaged build using those open-source editions is not distributed under MIT
+The MIT license does not relicense third-party components. Current pure-native packaged builds
+include MuPDF/PyMuPDF under AGPL v3 and Qt 6 under LGPL v3 / GPL v3 unless
+the distributor has obtained appropriate commercial licenses. PyQt5, PyInstaller, OpenCV,
+and a Python runtime are no longer included in distributed builds (earlier `<= 1.41.x` releases
+used PyQt5). Therefore a packaged build using those open-source editions is not distributed under MIT
 terms alone. Every distributor must comply with all applicable dependency terms.
 
-MIT는 외부 구성요소의 라이선스를 변경하지 않습니다. 현재 설치본은 배포자가
-적절한 상용 라이선스를 별도로 취득하지 않은 경우 AGPL v3의 PyMuPDF/MuPDF와
-GPL v3의 PyQt5를 포함합니다. 따라서 해당 오픈소스판으로 만든 설치본은 MIT
-조건만으로 배포되는 것이 아니며, 배포자는 적용되는 모든 의존성 조건을 지켜야 합니다.
+MIT는 외부 구성요소의 라이선스를 변경하지 않습니다. 현재 순수 네이티브 설치본은 배포자가
+적절한 상용 라이선스를 별도로 취득하지 않은 경우 AGPL v3의 MuPDF/PyMuPDF와
+LGPL v3 / GPL v3의 Qt 6를 포함합니다. 배포본에는 PyQt5·PyInstaller·OpenCV·Python 런타임을
+포함하지 않습니다(`1.41.x` 이하 과거 릴리스에서만 PyQt5 사용). 따라서 해당 오픈소스판으로
+만든 설치본은 MIT 조건만으로 배포되는 것이 아니며, 배포자는 적용되는 모든 의존성 조건을 지켜야 합니다.
 
 ## Third-party components / 외부 구성요소
 
@@ -48,19 +50,12 @@ by this inventory and must retain their own notices.
 
 | Component / 구성요소 | License / 라이선스 | Upstream / 원본 |
 | --- | --- | --- |
-| PyMuPDF / MuPDF | AGPL v3 | [Artifex / PyMuPDF](https://pymupdf.readthedocs.io/en/latest/about.html#license-and-copyright) |
-| PyQt5 | GPL v3 | [Riverbank Computing](https://www.riverbankcomputing.com/software/pyqt/) |
-| Qt libraries supplied by PyQt5-Qt5 | LGPL v3 / GPL v3, plus component-specific notices | [Qt licensing](https://www.qt.io/licensing/open-source-lgpl-obligations) |
-| PyQt5-sip | BSD-style; see packaged version's notice | [SIP](https://github.com/Python-SIP/sip) |
-| RapidOCR | Apache 2.0 | [RapidAI](https://github.com/RapidAI/RapidOCR) |
-| PaddleOCR recognition models | Apache 2.0 | [PaddlePaddle](https://github.com/PaddlePaddle/PaddleOCR) |
-| ONNX Runtime | MIT, with third-party notices | [Microsoft](https://github.com/microsoft/onnxruntime) |
-| OpenCV | Apache 2.0, with bundled component notices | [OpenCV](https://github.com/opencv/opencv-python) |
-| NumPy | BSD 3-Clause, with bundled component notices | [NumPy](https://numpy.org/) |
-| rhwp HWPX preview engine | MIT, with third-party notices in `third-party/rhwp/` | [rhwp v0.9.1](https://github.com/edwardkim/rhwp/tree/v0.9.1) |
-| Pillow | HPND-style, with bundled component notices | [Pillow](https://github.com/python-pillow/Pillow) |
-| Python runtime | PSF license and included notices | [Python](https://docs.python.org/3/license.html) |
-| PyInstaller bootloader | GPL with the PyInstaller distribution exception | [PyInstaller](https://pyinstaller.org/en/stable/license.html) |
+| PyMuPDF / MuPDF (`1.28.7`) | AGPL v3 | [Artifex / PyMuPDF](https://pymupdf.readthedocs.io/en/latest/about.html#license-and-copyright) |
+| Qt 6 (`6.12.1 LTS`) | LGPL v3 / GPL v3, plus component-specific notices | [Qt licensing](https://www.qt.io/licensing/open-source-lgpl-obligations) |
+| PaddleOCR / RapidOCR ONNX models | Apache 2.0 | [PaddlePaddle](https://github.com/PaddlePaddle/PaddleOCR) · [RapidAI](https://github.com/RapidAI/RapidOCR) |
+| ONNX Runtime (`1.32.0`) | MIT, with third-party notices | [Microsoft](https://github.com/microsoft/onnxruntime) |
+| rhwp HWP/HWPX preview engine (`0.9.3`) | MIT, with third-party notices in `third-party/rhwp/` | [rhwp v0.9.3](https://github.com/edwardkim/rhwp/tree/v0.9.3) |
+| Build-time Python tooling (`Pillow`, `NumPy`, `psutil`, etc.) | Respective notices recorded in `third-party/` (not bundled as a Python runtime) | Recorded in `third-party/build-environment.json` |
 
 Copies of the AGPL, GPL, LGPL and Apache texts are supplied in `licenses/`.
 The LGPL text includes the GPL text it incorporates. Original

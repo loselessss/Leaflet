@@ -112,6 +112,8 @@ struct PageDrop { void operator()(fz_page* p) const { mupdf::ll_fz_drop_page(p);
 struct StextDrop { void operator()(fz_stext_page* s) const { mupdf::ll_fz_drop_stext_page(s); } };
 struct OutlineDrop { void operator()(fz_outline* o) const { mupdf::ll_fz_drop_outline(o); } };
 struct SepDrop { void operator()(fz_separations* s) const { mupdf::ll_fz_drop_separations(s); } };
+struct ArchiveDrop { void operator()(fz_archive* a) const { mupdf::ll_fz_drop_archive(a); } };
+struct BufferDrop { void operator()(fz_buffer* b) const { mupdf::ll_fz_drop_buffer(b); } };
 
 void appendJsonEscaped(std::string& out, const char* s) {
     out.push_back('"');
@@ -2179,6 +2181,129 @@ extern "C" __declspec(dllexport) int leaflet_pdf_convert_to_pdf(
             mupdf::ll_fz_end_page(writer.get());
         }
         mupdf::ll_fz_close_document_writer(writer.get());
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+namespace {
+
+std::string normalizeZipEntryPath(const char* raw) {
+    if (!raw) return {};
+    std::string out;
+    out.reserve(std::strlen(raw));
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(raw); *p; ++p) {
+        out.push_back(*p == '\\' ? '/' : static_cast<char>(*p));
+    }
+    while (!out.empty() && out.front() == '/') out.erase(out.begin());
+    while (out.size() >= 2 && out[0] == '.' && out[1] == '/') out.erase(0, 2);
+    return out;
+}
+
+bool equalsIgnoreCaseAscii(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+extern "C" __declspec(dllexport) int leaflet_zip_read_entry(
+    const char* archive_path,
+    const char* entry_name,
+    unsigned char** out_data,
+    int* out_size
+) noexcept {
+    if (!archive_path || archive_path[0] == '\0' || !entry_name || entry_name[0] == '\0' ||
+            !out_data || !out_size) {
+        return 0;
+    }
+    *out_data = nullptr;
+    *out_size = 0;
+    constexpr size_t kMaxEntryBytes = 16u * 1024u * 1024u;
+    try {
+        std::unique_ptr<fz_archive, ArchiveDrop> arch(mupdf::ll_fz_open_zip_archive(archive_path));
+        if (!arch) return 0;
+
+        std::string resolved;
+        if (mupdf::ll_fz_has_archive_entry(arch.get(), entry_name)) {
+            resolved = entry_name;
+        } else {
+            const std::string target = normalizeZipEntryPath(entry_name);
+            if (!target.empty()) {
+                if (mupdf::ll_fz_has_archive_entry(arch.get(), target.c_str())) {
+                    resolved = target;
+                } else {
+                    const int count = std::min(mupdf::ll_fz_count_archive_entries(arch.get()), 4096);
+                    for (int i = 0; i < count; ++i) {
+                        const char* listed = mupdf::ll_fz_list_archive_entry(arch.get(), i);
+                        if (!listed) continue;
+                        const std::string norm = normalizeZipEntryPath(listed);
+                        if (equalsIgnoreCaseAscii(norm, target)) {
+                            resolved = listed;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (resolved.empty()) return 0;
+
+        std::unique_ptr<fz_buffer, BufferDrop> buf(
+            mupdf::ll_fz_read_archive_entry(arch.get(), resolved.c_str()));
+        if (!buf) return 0;
+        unsigned char* data = nullptr;
+        const size_t size = mupdf::ll_fz_buffer_storage(buf.get(), &data);
+        if (!data || size == 0 || size > kMaxEntryBytes) return 0;
+
+        auto copy = std::make_unique<unsigned char[]>(size);
+        std::memcpy(copy.get(), data, size);
+        *out_data = copy.release();
+        *out_size = static_cast<int>(size);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) int leaflet_zip_list_entries(
+    const char* archive_path,
+    char** out_text,
+    int* out_size
+) noexcept {
+    if (!archive_path || archive_path[0] == '\0' || !out_text || !out_size) {
+        return 0;
+    }
+    *out_text = nullptr;
+    *out_size = 0;
+    constexpr int kMaxEntries = 4096;
+    constexpr size_t kMaxTextBytes = 512u * 1024u;
+    try {
+        std::unique_ptr<fz_archive, ArchiveDrop> arch(mupdf::ll_fz_open_zip_archive(archive_path));
+        if (!arch) return 0;
+        const int count = std::min(mupdf::ll_fz_count_archive_entries(arch.get()), kMaxEntries);
+        std::string text;
+        for (int i = 0; i < count; ++i) {
+            const char* entry = mupdf::ll_fz_list_archive_entry(arch.get(), i);
+            if (!entry || entry[0] == '\0') continue;
+            const size_t elen = std::strlen(entry);
+            if (text.size() + elen + 1 > kMaxTextBytes) break;
+            if (!text.empty()) text.push_back('\n');
+            text.append(entry, elen);
+        }
+        auto copy = std::make_unique<unsigned char[]>(text.size() + 1);
+        if (!text.empty()) {
+            std::memcpy(copy.get(), text.data(), text.size());
+        }
+        copy[text.size()] = '\0';
+        *out_text = reinterpret_cast<char*>(copy.release());
+        *out_size = static_cast<int>(text.size());
         return 1;
     } catch (...) {
         return 0;

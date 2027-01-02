@@ -921,6 +921,118 @@ QJsonObject MainWindow::runSelfTest(const QString& suite, const QStringList& ext
         return r.toJson(suite);
     }
 
+    if (suite == QLatin1String("embedded_preview")) {
+        if (extraPaths.size() < 6) {
+            r.check(QStringLiteral("args"), false, QStringLiteral("Expected 6 document paths"));
+            return r.toJson(suite);
+        }
+        const QString epub3 = extraPaths[0];
+        const QString epub2 = extraPaths[1];
+        const QString epubNoCover = extraPaths[2];
+        const QString hwpx = extraPaths[3];
+        const QString hwp = extraPaths[4];
+        const QString hwpNoPreview = extraPaths[5];
+
+        auto runWorkerPreview = [](const QString& path, int maxDim, bool& okOut) -> QImage {
+            std::atomic<bool> done{false};
+            QImage result;
+            RasterWorkerPool::instance().enqueueRenderHomePreview(
+                2,
+                QStringLiteral("SelfTest Home preview"),
+                path,
+                0.525f,
+                maxDim,
+                []() { return false; },
+                [&](QImage img) {
+                    result = std::move(img);
+                    done.store(true, std::memory_order_release);
+                });
+            QElapsedTimer timer;
+            timer.start();
+            while (!done.load(std::memory_order_acquire) && timer.elapsed() < 15000) {
+                QThread::msleep(10);
+            }
+            okOut = done.load(std::memory_order_acquire);
+            return result;
+        };
+
+        auto matchesDominantColor = [](const QImage& img, int tr, int tg, int tb) -> bool {
+            if (img.isNull() || img.width() <= 0 || img.height() <= 0) return false;
+            const QColor c = img.pixelColor(img.width() / 2, img.height() / 2);
+            return std::abs(c.red() - tr) <= 20 &&
+                   std::abs(c.green() - tg) <= 20 &&
+                   std::abs(c.blue() - tb) <= 20;
+        };
+
+        // 1. EPUB 3 cover-image (red)
+        {
+            const QImage direct = PdfBridge::instance().extractEmbeddedPreview(epub3, 360);
+            r.check(QStringLiteral("epub3_direct_ok"),
+                    !direct.isNull() && std::max(direct.width(), direct.height()) <= 360 &&
+                        matchesDominantColor(direct, 220, 40, 40),
+                    QStringLiteral("%1x%2").arg(direct.width()).arg(direct.height()));
+            bool done = false;
+            const QImage viaPool = runWorkerPreview(epub3, 360, done);
+            r.check(QStringLiteral("epub3_worker_ok"),
+                    done && !viaPool.isNull() && matchesDominantColor(viaPool, 220, 40, 40));
+        }
+
+        // 2. EPUB 2 meta cover -> XHTML wrapper (green)
+        {
+            const QImage direct = PdfBridge::instance().extractEmbeddedPreview(epub2, 360);
+            r.check(QStringLiteral("epub2_direct_ok"),
+                    !direct.isNull() && std::max(direct.width(), direct.height()) <= 360 &&
+                        matchesDominantColor(direct, 30, 170, 70),
+                    QStringLiteral("%1x%2").arg(direct.width()).arg(direct.height()));
+        }
+
+        // 3. EPUB without cover -> direct returns null, worker falls back to page-0 render
+        {
+            const QImage direct = PdfBridge::instance().extractEmbeddedPreview(epubNoCover, 360);
+            r.check(QStringLiteral("epub_nocover_direct_null"), direct.isNull());
+            bool done = false;
+            const QImage viaPool = runWorkerPreview(epubNoCover, 360, done);
+            r.check(QStringLiteral("epub_nocover_worker_fallback_ok"), done && !viaPool.isNull(),
+                    QStringLiteral("%1x%2").arg(viaPool.width()).arg(viaPool.height()));
+        }
+
+        // 4. HWPX Preview/PrvImage.png (blue)
+        {
+            const QImage direct = PdfBridge::instance().extractEmbeddedPreview(hwpx, 360);
+            r.check(QStringLiteral("hwpx_direct_ok"),
+                    !direct.isNull() && matchesDominantColor(direct, 35, 95, 220),
+                    QStringLiteral("%1x%2").arg(direct.width()).arg(direct.height()));
+            bool done = false;
+            const QImage viaPool = runWorkerPreview(hwpx, 360, done);
+            r.check(QStringLiteral("hwpx_worker_ok"),
+                    done && !viaPool.isNull() && matchesDominantColor(viaPool, 35, 95, 220));
+        }
+
+        // 5. HWP OLE2 PrvImage (orange)
+        {
+            const QImage direct = PdfBridge::instance().extractEmbeddedPreview(hwp, 360);
+            r.check(QStringLiteral("hwp_direct_ok"),
+                    !direct.isNull() && matchesDominantColor(direct, 235, 130, 25),
+                    QStringLiteral("%1x%2").arg(direct.width()).arg(direct.height()));
+            bool done = false;
+            const QImage viaPool = runWorkerPreview(hwp, 360, done);
+            r.check(QStringLiteral("hwp_worker_ok"),
+                    done && !viaPool.isNull() && matchesDominantColor(viaPool, 235, 130, 25));
+        }
+
+        // 6. HWP without PrvImage -> clean null (icon fallback)
+        {
+            const QImage direct = PdfBridge::instance().extractEmbeddedPreview(hwpNoPreview, 360);
+            r.check(QStringLiteral("hwp_nopreview_direct_null"), direct.isNull());
+            bool done = false;
+            const QImage viaPool = runWorkerPreview(hwpNoPreview, 360, done);
+            r.check(QStringLiteral("hwp_nopreview_worker_null"), done && viaPool.isNull());
+        }
+
+        RasterWorkerPool::instance().shutdown();
+        return r.toJson(suite);
+    }
+
     r.check(QStringLiteral("known_suite"), false, QStringLiteral("Unknown suite: ") + suite);
     return r.toJson(suite);
 }

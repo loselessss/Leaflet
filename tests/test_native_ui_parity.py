@@ -1915,6 +1915,178 @@ class NativeUiParityTests(unittest.TestCase):
         self.assertIn("reloadEditedPdf(targetPdf, changedPage, &reloadErr)", undo_body)
         self.assertIn("reloadEditedPdf(targetPdf, changedPage, &reloadErr)", redo_body)
 
+    def test_embedded_home_previews_epub_hwpx_hwp(self) -> None:
+        import ctypes
+        import io
+        import tempfile
+        import zipfile
+        from ctypes import wintypes
+        from PIL import Image
+        from tests.test_native_runtime_regressions import run_native_self_test
+
+        def png_bytes(rgb: tuple[int, int, int], size: tuple[int, int] = (480, 640)) -> bytes:
+            buf = io.BytesIO()
+            Image.new("RGB", size, rgb).save(buf, format="PNG")
+            return buf.getvalue()
+
+        def write_ole_hwp(path: Path, prv_image: bytes | None) -> None:
+            ole32 = ctypes.oledll.ole32
+            STGM_CREATE = 0x00001000
+            STGM_READWRITE = 0x00000002
+            STGM_SHARE_EXCLUSIVE = 0x00000010
+            stg = ctypes.c_void_p()
+            hr = ole32.StgCreateDocfile(
+                str(path),
+                STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+                0,
+                ctypes.byref(stg),
+            )
+            self.assertEqual(hr, 0)
+
+            def get_vtable(obj_ptr: ctypes.c_void_p):
+                vptr = ctypes.cast(obj_ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                return vptr
+
+            release_proto = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+            create_stream_proto = ctypes.WINFUNCTYPE(
+                ctypes.c_long,
+                ctypes.c_void_p,
+                wintypes.LPCWSTR,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                ctypes.POINTER(ctypes.c_void_p),
+            )
+            write_proto = ctypes.WINFUNCTYPE(
+                ctypes.c_long,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                wintypes.ULONG,
+                ctypes.POINTER(wintypes.ULONG),
+            )
+            commit_proto = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.DWORD)
+
+            stg_vt = get_vtable(stg)
+            create_stream = create_stream_proto(stg_vt[3])
+            commit_stg = commit_proto(stg_vt[9])
+            release_stg = release_proto(stg_vt[2])
+            try:
+                if prv_image is not None:
+                    stm = ctypes.c_void_p()
+                    shr = create_stream(
+                        stg,
+                        "PrvImage",
+                        STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+                        0,
+                        0,
+                        ctypes.byref(stm),
+                    )
+                    self.assertEqual(shr, 0)
+                    stm_vt = get_vtable(stm)
+                    write_stm = write_proto(stm_vt[4])
+                    release_stm = release_proto(stm_vt[2])
+                    try:
+                        written = wintypes.ULONG(0)
+                        whr = write_stm(stm, prv_image, len(prv_image), ctypes.byref(written))
+                        self.assertEqual(whr, 0)
+                        self.assertEqual(written.value, len(prv_image))
+                    finally:
+                        release_stm(stm)
+                self.assertEqual(commit_stg(stg, 0), 0)
+            finally:
+                release_stg(stg)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            container = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+                'media-type="application/oebps-package+xml"/></rootfiles></container>'
+            )
+
+            epub3 = root / "book3.epub"
+            with zipfile.ZipFile(epub3, "w") as z:
+                z.writestr("mimetype", "application/epub+zip")
+                z.writestr("META-INF/container.xml", container)
+                z.writestr(
+                    "OEBPS/content.opf",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<package version="3.0" xmlns="http://www.idpf.org/2007/opf">'
+                    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>E3</dc:title></metadata>'
+                    '<manifest>'
+                    '<item id="cov" href="images/cover.png" media-type="image/png" properties="cover-image"/>'
+                    '<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
+                    '</manifest><spine><itemref idref="ch1"/></spine></package>',
+                )
+                z.writestr("OEBPS/images/cover.png", png_bytes((220, 40, 40)))
+                z.writestr(
+                    "OEBPS/ch1.xhtml",
+                    '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello EPUB 3</p></body></html>',
+                )
+
+            epub2 = root / "book2.epub"
+            with zipfile.ZipFile(epub2, "w") as z:
+                z.writestr("mimetype", "application/epub+zip")
+                z.writestr("META-INF/container.xml", container)
+                z.writestr(
+                    "OEBPS/content.opf",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<package version="2.0" xmlns="http://www.idpf.org/2007/opf">'
+                    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                    '<dc:title>E2</dc:title><meta content="cover-page" name="cover"/></metadata>'
+                    '<manifest>'
+                    '<item id="cover-page" href="text/cover.xhtml" media-type="application/xhtml+xml"/>'
+                    '<item id="cov-img" href="images/front.png" media-type="image/png"/>'
+                    '<item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>'
+                    '</manifest><spine><itemref idref="cover-page"/><itemref idref="ch1"/></spine></package>',
+                )
+                z.writestr(
+                    "OEBPS/text/cover.xhtml",
+                    '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+                    '<img src="../images/front.png" alt="cover"/></body></html>',
+                )
+                z.writestr("OEBPS/images/front.png", png_bytes((30, 170, 70)))
+                z.writestr(
+                    "OEBPS/text/ch1.xhtml",
+                    '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello EPUB 2</p></body></html>',
+                )
+
+            epub_no_cover = root / "nocover.epub"
+            with zipfile.ZipFile(epub_no_cover, "w") as z:
+                z.writestr("mimetype", "application/epub+zip")
+                z.writestr("META-INF/container.xml", container)
+                z.writestr(
+                    "OEBPS/content.opf",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<package version="3.0" xmlns="http://www.idpf.org/2007/opf">'
+                    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>NC</dc:title></metadata>'
+                    '<manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+                    '<spine><itemref idref="ch1"/></spine></package>',
+                )
+                z.writestr(
+                    "OEBPS/ch1.xhtml",
+                    '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Text only EPUB</p></body></html>',
+                )
+
+            hwpx = root / "sample.hwpx"
+            with zipfile.ZipFile(hwpx, "w") as z:
+                z.writestr("mimetype", "application/hwp+zip")
+                z.writestr("Preview/PrvImage.png", png_bytes((35, 95, 220)))
+
+            hwp = root / "sample.hwp"
+            write_ole_hwp(hwp, png_bytes((235, 130, 25)))
+
+            hwp_no_preview = root / "nopreview.hwp"
+            write_ole_hwp(hwp_no_preview, None)
+
+            data = run_native_self_test(
+                "embedded_preview",
+                [str(epub3), str(epub2), str(epub_no_cover), str(hwpx), str(hwp), str(hwp_no_preview)],
+                timeout=60,
+            )
+            self.assertTrue(data.get("ok"), data)
+
 
 if __name__ == "__main__":
     unittest.main()

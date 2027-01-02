@@ -73,6 +73,15 @@ public:
         std::function<bool()> isCancelled,
         std::function<void(PdfClipRender)> onDone);
 
+    void enqueueRenderHomePreview(
+        int priority,
+        QString label,
+        QString pdfPath,
+        float scale,
+        int maxDim,
+        std::function<bool()> isCancelled,
+        std::function<void(QImage)> onDone);
+
     void shutdown();
 
 private:
@@ -83,7 +92,7 @@ private:
         int priority = 0;
         quint64 seq = 0;
         int preferredWorker = -1;
-        bool isClip = false;
+        quint32 kind = 0; // 0=renderBgra, 1=renderClipBgra, 2=renderOverprintBgra, 3=homePreview
         QString label;
         QString pdfPath;
         int pageIndex = 0;

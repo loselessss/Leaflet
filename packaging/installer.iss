@@ -136,12 +136,16 @@ Root: HKA; Subkey: "Software\Classes\{#MyHwpProgId}"; ValueType: string; ValueDa
 Root: HKA; Subkey: "Software\Classes\{#MyHwpxProgId}"; ValueType: string; ValueData: "HWPX"; Flags: uninsdeletekey; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\{#MyEpubProgId}"; ValueType: string; ValueData: "EPUB"; Flags: uninsdeletekey; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\{#MyProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\assets\spdf_doc.ico"
-; PDF thumbnails are registered with Leaflet's own association. Explorer adds the overlay.
-Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}"; ValueType: string; ValueData: "Leaflet PDF thumbnails"; Flags: uninsdeletekey; Tasks: associate
+; Document thumbnails are registered with Leaflet's own association. Explorer adds the overlay.
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}"; ValueType: string; ValueData: "Leaflet document thumbnails"; Flags: uninsdeletekey; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}\InprocServer32"; ValueType: string; ValueData: "{app}\_internal\native\leaflet_pdf_thumbnail.dll"; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\CLSID\{#MyPdfThumbnailClsid}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Free"; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\{#MyProgId}\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#MyPdfThumbnailClsid}"; Flags: uninsdeletekey; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\{#MyAiProgId}\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#MyPdfThumbnailClsid}"; Flags: uninsdeletekey; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyEpsProgId}\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#MyPdfThumbnailClsid}"; Flags: uninsdeletekey; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyHwpProgId}\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#MyPdfThumbnailClsid}"; Flags: uninsdeletekey; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyHwpxProgId}\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#MyPdfThumbnailClsid}"; Flags: uninsdeletekey; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\{#MyEpubProgId}\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#MyPdfThumbnailClsid}"; Flags: uninsdeletekey; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\{#MyProgId}"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\assets\pdf_overlay.ico,0"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\{#MyAiProgId}"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\assets\ai_overlay.ico,0"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\{#MyEpsProgId}"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\assets\eps_overlay.ico,0"; Flags: uninsdeletevalue; Tasks: associate

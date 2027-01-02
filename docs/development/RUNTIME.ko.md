@@ -1,7 +1,7 @@
 # 개발 실행 환경
 
 C++ Qt 6 데스크톱 셸(`native/bin/qt_shell/leaflet-qt.exe`), Rust GPU 장면 컴파일러,
-MuPDF 브리지, DX12/Direct2D 렌더러, Python 편집·OCR 워커, `rhwp.exe`(HWP/HWPX)로 구성되어 있습니다.
+MuPDF 브리지, DX12/Direct2D 렌더러, 네이티브 편집·OCR 워커(`leaflet-editor.exe`, `leaflet-ocr.exe`), `rhwp.exe`(HWP/HWPX)로 구성되어 있습니다.
 
 `run.py`와 `run_profile.pyw`는 `pdfeditor/dev_startup.py`를 통해 저장소의 `.venv`가
 있으면 먼저 해당 Python을 선택한 뒤, 빌드된 `leaflet-qt.exe`를 QA 버전 표시(`[QA VERSION]`)와

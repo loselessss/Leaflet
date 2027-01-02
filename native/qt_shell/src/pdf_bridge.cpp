@@ -12,7 +12,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutexLocker>
+#include <QUrl>
+#include <QXmlStreamReader>
+#include <algorithm>
 #include <cstring>
+#include <objbase.h>
+#include <objidl.h>
 #include <vector>
 #include <windows.h>
 
@@ -105,6 +110,8 @@ PdfBridge::PdfBridge() {
     fnIsReflowable_ = reinterpret_cast<IsReflowableFn>(GetProcAddress(mod, "leaflet_pdf_is_reflowable"));
     fnRelayout_ = reinterpret_cast<RelayoutFn>(GetProcAddress(mod, "leaflet_pdf_relayout"));
     fnConvertToPdf_ = reinterpret_cast<ConvertToPdfFn>(GetProcAddress(mod, "leaflet_pdf_convert_to_pdf"));
+    fnZipReadEntry_ = reinterpret_cast<ZipReadEntryFn>(GetProcAddress(mod, "leaflet_zip_read_entry"));
+    fnZipListEntries_ = reinterpret_cast<ZipListEntriesFn>(GetProcAddress(mod, "leaflet_zip_list_entries"));
 
     if (!fnVersion_ || !fnFree_ || !fnInspect_ || !fnRender_) {
         loadError_ = QStringLiteral("Missing PDF exports in %1").arg(bridgeDll_);
@@ -833,4 +840,359 @@ bool PdfBridge::convertToPdf(const QString& path, const QString& outPdfPath, QSt
         return false;
     }
     return true;
+}
+
+QByteArray PdfBridge::zipReadEntry(const QString& archivePath, const QString& entryName) const {
+    if (!loaded_ || !fnZipReadEntry_ || archivePath.isEmpty() || entryName.isEmpty()) {
+        return {};
+    }
+    const QByteArray archUtf8 = QDir::toNativeSeparators(archivePath).toUtf8();
+    const QByteArray entryUtf8 = entryName.toUtf8();
+    unsigned char* raw = nullptr;
+    int size = 0;
+    int ok = 0;
+    {
+        QMutexLocker locker(&mu_);
+        ok = fnZipReadEntry_(archUtf8.constData(), entryUtf8.constData(), &raw, &size);
+    }
+    if (!ok || !raw || size <= 0) {
+        if (raw) fnFree_(raw);
+        return {};
+    }
+    QByteArray out(reinterpret_cast<const char*>(raw), size);
+    fnFree_(raw);
+    return out;
+}
+
+QStringList PdfBridge::zipListEntries(const QString& archivePath) const {
+    if (!loaded_ || !fnZipListEntries_ || archivePath.isEmpty()) {
+        return {};
+    }
+    const QByteArray archUtf8 = QDir::toNativeSeparators(archivePath).toUtf8();
+    char* raw = nullptr;
+    int size = 0;
+    int ok = 0;
+    {
+        QMutexLocker locker(&mu_);
+        ok = fnZipListEntries_(archUtf8.constData(), &raw, &size);
+    }
+    if (!ok || !raw || size <= 0) {
+        if (raw) fnFree_(raw);
+        return {};
+    }
+    const QString text = QString::fromUtf8(raw, size);
+    fnFree_(raw);
+    return text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+}
+
+namespace {
+
+QString resolveZipHref(const QString& baseDir, const QString& rawHref) {
+    QString href = rawHref.trimmed();
+    const qsizetype fragIdx = href.indexOf(QLatin1Char('#'));
+    if (fragIdx >= 0) href = href.left(fragIdx);
+    const qsizetype qIdx = href.indexOf(QLatin1Char('?'));
+    if (qIdx >= 0) href = href.left(qIdx);
+    if (href.isEmpty()) return {};
+    href = QUrl::fromPercentEncoding(href.toUtf8());
+    href.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const QString combined = (href.startsWith(QLatin1Char('/')) || baseDir.isEmpty())
+                                 ? href
+                                 : (baseDir + QLatin1Char('/') + href);
+    const QStringList parts = combined.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    QStringList stack;
+    for (const QString& seg : parts) {
+        if (seg == QLatin1String(".")) continue;
+        if (seg == QLatin1String("..")) {
+            if (stack.isEmpty()) return {};
+            stack.removeLast();
+        } else {
+            stack.append(seg);
+        }
+    }
+    return stack.join(QLatin1Char('/'));
+}
+
+QString zipParentDir(const QString& path) {
+    QString p = path;
+    p.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const qsizetype slash = p.lastIndexOf(QLatin1Char('/'));
+    return slash >= 0 ? p.left(slash) : QString();
+}
+
+QString zipBaseNameLower(const QString& path) {
+    QString p = path;
+    p.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const qsizetype slash = p.lastIndexOf(QLatin1Char('/'));
+    return (slash >= 0 ? p.mid(slash + 1) : p).toLower();
+}
+
+bool isRasterImageMediaOrPath(const QString& mediaType, const QString& path) {
+    const QString mt = mediaType.trimmed().toLower();
+    if (mt.contains(QLatin1String("svg"))) return false;
+    if (mt == QLatin1String("image/jpeg") || mt == QLatin1String("image/jpg") ||
+        mt == QLatin1String("image/png") || mt == QLatin1String("image/webp") ||
+        mt == QLatin1String("image/gif") || mt == QLatin1String("image/bmp")) {
+        return true;
+    }
+    if (!mt.isEmpty()) return false;
+    const QString lp = path.toLower();
+    return lp.endsWith(QLatin1String(".jpg")) || lp.endsWith(QLatin1String(".jpeg")) ||
+           lp.endsWith(QLatin1String(".png")) || lp.endsWith(QLatin1String(".webp")) ||
+           lp.endsWith(QLatin1String(".gif")) || lp.endsWith(QLatin1String(".bmp"));
+}
+
+bool isHtmlMediaOrPath(const QString& mediaType, const QString& path) {
+    const QString mt = mediaType.trimmed().toLower();
+    if (mt == QLatin1String("application/xhtml+xml") || mt == QLatin1String("text/html")) {
+        return true;
+    }
+    const QString lp = path.toLower();
+    return lp.endsWith(QLatin1String(".xhtml")) || lp.endsWith(QLatin1String(".html")) ||
+           lp.endsWith(QLatin1String(".htm"));
+}
+
+QString findImageHrefInCoverXhtml(const QByteArray& xhtmlBytes, const QString& xhtmlDir) {
+    QXmlStreamReader xml(xhtmlBytes);
+    while (!xml.atEnd()) {
+        if (xml.readNext() == QXmlStreamReader::StartElement) {
+            const QStringView local = xml.name();
+            if (local == QLatin1String("img")) {
+                const QString src = xml.attributes().value(QLatin1String("src")).toString();
+                const QString resolved = resolveZipHref(xhtmlDir, src);
+                if (!resolved.isEmpty() && isRasterImageMediaOrPath(QString(), resolved)) {
+                    return resolved;
+                }
+            } else if (local == QLatin1String("image")) {
+                QString href = xml.attributes().value(QLatin1String("href")).toString();
+                if (href.isEmpty()) {
+                    href = xml.attributes()
+                               .value(QLatin1String("http://www.w3.org/1999/xlink"), QLatin1String("href"))
+                               .toString();
+                }
+                const QString resolved = resolveZipHref(xhtmlDir, href);
+                if (!resolved.isEmpty() && isRasterImageMediaOrPath(QString(), resolved)) {
+                    return resolved;
+                }
+            }
+        }
+    }
+    return {};
+}
+
+QImage decodeHwpOlePreviewImage(const QString& path) {
+    const std::wstring wpath = QDir::toNativeSeparators(path).toStdWString();
+    if (wpath.empty()) return {};
+    IStorage* storage = nullptr;
+    const HRESULT openHr = StgOpenStorageEx(
+        wpath.c_str(),
+        STGM_READ | STGM_SHARE_DENY_WRITE,
+        STGFMT_STORAGE,
+        0,
+        nullptr,
+        nullptr,
+        IID_IStorage,
+        reinterpret_cast<void**>(&storage));
+    if (FAILED(openHr) || !storage) {
+        return {};
+    }
+    IStream* stream = nullptr;
+    const HRESULT streamHr = storage->OpenStream(
+        L"PrvImage",
+        nullptr,
+        STGM_READ | STGM_SHARE_EXCLUSIVE,
+        0,
+        &stream);
+    if (FAILED(streamHr) || !stream) {
+        storage->Release();
+        return {};
+    }
+    STATSTG st{};
+    constexpr ULONGLONG kMaxBytes = 16ULL * 1024ULL * 1024ULL;
+    QByteArray bytes;
+    if (SUCCEEDED(stream->Stat(&st, STATFLAG_NONAME)) &&
+        st.cbSize.QuadPart > 0 && st.cbSize.QuadPart <= kMaxBytes) {
+        const ULONG total = static_cast<ULONG>(st.cbSize.QuadPart);
+        bytes.resize(static_cast<qsizetype>(total));
+        ULONG offset = 0;
+        while (offset < total) {
+            ULONG readBytes = 0;
+            const HRESULT rhr = stream->Read(bytes.data() + offset, total - offset, &readBytes);
+            if (FAILED(rhr) || readBytes == 0) {
+                bytes.clear();
+                break;
+            }
+            offset += readBytes;
+        }
+    }
+    stream->Release();
+    storage->Release();
+    if (bytes.isEmpty()) return {};
+    return QImage::fromData(bytes);
+}
+
+QImage finalizeEmbeddedPreview(const QImage& raw, int maxDim) {
+    if (raw.isNull() || raw.width() <= 0 || raw.height() <= 0) {
+        return {};
+    }
+    const int clampedMax = std::clamp(maxDim, 64, 1024);
+    QImage scaled = (raw.width() > clampedMax || raw.height() > clampedMax)
+                        ? raw.scaled(clampedMax, clampedMax, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                        : raw;
+    if (scaled.format() != QImage::Format_ARGB32_Premultiplied) {
+        scaled = scaled.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    }
+    return scaled;
+}
+
+} // namespace
+
+QImage PdfBridge::extractEmbeddedPreview(const QString& path, int maxDim) const {
+    if (path.isEmpty()) return {};
+
+    if (path.endsWith(QLatin1String(".hwp"), Qt::CaseInsensitive)) {
+        return finalizeEmbeddedPreview(decodeHwpOlePreviewImage(path), maxDim);
+    }
+
+    if (path.endsWith(QLatin1String(".hwpx"), Qt::CaseInsensitive)) {
+        for (const char* entry : {
+                 "Preview/PrvImage.png",
+                 "Preview/PrvImage.gif",
+                 "Preview/PrvImage.bmp",
+                 "Preview/PrvImage.jpg",
+                 "Preview/PrvImage.jpeg",
+             }) {
+            const QByteArray data = zipReadEntry(path, QString::fromLatin1(entry));
+            if (!data.isEmpty()) {
+                QImage img = QImage::fromData(data);
+                if (!img.isNull()) {
+                    return finalizeEmbeddedPreview(img, maxDim);
+                }
+            }
+        }
+        return {};
+    }
+
+    if (path.endsWith(QLatin1String(".epub"), Qt::CaseInsensitive)) {
+        QString opfPath;
+        const QByteArray containerXml = zipReadEntry(path, QStringLiteral("META-INF/container.xml"));
+        if (!containerXml.isEmpty()) {
+            QXmlStreamReader xml(containerXml);
+            while (!xml.atEnd()) {
+                if (xml.readNext() == QXmlStreamReader::StartElement &&
+                    xml.name() == QLatin1String("rootfile")) {
+                    const QString fp = xml.attributes().value(QLatin1String("full-path")).toString().trimmed();
+                    if (!fp.isEmpty()) {
+                        opfPath = resolveZipHref(QString(), fp);
+                        break;
+                    }
+                }
+            }
+        }
+
+        QStringList candidates;
+        if (!opfPath.isEmpty()) {
+            const QByteArray opfXml = zipReadEntry(path, opfPath);
+            if (!opfXml.isEmpty()) {
+                const QString opfDir = zipParentDir(opfPath);
+                struct ManifestItem {
+                    QString id;
+                    QString path;
+                    QString mediaType;
+                    QStringList props;
+                };
+                QString coverId;
+                QVector<ManifestItem> items;
+                QXmlStreamReader xml(opfXml);
+                while (!xml.atEnd()) {
+                    if (xml.readNext() == QXmlStreamReader::StartElement) {
+                        const QStringView local = xml.name();
+                        if (local == QLatin1String("meta")) {
+                            const auto attrs = xml.attributes();
+                            if (attrs.value(QLatin1String("name")).compare(
+                                    QLatin1String("cover"), Qt::CaseInsensitive) == 0) {
+                                const QString content = attrs.value(QLatin1String("content")).toString().trimmed();
+                                if (!content.isEmpty() && coverId.isEmpty()) {
+                                    coverId = content;
+                                }
+                            }
+                        } else if (local == QLatin1String("item")) {
+                            const auto attrs = xml.attributes();
+                            ManifestItem it;
+                            it.id = attrs.value(QLatin1String("id")).toString().trimmed();
+                            it.path = resolveZipHref(opfDir, attrs.value(QLatin1String("href")).toString());
+                            it.mediaType = attrs.value(QLatin1String("media-type")).toString().trimmed();
+                            it.props = attrs.value(QLatin1String("properties"))
+                                           .toString()
+                                           .split(QLatin1Char(' '), Qt::SkipEmptyParts);
+                            if (!it.path.isEmpty()) {
+                                items.append(std::move(it));
+                            }
+                        }
+                    }
+                }
+
+                // (1) EPUB 3 properties="cover-image"
+                for (const ManifestItem& it : items) {
+                    if (it.props.contains(QLatin1String("cover-image"), Qt::CaseInsensitive) &&
+                        isRasterImageMediaOrPath(it.mediaType, it.path)) {
+                        candidates.append(it.path);
+                    }
+                }
+                // (2) EPUB 2 <meta name="cover" content="id"> pointing directly to an image
+                if (!coverId.isEmpty()) {
+                    for (const ManifestItem& it : items) {
+                        if (it.id == coverId && isRasterImageMediaOrPath(it.mediaType, it.path)) {
+                            if (!candidates.contains(it.path)) candidates.append(it.path);
+                        }
+                    }
+                    // (3) EPUB 2 <meta name="cover" content="id"> pointing to an XHTML wrapper
+                    for (const ManifestItem& it : items) {
+                        if (it.id == coverId && isHtmlMediaOrPath(it.mediaType, it.path)) {
+                            const QByteArray xhtml = zipReadEntry(path, it.path);
+                            if (!xhtml.isEmpty()) {
+                                const QString imgPath =
+                                    findImageHrefInCoverXhtml(xhtml, zipParentDir(it.path));
+                                if (!imgPath.isEmpty() && !candidates.contains(imgPath)) {
+                                    candidates.append(imgPath);
+                                }
+                            }
+                        }
+                    }
+                }
+                // (4) Manifest raster image whose id or basename contains "cover"
+                for (const ManifestItem& it : items) {
+                    if (isRasterImageMediaOrPath(it.mediaType, it.path)) {
+                        if (it.id.contains(QLatin1String("cover"), Qt::CaseInsensitive) ||
+                            zipBaseNameLower(it.path).contains(QLatin1String("cover"))) {
+                            if (!candidates.contains(it.path)) candidates.append(it.path);
+                        }
+                    }
+                }
+            }
+        }
+
+        // (5) Fallback ZIP listing scan for any raster image containing "cover" in its filename
+        if (candidates.isEmpty()) {
+            for (const QString& entry : zipListEntries(path)) {
+                if (isRasterImageMediaOrPath(QString(), entry) &&
+                    zipBaseNameLower(entry).contains(QLatin1String("cover"))) {
+                    candidates.append(entry);
+                }
+            }
+        }
+
+        for (const QString& cand : candidates) {
+            const QByteArray imgBytes = zipReadEntry(path, cand);
+            if (!imgBytes.isEmpty()) {
+                QImage img = QImage::fromData(imgBytes);
+                if (!img.isNull()) {
+                    return finalizeEmbeddedPreview(img, maxDim);
+                }
+            }
+        }
+        return {};
+    }
+
+    return {};
 }

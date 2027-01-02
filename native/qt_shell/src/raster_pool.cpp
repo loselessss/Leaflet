@@ -186,6 +186,18 @@ int runRasterWorker(int argc, char* argv[]) {
             actualClip = r.actualPageRect;
         } else if (req.kind == 2) {
             image = bridge.renderOverprintBgra(pdfPath, req.pageIndex, req.scale, req.maxDim);
+        } else if (req.kind == 3) {
+            if (pdfPath.endsWith(QLatin1String(".epub"), Qt::CaseInsensitive)) {
+                image = bridge.extractEmbeddedPreview(pdfPath, req.maxDim);
+                if (image.isNull()) {
+                    image = bridge.renderBgra(pdfPath, 0, req.scale, req.maxDim);
+                }
+            } else if (pdfPath.endsWith(QLatin1String(".hwp"), Qt::CaseInsensitive) ||
+                       pdfPath.endsWith(QLatin1String(".hwpx"), Qt::CaseInsensitive)) {
+                image = bridge.extractEmbeddedPreview(pdfPath, req.maxDim);
+            } else {
+                image = bridge.renderBgra(pdfPath, req.pageIndex, req.scale, req.maxDim);
+            }
         } else {
             image = bridge.renderBgra(pdfPath, req.pageIndex, req.scale, req.maxDim);
         }
@@ -324,7 +336,7 @@ void RasterWorkerPool::enqueueRenderBgra(
     std::function<void(QImage)> onDone) {
     Job job;
     job.priority = priority;
-    job.isClip = false;
+    job.kind = 0;
     job.label = std::move(label);
     job.pdfPath = std::move(pdfPath);
     job.pageIndex = pageIndex;
@@ -349,7 +361,7 @@ void RasterWorkerPool::enqueueRenderClipBgra(
     std::function<void(PdfClipRender)> onDone) {
     Job job;
     job.priority = priority;
-    job.isClip = true;
+    job.kind = 1;
     job.label = std::move(label);
     job.pdfPath = std::move(pdfPath);
     job.pageIndex = pageIndex;
@@ -627,6 +639,28 @@ void RasterWorkerPool::enqueueRenderClipBgraBanded(
     }
 }
 
+void RasterWorkerPool::enqueueRenderHomePreview(
+    int priority,
+    QString label,
+    QString pdfPath,
+    float scale,
+    int maxDim,
+    std::function<bool()> isCancelled,
+    std::function<void(QImage)> onDone) {
+    Job job;
+    job.priority = priority;
+    job.kind = 3;
+    job.label = std::move(label);
+    job.pdfPath = std::move(pdfPath);
+    job.pageIndex = 0;
+    job.scale = scale;
+    job.maxDim = maxDim;
+    job.proofCmyk = false;
+    job.isCancelled = std::move(isCancelled);
+    job.onBgraDone = std::move(onDone);
+    enqueue(std::move(job));
+}
+
 void RasterWorkerPool::enqueue(Job job) {
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -836,7 +870,7 @@ bool RasterWorkerPool::executeJobOnProcess(
 
     RequestHeader req{};
     req.magic = kLrwMagic;
-    req.kind = job.isClip ? 1u : 0u;
+    req.kind = job.kind;
     req.pageIndex = job.pageIndex;
     req.maxDim = job.maxDim;
     req.scale = job.scale;
@@ -876,7 +910,7 @@ bool RasterWorkerPool::executeJobOnProcess(
         return false;
     }
     outImage = copyContiguousBgra(raw, resp.width, resp.height);
-    if (job.isClip) {
+    if (job.kind == 1) {
         outActualClip = QRectF(QPointF(resp.actualL, resp.actualT),
                                QPointF(resp.actualR, resp.actualB));
     }
@@ -974,11 +1008,25 @@ void RasterWorkerPool::workerLoop(int workerIdx) {
             const qint64 fbStart = NativeProfile::now();
             const qint64 fbCpu = NativeProfile::cpu();
             PdfBridge::instance().setThreadProof(job.proofCmyk);
-            if (job.isClip) {
+            if (job.kind == 1) {
                 PdfClipRender r = PdfBridge::instance().renderClipBgra(
                     job.pdfPath, job.pageIndex, job.scale, job.pageClip, job.maxDim);
                 image = std::move(r.image);
                 actualClip = r.actualPageRect;
+            } else if (job.kind == 3) {
+                if (job.pdfPath.endsWith(QLatin1String(".epub"), Qt::CaseInsensitive)) {
+                    image = PdfBridge::instance().extractEmbeddedPreview(job.pdfPath, job.maxDim);
+                    if (image.isNull()) {
+                        image = PdfBridge::instance().renderBgra(
+                            job.pdfPath, 0, job.scale, job.maxDim);
+                    }
+                } else if (job.pdfPath.endsWith(QLatin1String(".hwp"), Qt::CaseInsensitive) ||
+                           job.pdfPath.endsWith(QLatin1String(".hwpx"), Qt::CaseInsensitive)) {
+                    image = PdfBridge::instance().extractEmbeddedPreview(job.pdfPath, job.maxDim);
+                } else {
+                    image = PdfBridge::instance().renderBgra(
+                        job.pdfPath, job.pageIndex, job.scale, job.maxDim);
+                }
             } else {
                 image = PdfBridge::instance().renderBgra(
                     job.pdfPath, job.pageIndex, job.scale, job.maxDim);
@@ -1000,7 +1048,7 @@ void RasterWorkerPool::workerLoop(int workerIdx) {
         if (job.isCancelled && job.isCancelled()) {
             continue;
         }
-        if (job.isClip) {
+        if (job.kind == 1) {
             if (job.onClipDone) {
                 PdfClipRender out;
                 if (renderOk) {

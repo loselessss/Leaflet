@@ -2,6 +2,16 @@
 
 ## 미배포 (1.45.2)
 
+### 성능 개선
+
+- 홈 화면 EPUB 미리보기에서 책 전체 리플로우 레이아웃 대신 `--raster-worker`에서 ZIP 내부 EPUB 2/3 표지 이미지를 직접 추출하도록 개선했습니다(표지가 없는 EPUB은 자동으로 1쪽 렌더링으로 폴백).
+
+### 개선
+
+- 홈 화면에서 `.hwp`(OLE2 `PrvImage`) 및 `.hwpx`(`Preview/PrvImage.*`) 문서의 내장 미리보기 이미지를 추출해 표시하도록 추가했습니다(미리보기 이미지가 없는 파일은 기존 아이콘 표시 유지).
+- 홈 미리보기 해상도를 모니터 배율(`devicePixelRatioF()`, 최대 `640px`)에 맞춰 HiDPI 대응으로 개선하고, 해상도별 PNG 캐시 키 분리 및 고배율 모니터 이동 시 자동 재요청을 적용했습니다.
+- Windows 탐색기 썸네일 핸들러(`leaflet_pdf_thumbnail.dll`)를 지원 형식 전체(`.pdf`, `.ai`, DOS 바이너리 `.eps` TIFF 미리보기, OLE2 `.hwp` `PrvImage`, `.hwpx` `Preview/PrvImage.*`, `.epub` 2/3 표지 이미지, 투명 PNG 흰 배경 합성 및 미포함 시 형식별 아이콘 폴백)로 확장하고 설치 파일·MSIX·사용자별 등록(`tools/windows/register_filetype.py`)에 모두 연결했습니다.
+
 ## 1.45.1 - 2027-01-02
 
 ### 새 기능

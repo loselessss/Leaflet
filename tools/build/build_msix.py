@@ -88,11 +88,10 @@ def manifest(version, name, publisher, display_name):
         supported = ET.SubElement(association,'{'+UAP+'}SupportedFileTypes')
         ET.SubElement(supported,'{'+UAP+'}FileType').text=suffix
         association.set('{'+DESKTOP5+'}ThumbnailTypeOverlay', 'Assets\\'+logo.replace('Logo', 'Overlay')+'.png')
-        if suffix in ('.pdf', '.ai'):
-            ET.SubElement(association, '{'+DESKTOP2+'}ThumbnailHandler', Clsid=PDF_THUMBNAIL_CLSID)
+        ET.SubElement(association, '{'+DESKTOP2+'}ThumbnailHandler', Clsid=PDF_THUMBNAIL_CLSID)
     com_extension = ET.SubElement(extensions, '{'+COM+'}Extension', Category='windows.comServer')
     com_server = ET.SubElement(com_extension, '{'+COM+'}ComServer')
-    surrogate = ET.SubElement(com_server, '{'+COM+'}SurrogateServer', DisplayName='Leaflet PDF thumbnails')
+    surrogate = ET.SubElement(com_server, '{'+COM+'}SurrogateServer', DisplayName='Leaflet document thumbnails')
     ET.SubElement(surrogate, '{'+COM+'}Class', Id=PDF_THUMBNAIL_CLSID, Path=PDF_THUMBNAIL_DLL,
                   ThreadingModel='MTA')
     editor = node(applications, 'Application', Id='LeafletEditor', Executable=r'app\Leaflet.exe',

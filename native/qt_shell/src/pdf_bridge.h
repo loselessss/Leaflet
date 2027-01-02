@@ -116,6 +116,9 @@ public:
         const QString& path, int currentPage, float newW, float newH,
         float newFontSize, const QString& newCss, int* outNewPage) const;
     bool convertToPdf(const QString& path, const QString& outPdfPath, QString* errorOut = nullptr) const;
+    QByteArray zipReadEntry(const QString& archivePath, const QString& entryName) const;
+    QStringList zipListEntries(const QString& archivePath) const;
+    QImage extractEmbeddedPreview(const QString& path, int maxDim) const;
 
 private:
     PdfBridge();
@@ -150,6 +153,8 @@ private:
     using IsReflowableFn = int(*)(const char*) noexcept;
     using RelayoutFn = int(*)(const char*, int, float, float, float, const char*, int*, int*, double*, int) noexcept;
     using ConvertToPdfFn = int(*)(const char*, const char*) noexcept;
+    using ZipReadEntryFn = int(*)(const char*, const char*, unsigned char**, int*) noexcept;
+    using ZipListEntriesFn = int(*)(const char*, char**, int*) noexcept;
 
     struct EpubLayoutEntry {
         float width = 520.0f;
@@ -205,4 +210,6 @@ private:
     IsReflowableFn fnIsReflowable_ = nullptr;
     RelayoutFn fnRelayout_ = nullptr;
     ConvertToPdfFn fnConvertToPdf_ = nullptr;
+    ZipReadEntryFn fnZipReadEntry_ = nullptr;
+    ZipListEntriesFn fnZipListEntries_ = nullptr;
 };

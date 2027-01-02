@@ -9,14 +9,11 @@ install/trust a certificate. Do not distribute that artifact as a signed install
 만들 수 있습니다. 게시자 정보는 직접 입력합니다. 자동 릴리스·인증서 설치는
 하지 않으며, 일반 릴리스에는 기존 EXE 설치 파일을 제공합니다.
 
-1. Install Python build dependencies and the Windows SDK (MakeAppx and SignTool).
-   After installing RapidOCR, keep only the headless OpenCV wheel (both variants
-   own `cv2`, so restore headless after uninstalling regular OpenCV):
-
-   ```powershell
-   python -m pip uninstall --yes opencv-python
-   python -m pip install --force-reinstall --no-deps opencv-python-headless
-   ```
+1. Install the Python build dependencies in `packaging/requirements-build.txt`
+   plus Rust (MSVC x64), Visual Studio C++ Build Tools, the Qt 6 SDK (installed
+   by `tools/build/install_qt.py`), and the Windows SDK (`MakeAppx`, `MakePri`,
+   and `SignTool`). Current pure-native builds do not bundle PyQt5, PyInstaller,
+   OpenCV, or a Python runtime.
 
 2. Run `tools/build/build_exe.bat` first. Both GUI and OCR worker must match the app version.
 3. Run the following with **your** identity and certificate subject:
@@ -28,7 +25,7 @@ python -m tools.build.build_msix --identity-name "YourCompany.Leaflet" --publish
 Output: `Output/Leaflet_VERSION_x64_unsigned.msix`. Existing packages are never
 overwritten. Staging is retained in a unique `Output/msix-*` directory for review.
 Windows 10 1809 or later, x64 only. The package includes the native renderer,
-OCR worker and dependency notices. PDF, EPUB, AI, EPS, HWP and HWPX associations come from its manifest. PDF previews use the package thumbnail handler and red Leaflet overlay badge;
+OCR worker and dependency notices. PDF, EPUB, AI, EPS, HWP and HWPX associations come from its manifest. PDF, AI, EPS, HWP, HWPX, and EPUB previews use the package thumbnail handler and per-format Leaflet overlay badges;
 default associations are still chosen by the user. MSIX uses the Windows package
 identity and disables the EXE updater. Store submission and install/upgrade/
 uninstall verification are separate steps, not claimed by package creation.

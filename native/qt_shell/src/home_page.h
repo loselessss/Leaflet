@@ -71,6 +71,7 @@ private:
     bool favoritesExpanded_ = false;
     bool powerSaver_ = false;
     bool windowMinimized_ = false;
+    int previewDprPct_ = 100;
 
     QVBoxLayout* rootLayout_ = nullptr;
     QPushButton* openBtn_ = nullptr;

@@ -2,6 +2,16 @@
 
 ## Unreleased (1.45.2)
 
+### Performance
+
+- Added fast EPUB 2/3 cover image extraction for Home screen preview cards (reading the cover directly from the ZIP archive inside `--raster-worker` without running full-book reflow layout, with automatic page-0 render fallback when no cover image is present).
+
+### Improved
+
+- Enabled Home screen previews for `.hwp` (OLE2 `PrvImage`) and `.hwpx` (`Preview/PrvImage.*`) documents using fast embedded image extraction inside `--raster-worker`, keeping the crisp icon fallback when a file has no embedded preview image.
+- Made Home preview resolution HiDPI-aware (`devicePixelRatioF()`, up to `640px` and scaled render factor) with a DPI-keyed PNG cache and automatic upgrade when moving to a higher-DPI monitor.
+- Expanded the Windows Explorer thumbnail handler (`leaflet_pdf_thumbnail.dll`) to generate thumbnails for all supported formats (`.pdf`, `.ai`, DOS binary `.eps` TIFF previews, OLE2 `.hwp` `PrvImage`, `.hwpx` `Preview/PrvImage.*`, and `.epub` 2/3 cover images, with alpha-over-white compositing and clean fallback to per-format icons) across the installer, MSIX manifest, and `tools/windows/register_filetype.py`.
+
 ## 1.45.1 - 2027-01-02
 
 ### Added

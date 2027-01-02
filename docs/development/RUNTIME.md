@@ -1,7 +1,7 @@
 # Development runtime
 
 Built with C++ Qt 6 (`native/bin/qt_shell/leaflet-qt.exe`), Rust GPU scene compiler,
-MuPDF bridge, DX12/Direct2D renderers, Python editor/OCR workers, and `rhwp.exe` (HWP/HWPX).
+MuPDF bridge, DX12/Direct2D renderers, native editor/OCR workers (`leaflet-editor.exe`, `leaflet-ocr.exe`), and `rhwp.exe` (HWP/HWPX).
 
 `run.py` and `run_profile.pyw` select the repository's `.venv` interpreter
 when present via `pdfeditor/dev_startup.py`, then launch the compiled `leaflet-qt.exe`
