@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased (1.45.2)
+
 ## 1.45.1 - 2027-01-02
 
 ### Added

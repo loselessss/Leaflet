@@ -6,7 +6,7 @@ A Windows PDF reader and editor with GPU-accelerated zooming and panning,
 annotations, page organization, text editing, offline Korean/English OCR, and
 native EPUB 2/3 reflow reading.
 
-**Development: 1.45.1** · **Latest release: 1.45.1** · Windows · English and Korean
+**Development: 1.45.2** · **Latest release: 1.45.1** · Windows · English and Korean
 
 ## Download
 

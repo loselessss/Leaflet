@@ -1,5 +1,7 @@
 # Leaflet Release Notes
 
+## Unreleased (1.45.2)
+
 ## 1.45.1 - 2027-01-02
 
 - Added `.epub` file associations (installer and MSIX), dedicated EPUB document/overlay icons, Home card icon rendering, and EPUB coverage across README, Help, and Usage Guide.
